@@ -360,7 +360,7 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
         .and_then(|store| store.read(cx).snapshot())
         .and_then(|tree| from_work_tree(&tree, &project, &live_facts(&tree, cx)));
     let engine = cx.try_global::<WorkflowEngine>().cloned();
-    crate::status_doc::status_doc_with_arrivals(
+    let mut doc = crate::status_doc::status_doc_with_arrivals(
         status,
         &crate::status_doc::StatusFacts {
             project: &project,
@@ -382,7 +382,13 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
         },
         &crate::wait_text::WaitTextFormatters::global(cx),
         &|task| bongos_work_engine::wait_arrival::task_arrival(&project, &task.0, cx),
-    )
+    );
+    // A hosted job ends its lane's work at a usage limit and pauses lane starts until it resets.
+    crate::status_doc::add_usage_limits(&mut doc, &|run| {
+        let state = engine.as_ref()?.lifecycle().state(run)?;
+        crate::status_doc::usage_limit_of(&state)
+    });
+    doc
 }
 
 fn status_text(status: &LanesStatus) -> String {

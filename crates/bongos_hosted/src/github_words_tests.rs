@@ -3,7 +3,7 @@ use bongos_hosted_model::plan::fixtures::host_is_project;
 use bongos_hosted_model::requirements::{Kind, Presence};
 
 use crate::github_words::{
-    AUTHORITY_REFUSAL, ENVIRONMENT_NOTE, HOST_ONLY, JOB_PROCESS, Loaded, NOT_AVAILABLE_YET, VERBS,
+    AUTHORITY_REFUSAL, ENVIRONMENT_NOTE, FINISH_PROCESS, HOST_ONLY, JOB_PROCESS, Loaded, VERBS,
     VERIFY_JOB_PROCESS, answer, requirements_list,
 };
 use crate::requirements::PresenceOptions;
@@ -52,14 +52,6 @@ fn the_refusal_text_is_the_one_the_command_line_promises() {
 }
 
 #[test]
-fn the_verbs_that_are_not_built_yet_say_so_under_github_authority() {
-    let forge = FakeForge::new();
-    let refusal = answer("finish", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
-    assert_eq!(refusal.code, 1);
-    assert!(refusal.message.contains(NOT_AVAILABLE_YET));
-}
-
-#[test]
 fn verify_job_says_where_it_runs_without_a_host() {
     let forge = FakeForge::new();
     let refusal = answer(
@@ -73,6 +65,38 @@ fn verify_job_says_where_it_runs_without_a_host() {
     assert_eq!(refusal.code, 1);
     assert!(
         refusal.message.contains(VERIFY_JOB_PROCESS),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn the_verbs_that_are_not_built_yet_say_so_under_github_authority() {
+    // Every verb is built now; verify-job runs as a process mode and says where.
+    let forge = FakeForge::new();
+    let refusal = answer(
+        "verify-job",
+        &no_args(),
+        false,
+        || Ok(loaded()),
+        forge.as_ref(),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert!(
+        refusal.message.contains(VERIFY_JOB_PROCESS),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn finish_says_where_it_runs_without_a_host() {
+    let forge = FakeForge::new();
+    let refusal = answer("finish", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert!(
+        refusal.message.contains(FINISH_PROCESS),
         "{}",
         refusal.message
     );

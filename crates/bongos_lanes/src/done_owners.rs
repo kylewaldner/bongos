@@ -125,10 +125,15 @@ impl Dispatcher {
     pub(crate) fn begin_pass(&self, cx: &mut App) -> Result<LanesState> {
         let writer = self.parts().writer.clone();
         let mut state = writer.read(read_state)?;
-        let seen = done_owners(&state);
+        let mut seen = done_owners(&state);
         // Under a remote authority each claim the lanes no longer hold (an ended task among
         // them) is released there; one that fails is tried again at the next pass.
         self.release_unheld(&state, cx);
+        // A done owner stays while this engine still holds the task's remote claim (its release
+        // is in flight, waits for the task branch's push, or failed): the release reads it to
+        // keep the work marked done on the remote, so no engine offers the work again.
+        let claimed = self.claimed_tasks();
+        seen.retain(|task, _| !claimed.contains(task));
         let trees = LaneTaskTrees::global(cx);
         let graph = if !seen.is_empty() || trees.is_some() {
             self.graph(cx)

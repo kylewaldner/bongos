@@ -2145,11 +2145,11 @@ fn the_runner_settings_are_those_of_the_one_profile_listing_the_label() {
 #[test]
 fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
-    // `job`, `dispatch` and `verify-job` are process modes of their own: they start the host
-    // (see below).
+    // `job`, `dispatch`, `verify-job` and `finish` are process modes of their own: they start the
+    // host (see below).
     let verbs: Vec<&str> = GITHUB_VERBS
         .into_iter()
-        .filter(|verb| !matches!(*verb, "job" | "dispatch" | "verify-job"))
+        .filter(|verb| !matches!(*verb, "job" | "dispatch" | "verify-job" | "finish"))
         .collect();
     for verb in &verbs {
         let outcome = fake.run(&format!("github {verb}"));
@@ -2251,6 +2251,68 @@ fn github_verify_job_with_no_writer_starts_a_host_for_the_job() {
         "{:?}",
         fake.log()
     );
+}
+
+#[test]
+fn github_finish_sends_the_give_back_to_a_live_writer_and_leaves_it_running() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("github finish --kind build --class usage-limit --until 1700");
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "give-back");
+    assert_eq!(payload["caller"], "finish");
+    assert_eq!(payload["kind"], "build");
+    assert_eq!(payload["outcome"], "usage-limit");
+    assert_eq!(payload["until"], 1700);
+    assert!(
+        !fake.log().iter().any(|line| line.starts_with("start_host")),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn the_give_back_and_prepare_wait_past_the_write_budget_for_their_answer() {
+    // A give-back's release waits for a slot of the remote's write budget (a sliding minute)
+    // after the job's own writes: the plain answer timeout gave up on it and sent it again.
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("github finish --kind build").code, EXIT_DONE);
+    assert_eq!(fake.run("github prepare").code, EXIT_DONE);
+    assert_eq!(fake.run("github status").code, EXIT_DONE);
+    let sent = fake.sent();
+    assert_eq!(answer_timeout(&sent[0]), SLOW_ANSWER_TIMEOUT);
+    assert_eq!(answer_timeout(&sent[1]), SLOW_ANSWER_TIMEOUT);
+    assert_eq!(answer_timeout(&sent[2]), ANSWER_TIMEOUT);
+    assert!(SLOW_ANSWER_TIMEOUT > std::time::Duration::from_secs(60));
+    assert_eq!(
+        answer_timeout(&json!({ "lanes": { "verb": "status" } })),
+        ANSWER_TIMEOUT
+    );
+}
+
+#[test]
+fn github_finish_with_no_writer_starts_a_host_for_the_give_back() {
+    // The job's own host has stopped when the workflow's finish step runs.
+    let fake = Fake::new();
+    fake.run("github finish");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github finish hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_finish_refuses_an_unknown_class_and_starts_nothing() {
+    let fake = Fake::new();
+    for args in ["--class lost", "--until soon", "--kind", "--now"] {
+        let outcome = fake.run(&format!("github finish {args}"));
+        assert_eq!(outcome.code, EXIT_USAGE, "{args}");
+    }
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
 }
 
 #[test]

@@ -194,7 +194,8 @@ enum GithubWord {
         #[arg(long)]
         firing: Option<String>,
     },
-    /// End the hosted job this process is in.
+    /// Give back the hosted job's work and claim: push the lane's task branch, then release
+    /// the claim the engine still holds (`--kind`, `--class <end class>`, `--until <unix>`).
     Finish {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
@@ -693,11 +694,21 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     } = &parsed.word
     {
         return match bongos_hosted::verify_job::parse_nonce(args) {
-            Ok(nonce) => {
-                github_dispatch::in_host(&project, "verify-job", json!({ "nonce": nonce }), env)
-            }
+            Ok(nonce) => github_dispatch::in_host(
+                &project,
+                env,
+                "bongos github verify-job",
+                "verify-job",
+                json!({ "nonce": nonce }),
+            ),
             Err(text) => Outcome::fail(EXIT_USAGE, text),
         };
+    }
+    if let Word::Github {
+        verb: GithubWord::Finish { args },
+    } = &parsed.word
+    {
+        return github_dispatch::finish(&project, args, env);
     }
     let command = command_of(&parsed.word);
     run_command(&project, command, env)
@@ -887,6 +898,8 @@ enum Command {
     },
     /// A read mode of the app binary, whatever holds the writer.
     Read(Vec<String>),
+    /// Cancels a workflow run in the live writer; with none, nothing is changed.
+    CancelRun(String),
 }
 
 /// What an extension command does with no process holding the writer.
@@ -1034,9 +1047,9 @@ fn command_of(word: &Word) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
-        // `job`, `dispatch` and `verify-job` are process modes of their own (`github_job`,
-        // `github_dispatch`), taken before this. `finish` starts or attaches to the host itself;
-        // until it is built it answers through the same read mode as the others, which asks the project's
+        // `job`, `dispatch`, `verify-job` and `finish` are process modes of their own
+        // (`github_job`, `github_dispatch`), taken before this. The others answer through the
+        // read mode, which asks the project's
         // authority first. `requirements`, `status` and `prepare` are the host commands of the
         // word: the writer serves them when there is one.
         Word::Github { verb } => {
@@ -1406,6 +1419,21 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             )
         }
         Command::Read(args) => read_outcome(env, project, &args),
+        Command::CancelRun(run) => match writer {
+            Some(writer) => send(
+                env,
+                &writer,
+                host_command("workflow", "cancel", json!({ "run": run })),
+                |reply| message_of(&reply),
+            ),
+            None => Outcome::fail(
+                EXIT_REFUSED,
+                format!(
+                    "no process holds the writer of {}, so no run was cancelled",
+                    project.name
+                ),
+            ),
+        },
         Command::LaneVerb {
             verb,
             lane,
@@ -1496,6 +1524,34 @@ fn start_failed(failure: &StartFailure) -> Outcome {
 /// `{ "<kind>": { "verb": ..., "payload": ... } }` as the wire's `HostCommand`.
 fn host_command(kind: &str, verb: &str, payload: Value) -> Value {
     json!({ kind: { "verb": verb, "payload": payload } })
+}
+
+/// How long a request waits for the writer's answer.
+#[cfg_attr(not(unix), allow(dead_code))]
+const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a hosted job's `github give-back` or `github prepare` waits for its answer: each
+/// pushes with git and writes the remote's shared state, and a write there waits for a slot of
+/// the write budget (a sliding minute) behind the job's own queued writes, its ledger appends
+/// among them, which takes minutes rather than [`ANSWER_TIMEOUT`]. A job's deadline leaves its
+/// give-back 20 minutes.
+#[cfg_attr(not(unix), allow(dead_code))]
+const SLOW_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The answer timeout of `command` (a `HostCommand` as JSON).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn answer_timeout(command: &Value) -> std::time::Duration {
+    let extension = &command["extension"];
+    let slow = extension["namespace"] == "github"
+        && matches!(
+            extension["payload"]["verb"].as_str(),
+            Some("give-back" | "prepare")
+        );
+    if slow {
+        SLOW_ANSWER_TIMEOUT
+    } else {
+        ANSWER_TIMEOUT
+    }
 }
 
 /// Sends `command` to `writer` and renders the answer with `render`.
@@ -1861,12 +1917,11 @@ pub(crate) mod real {
     use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR};
 
     use super::{
-        CheckoutInfo, Env, MOVING_REFUSAL, ProjectRef, ReadOutput, RequestError, Session,
-        StartFailure, WriterInfo,
+        ANSWER_TIMEOUT, CheckoutInfo, Env, MOVING_REFUSAL, ProjectRef, ReadOutput, RequestError,
+        Session, StartFailure, WriterInfo, answer_timeout,
     };
 
     const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
-    const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
     const POLL: Duration = Duration::from_millis(25);
     const MOVING_RETRY: Duration = Duration::from_millis(50);
     /// How long a caller waits for the writer that refused a started host to announce itself.
@@ -2375,6 +2430,10 @@ pub(crate) mod real {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let (reader, writer) = &mut *guard;
+            reader
+                .get_ref()
+                .set_read_timeout(Some(answer_timeout(command)))
+                .ok();
             let request = json!({ "message": "request", "id": id, "command": command });
             writeln!(writer, "{request}")
                 .map_err(|error| RequestError::Unreachable(error.to_string()))?;

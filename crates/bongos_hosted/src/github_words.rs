@@ -35,8 +35,9 @@ pub const DISPATCH_PROCESS: &str =
 pub const VERIFY_JOB_PROCESS: &str =
     "runs as bongos-headless github verify-job --project <checkout> --nonce <nonce>";
 
-/// What a verb whose work is not built yet says.
-pub const NOT_AVAILABLE_YET: &str = "not available yet";
+/// What `finish` says when it reaches the read mode: it is a process mode of its own.
+pub const FINISH_PROCESS: &str =
+    "runs as bongos-headless github finish --project <checkout> [--kind <kind>] [--class <class>]";
 
 /// The note on the timer environment: its protection rules cannot be read.
 pub const ENVIRONMENT_NOTE: &str =
@@ -122,9 +123,7 @@ pub fn answer(
         "verify-job" => Err(Refusal::refused(format!(
             "github verify-job {VERIFY_JOB_PROCESS}"
         ))),
-        "finish" => Err(Refusal::refused(format!(
-            "github {verb}: {NOT_AVAILABLE_YET}"
-        ))),
+        "finish" => Err(Refusal::refused(format!("github finish {FINISH_PROCESS}"))),
         other => Err(Refusal::usage(format!(
             "github {other} is not a verb; try {}",
             VERBS.join(", ")

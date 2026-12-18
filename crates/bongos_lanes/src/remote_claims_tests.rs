@@ -29,9 +29,9 @@ use crate::LaneTarget;
 use crate::dispatcher_tests::counts_tests::{profile, set_count};
 use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, start_request};
 use crate::remote_claims::{
-    ClaimNotes, ClaimOutcome, ClaimOwner, ClaimRequest, Decided, KeptState, LaneClaim,
-    LanesAuthority, LeafNow, LeavesNow, Skip, TaskClaim, adopted_owner, claim, decide,
-    give_back_earlier, held_claims, lane_key, recover, release, task_ended, task_key,
+    ClaimClass, ClaimNotes, ClaimOutcome, ClaimOwner, ClaimRequest, Decided, KeptState, LaneClaim,
+    LanesAuthority, LeafNow, LeavesNow, Skip, TaskClaim, TreeOf, adopted_owner, claim, decide,
+    give_back_earlier, held_claims, lane_holding, lane_key, recover, release, task_ended, task_key,
 };
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
@@ -859,11 +859,17 @@ async fn a_failed_release_keeps_the_refs_and_the_run_goes_on(cx: &mut TestAppCon
     assert_eq!(lane.state, LaneState::Idle, "{:?}", lane.reason);
     assert!(lane.job.is_none());
 
-    // The release is tried again at the next pass.
+    // The done owner stays while the claim does, so the release tried again at the next pass
+    // still marks the work done.
+    assert_eq!(harness.state().owners[&task("a")].state, OwnerState::Done);
     *remote.unreachable.lock() = false;
     cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
     cx.run_until_parked();
-    assert!(remote.records.lock().is_empty(), "released on the retry");
+    assert!(
+        lane_claim(&remote, &engine(), &build(1)).is_none(),
+        "released on the retry"
+    );
+    released_done(&remote, "a");
 }
 
 #[gpui::test]
@@ -1362,16 +1368,14 @@ async fn a_lane_that_moves_to_the_next_task_leaves_no_claim_on_the_last(cx: &mut
     let _started = start(&harness, start_request(), cx).await;
     assert_eq!(harness.engine.job_tasks(), ["a"]);
 
-    // Every release fails: only the swap that takes `b` can delete `a`'s ref.
+    // Every release fails: only the swap that takes `b` can release `a`'s ref, which keeps the
+    // done record of `a` (its done owner stays while the claim is held).
     *remote.refuse_releases.lock() = true;
     harness.update_graph(|tasks| finish(tasks, "a"));
     harness.set_run("a", RunStatus::Succeeded, cx);
 
     assert_eq!(harness.engine.job_tasks(), ["a", "b"]);
-    assert!(
-        task_claim(&remote, "a").is_none(),
-        "deleted by the claim of b"
-    );
+    released_done(&remote, "a");
     assert_eq!(task_claim(&remote, "b").unwrap().lane, Some(build(1)));
     assert_eq!(
         lane_claim(&remote, &engine(), &build(1)).unwrap().task,
@@ -1480,13 +1484,13 @@ async fn a_finished_task_turns_done_even_when_the_next_claim_cannot_be_made(
     );
     assert!(task_claim(&remote, "a").is_some(), "kept while unreachable");
 
-    // Reachable again: the next pass releases `a` and the lane claims `b`.
+    // Reachable again: the next pass releases `a`, still marked done, and the lane claims `b`.
     *remote.unreachable.lock() = false;
     *remote.unreadable.lock() = false;
     cx.update(|cx| dispatcher.pick_now(cx));
     cx.run_until_parked();
     assert_eq!(harness.engine.job_tasks(), ["a", "b"]);
-    assert!(task_claim(&remote, "a").is_none());
+    released_done(&remote, "a");
 }
 
 #[gpui::test]
@@ -3192,6 +3196,20 @@ async fn concurrent_hosted_take_overs_name_the_version_read_and_the_loser_reads_
     assert_eq!((t1.note, t2.note), (Some(first_note), Some(second_note)));
 }
 
+/// A class for the release, whose pushed work is at `tree` (`None`: it cannot be read).
+fn class_at(end: RunEnd, tree: Option<&str>, max_attempts: u32) -> ClaimClass {
+    let tree = tree.map(str::to_string);
+    let tree: TreeOf = Arc::new(move || {
+        let tree = tree.clone();
+        Box::pin(async move { tree })
+    });
+    ClaimClass {
+        end,
+        tree,
+        max_attempts,
+    }
+}
+
 // Finished work stays marked on the remote.
 
 fn names(names: &[&str]) -> BTreeSet<String> {
@@ -3239,6 +3257,37 @@ async fn an_old_claim_body_without_finished_leaves_reads_and_writes_back_the_sam
     let marked = TaskClaim::released(&kept_finished(OwnerState::Done, &["a", "b"]));
     let text = toml::to_string(&marked).unwrap();
     assert_eq!(toml::from_str::<TaskClaim>(&text).unwrap(), marked);
+}
+
+#[gpui::test]
+async fn a_release_marks_done_work_done_only_when_the_graph_shows_it_ended(
+    _cx: &mut TestAppContext,
+) {
+    let ended = finished_leaf();
+    let open = one_leaf();
+    let done = owner(&build(1), OwnerState::Done);
+    let marked = |kept: Option<KeptState>| kept.map(|kept| (kept.state, kept.finished));
+    assert_eq!(
+        marked(KeptState::at_release(Some(&done), Some(&ended), &task("a"))),
+        Some((OwnerState::Done, names(&["a"])))
+    );
+    // A done owner the graph does not bear out, or no owner, keeps nothing.
+    assert_eq!(
+        KeptState::at_release(Some(&done), Some(&open), &task("a")),
+        None
+    );
+    assert_eq!(KeptState::at_release(Some(&done), None, &task("a")), None);
+    assert_eq!(KeptState::at_release(None, Some(&ended), &task("a")), None);
+    // Other kept work keeps its own state.
+    let stopped = owner(&build(1), OwnerState::Stopped);
+    assert_eq!(
+        marked(KeptState::at_release(
+            Some(&stopped),
+            Some(&open),
+            &task("a")
+        )),
+        Some((OwnerState::Stopped, names(&[])))
+    );
 }
 
 #[gpui::test]
@@ -3710,6 +3759,193 @@ fn hosted_start() -> crate::StartLanes {
         only_kind: Some("ci".to_string()),
         ..start_request()
     }
+}
+
+#[gpui::test]
+async fn a_class_release_counts_from_the_records_note_in_one_swap(_cx: &mut TestAppContext) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    // An earlier run left a note on tree-a; this run took the task over with it.
+    released(&remote, "t1", None, Some(&hosted_note(1, "tree-a")));
+    claim_on(&remote, &hosted(1, &["t1"], "r2")).await;
+    ClaimNotes::set_class(
+        &runner_engine(),
+        &task("t1"),
+        class_at(timed_out(), Some("tree-a"), 3),
+    );
+    let swaps = remote.swap_count();
+
+    assert_eq!(
+        release_from(&remote, &runner_engine(), 1, "t1", None).await,
+        Ok(true)
+    );
+
+    assert_eq!(remote.swap_count(), swaps + 1, "one compare-and-swap");
+    let record = task_claim(&remote, "t1").unwrap();
+    let want = after(Some(&hosted_note(1, "tree-a")), timed_out(), "tree-a");
+    assert_eq!(record.note, Some(want));
+    assert_eq!(record.note.as_ref().map(|note| note.attempts), Some(2));
+    assert_eq!(record.owner(), None);
+    assert_eq!(record.kept(), None, "not halted below max_attempts");
+    assert!(lane_claim(&remote, &runner_engine(), &build(1)).is_none());
+    assert!(
+        ClaimNotes::class(&runner_engine(), &task("t1")).is_none(),
+        "a class is forgotten once its release ended"
+    );
+}
+
+#[gpui::test]
+async fn a_class_release_that_reaches_max_attempts_keeps_the_task_halted(_cx: &mut TestAppContext) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    released(&remote, "t1", None, Some(&hosted_note(2, "tree-a")));
+    claim_on(&remote, &hosted(1, &["t1"], "r3")).await;
+    // The tree cannot be read: the record's own tree is kept, so the try counts on it.
+    ClaimNotes::set_class(
+        &runner_engine(),
+        &task("t1"),
+        class_at(timed_out(), None, 3),
+    );
+
+    release_from(&remote, &runner_engine(), 1, "t1", None)
+        .await
+        .unwrap();
+
+    let record = task_claim(&remote, "t1").unwrap();
+    let note = record.note.clone().unwrap();
+    assert_eq!(note.attempts, 3);
+    assert!(reached(&note, 3));
+    assert_eq!(
+        record.kept().map(|kept| kept.state),
+        Some(OwnerState::Halted)
+    );
+}
+
+#[gpui::test]
+async fn a_class_release_that_reaches_max_attempts_keeps_done_work_done(_cx: &mut TestAppContext) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    released(&remote, "t1", None, Some(&hosted_note(2, "tree-a")));
+    claim_on(&remote, &hosted(1, &["t1"], "r3")).await;
+    ClaimNotes::set_class(
+        &runner_engine(),
+        &task("t1"),
+        class_at(timed_out(), None, 3),
+    );
+    let done = kept_finished(OwnerState::Done, &["t1"]);
+
+    release_from(&remote, &runner_engine(), 1, "t1", Some(&done))
+        .await
+        .unwrap();
+
+    let record = task_claim(&remote, "t1").unwrap();
+    let note = record.note.clone().unwrap();
+    assert_eq!(note.attempts, 3);
+    assert!(reached(&note, 3));
+    assert_eq!(record.kept().map(|kept| kept.state), Some(OwnerState::Done));
+}
+
+#[gpui::test]
+async fn a_class_release_for_a_usage_limit_does_not_count_and_a_new_tree_restarts(
+    _cx: &mut TestAppContext,
+) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    released(&remote, "t1", None, Some(&hosted_note(2, "tree-a")));
+    claim_on(&remote, &hosted(1, &["t1"], "r3")).await;
+    let limited = RunEnd {
+        class: EndClass::UsageLimit,
+        usage_limit: true,
+        cancel_recorded: false,
+    };
+    ClaimNotes::set_class(
+        &runner_engine(),
+        &task("t1"),
+        class_at(limited, Some("tree-a"), 3),
+    );
+    release_from(&remote, &runner_engine(), 1, "t1", None)
+        .await
+        .unwrap();
+    let note = task_claim(&remote, "t1").unwrap().note.unwrap();
+    assert_eq!((note.attempts, note.class), (2, EndClass::UsageLimit));
+
+    // Work that changed the tree starts the count again.
+    claim_on(&remote, &hosted(1, &["t1"], "r4")).await;
+    ClaimNotes::set_class(
+        &runner_engine(),
+        &task("t1"),
+        class_at(timed_out(), Some("tree-b"), 3),
+    );
+    release_from(&remote, &runner_engine(), 1, "t1", None)
+        .await
+        .unwrap();
+    let note = task_claim(&remote, "t1").unwrap().note.unwrap();
+    assert_eq!((note.attempts, note.tree.as_str()), (1, "tree-b"));
+}
+
+#[gpui::test]
+async fn a_class_release_the_remote_refuses_leaves_the_claim_and_keeps_the_class(
+    _cx: &mut TestAppContext,
+) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &hosted(1, &["t1"], "r1")).await;
+    ClaimNotes::set_class(
+        &runner_engine(),
+        &task("t1"),
+        class_at(timed_out(), Some("tree-a"), 3),
+    );
+    *remote.unreachable.lock() = true;
+
+    assert!(
+        release_from(&remote, &runner_engine(), 1, "t1", None)
+            .await
+            .is_err()
+    );
+
+    *remote.unreachable.lock() = false;
+    let record = task_claim(&remote, "t1").unwrap();
+    assert!(
+        record.owned_by(&runner_engine(), &build(1)),
+        "the claim stays"
+    );
+    assert!(
+        ClaimNotes::class(&runner_engine(), &task("t1")).is_some(),
+        "kept for the release tried again"
+    );
+    // The release tried again writes the note.
+    release_from(&remote, &runner_engine(), 1, "t1", None)
+        .await
+        .unwrap();
+    assert_eq!(
+        task_claim(&remote, "t1")
+            .unwrap()
+            .note
+            .map(|note| note.attempts),
+        Some(1)
+    );
+}
+
+#[gpui::test]
+async fn the_lane_holding_answers_the_claim_of_any_run_of_the_lane(_cx: &mut TestAppContext) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    assert_eq!(
+        lane_holding(remote.as_ref(), &runner_engine(), &build(1)).await,
+        Ok(None),
+        "nothing held"
+    );
+    claim_on(&remote, &hosted(1, &["t1"], "r1")).await;
+    let (held, claim) = lane_holding(remote.as_ref(), &runner_engine(), &build(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(held, task("t1"));
+    assert_eq!(claim.run, Some(hosted_run("r1")));
+    assert_eq!(
+        lane_holding(remote.as_ref(), &runner_engine(), &build(2)).await,
+        Ok(None)
+    );
 }
 
 #[gpui::test]

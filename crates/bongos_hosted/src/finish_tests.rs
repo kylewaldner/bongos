@@ -1,0 +1,478 @@
+//! Tests of the give-back over a fake engine, remote and provider. The fake remote keeps one task
+//! record and the engine's lane ref, the code remote the pushed tasks, and every call is logged
+//! in order, so the tests read what was written and when.
+
+use bongos_hosted_model::note::{EndClass, HostedNote, HostedRun, RunEnd, after};
+
+use crate::finish::{
+    Caller, GaveBack, GiveBackError, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release,
+    give_back, mark_end,
+};
+
+const TASK: &str = "t1";
+const TREE: &str = "tree-a";
+
+pub(crate) fn run(id: &str, attempt: u32) -> HostedRun {
+    HostedRun {
+        run_id: id.to_string(),
+        attempt,
+        url: format!("https://example.invalid/runs/{id}"),
+    }
+}
+
+/// The task's record on the remote.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Record {
+    /// The run that holds the claim; `None` once released.
+    pub(crate) owner: Option<HostedRun>,
+    pub(crate) note: Option<HostedNote>,
+    pub(crate) halted: bool,
+}
+
+/// Also the seams of `job_tests`' host, whose end give-back runs [`give_back`] over it.
+#[derive(Default)]
+pub(crate) struct Fake {
+    /// This job's run.
+    this_run: Option<HostedRun>,
+    pub(crate) record: Option<Record>,
+    /// The tasks the lane's worktrees hold.
+    local: Vec<String>,
+    /// The task branches the code remote has, with the snapshot pushed before each.
+    pushed: Vec<String>,
+    pub(crate) pause: Option<u64>,
+    /// The provider's class of a run's end; `None` when it cannot be read.
+    run_class: Option<EndClass>,
+    succeeded: bool,
+    /// Every call, in order.
+    calls: Vec<String>,
+    /// The writes to the remote (release, pause), in order.
+    writes: Vec<String>,
+    unreachable: bool,
+    push_fails: bool,
+    refresh_fails: bool,
+}
+
+impl Fake {
+    pub(crate) fn holding(this: HostedRun, holder: HostedRun) -> Self {
+        Self {
+            this_run: Some(this),
+            record: Some(Record {
+                owner: Some(holder),
+                note: None,
+                halted: false,
+            }),
+            local: vec![TASK.to_string()],
+            ..Self::default()
+        }
+    }
+
+    fn holder(&self) -> Option<&HostedRun> {
+        self.record
+            .as_ref()
+            .and_then(|record| record.owner.as_ref())
+    }
+}
+
+impl GiveBackSeams for Fake {
+    fn local_tasks(&mut self) -> Vec<String> {
+        self.calls.push("local tasks".to_string());
+        self.local.clone()
+    }
+
+    fn held(&mut self) -> Result<Option<Held>, String> {
+        self.calls.push("held".to_string());
+        if self.unreachable {
+            return Err("the remote cannot be reached".to_string());
+        }
+        Ok(self.holder().cloned().map(|holder| Held {
+            task: TASK.to_string(),
+            this_run: Some(&holder) == self.this_run.as_ref(),
+            run: Some(holder),
+            succeeded: self.succeeded,
+        }))
+    }
+
+    fn push(&mut self, task: &str) -> Result<(), String> {
+        if self.push_fails || self.unreachable {
+            self.calls.push(format!("push {task} failed"));
+            return Err("the code remote refused the push".to_string());
+        }
+        // A last snapshot, then the task branch.
+        self.calls.push(format!("snapshot {task}"));
+        self.calls.push(format!("push {task}"));
+        if !self.pushed.iter().any(|pushed| pushed == task) {
+            self.pushed.push(task.to_string());
+        }
+        Ok(())
+    }
+
+    fn run_class(&mut self, run: &HostedRun) -> Option<EndClass> {
+        self.calls.push(format!("run view {}", run.run_id));
+        self.run_class
+    }
+
+    fn set_class(&mut self, task: &str, release: Release) {
+        self.calls.push(format!("class {task} {release:?}"));
+    }
+
+    fn release(&mut self, task: &str, release: Release) -> Result<bool, String> {
+        if self.unreachable {
+            return Err("the remote cannot be reached".to_string());
+        }
+        // One compare-and-swap: only a record this engine's lane still holds is written.
+        let Some(record) = self.record.as_mut().filter(|record| record.owner.is_some()) else {
+            return Ok(false);
+        };
+        self.calls.push(format!("release {task}"));
+        record.owner = None;
+        match release {
+            Release::Note(end) => record.note = Some(after(record.note.as_ref(), end, TREE)),
+            Release::KeepHalted => record.halted = true,
+            Release::Plain => record.note = None,
+        }
+        self.writes.push(format!("task {task}"));
+        Ok(true)
+    }
+
+    fn write_pause(&mut self, until: u64) -> Result<bool, String> {
+        if self.pause.is_some_and(|pause| pause >= until) {
+            return Ok(false);
+        }
+        self.calls.push(format!("pause {until}"));
+        self.pause = Some(until);
+        self.writes.push("pause".to_string());
+        Ok(true)
+    }
+
+    fn refresh(&mut self) -> Result<(), String> {
+        self.calls.push("refresh".to_string());
+        if self.refresh_fails {
+            Err("refresh refused".to_string())
+        } else {
+            Ok(())
+        }
+    }
+
+    fn dispatch_dispatcher(&mut self) -> Result<(), String> {
+        self.calls.push("dispatch".to_string());
+        Ok(())
+    }
+}
+
+fn request(caller: Caller, outcome: JobOutcome) -> GiveBackRequest {
+    GiveBackRequest {
+        caller,
+        outcome,
+        pause_until: None,
+    }
+}
+
+fn ended(class: EndClass) -> JobOutcome {
+    JobOutcome::Ended(class)
+}
+
+fn index(fake: &Fake, call: &str) -> usize {
+    fake.calls
+        .iter()
+        .position(|made| made == call)
+        .unwrap_or_else(|| panic!("no call {call}: {:?}", fake.calls))
+}
+
+#[test]
+fn finish_after_a_clean_job_nothing_new_is_written() {
+    // The dispatcher released the claim at the lane's clean end: nothing is held.
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    if let Some(record) = fake.record.as_mut() {
+        record.owner = None;
+    }
+    fake.local.clear();
+    let before = fake.record.clone();
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::AtRest)).unwrap();
+    assert_eq!(done, GaveBack::default());
+    assert!(fake.writes.is_empty(), "{:?}", fake.writes);
+    assert_eq!(fake.record, before);
+    assert!(!fake.calls.contains(&"dispatch".to_string()));
+}
+
+#[test]
+fn finish_with_no_claim_and_no_worktree_does_nothing() {
+    let mut fake = Fake::default();
+    for caller in [Caller::Start, Caller::End, Caller::Finish] {
+        let done = give_back(&mut fake, &request(caller, ended(EndClass::RunnerLost))).unwrap();
+        assert_eq!(done, GaveBack::default(), "{caller:?}");
+    }
+    assert!(fake.writes.is_empty());
+    assert!(fake.pushed.is_empty());
+    assert!(
+        fake.calls
+            .iter()
+            .all(|call| call == "held" || call == "local tasks"),
+        "{:?}",
+        fake.calls
+    );
+}
+
+#[test]
+fn finish_a_timed_out_job_is_released_with_job_time_limit_and_its_branch_pushed() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let done = give_back(
+        &mut fake,
+        &request(Caller::End, ended(EndClass::JobTimeLimit)),
+    )
+    .unwrap();
+    let record = fake.record.clone().unwrap();
+    assert_eq!(record.owner, None);
+    let end = RunEnd {
+        class: EndClass::JobTimeLimit,
+        usage_limit: false,
+        cancel_recorded: false,
+    };
+    assert_eq!(record.note, Some(after(None, end, TREE)));
+    assert_eq!(record.note.as_ref().map(|note| note.attempts), Some(1));
+    assert!(!record.halted);
+    assert_eq!(fake.pushed, [TASK]);
+    assert_eq!(done.released, Some((TASK.to_string(), Release::Note(end))));
+    assert!(done.refreshed && done.dispatched);
+}
+
+#[test]
+fn finish_a_halted_or_deferred_job_keeps_the_task_halted() {
+    for outcome in [JobOutcome::Halted, JobOutcome::Deferred] {
+        let mut fake = Fake::holding(run("7", 1), run("7", 1));
+        give_back(&mut fake, &request(Caller::End, outcome)).unwrap();
+        let record = fake.record.clone().unwrap();
+        assert_eq!(record.owner, None, "{outcome:?}");
+        assert!(record.halted, "{outcome:?}");
+    }
+}
+
+#[test]
+fn finish_a_succeeded_task_clears_the_note() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.succeeded = true;
+    fake.record.as_mut().unwrap().note = Some(after(
+        None,
+        RunEnd {
+            class: EndClass::RunnerLost,
+            usage_limit: false,
+            cancel_recorded: false,
+        },
+        TREE,
+    ));
+    give_back(
+        &mut fake,
+        &request(Caller::End, ended(EndClass::JobTimeLimit)),
+    )
+    .unwrap();
+    assert_eq!(fake.record.unwrap().note, None);
+}
+
+#[test]
+fn finish_a_usage_limit_writes_the_pause_and_does_not_count() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let request = GiveBackRequest {
+        pause_until: Some(1_000),
+        ..request(Caller::End, ended(EndClass::UsageLimit))
+    };
+    let done = give_back(&mut fake, &request).unwrap();
+    assert_eq!(fake.pause, Some(1_000));
+    assert_eq!(done.paused, Some(1_000));
+    let note = fake.record.unwrap().note.unwrap();
+    assert_eq!(note.class, EndClass::UsageLimit);
+    assert_eq!(note.attempts, 0, "a usage limit is not a try");
+    // Pushed, released, then paused, then the refresh and the dispatch.
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    give_back(&mut fake, &request).unwrap();
+    let order: Vec<usize> = ["push t1", "release t1", "pause 1000", "refresh", "dispatch"]
+        .iter()
+        .map(|call| index(&fake, call))
+        .collect();
+    assert!(
+        order.windows(2).all(|pair| pair[0] < pair[1]),
+        "{:?}",
+        fake.calls
+    );
+}
+
+#[test]
+fn finish_a_later_pause_is_kept() {
+    let mut fake = Fake::default();
+    fake.pause = Some(5_000);
+    let request = GiveBackRequest {
+        pause_until: Some(1_000),
+        ..request(Caller::Finish, ended(EndClass::UsageLimit))
+    };
+    let done = give_back(&mut fake, &request).unwrap();
+    assert_eq!(fake.pause, Some(5_000));
+    assert_eq!(done.paused, None);
+    assert!(fake.writes.is_empty());
+}
+
+#[test]
+fn finish_a_start_gives_back_another_runs_claim_with_the_class_of_that_run() {
+    // The earlier run timed out at the provider.
+    let mut fake = Fake::holding(run("8", 1), run("7", 1));
+    fake.local.clear();
+    fake.run_class = Some(EndClass::JobTimeLimit);
+    give_back(&mut fake, &request(Caller::Start, JobOutcome::AtRest)).unwrap();
+    assert!(fake.calls.contains(&"run view 7".to_string()));
+    let record = fake.record.clone().unwrap();
+    assert_eq!(record.owner, None, "given back before the job picks");
+    assert_eq!(record.note.unwrap().class, EndClass::JobTimeLimit);
+
+    // An earlier attempt of the same run is another run too; its end cannot be read.
+    let mut fake = Fake::holding(run("7", 2), run("7", 1));
+    fake.run_class = None;
+    give_back(&mut fake, &request(Caller::Start, JobOutcome::AtRest)).unwrap();
+    assert_eq!(
+        fake.record.unwrap().note.unwrap().class,
+        EndClass::RunnerLost
+    );
+}
+
+#[test]
+fn finish_a_start_keeps_a_claim_of_its_own_run() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let before = fake.record.clone();
+    let done = give_back(&mut fake, &request(Caller::Start, JobOutcome::AtRest)).unwrap();
+    assert_eq!(done, GaveBack::default());
+    assert_eq!(fake.record, before);
+    assert!(fake.writes.is_empty());
+}
+
+#[test]
+fn finish_pushes_a_last_snapshot_before_the_task_branch_and_both_before_the_release() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    give_back(
+        &mut fake,
+        &request(Caller::Finish, ended(EndClass::RunnerLost)),
+    )
+    .unwrap();
+    assert!(index(&fake, "snapshot t1") < index(&fake, "push t1"));
+    assert!(index(&fake, "push t1") < index(&fake, "release t1"));
+}
+
+#[test]
+fn finish_run_twice_the_second_changes_nothing() {
+    for caller in [Caller::End, Caller::Finish] {
+        let mut fake = Fake::holding(run("7", 1), run("7", 1));
+        let request = GiveBackRequest {
+            pause_until: Some(1_000),
+            ..request(caller, ended(EndClass::UsageLimit))
+        };
+        give_back(&mut fake, &request).unwrap();
+        let (record, pause, pushed, writes) = (
+            fake.record.clone(),
+            fake.pause,
+            fake.pushed.clone(),
+            fake.writes.len(),
+        );
+        let second = give_back(&mut fake, &request).unwrap();
+        assert_eq!(fake.record, record, "{caller:?}");
+        assert_eq!(fake.pause, pause);
+        assert_eq!(fake.pushed, pushed);
+        assert_eq!(fake.writes.len(), writes, "{:?}", fake.writes);
+        assert_eq!(second.released, None);
+        assert!(!second.dispatched);
+    }
+}
+
+#[test]
+fn finish_with_the_remote_unreachable_fails_and_leaves_the_claim() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.unreachable = true;
+    let error = give_back(
+        &mut fake,
+        &request(Caller::Finish, ended(EndClass::RunnerLost)),
+    );
+    assert!(error.is_err());
+    assert_eq!(fake.record.unwrap().owner, Some(run("7", 1)));
+    assert!(fake.writes.is_empty());
+}
+
+#[test]
+fn finish_a_failed_push_leaves_the_claim_held() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.push_fails = true;
+    let error = give_back(
+        &mut fake,
+        &request(Caller::End, ended(EndClass::JobTimeLimit)),
+    );
+    assert!(
+        matches!(error, Err(GiveBackError::Push { .. })),
+        "{error:?}"
+    );
+    assert_eq!(fake.record.clone().unwrap().owner, Some(run("7", 1)));
+    assert!(!fake.calls.iter().any(|call| call.starts_with("release")));
+    // The slot's next job gives it back once the push goes through.
+    fake.push_fails = false;
+    fake.this_run = Some(run("8", 1));
+    give_back(&mut fake, &request(Caller::Start, JobOutcome::AtRest)).unwrap();
+    assert_eq!(fake.record.unwrap().owner, None);
+}
+
+#[test]
+fn finish_with_no_host_running_still_pushes_and_releases() {
+    // `github finish` after the job's host stopped: the lane's worktrees are not known to a host
+    // (no local task), and the claim is still on the remote.
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.local.clear();
+    give_back(
+        &mut fake,
+        &request(Caller::Finish, ended(EndClass::RunnerLost)),
+    )
+    .unwrap();
+    assert_eq!(fake.pushed, [TASK]);
+    assert_eq!(fake.record.unwrap().owner, None);
+}
+
+#[test]
+fn finish_a_failed_refresh_is_reported_not_a_failure() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.refresh_fails = true;
+    let done = give_back(
+        &mut fake,
+        &request(Caller::End, ended(EndClass::RunnerLost)),
+    )
+    .unwrap();
+    assert!(!done.refreshed);
+    assert!(done.dispatched);
+    assert_eq!(done.notes.len(), 1, "{:?}", done.notes);
+}
+
+#[test]
+fn finish_the_three_callers_set_the_class_then_release_once() {
+    for caller in [Caller::Start, Caller::End, Caller::Finish] {
+        let mut fake = Fake::holding(run("8", 1), run("7", 1));
+        give_back(&mut fake, &request(caller, ended(EndClass::RunnerLost))).unwrap();
+        let releases = fake
+            .calls
+            .iter()
+            .filter(|call| call.starts_with("release"))
+            .count();
+        assert_eq!(releases, 1, "{caller:?}: {:?}", fake.calls);
+        let class = fake
+            .calls
+            .iter()
+            .position(|call| call.starts_with("class t1"))
+            .unwrap();
+        assert!(class < index(&fake, "release t1"), "{caller:?}");
+    }
+}
+
+#[test]
+fn finish_mark_end_sets_the_class_and_releases_nothing() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let task = mark_end(&mut fake, EndClass::JobTimeLimit).unwrap();
+    assert_eq!(task.as_deref(), Some(TASK));
+    assert!(
+        fake.calls
+            .iter()
+            .any(|call| call.starts_with("class t1 Note"))
+    );
+    assert!(fake.writes.is_empty());
+    assert_eq!(
+        mark_end(&mut Fake::default(), EndClass::JobTimeLimit),
+        Ok(None)
+    );
+}
