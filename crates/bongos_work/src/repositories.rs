@@ -15,7 +15,7 @@ pub(crate) use crate::repositories_engine::worktree_root_status;
 pub use crate::repositories_engine::{
     default_kind, find_repository, merge_is_ship, resolve_repository,
 };
-use crate::{WorkSettings, WorkStore, WriteError, modals};
+use crate::{RepositorySource, WorkSettings, WorkStore, WriteError, modals};
 
 pub fn register(workspace: &mut Workspace) {
     workspace
@@ -135,8 +135,7 @@ fn ask_name(
 
 /// Why `name` cannot be added, if it cannot.
 fn duplicate(name: &str, cx: &gpui::App) -> Option<String> {
-    find_repository(&WorkSettings::get_global(cx).repositories, name)
-        .map(|_| format!("A repository named {name} already exists"))
+    RepositorySource::resolve(name, cx).map(|_| format!("A repository named {name} already exists"))
 }
 
 fn write_repository(
@@ -258,7 +257,7 @@ fn ask_worktree_root(
     cx: &mut Context<Workspace>,
 ) {
     let settings = WorkSettings::get_global(cx);
-    let Some(repository) = find_repository(&settings.repositories, &name).cloned() else {
+    let Some(repository) = RepositorySource::resolve(&name, cx) else {
         return;
     };
     let default_root = settings.default_worktree_root.clone();

@@ -6,9 +6,8 @@ use std::path::Path;
 
 use bongos_settings_editor::RowNotes;
 use bongos_setup_model::health;
-use bongos_work::WorkSettings;
 use gpui::{App, AppContext as _, Global, Task};
-use settings::{Settings as _, SettingsStore};
+use settings::SettingsStore;
 
 use crate::controls::problem_text;
 
@@ -27,8 +26,7 @@ pub(crate) fn init(cx: &mut App) {
 
 /// Checks the folders of `work.repositories` and registers a note for each card with a problem.
 pub(crate) fn refresh(cx: &mut App) {
-    let paths: Vec<String> = WorkSettings::get_global(cx)
-        .repositories
+    let paths: Vec<String> = bongos_work::RepositorySource::all(cx)
         .iter()
         .map(|repository| repository.path.clone())
         .collect();

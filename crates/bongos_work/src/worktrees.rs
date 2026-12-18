@@ -29,7 +29,7 @@ use workspace::{Toast, Workspace};
 
 use crate::actions::task;
 use crate::commands::{is_open_leaf, ready, show_toast, with_task};
-use crate::{WorkSettings, WorktreeRootResolvers, modals};
+use crate::{RepositorySource, WorkSettings, WorktreeRootResolvers, modals};
 // Every path into the engine items (`crate::worktrees::expand_home`, ...) keeps working.
 pub use crate::worktrees_engine::*;
 
@@ -68,7 +68,7 @@ pub fn start_task(
         return;
     };
     let settings = WorkSettings::get_global(cx);
-    let repositories = settings.repositories.clone();
+    let repositories = RepositorySource::all(cx);
     let layout = Layout {
         default_root: settings.default_worktree_root.clone(),
         home: util::paths::home_dir().clone(),

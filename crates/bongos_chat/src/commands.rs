@@ -37,9 +37,7 @@ use bongos_chat_model::{
     Agent, ChatRecord, HIDDEN_TYPES, LaunchKind, Layout, NamedBy, SHIPPED_TYPES, SKILLS_DIR,
     TaskFacts, parse_type_config, read_record, resolve, timestamp_utc,
 };
-use bongos_work::{
-    ChatStartHooks, ChatStarted, WorkSettings, WorkStore, ask, pick, ready, with_task,
-};
+use bongos_work::{ChatStartHooks, ChatStarted, WorkStore, ask, pick, ready, with_task};
 use bongos_work_model::store::WorkTree;
 use bongos_work_model::{SessionContext, session_context, session_context_in_tree};
 use gpui::{
@@ -239,8 +237,8 @@ fn scope_for(
     cx: &App,
 ) -> Result<ChatScope, String> {
     let tree = snapshot(cx)?;
-    let repositories = &WorkSettings::get_global(cx).repositories;
-    resolve_scope(&tree, task_id, chat_type, repositories, repository)
+    let repositories = bongos_work::RepositorySource::all(cx);
+    resolve_scope(&tree, task_id, chat_type, &repositories, repository)
 }
 
 pub(crate) fn snapshot(cx: &App) -> Result<std::sync::Arc<WorkTree>, String> {

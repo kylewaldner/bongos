@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Fails on a direct read of the `work.repositories` setting (the `repositories` field of WorkSettings) outside the allowlist.
+
+Every other reader goes through bongos_work_engine's RepositorySource. Usage: no-direct-repositories-check <crates dir>
+Standard library only.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+# Paths relative to the crates directory. A path ending in "/" allows everything under it.
+ALLOWED = [
+    "bongos_work_engine/",
+    "settings_content/",
+    "settings_ui/src/pages/work_repositories.rs",
+    "bongos_work/src/repositories.rs",
+]
+
+GETTER = r"WorkSettings\s*::\s*(?:get_global|try_get)\s*\([^()]*\)"
+# `WorkSettings::get_global(cx).repositories`, `WorkSettings::try_get(cx).map(|s| ...)` is caught by the closure form.
+DIRECT = re.compile(GETTER + r"\s*\.\s*repositories\b")
+# `let settings = WorkSettings::get_global(cx);` then `settings.repositories`.
+BOUND = re.compile(r"\blet\s+(?:mut\s+)?(\w+)\s*(?::[^=;]*)?=\s*&?\s*(?:\w+\s*::\s*)*" + GETTER.replace(r"WorkSettings\s*::", r"WorkSettings\s*::", 1))
+# `WorkSettings::try_get(cx).map(|settings| ... settings.repositories ...)`.
+CLOSURE = re.compile(GETTER + r"\s*\.\s*\w+\s*\(\s*(?:move\s*)?\|\s*(\w+)\s*\|")
+# `.work.repositories` on the settings content, and a variable named for the settings.
+NAMED = re.compile(r"\.work\s*\.\s*repositories\b|\bwork_settings\s*\.\s*repositories\b")
+
+
+def is_test_file(rel):
+    name = os.path.basename(rel)
+    return name.endswith("_tests.rs") or name == "tests.rs" or "/tests/" in rel
+
+
+def allowed(rel):
+    return is_test_file(rel) or any(rel == entry or (entry.endswith("/") and rel.startswith(entry)) for entry in ALLOWED)
+
+
+def strip_comments(text):
+    """Blanks `//` comments (keeping line numbers) so prose about work.repositories does not match."""
+    return re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), text)
+
+
+def reads(text):
+    """The line numbers of the direct reads of WorkSettings.repositories in `text`."""
+    text = strip_comments(text)
+    if "WorkSettings" not in text and "work_settings" not in text and ".work" not in text:
+        return []
+    hits = [m.start() for m in DIRECT.finditer(text)]
+    hits += [m.start() for m in NAMED.finditer(text)]
+    names = {m.group(1) for m in BOUND.finditer(text)} | {m.group(1) for m in CLOSURE.finditer(text)}
+    for name in names:
+        hits += [m.start() for m in re.finditer(r"\b" + re.escape(name) + r"\s*\.\s*repositories\b", text)]
+    return sorted({text.count("\n", 0, at) + 1 for at in hits})
+
+
+def scan(crates):
+    found = []
+    for base, dirs, files in os.walk(crates):
+        dirs[:] = [d for d in dirs if d not in ("target", ".git")]
+        for name in files:
+            if not name.endswith(".rs"):
+                continue
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, crates).replace(os.sep, "/")
+            if allowed(rel):
+                continue
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            found += [(rel, line) for line in reads(text)]
+    return sorted(found)
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: no-direct-repositories-check <crates dir>", file=sys.stderr)
+        return 2
+    found = scan(argv[1])
+    for rel, line in found:
+        print(f"{rel}:{line}: reads work.repositories directly")
+    if found:
+        print("bongos: read repositories through RepositorySource (bongos_work_engine::repositories_engine), not the work.repositories setting")
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -123,6 +123,14 @@ fi
 
 run_check "headless excluded self-test" python3 "$here/fixtures/headless_excluded_test.py"
 
+run_check "direct repositories self-test" python3 "$here/fixtures/no_direct_repositories_test.py"
+
+# Every read of the work.repositories setting goes through RepositorySource; the allowlist is in the script.
+no_direct_repositories() {
+  python3 "$here/no-direct-repositories-check" "$BONGOS_ROOT/crates"
+}
+run_check "no direct work.repositories reads" no_direct_repositories
+
 run_check "install-headless self-test" python3 "$here/fixtures/install_headless_test.py"
 
 run_check "headless-verify self-test" python3 "$here/fixtures/headless_verify_test.py"

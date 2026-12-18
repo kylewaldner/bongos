@@ -31,7 +31,7 @@ use crate::modals::{self, Then};
 use crate::registry::{DoneHolds, LiveModesRegistry};
 use crate::repositories::default_kind;
 use crate::task_at_point;
-use crate::{WorkSettings, WorkStore, WriteError};
+use crate::{RepositorySource, WorkSettings, WorkStore, WriteError};
 use crate::{
     approval_key_commands, artifacts, authority_commands, backup_commands, convert_commands,
     detail, filters, focus, landing_commands, links, modes, open, panel, projects, rebase,
@@ -581,8 +581,8 @@ pub(crate) fn new_task_with_default_kind(placement: &Placement, goal: String, cx
         ..NewTask::default()
     };
     if let Some(tree) = WorkStore::global(cx).and_then(|store| store.read(cx).snapshot()) {
-        let repositories = &WorkSettings::get_global(cx).repositories;
-        new.kind = default_kind(&tree, placement, &new, repositories);
+        let repositories = RepositorySource::all(cx);
+        new.kind = default_kind(&tree, placement, &new, &repositories);
     }
     new
 }

@@ -64,6 +64,7 @@ pub use blockers::{
 };
 pub use bongos_setup_model::RepositoryHealth;
 pub use bongos_work_engine::code_root;
+pub use bongos_work_engine::repositories_engine::RepositorySource;
 pub use changes::CHANGES_INTERVAL;
 pub use commands::{DEFAULT_ACTIVITY, WorkToast, action_types, init_palette, register};
 pub use commands::{ready, set_new_task_todos, show_toast, with_task};

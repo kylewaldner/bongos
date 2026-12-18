@@ -101,7 +101,7 @@ impl TaskSource for WorkTaskSource {
         let repo = bongos_work::repositories_engine::resolve_repository(
             &tree,
             task_id,
-            &WorkSettings::get_global(cx).repositories,
+            &bongos_work::repositories_engine::RepositorySource::all(cx),
         )
         .map(|repository| repository.name.clone());
         let settings = TaskChecksSettings::get_global(cx);
@@ -131,16 +131,14 @@ impl TaskSource for WorkTaskSource {
     }
 
     fn code_repository(&self, name: &str, cx: &App) -> Option<PathBuf> {
-        let repositories = &WorkSettings::get_global(cx).repositories;
-        let repository = bongos_work::repositories_engine::find_repository(repositories, name)?;
+        let repository = bongos_work::repositories_engine::RepositorySource::resolve(name, cx)?;
         Some(bongos_work::worktrees_engine::expand_home(&repository.path))
     }
 
     fn code_repositories(&self, cx: &App) -> Vec<PathBuf> {
         WorkSettings::try_get(cx)
-            .map(|settings| {
-                settings
-                    .repositories
+            .map(|_| {
+                bongos_work::repositories_engine::RepositorySource::checked_out(cx)
                     .iter()
                     .map(|repository| bongos_work::worktrees_engine::expand_home(&repository.path))
                     .collect()
