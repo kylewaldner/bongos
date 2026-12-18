@@ -12,18 +12,26 @@
 # repository and hands its authority over to GitHub by keys (as scenario 85 does).
 #
 # The stages run in this order and the run stops at the first that fails:
-#   1. dispatcher: with a fake `gh` first on PATH (it lists no runs, serves every workflow file with
-#      the header hash a verify record on the remote names, and logs each call), the scenario runs
+#   1. set up and verify: a fake `gh` first on PATH lists no runs, logs each call and serves each
+#      workflow file of the host as generated (its header hash matches its body, and a lane file has
+#      its bongos-job and bongos-finish steps), standing in for the files set up lands on the host's
+#      default branch. The scenario, acting as the runner, runs `bongos-headless github verify-job
+#      --project <clone> --nonce <nonce>` with a fake `claude` and a fake `bwrap` on PATH: with a lane
+#      file served without its bongos-finish step the job fails and its record on the remote says
+#      failed, naming the step; with the files as generated it exits 0 and hosted/verify holds its
+#      nonce, `passed = true` and the header hash and whole-content hash of every file. Its engine
+#      host exits.
+#   2. dispatcher: with the same fake `gh`, the scenario runs
 #      `bongos-headless github dispatch --project <clone>` as the engine hosted-dispatcher. The pass
 #      dispatches `bongos-lane-build.yml` with `slot=1` for the ready task, starts the timer, and
 #      writes hosted/pass on the remote; `--report` dispatches nothing, and a second pass right
 #      after starts neither the same slot nor the timer again. Its engine host exits.
-#   2. job: the scenario, acting as the runner, runs `bongos-headless github job --project <clone>
+#   3. job: the scenario, acting as the runner, runs `bongos-headless github job --project <clone>
 #      --kind build` in a second home with BONGOS_ENGINE_ID=hosted-build-1 and the runner label. The
 #      task is claimed by that engine on the remote, worked by the workflow, and its branch is pushed
 #      to the code remote; the job exits 0 once its lane has been idle for idle_exit_seconds, its log
 #      holds no task text, and the engine host exits.
-#   3. time limit and give-back: a second task whose job never ends ("Slow ..." makes the fake job
+#   4. time limit and give-back: a second task whose job never ends ("Slow ..." makes the fake job
 #      commit its note and sleep) is added to the project with job_minutes = 21, so the job's
 #      deadline (job_minutes - 20) comes one minute in. The runner's next `github job` claims it;
 #      at the deadline the driver sets the class job-time-limit, cancels the live run, stops the
@@ -35,7 +43,7 @@
 # line for each and returns 0 after the passing stages. Each later step that passes a stage adds it
 # above and removes its line:
 #   cancel (19), dead job continued (22), trigger job (24),
-#   merged (27), verify (36), publish, flag, keys and gate not asked (39).
+#   merged (27), publish, flag, keys and gate not asked (39).
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -360,18 +368,20 @@ cp "$RUN/config-backup/settings-65.json" "$SETTINGS_FILE"
 say "smoke: the hosted demo project is under github authority on $BARE"
 
 # ---------------------------------------------------------------------------------------------
-step "dispatcher: github dispatch starts the build job through a fake gh"
+step "set up and verify: github verify-job writes hosted/verify for its nonce"
 DISPATCH_CHECKOUT="$RUN/checkout-65-dispatch"
 FAKE_GH_DIR="$RUN/fake-gh-65"
 FAKE_GH_LOG="$RUN/fake-gh-65.log"
-VERIFIED_HASH=$(printf '%064d' 65)
+FAKE_RUNNER_DIR="$RUN/fake-runner-65"
 SLUG=bongos/hosted-demo
 git clone -q "$BARE" "$DISPATCH_CHECKOUT"
-mkdir -p "$FAKE_GH_DIR"
+mkdir -p "$FAKE_GH_DIR" "$FAKE_RUNNER_DIR"
 : >"$FAKE_GH_LOG"
+# The host's files as set up lands them: each with a header hash of its own body. With
+# FAKE_GH_NO_FINISH=1 a lane file comes without its bongos-finish step (edited by hand).
 cat >"$FAKE_GH_DIR/gh" <<'PY'
 #!/usr/bin/env python3
-import base64, json, os, sys
+import base64, hashlib, json, os, sys, urllib.parse
 args = sys.argv[1:]
 with open(os.environ["FAKE_GH_LOG"], "a") as log:
     log.write(" ".join(args) + "\n")
@@ -380,30 +390,99 @@ if args[:2] == ["run", "list"]:
 elif args[:2] == ["workflow", "run"]:
     pass
 elif args[:1] == ["api"] and len(args) > 1 and "/contents/" in args[1]:
-    text = "# bongos-generated: sha256=" + os.environ["FAKE_GH_HASH"] + "\nname: verified\n"
+    path = urllib.parse.unquote(args[1].split("/contents/", 1)[1].split("?", 1)[0])
+    name = path.rsplit("/", 1)[-1]
+    body = "name: 'fake " + name + "'\non:\n  workflow_dispatch:\njobs:\n  lane:\n    runs-on: x\n    steps:\n"
+    body += "      - name: Job\n        id: bongos-job\n        run: 'true'\n"
+    if not (name.startswith("bongos-lane-") and os.environ.get("FAKE_GH_NO_FINISH") == "1"):
+        body += "      - name: Finish\n        id: bongos-finish\n        if: always()\n        run: 'true'\n"
+    text = "# Generated by bongos.\n# bongos-generated: sha256=" + hashlib.sha256(body.encode()).hexdigest() + "\n" + body
     print(json.dumps({"content": base64.b64encode(text.encode()).decode(), "sha": "0"}))
 else:
     sys.stderr.write("fake gh: not scripted: " + " ".join(args) + "\n")
     sys.exit(1)
 PY
 chmod +x "$FAKE_GH_DIR/gh"
-# The verify record a passed verify job writes (the verify job itself is a later stage): every file
-# the pass uses carries the verified header hash.
-HANDOFF=$(git -C "$BARE" show main:definitions/project.toml | sed -n 's/^handoff = \([0-9]*\)$/\1/p')
-[ -n "$HANDOFF" ] || fail "no handoff number in the remote's project.toml"
-VERIFY_BODY=$(printf 'nonce = "smoke"\npassed = true\n\n[hashes]\n".github/workflows/bongos-dispatch.yml" = "%s"\n".github/workflows/bongos-timer.yml" = "%s"\n".github/workflows/bongos-lane-build.yml" = "%s"\n' \
-  "$VERIFIED_HASH" "$VERIFIED_HASH" "$VERIFIED_HASH")
-RECORD_TEXT=$(python3 -I -c 'import json, sys; print("schema = 1\nhandoff = %s\nbody = %s" % (sys.argv[1], json.dumps(sys.argv[2])))' \
-  "$HANDOFF" "$VERIFY_BODY")
-FORMAT_BLOB=$(printf 'bongos-state 1\n' | git -C "$BARE" hash-object -w --stdin)
-RECORD_BLOB=$(printf '%s\n' "$RECORD_TEXT" | git -C "$BARE" hash-object -w --stdin)
-VERIFY_TREE=$(printf '100644 blob %s\tFORMAT\n100644 blob %s\trecord.toml\n' "$FORMAT_BLOB" "$RECORD_BLOB" | git -C "$BARE" mktree)
-VERIFY_COMMIT=$(git -C "$BARE" "${GIT_ID[@]}" commit-tree "$VERIFY_TREE" -m "hosted/verify")
-git -C "$BARE" update-ref refs/bongos/state/v1/hosted/verify "$VERIFY_COMMIT"
+# The runner's agent CLI: a version, every flag the runner needs, no auth subcommand.
+cat >"$FAKE_RUNNER_DIR/claude" <<'SH'
+#!/bin/sh
+case "$1" in
+  --version) echo "2.1.400 (Claude Code)" ;;
+  --help)
+    for flag in --print --output-format --verbose --model --permission-mode --allowedTools \
+      --max-turns --json-schema --append-system-prompt-file --session-id; do
+      echo "  $flag <value>  a flag"
+    done ;;
+  *) exit 1 ;;
+esac
+SH
+# The runner's node sandbox starts (the smoke sandbox has none of its own).
+printf '#!/bin/sh\nexit 0\n' >"$FAKE_RUNNER_DIR/bwrap"
+chmod +x "$FAKE_RUNNER_DIR/claude" "$FAKE_RUNNER_DIR/bwrap"
+verify_job() {
+  env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" PATH="$FAKE_RUNNER_DIR:$FAKE_GH_DIR:$PATH" \
+    BONGOS_ENGINE_ID=hosted-verify BONGOS_RUNNER_LABEL="$LABEL" \
+    GITHUB_REPOSITORY="$SLUG" DEFAULT_BRANCH=main FAKE_GH_LOG="$FAKE_GH_LOG" \
+    DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" \
+    timeout 300 "$HEADLESS" github verify-job --project "$DISPATCH_CHECKOUT" --nonce "$1" </dev/null
+}
+# The record on the remote as one line: its nonce, passed and the paths it hashed.
+verify_record() {
+  local text
+  text=$(git -C "$BARE" show refs/bongos/state/v1/hosted/verify:record.toml 2>/dev/null) || return 0
+  python3 -I -c '
+import sys, tomllib
+record = tomllib.loads(tomllib.loads(sys.stdin.read())["body"])
+failed = [c["name"] + ": " + c["reason"] for c in record.get("checks", []) if not c.get("passed")]
+hashed = sorted(record.get("hashes", {}))
+if sorted(record.get("contents", {})) != hashed:
+    hashed = ["contents-differ-from-hashes"]
+print(record.get("nonce", ""), record.get("passed", False), ",".join(hashed), "|".join(failed))
+' <<<"$text"
+}
+! git -C "$BARE" rev-parse -q --verify refs/bongos/state/v1/hosted/verify >/dev/null || fail "a verify record exists before any verify job"
+BAD_NONCE="bad-$(new_id)"
+BAD_CODE=0
+BAD_OUT=$(FAKE_GH_NO_FINISH=1 verify_job "$BAD_NONCE" 2>&1) || BAD_CODE=$?
+[ "$BAD_CODE" != 0 ] || fail "verify-job with an edited lane file exited 0: $BAD_OUT"
+BAD_RECORD=$(verify_record)
+case "$BAD_RECORD" in
+  "$BAD_NONCE False "*bongos-finish*) ;;
+  *) fail "the failed verify's record does not say failed for its nonce, naming bongos-finish: $BAD_RECORD ($BAD_OUT)" ;;
+esac
+NONCE="smoke-$(new_id)"
+VERIFY_OUT=$(verify_job "$NONCE" 2>&1) || fail "github verify-job failed: $VERIFY_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
+for name in install sandbox agent "clone demo" profile "edited files" "safety steps" "private names"; do
+  grep -qF "github verify-job: $name: passed" <<<"$VERIFY_OUT" || fail "the verify job did not pass $name: $VERIFY_OUT"
+done
+RECORD=$(verify_record)
+EXPECTED_PATHS=".github/workflows/bongos-dispatch.yml,.github/workflows/bongos-lane-build.yml,.github/workflows/bongos-timer.yml,.github/workflows/bongos-verify.yml"
+[ "$RECORD" = "$NONCE True $EXPECTED_PATHS " ] || fail "hosted/verify is not the passed record of $NONCE: $RECORD"
+! grep -qF -e "$DEMO_TOKEN_VALUE" -e "$PROJECT_TOKEN_VALUE" <<<"$VERIFY_OUT" || fail "a token value is in the verify job's output"
+DISPATCH_REAL=$(cd "$DISPATCH_CHECKOUT" && pwd -P)
+dispatch_hosts() {
+  local pid
+  for pid in $(pgrep -f -- '--engine-host' || true); do
+    if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$DISPATCH_REAL"; then
+      echo "$pid"
+    fi
+  done
+}
+dispatch_hosts_gone() { [ -z "$(dispatch_hosts)" ]; }
+poll 120 "the verify job's engine host to exit" dispatch_hosts_gone || fail "the verify job's engine host still runs"
+say "smoke: github verify-job wrote hosted/verify for nonce $NONCE: passed, $(tr ',' ' ' <<<"$EXPECTED_PATHS")"
+
+# ---------------------------------------------------------------------------------------------
+step "dispatcher: github dispatch starts the build job through a fake gh"
+: >"$FAKE_GH_LOG"
+# The engine id the generated dispatcher workflow sets, read from its golden file, not typed here.
+DISPATCHER_ENGINE_ID=$(sed -n 's/^ *BONGOS_ENGINE_ID: *//p' \
+  "$BONGOS_ROOT/crates/bongos_hosted_model/src/golden/host_is_project/bongos-dispatch.yml")
+[ -n "$DISPATCHER_ENGINE_ID" ] || fail "the golden dispatcher workflow sets no BONGOS_ENGINE_ID"
 dispatch_pass() {
   env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" PATH="$FAKE_GH_DIR:$PATH" \
-    BONGOS_ENGINE_ID=hosted-dispatcher BONGOS_RUNNER_LABEL="$LABEL" \
-    GITHUB_REPOSITORY="$SLUG" DEFAULT_BRANCH=main FAKE_GH_LOG="$FAKE_GH_LOG" FAKE_GH_HASH="$VERIFIED_HASH" \
+    BONGOS_ENGINE_ID="$DISPATCHER_ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" \
+    GITHUB_REPOSITORY="$SLUG" DEFAULT_BRANCH=main FAKE_GH_LOG="$FAKE_GH_LOG" \
     timeout 240 "$HEADLESS" github dispatch --project "$DISPATCH_CHECKOUT" "$@" </dev/null
 }
 lane_runs() { grep -cxF "workflow run bongos-lane-build.yml --repo $SLUG --ref main -f slot=1" "$FAKE_GH_LOG" || true; }
@@ -428,16 +507,6 @@ print(" ".join("%s-%s" % (start["kind"], start["slot"]) for start in record.get(
 AGAIN_OUT=$(dispatch_pass 2>&1) || fail "the second github dispatch failed: $AGAIN_OUT"
 [ "$(lane_runs)" = 1 ] || fail "the second pass started slot 1 again: $(cat "$FAKE_GH_LOG")"
 [ "$(timer_runs)" = 1 ] || fail "the second pass started the timer again: $(cat "$FAKE_GH_LOG")"
-DISPATCH_REAL=$(cd "$DISPATCH_CHECKOUT" && pwd -P)
-dispatch_hosts() {
-  local pid
-  for pid in $(pgrep -f -- '--engine-host' || true); do
-    if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$DISPATCH_REAL"; then
-      echo "$pid"
-    fi
-  done
-}
-dispatch_hosts_gone() { [ -z "$(dispatch_hosts)" ]; }
 poll 120 "the dispatcher's engine host to exit" dispatch_hosts_gone || fail "the dispatcher's engine host still runs"
 [ -z "$(task_owner "$TASK_ID")" ] || fail "the dispatcher claimed the task: $(task_owner "$TASK_ID")"
 say "smoke: github dispatch started bongos-lane-build.yml slot 1 and the timer once each: $(tr '\n' '|' <<<"$PASS_OUT")"
@@ -619,7 +688,7 @@ say "smoke: the slow job gave its task back at its deadline ($NOTE_NOW); github 
 # ---------------------------------------------------------------------------------------------
 # The stages that are not built yet, each with the step that passes it.
 for pending in "cancel (step 19)" \
-  "dead job continued (step 22)" "trigger job (step 24)" "merged (step 27)" "verify (step 36)" \
+  "dead job continued (step 22)" "trigger job (step 24)" "merged (step 27)" \
   "publish, flag, keys and gate not asked (step 39)"; do
   say "stage-pending $pending"
 done

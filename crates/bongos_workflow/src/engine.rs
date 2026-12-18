@@ -361,6 +361,27 @@ pub(crate) struct AppReading {
     pub(crate) mcp: BTreeMap<AgentKind, BTreeSet<String>>,
 }
 
+/// The Claude CLI check (`ClaudeCli::check`) as a start in this process would make it now: `Ok`
+/// with the CLI's command, `Err` with why none may start. `None` while the agent's health has not
+/// been read yet (no health in this process, or its first check has not answered), so a caller
+/// may wait for it.
+pub fn claude_check_now(cx: &App) -> Option<Result<String, String>> {
+    let health = ChatHealth::global(cx)?;
+    let health = health.read(cx);
+    let claude = health.health(Agent::Claude);
+    if matches!(claude.state, HealthState::Unchecked | HealthState::Waiting)
+        && claude.caps.is_none()
+    {
+        return None;
+    }
+    let command = bongos_chat::ChatsSettings::get_global(cx).claude.clone();
+    Some(
+        crate::runner_claude::ClaudeCli::check(&command, claude, health.env())
+            .map(|cli| format!("{} ({})", cli.command, cli.program.display()))
+            .map_err(|failure| failure.to_string()),
+    )
+}
+
 /// The agent health part of an [`AppReading`].
 pub(crate) struct HealthReading {
     pub(crate) command: AgentCommand,

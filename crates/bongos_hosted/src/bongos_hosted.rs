@@ -9,6 +9,7 @@
 //! - [`github_words`]: the answers of the `github` command line word.
 //! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
 //! - [`set_up`]: the logic of `github: set up`, UI-free.
+//! - [`verify_job`]: the verify job of `github verify-job` and the window's wait for its record.
 
 pub mod checkouts;
 pub mod dispatch;
@@ -17,6 +18,7 @@ pub mod github_words;
 pub mod job;
 pub mod requirements;
 pub mod set_up;
+pub mod verify_job;
 
 #[cfg(test)]
 mod checkouts_tests;
@@ -32,3 +34,5 @@ mod job_tests;
 mod requirements_tests;
 #[cfg(test)]
 mod set_up_tests;
+#[cfg(test)]
+mod verify_job_tests;

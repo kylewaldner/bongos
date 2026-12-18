@@ -13,6 +13,11 @@
 //! secrets are set from the hosted settings) and `preflight` (the runner preflight of the active
 //! profile). The profile crate, which sits above this one, gives the engine-only secrets and the
 //! preflight through [`on_hosted_settings`] and [`set_runner_preflight`].
+//!
+//! The writer also serves `verify-job`, for `github verify-job`: the runner checks of the verify
+//! job (the sandbox, the agent CLI, each clone, the profile check [`set_runner_verify`] gives), then
+//! [`bongos_hosted::verify_job::run_verify_job`], which reads the host's files and writes
+//! `hosted/verify` last, by one swap.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
@@ -29,6 +34,7 @@ use bongos_hosted::finish::{
 };
 use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded, Refusal, answer};
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
+use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::WorkItem;
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
@@ -43,6 +49,7 @@ use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL, RecordKey, Re
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::ProjectFile;
+use bongos_workflow_model::FailureReason;
 use gpui::{App, AppContext as _, Global, Task};
 use serde_json::{Value, json};
 use settings::Settings as _;
@@ -163,10 +170,15 @@ pub type HostedSettingsObserver = Rc<dyn Fn(Option<&HostedSettings>, &mut App)>;
 /// Runs the runner preflight of the project with this id; an error is the text of the problems.
 pub type RunnerPreflight = Rc<dyn Fn(&str, &mut App) -> Task<Result<(), String>>>;
 
+/// Runs the profile check of the verify job for the project with this id: the profile's install
+/// actions, then `profile verify --deep`. `Ok` says what passed, an error why it failed.
+pub type RunnerVerify = Rc<dyn Fn(&str, &mut App) -> Task<Result<String, String>>>;
+
 #[derive(Default)]
 struct HostedHooks {
     observers: Vec<HostedSettingsObserver>,
     preflight: Option<RunnerPreflight>,
+    verify: Option<RunnerVerify>,
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
     /// The projects whose hosted settings are re-read on every repository event.
@@ -183,6 +195,11 @@ pub fn on_hosted_settings(observer: HostedSettingsObserver, cx: &mut App) {
 /// Sets what `github preflight` runs.
 pub fn set_runner_preflight(preflight: RunnerPreflight, cx: &mut App) {
     cx.default_global::<HostedHooks>().preflight = Some(preflight);
+}
+
+/// Sets what the profile check of `github verify-job` runs.
+pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
+    cx.default_global::<HostedHooks>().verify = Some(verify);
 }
 
 /// Tells the observers `settings` of `project` when they differ from the last told.
@@ -988,6 +1005,168 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
     })
 }
 
+/// How long the verify job waits for the agent's health to be read.
+const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The runner checks of a verify job, each run before the job's checks are read.
+struct RanChecks {
+    sandbox: Result<String, String>,
+    agent: Result<String, String>,
+    clones: BTreeMap<String, Result<String, FailureReason>>,
+    profile: Result<String, String>,
+}
+
+impl RunnerChecks for RanChecks {
+    fn sandbox(&mut self) -> Result<String, String> {
+        self.sandbox.clone()
+    }
+
+    fn agent(&mut self) -> Result<String, String> {
+        self.agent.clone()
+    }
+
+    fn clone_repository(&mut self, repository: &Repository) -> Result<String, FailureReason> {
+        self.clones
+            .get(&repository.name)
+            .cloned()
+            .unwrap_or(Err(FailureReason::RepositoryUnavailable))
+    }
+
+    fn profile(&mut self) -> Result<String, String> {
+        self.profile.clone()
+    }
+}
+
+/// `github verify-job`: the verify job on this runner. Every check runs, then the record
+/// is written by one swap ([`bongos_hosted::verify_job`]). A record that says failed is an error
+/// with the job's lines, so the workflow step fails.
+fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    cx.spawn(async move |cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            bail!(AUTHORITY_REFUSAL);
+        };
+        if let Some(system) = repo.opened_authority() {
+            system
+                .refresh()
+                .await
+                .context("refreshing the project's shared state")?;
+        }
+        let project = repo.location().id.clone();
+        let loaded = load(&repo, true).await?;
+
+        let sandbox = cx
+            .background_spawn(async {
+                match bongos_confine::sandbox_availability() {
+                    bongos_confine::SandboxAvailability::Available => {
+                        Ok("a node sandbox starts on this runner".to_string())
+                    }
+                    _ => Err("the node sandbox does not start on this runner".to_string()),
+                }
+            })
+            .await;
+
+        let waited = std::time::Instant::now();
+        let agent = loop {
+            if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
+                break found;
+            }
+            if waited.elapsed() >= AGENT_WAIT {
+                break Err(format!(
+                    "the agent's health was not read within {} seconds, so the check could not run",
+                    AGENT_WAIT.as_secs()
+                ));
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+        };
+
+        let headless = std::env::current_exe().context("finding this executable")?;
+        let mut clones = BTreeMap::new();
+        for repository in bongos_hosted::verify_job::repositories(&loaded.plan) {
+            let outcome = checkouts::prepare(
+                paths::state_dir(),
+                &headless,
+                std::slice::from_ref(&repository),
+            )
+            .await
+            .map(|_| format!("cloned {}", repository.name))
+            .map_err(|error| error.failure_reason());
+            clones.insert(repository.name.clone(), outcome);
+        }
+
+        let profile = match cx.update(|cx| {
+            let hook = cx.try_global::<HostedHooks>()?.verify.clone()?;
+            Some(hook(&project, cx))
+        }) {
+            Some(check) => check.await,
+            None => Err("no profile check is set in this process, so it could not run".into()),
+        };
+
+        let checks = RanChecks {
+            sandbox,
+            agent,
+            clones,
+            profile,
+        };
+        let project_url = loaded
+            .plan
+            .tokens
+            .project_repository
+            .as_deref()
+            .and_then(|name| std::env::var(name).ok())
+            .filter(|url| !url.trim().is_empty());
+        let slug = workflow_repository(&loaded)
+            .context("the repository the workflows run in is not known (GITHUB_REPOSITORY)")?;
+        let input = VerifyInput {
+            nonce,
+            plan: loaded.plan.clone(),
+            project_url,
+        };
+        let state = PassState {
+            state: remote.state.clone(),
+        };
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let forge = GhForge::new();
+            let call = actions_call();
+            let git_ref = match std::env::var(DEFAULT_BRANCH_ENV) {
+                Ok(branch) if !branch.is_empty() => Ok(branch),
+                _ => forge
+                    .repo_view(&call, &slug)
+                    .map(|info| info.default_branch)
+                    .map_err(|error| error.to_string()),
+            };
+            let read_file = |path: &str| match &git_ref {
+                Ok(git_ref) => forge
+                    .file_view(&call, &slug, path, git_ref)
+                    .map(|file| file.text)
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(format!("the default branch of {slug}: {error}")),
+            };
+            let mut checks = checks;
+            let mut lines = Vec::new();
+            let code = run_verify_job(&input, &mut checks, &read_file, &state, &mut |line| {
+                lines.push(line.to_string())
+            });
+            tx.send((code, lines)).ok();
+        });
+        let (code, lines) = rx
+            .await
+            .map_err(|_| anyhow!("the verify job ended without an answer"))?;
+        let text = lines.join("\n");
+        if code == bongos_hosted::verify_job::EXIT_PASSED {
+            Ok(json!({ "message": text }))
+        } else {
+            Err(anyhow!(text))
+        }
+    })
+}
+
 fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Value>> {
     let started = (|| {
         if !is_enabled(cx) {
@@ -1020,6 +1199,12 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "dispatch" => {
             let report_only = payload["report"].as_bool().unwrap_or(false);
             return dispatch(repo, report_only, cx);
+        }
+        "verify-job" => {
+            let Some(nonce) = payload["nonce"].as_str().map(str::to_string) else {
+                return Task::ready(Err(anyhow!("github verify-job names no nonce")));
+            };
+            return verify_job(repo, nonce, cx);
         }
         "give-back" => return give_back(repo, payload, cx),
         _ => {}

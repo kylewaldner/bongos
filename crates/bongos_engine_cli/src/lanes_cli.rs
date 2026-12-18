@@ -202,7 +202,8 @@ enum GithubWord {
     },
     /// Clone the repositories and set the credentials a hosted job needs.
     Prepare,
-    /// Verify a hosted job's setup.
+    /// Verify a hosted runner and the workflow files on the host, and record the result for the
+    /// window that asked (`--nonce <nonce>`).
     VerifyJob {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
@@ -689,6 +690,21 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         return github_dispatch::run(&project, args, env);
     }
     if let Word::Github {
+        verb: GithubWord::VerifyJob { args },
+    } = &parsed.word
+    {
+        return match bongos_hosted::verify_job::parse_nonce(args) {
+            Ok(nonce) => github_dispatch::in_host(
+                &project,
+                env,
+                "bongos github verify-job",
+                "verify-job",
+                json!({ "nonce": nonce }),
+            ),
+            Err(text) => Outcome::fail(EXIT_USAGE, text),
+        };
+    }
+    if let Word::Github {
         verb: GithubWord::Finish { args },
     } = &parsed.word
     {
@@ -1031,10 +1047,9 @@ fn command_of(word: &Word) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
-        // `job`, `dispatch` and `finish` are process modes of their own (`github_job`,
-        // `github_dispatch`), taken before this. `verify-job` starts or attaches to the host
-        // itself; until it is built
-        // they answer through the same read mode as the others, which asks the project's
+        // `job`, `dispatch`, `verify-job` and `finish` are process modes of their own
+        // (`github_job`, `github_dispatch`), taken before this. The others answer through the
+        // read mode, which asks the project's
         // authority first. `requirements`, `status` and `prepare` are the host commands of the
         // word: the writer serves them when there is one.
         Word::Github { verb } => {
