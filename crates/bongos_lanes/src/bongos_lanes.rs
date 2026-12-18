@@ -35,6 +35,7 @@ mod gate_notify;
 pub mod github_host;
 mod hooks;
 mod host;
+mod hosted_progress;
 mod job_trees;
 mod lane_control;
 mod lane_git;
@@ -251,6 +252,8 @@ mod github_host_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod hosted_progress_tests;
+#[cfg(test)]
 mod job_trees_tests;
 #[cfg(test)]
 mod lane_tree_recovery_tests;
@@ -262,6 +265,8 @@ mod lane_tree_tests;
 mod locations_tests;
 #[cfg(test)]
 mod prepare_tests;
+#[cfg(test)]
+mod progress_write_tests;
 #[cfg(test)]
 mod remote_claims_tests;
 #[cfg(test)]

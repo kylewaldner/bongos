@@ -9,6 +9,7 @@
 //! - [`github_words`]: the answers of the `github` command line word.
 //! - [`health`]: the dispatcher pass's health step, which gives back the claims of dead jobs.
 //! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
+//! - [`progress`]: the progress a hosted lane publishes for its live run, and the cancel record.
 //! - [`set_up`]: the logic of `github: set up`, UI-free.
 //! - [`verify_job`]: the verify job of `github verify-job` and the window's wait for its record.
 
@@ -18,6 +19,7 @@ pub mod finish;
 pub mod github_words;
 pub mod health;
 pub mod job;
+pub mod progress;
 pub mod requirements;
 pub mod set_up;
 pub mod verify_job;
@@ -34,6 +36,8 @@ mod github_words_tests;
 mod health_tests;
 #[cfg(test)]
 mod job_tests;
+#[cfg(test)]
+mod progress_tests;
 #[cfg(test)]
 mod requirements_tests;
 #[cfg(test)]

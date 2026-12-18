@@ -560,3 +560,30 @@ fn a_lane_record_without_runs_on_reads_and_writes_as_before() {
     let back: LaneRecord = toml::from_str(&written).unwrap();
     assert_eq!(back.runs_on.as_deref(), Some("laptop"));
 }
+
+#[test]
+fn progress_round_trips_through_toml_and_reads_from_an_empty_table() {
+    let progress = Progress {
+        lifecycle: ProgressLifecycle::Running,
+        attention: ProgressAttention::Waiting,
+        attention_since: Some(1_700_000_000_000),
+        started_by: "healer".to_string(),
+        started_at: Some(1_699_999_000_000),
+        phase: "waiting on a gate".to_string(),
+        nodes: vec![NodeProgress {
+            key: "review".to_string(),
+            attempt: Some(2),
+            waiting: ProgressWait::Gate,
+            uncounted_wait: Some(UncountedWait {
+                reason: "usage limit".to_string(),
+                count: Some(1),
+                bound: None,
+            }),
+            ..NodeProgress::default()
+        }],
+        ..Progress::default()
+    };
+    let text = toml::to_string(&progress).unwrap();
+    assert_eq!(toml::from_str::<Progress>(&text).unwrap(), progress);
+    assert_eq!(toml::from_str::<Progress>("").unwrap(), Progress::default());
+}

@@ -11,7 +11,10 @@
 //! `JobTimeLimit` for the claim's release, cancels the lane's live run through the host and stops
 //! the lane; a run the status shows waiting on a usage limit ([`USAGE_LIMIT_KEY`]) is ended the
 //! same way with `UsageLimit`, and its reset time goes to the give-back, which pauses lane starts
-//! until then. When the lane is at rest it runs the give-back of [`crate::finish`] (the job's end)
+//! until then. At each tick the driver also asks the host to publish the live run's progress
+//! ([`crate::progress`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
+//! `hosted/cancel-<run id>`; when it is there the run is ended the same way with `Cancelled`, and
+//! the give-back that honors it deletes the record. When the lane is at rest it runs the give-back of [`crate::finish`] (the job's end)
 //! in the host, stops the host and exits.
 //!
 //! Idleness is judged from the lane's status alone: a lane that waits with no job (for a task
@@ -52,6 +55,10 @@ pub const RUNNER_STARTS_TASK: &str = "starting the task's worktree on this runne
 
 /// How many status reads in a row may fail before the job gives up.
 pub const STATUS_FAILURES: u32 = 5;
+
+/// How often the driver reads the cancel record (a fetch of the remote's refs): at the first tick
+/// and then once this much time has passed.
+pub const CANCEL_READ_EVERY: Duration = Duration::from_secs(10);
 
 /// How long the driver waits for the host to take work (`lanes start` refused because the host is
 /// not ready yet, as while a restore at its start holds work back).
@@ -127,6 +134,13 @@ pub trait JobHost {
     fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String>;
     /// Cancels the workflow run `run`.
     fn cancel_run(&mut self, run: &str) -> Result<String, String>;
+    /// Asks the host to publish the progress of this engine's live run for `kind`'s lane
+    /// ([`crate::progress`]): it writes at most every `progress_seconds`, only when the progress
+    /// changed, and never waits for the write budget. Answers what it did, for the detail file.
+    fn progress(&mut self, kind: &str) -> Result<String, String>;
+    /// Whether `hosted/cancel-<run id>` exists for the hosted run this job belongs to (a fresh
+    /// read, not the mirror of the last pruning fetch). `false` for a job with no run identity.
+    fn cancel_requested(&mut self) -> Result<bool, String>;
     /// `github prepare`.
     fn prepare(&mut self) -> Result<String, String>;
     /// The runner preflight: the profile's install actions, then verify.
@@ -390,6 +404,9 @@ fn watch(
     // with a usage limit's reset time.
     let mut ended: Option<(EndClass, Option<u64>)> = None;
     let mut last: Option<LaneView> = None;
+    let mut cancel_read_at: Option<Duration> = None;
+    // What the host last said of the progress, recorded when it changes.
+    let mut last_progress: Option<String> = None;
     let outcome = |code: i32, halted: bool, ended: Option<(EndClass, Option<u64>)>| match ended {
         Some((class, until)) => (code, JobOutcome::Ended(class), until),
         None if halted => (code, JobOutcome::Halted, None),
@@ -418,9 +435,31 @@ fn watch(
             last = Some(view);
         }
         let now = clock.now();
+        // The progress of the live run, published by the host when it is due and changed. A
+        // failure is recorded and dropped: the next tick publishes the newer state.
+        let progress = host.progress(&options.kind).unwrap_or_else(|text| text);
+        if last_progress.as_deref() != Some(progress.as_str()) {
+            host.record("progress", &progress);
+            last_progress = Some(progress);
+        }
+        let cancelled = ended.is_none()
+            && cancel_read_at.is_none_or(|at| now.saturating_sub(at) >= CANCEL_READ_EVERY)
+            && {
+                cancel_read_at = Some(now);
+                match host.cancel_requested() {
+                    Ok(found) => found,
+                    Err(text) => {
+                        host.record("cancel record", &text);
+                        false
+                    }
+                }
+            };
         if ended.is_none() {
             let limit = lane_entry(&doc, &lane).and_then(|entry| entry.get(USAGE_LIMIT_KEY));
-            let early = if let Some(limit) = limit {
+            let early = if cancelled {
+                log("github job: a cancel record names this run: giving its task back");
+                Some((EndClass::Cancelled, None))
+            } else if let Some(limit) = limit {
                 log("github job: the lane's run reached a usage limit: giving its task back");
                 Some((EndClass::UsageLimit, limit["until"].as_u64()))
             } else if now.saturating_sub(started) >= timing.deadline {
@@ -502,6 +541,7 @@ fn end_work(
 ) {
     let (step, stop_reason) = match class {
         EndClass::UsageLimit => ("usage limit", "the lane's run reached a usage limit"),
+        EndClass::Cancelled => ("cancel request", "a cancel record names this run"),
         _ => ("time limit", "the job's time is up"),
     };
     match host.mark_end(&options.kind, class) {

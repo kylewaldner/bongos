@@ -154,6 +154,15 @@ impl JobHost for CliJobHost<'_> {
         self.run(Command::CancelRun(run.to_string()))
     }
 
+    fn progress(&mut self, kind: &str) -> Result<String, String> {
+        self.github("progress", json!({ "kind": kind }))
+    }
+
+    fn cancel_requested(&mut self) -> Result<bool, String> {
+        let text = self.github("cancel-check", json!({}))?;
+        Ok(Self::json(&text)?["cancel"].as_bool().unwrap_or(false))
+    }
+
     fn prepare(&mut self) -> Result<String, String> {
         self.github("prepare", json!({}))
     }

@@ -14,6 +14,9 @@
 //!    compare-and-swap, with the class of how the job ended ([`Release`]): the note the release
 //!    writes comes from `note::after` over the note the record holds; a halted or deferred job
 //!    keeps the task halted; a succeeded task clears the note.
+//!    A give-back for a cancel (class `Cancelled`) then deletes the cancel record it honored,
+//!    `hosted/cancel-<run id>`; one that cannot is reported, and the record is left for the
+//!    next give-back or the dispatcher's pass.
 //! 3. Pause: a usage limit writes `hosted/pause` with the reset time, so the dispatcher starts no
 //!    lane job before it. A usage limit is never counted as a try.
 //! 4. Refresh, which publishes the engine's inbox items and mirrors its ledger rows.
@@ -142,6 +145,10 @@ pub trait GiveBackSeams {
     fn set_class(&mut self, task: &str, release: Release);
     /// Releases the claim on `task` in one compare-and-swap; whether a record was written.
     fn release(&mut self, task: &str, release: Release) -> Result<bool, String>;
+    /// Deletes `hosted/cancel-<run id>` of the hosted run this job belongs to, in one swap at the
+    /// version read; whether a record was deleted (none to delete, or a job with no run identity,
+    /// is `false`).
+    fn delete_cancel(&mut self) -> Result<bool, String>;
     /// Writes `hosted/pause` until `until` unless one until then or later is there; whether it
     /// wrote.
     fn write_pause(&mut self, until: u64) -> Result<bool, String>;
@@ -160,6 +167,8 @@ pub struct GaveBack {
     pub released: Option<(String, Release)>,
     /// The pause written, until when.
     pub paused: Option<u64>,
+    /// Whether the cancel record this give-back honored was deleted.
+    pub cancel_deleted: bool,
     pub refreshed: bool,
     pub dispatched: bool,
     /// What went wrong after the claim was given back (refresh, dispatch, a pause with no reset
@@ -177,6 +186,9 @@ impl GaveBack {
         });
         if let Some(until) = self.paused {
             parts.push(format!("paused lane starts until {until}"));
+        }
+        if self.cancel_deleted {
+            parts.push("deleted the cancel record".to_string());
         }
         if self.dispatched {
             parts.push("dispatched the dispatcher".to_string());
@@ -258,6 +270,25 @@ pub fn mark_end(seams: &mut dyn GiveBackSeams, class: EndClass) -> Result<Option
     Ok(Some(held.task))
 }
 
+/// How many times the cancel record's delete is tried when the swap loses to another writer (the
+/// lane's own progress write pushes to the same remote).
+pub const DELETE_CANCEL_ATTEMPTS: u32 = 4;
+
+/// Deletes the cancel record, trying again when the swap lost to another writer. Each try is one
+/// swap that reads the record's version afresh (a record already gone is `Ok(false)`), so the
+/// next try runs after the losing writer's push, with no fixed wait.
+fn delete_cancel_retrying(seams: &mut dyn GiveBackSeams) -> Result<bool, String> {
+    let mut tries = 1;
+    loop {
+        match seams.delete_cancel() {
+            Err(error) if error.contains("state contention") && tries < DELETE_CANCEL_ATTEMPTS => {
+                tries += 1;
+            }
+            other => return other,
+        }
+    }
+}
+
 /// The give-back (see the module documentation).
 pub fn give_back(
     seams: &mut dyn GiveBackSeams,
@@ -298,6 +329,18 @@ pub fn give_back(
             .map_err(GiveBackError::Remote)?
         {
             done.released = Some((held.task.clone(), release));
+        }
+    }
+
+    // The cancel record this give-back honors goes with the claim, never before it: a release
+    // that failed returned above and leaves the record for the next give-back.
+    if request.caller != Caller::Start && request.outcome == JobOutcome::Ended(EndClass::Cancelled)
+    {
+        match delete_cancel_retrying(seams) {
+            Ok(deleted) => done.cancel_deleted = deleted,
+            Err(error) => done
+                .notes
+                .push(format!("the cancel record was not deleted: {error}")),
         }
     }
 

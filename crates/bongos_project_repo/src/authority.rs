@@ -385,6 +385,13 @@ pub trait SharedState: Send + Sync + 'static {
             "this shared state cedes no lanes".to_string(),
         )))
     }
+
+    /// Whether this engine's write budget for the minute is spent, so a write that should be
+    /// skipped (never queued) when the budget is spent is not started. A state with no budget
+    /// answers `false`.
+    fn write_budget_spent(&self) -> bool {
+        false
+    }
 }
 
 /// How a finished change reaches main.

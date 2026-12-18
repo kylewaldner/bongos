@@ -9,7 +9,8 @@ use bongos_hosted_model::note::{
     reached,
 };
 use bongos_lanes_model::{
-    Author, LaneId, LaneState, LanesState, OwnerState, PickGraph, PickTask, TaskId, WaitReason,
+    Author, LaneId, LaneState, LanesState, OwnerState, PickGraph, PickTask, Progress,
+    ProgressLifecycle, TaskId, WaitReason,
 };
 use bongos_project_repo::{
     AuthoritySystem, EngineEnvironment, Fresh, HandoffBundle, HandoffSide, LandingRoute,
@@ -30,8 +31,9 @@ use crate::dispatcher_tests::counts_tests::{profile, set_count};
 use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, start_request};
 use crate::remote_claims::{
     ClaimClass, ClaimNotes, ClaimOutcome, ClaimOwner, ClaimRequest, Decided, KeptState, LaneClaim,
-    LanesAuthority, LeafNow, LeavesNow, Skip, TaskClaim, TreeOf, adopted_owner, claim, decide,
-    give_back_earlier, held_claims, lane_holding, lane_key, recover, release, task_ended, task_key,
+    LanesAuthority, LeafNow, LeavesNow, ProgressWrite, Skip, TaskClaim, TreeOf, adopted_owner,
+    claim, decide, give_back_earlier, held_claims, lane_holding, lane_key, recover, release,
+    task_ended, task_key, write_progress,
 };
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
@@ -69,6 +71,8 @@ pub(crate) struct FakeRemote {
     /// How many times the ledger writes were read (once by each claim that passed over a task a
     /// lane holds).
     ledger_reads: Mutex<usize>,
+    /// The write budget of the minute is spent.
+    budget_spent: Mutex<bool>,
 }
 
 impl FakeRemote {
@@ -196,6 +200,10 @@ impl SharedState for FakeRemote {
     fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
         *self.ledger_reads.lock() += 1;
         Task::ready(Ok(self.ledgers.lock().clone()))
+    }
+
+    fn write_budget_spent(&self) -> bool {
+        *self.budget_spent.lock()
     }
 }
 
@@ -1552,6 +1560,7 @@ fn held_by(remote: &FakeRemote, engine: &EngineId, lane: &LaneId, id: &str) {
     let held = LaneClaim {
         task: task(id),
         runs_on: None,
+        progress: None,
     };
     remote.put(lane_key(engine, lane), toml::to_string(&held).unwrap());
 }
@@ -4111,4 +4120,141 @@ async fn a_lane_a_person_gave_a_task_released_done_takes_it_over_and_others_skip
             "person {person}: {record:?}"
         );
     }
+}
+
+// The progress of a hosted lane, in its own lane ref.
+
+fn some_progress(phase: &str) -> Progress {
+    Progress {
+        lifecycle: ProgressLifecycle::Running,
+        phase: phase.to_string(),
+        ..Progress::default()
+    }
+}
+
+fn lane_progress(remote: &FakeRemote, engine: &EngineId, lane: &LaneId) -> Option<Progress> {
+    let body = remote.body(&lane_key(engine, lane))?;
+    toml::from_str::<LaneClaim>(&body).unwrap().progress
+}
+
+#[test]
+fn a_lane_claim_written_before_progress_existed_reads() {
+    let old = toml::from_str::<LaneClaim>("task = \"a\"\nruns_on = \"laptop\"\n").unwrap();
+    assert_eq!(old.task, task("a"));
+    assert_eq!(old.progress, None);
+    // A claim with no progress does not write the key.
+    assert!(!toml::to_string(&old).unwrap().contains("progress"));
+}
+
+#[test]
+fn progress_round_trips_in_a_lane_claim() {
+    let claim = LaneClaim {
+        task: task("a"),
+        runs_on: Some("laptop".to_string()),
+        progress: Some(some_progress("working")),
+    };
+    let text = toml::to_string(&claim).unwrap();
+    assert_eq!(toml::from_str::<LaneClaim>(&text).unwrap(), claim);
+}
+
+#[test]
+fn progress_is_one_swap_of_the_engines_own_lane_ref() {
+    let remote = FakeRemote::default();
+    held_by(&remote, &engine(), &build(1), "a");
+    held_by(&remote, &other_engine(), &build(1), "b");
+    let task_before = remote.body(&task_key(&task("a")).unwrap());
+    let other_before = remote.body(&lane_key(&other_engine(), &build(1)));
+    let swaps_before = remote.swap_count();
+
+    let outcome = futures::executor::block_on(write_progress(
+        &remote,
+        &engine(),
+        &build(1),
+        &some_progress("working"),
+    ));
+
+    assert_eq!(outcome, Ok(ProgressWrite::Written));
+    assert_eq!(remote.swap_count(), swaps_before + 1);
+    let swaps = remote.swaps.lock();
+    let swap = swaps.last().unwrap();
+    assert_eq!(swap.len(), 1);
+    assert_eq!(swap[0].key, lane_key(&engine(), &build(1)));
+    drop(swaps);
+    assert_eq!(
+        lane_progress(&remote, &engine(), &build(1)),
+        Some(some_progress("working"))
+    );
+    // The task's ref and the other engine's lane are not touched.
+    assert_eq!(remote.body(&task_key(&task("a")).unwrap()), task_before);
+    assert_eq!(
+        remote.body(&lane_key(&other_engine(), &build(1))),
+        other_before
+    );
+}
+
+#[test]
+fn progress_is_skipped_while_the_budget_is_spent_and_written_by_the_next_try() {
+    let remote = FakeRemote::default();
+    held_by(&remote, &engine(), &build(1), "a");
+    let swaps_before = remote.swap_count();
+    *remote.budget_spent.lock() = true;
+
+    let skipped = futures::executor::block_on(write_progress(
+        &remote,
+        &engine(),
+        &build(1),
+        &some_progress("old"),
+    ));
+    assert_eq!(skipped, Ok(ProgressWrite::BudgetSpent));
+    assert_eq!(remote.swap_count(), swaps_before);
+    assert_eq!(lane_progress(&remote, &engine(), &build(1)), None);
+
+    *remote.budget_spent.lock() = false;
+    let written = futures::executor::block_on(write_progress(
+        &remote,
+        &engine(),
+        &build(1),
+        &some_progress("newer"),
+    ));
+    assert_eq!(written, Ok(ProgressWrite::Written));
+    assert_eq!(
+        lane_progress(&remote, &engine(), &build(1)),
+        Some(some_progress("newer"))
+    );
+}
+
+#[test]
+fn a_lane_with_no_claim_gets_no_progress_write() {
+    let remote = FakeRemote::default();
+    let outcome = futures::executor::block_on(write_progress(
+        &remote,
+        &engine(),
+        &build(1),
+        &some_progress("working"),
+    ));
+    assert_eq!(outcome, Ok(ProgressWrite::NoClaim));
+    assert_eq!(remote.swap_count(), 0);
+}
+
+#[test]
+fn a_failed_progress_write_is_not_tried_again_and_leaves_the_record() {
+    let remote = FakeRemote::default();
+    held_by(&remote, &engine(), &build(1), "a");
+    let before = remote.body(&lane_key(&engine(), &build(1)));
+    *remote.unreachable.lock() = true;
+    let swaps_before = remote.swap_count();
+
+    let failed = futures::executor::block_on(write_progress(
+        &remote,
+        &engine(),
+        &build(1),
+        &some_progress("lost"),
+    ));
+
+    assert!(
+        matches!(failed, Err(StateError::RemoteUnreachable(_))),
+        "{failed:?}"
+    );
+    assert_eq!(remote.swap_count(), swaps_before + 1, "no second try");
+    assert_eq!(remote.body(&lane_key(&engine(), &build(1))), before);
 }
