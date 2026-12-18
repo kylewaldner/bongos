@@ -5976,6 +5976,7 @@ pub(crate) mod tests {
                 "git_onboarding",
                 "git_panel",
                 "git_picker",
+                "github",
                 "go_to_line",
                 "graph",
                 "heal",
