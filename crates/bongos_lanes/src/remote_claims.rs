@@ -34,7 +34,9 @@
 //!   finished (`TaskClaim::finished`), and keeps the record of work released done: no lane of
 //!   any engine takes such a task ([`Skip::Done`], "finished, waiting to merge"), and a lane that
 //!   takes over partly finished work leaves the finished leaves alone. The marker is ignored once
-//!   the task's definition no longer has every leaf it names (or, for done work, has another).
+//!   the task's definition changed in a way that matters: a leaf it names is gone, has other
+//!   todos than when its work finished (`TaskClaim::finished_todos`) or was opened again, or,
+//!   for done work, another leaf was added.
 //! - A hosted run that gives its task back leaves a note on the released record (its
 //!   [`ClaimNotes`] entry, written by [`release`] in the same swap); a hosted lane's take-over
 //!   keeps the note in its one swap, a person's (an engine with no runner label) clears it. A
@@ -133,8 +135,8 @@ pub struct TaskClaim {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub prepared_commit: Option<String>,
     /// The leaf tasks under the task that its owners' jobs finished, so the lane that takes the
-    /// task next does not do them again. Ignored once the task's definition no longer has every
-    /// leaf it names ([`marker_holds`]). Kept through every take-over.
+    /// task next does not do them again. Ignored once the task's definition changed since
+    /// ([`marker_holds`]). Kept through every take-over.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub finished: BTreeSet<String>,
     /// The hosted run whose lane took the claim; `None` for a claim taken outside a hosted run.
@@ -145,6 +147,11 @@ pub struct TaskClaim {
     /// take-over or release, or a release with no note to write, clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<HostedNote>,
+    /// The todo names each of the `finished` leaves had when its work finished, by leaf, so a
+    /// leaf whose todos changed since no longer counts as finished ([`marker_holds`]). A leaf
+    /// missing here (a record written before this field) is not checked.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub finished_todos: BTreeMap<String, Vec<String>>,
 }
 
 /// Who owns a task on the remote: a lane of an engine. The same lane name on two engines is two
@@ -171,6 +178,7 @@ impl TaskClaim {
             state: Some(kept.state),
             prepared_commit: kept.prepared_commit.clone(),
             finished: kept.finished.clone(),
+            finished_todos: kept.finished_todos.clone(),
             ..Self::default()
         }
     }
@@ -212,6 +220,7 @@ impl TaskClaim {
             state,
             prepared_commit: self.prepared_commit.clone(),
             finished: self.finished.clone(),
+            finished_todos: self.finished_todos.clone(),
         })
     }
 
@@ -219,64 +228,109 @@ impl TaskClaim {
     /// (`None` when they are not known): a marker that no longer holds ([`marker_holds`]) is
     /// ignored, so a record released done is an ordinary released record (nothing kept) and any
     /// other keeps its state without finished leaves.
-    pub fn kept_against(&self, current: Option<&BTreeSet<String>>) -> Option<KeptState> {
+    pub fn kept_against(&self, current: Option<&LeavesNow>) -> Option<KeptState> {
         let mut kept = self.kept()?;
-        if marker_holds(kept.state, &kept.finished, current) {
+        if kept.marker_holds(current) {
             return Some(kept);
         }
         if kept.state == OwnerState::Done {
             return None;
         }
         kept.finished.clear();
+        kept.finished_todos.clear();
         Some(kept)
     }
 
     /// Whether the record was released with all its work finished, by a marker that still holds
     /// against `current` (see [`Self::kept_against`]): no lane takes it, it waits to merge.
-    pub fn released_done(&self, current: Option<&BTreeSet<String>>) -> bool {
+    pub fn released_done(&self, current: Option<&LeavesNow>) -> bool {
         self.kept_against(current)
             .is_some_and(|kept| kept.state == OwnerState::Done)
     }
+
+    /// The finished leaves of this record (and their todos) while its marker holds against
+    /// `current`; none once it no longer holds.
+    pub fn finished_against(&self, current: Option<&LeavesNow>) -> FinishedLeaves {
+        let state = self.state.unwrap_or(OwnerState::Active);
+        if marker_holds(state, &self.finished, &self.finished_todos, current) {
+            (self.finished.clone(), self.finished_todos.clone())
+        } else {
+            (BTreeSet::new(), BTreeMap::new())
+        }
+    }
 }
 
-/// Whether a marker of `finished` leaves on a record kept `state` still holds against `current`,
-/// the leaves under the task in its definition now: every leaf it names is still there, and for
-/// work released done, no leaf was added. With `current` unknown (`None`) it holds.
+/// A leaf under a task as the task's definition shows it now, which a marker of finished leaves
+/// is read against.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LeafNow {
+    /// The names of its todos, in order.
+    pub todos: Vec<String>,
+    /// Opened again after its work was done ([`bongos_lanes_model::PickTask::reopened`]).
+    pub reopened: bool,
+}
+
+/// The leaves under a task now, by name.
+pub type LeavesNow = BTreeMap<String, LeafNow>;
+
+/// Leaves finished under a task, by name, with the todo names each had when its work finished.
+pub type FinishedLeaves = (BTreeSet<String>, BTreeMap<String, Vec<String>>);
+
+/// Whether a marker of `finished` leaves (with `todos`, the todo names each had when its work
+/// finished) on a record kept `state` still holds against `current`, the leaves under the task
+/// in its definition now: every leaf it names is still there, none was opened again, none has
+/// other todos than it had, and for work released done, no leaf was added. With `current`
+/// unknown (`None`) it holds.
 pub fn marker_holds(
     state: OwnerState,
     finished: &BTreeSet<String>,
-    current: Option<&BTreeSet<String>>,
+    todos: &BTreeMap<String, Vec<String>>,
+    current: Option<&LeavesNow>,
 ) -> bool {
     let Some(current) = current else {
         return true;
     };
-    finished.is_subset(current) && (state != OwnerState::Done || current.is_subset(finished))
+    let unchanged = |leaf: &String| {
+        current
+            .get(leaf)
+            .is_some_and(|now| !now.reopened && todos.get(leaf).is_none_or(|was| *was == now.todos))
+    };
+    finished.iter().all(unchanged)
+        && (state != OwnerState::Done || current.keys().all(|leaf| finished.contains(leaf)))
 }
 
-/// The leaves under `task` in `graph`, by name; `None` when the graph does not have the task.
-pub fn leaf_names(graph: &PickGraph, task: &TaskId) -> Option<BTreeSet<String>> {
+/// The leaves under `task` in `graph` as it shows them; `None` when the graph does not have the
+/// task.
+pub fn leaves_now(graph: &PickGraph, task: &TaskId) -> Option<LeavesNow> {
     graph.task(task)?;
     Some(
         graph
             .leaves_under(task)
             .iter()
-            .map(|leaf| leaf.id.0.clone())
+            .map(|leaf| {
+                let now = LeafNow {
+                    todos: leaf.todos.clone(),
+                    reopened: leaf.reopened(),
+                };
+                (leaf.id.0.clone(), now)
+            })
             .collect(),
     )
 }
 
-/// The leaves under `task` that `graph` shows finished, by name.
-pub fn finished_leaves(graph: Option<&PickGraph>, task: &TaskId) -> BTreeSet<String> {
-    graph
-        .map(|graph| {
-            graph
-                .leaves_under(task)
-                .iter()
-                .filter(|leaf| leaf.is_finished())
-                .map(|leaf| leaf.id.0.clone())
-                .collect()
-        })
-        .unwrap_or_default()
+/// The leaves under `task` that `graph` shows finished, by name, with the todo names of each.
+pub fn finished_leaves(graph: Option<&PickGraph>, task: &TaskId) -> FinishedLeaves {
+    let mut leaves = BTreeSet::new();
+    let mut todos = BTreeMap::new();
+    if let Some(graph) = graph {
+        for leaf in graph.leaves_under(task) {
+            if leaf.is_finished() {
+                leaves.insert(leaf.id.0.clone());
+                todos.insert(leaf.id.0.clone(), leaf.todos.clone());
+            }
+        }
+    }
+    (leaves, todos)
 }
 
 /// The task state a released claim leaves on the remote, for the lane that takes the task next.
@@ -286,6 +340,8 @@ pub struct KeptState {
     pub prepared_commit: Option<String>,
     /// The leaves under the task its owners' jobs finished (every leaf for done work).
     pub finished: BTreeSet<String>,
+    /// The todo names each finished leaf had when its work finished, by leaf.
+    pub finished_todos: BTreeMap<String, Vec<String>>,
 }
 
 impl KeptState {
@@ -300,14 +356,25 @@ impl KeptState {
     }
 
     /// What a release of a task whose owner record is `owner` keeps, if anything, with
-    /// `finished`, the leaves under the task this engine knows finished.
-    pub fn of_owner(owner: Option<&OwnerRecord>, finished: BTreeSet<String>) -> Option<Self> {
+    /// `finished`, the leaves under the task this engine knows finished, and the todo names
+    /// each had.
+    pub fn of_owner(
+        owner: Option<&OwnerRecord>,
+        (finished, finished_todos): FinishedLeaves,
+    ) -> Option<Self> {
         let owner = owner?;
         Self::keeps(owner.state).then(|| Self {
             state: owner.state,
             prepared_commit: owner.prepared_commit.clone(),
             finished,
+            finished_todos,
         })
+    }
+
+    /// Whether the marker of finished leaves this keeps still holds against `current`
+    /// ([`marker_holds`]).
+    pub fn marker_holds(&self, current: Option<&LeavesNow>) -> bool {
+        marker_holds(self.state, &self.finished, &self.finished_todos, current)
     }
 
     /// The owner record this engine's store gets for a task `lane` took over with this state:
@@ -437,7 +504,11 @@ pub struct ClaimRequest {
     /// The leaves under each candidate in its definition now, by name, which a released
     /// record's finished leaves are read against ([`marker_holds`]); a candidate missing here
     /// has its marker trusted.
-    pub leaves: BTreeMap<TaskId, BTreeSet<String>>,
+    pub leaves: BTreeMap<TaskId, LeavesNow>,
+    /// What a release of each task whose owner this engine has as done on the lane would keep:
+    /// a leftover previous task among them that the swap replaces keeps its done record instead
+    /// of being deleted.
+    pub previous_kept: BTreeMap<TaskId, KeptState>,
 }
 
 impl ClaimRequest {
@@ -472,15 +543,10 @@ impl ClaimRequest {
         claim.kept_against(self.leaves.get(task))
     }
 
-    /// The finished leaves a take-over of `task` keeps from `claim`, by any lane: those of a
-    /// marker that still holds.
-    fn kept_finished(&self, task: &TaskId, claim: &TaskClaim) -> BTreeSet<String> {
-        let state = claim.state.unwrap_or(OwnerState::Active);
-        if marker_holds(state, &claim.finished, self.leaves.get(task)) {
-            claim.finished.clone()
-        } else {
-            BTreeSet::new()
-        }
+    /// The finished leaves (with their todos) a take-over of `task` keeps from `claim`, by any
+    /// lane: those of a marker that still holds.
+    fn kept_finished(&self, task: &TaskId, claim: &TaskClaim) -> FinishedLeaves {
+        claim.finished_against(self.leaves.get(task))
     }
 
     /// The task the lane's ref names in `fresh`, when the request replaces it.
@@ -864,9 +930,10 @@ fn claim_writes(
         && let Ok(claim) = toml::from_str::<TaskClaim>(&record.body)
         && request.owns(&claim)
     {
-        // A note the previous task holds stays on it, released, for a hosted lane; otherwise
-        // the ref is deleted.
-        let body = TaskClaim::released_with(None, request.kept_note(&claim).as_ref())
+        // A note the previous task holds stays on it, released, for a hosted lane, and so does
+        // the record of work this engine has done there; otherwise the ref is deleted.
+        let kept = request.previous_kept.get(&previous);
+        let body = TaskClaim::released_with(kept, request.kept_note(&claim).as_ref())
             .map(|released| toml::to_string(&released))
             .transpose()
             .map_err(|error| format!("its previous task's record cannot be written: {error}"))?;
@@ -894,7 +961,7 @@ fn take_writes(
         .and_then(|record| toml::from_str::<TaskClaim>(&record.body).ok());
     let note = previous.as_ref().and_then(|claim| request.kept_note(claim));
     // The finished leaves stay too, for any lane, while the marker holds.
-    let finished = previous
+    let (finished, finished_todos) = previous
         .as_ref()
         .map(|claim| request.kept_finished(task, claim))
         .unwrap_or_default();
@@ -904,6 +971,7 @@ fn take_writes(
         state: Some(OwnerState::Active),
         prepared_commit,
         finished,
+        finished_todos,
         run: request.run.clone(),
         note,
         ..TaskClaim::owned(&request.engine, &request.lane)
@@ -1118,6 +1186,20 @@ pub async fn recover(
     runner: Option<&str>,
     run: Option<&HostedRun>,
 ) -> Result<Option<TaskId>, StateError> {
+    Ok(recover_record(state, engine, lane, runner, run)
+        .await?
+        .map(|(task, _)| task))
+}
+
+/// [`recover`], with the task's record as read, so the lane goes on from what it says (the
+/// leaves its owners finished).
+pub async fn recover_record(
+    state: &dyn SharedState,
+    engine: &EngineId,
+    lane: &LaneId,
+    runner: Option<&str>,
+    run: Option<&HostedRun>,
+) -> Result<Option<(TaskId, TaskClaim)>, StateError> {
     let own = lane_key(engine, lane);
     let read = state
         .read_fresh(std::slice::from_ref(&own))
@@ -1140,8 +1222,8 @@ pub async fn recover(
         .get(&key)
         .and_then(|record| toml::from_str::<TaskClaim>(&record.body).ok());
     Ok(owner
-        .is_some_and(|owner| owner.owned_by(engine, lane) && adopts(runner, run, &owner))
-        .then_some(held.task))
+        .filter(|owner| owner.owned_by(engine, lane) && adopts(runner, run, owner))
+        .map(|owner| (held.task, owner)))
 }
 
 /// Releases the claim `lane` of `engine` holds from an earlier hosted run: the lane's ref names a

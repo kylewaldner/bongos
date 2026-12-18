@@ -1248,8 +1248,10 @@ pub(crate) struct Inner {
     held: RefCell<BTreeSet<(TaskId, LaneId)>>,
     /// The leaves another engine's owner finished under each task a lane of this engine took
     /// over from a released claim: the graph counts them done (see [`Dispatcher::graph`]), so no
-    /// lane does them again, and this engine's release of the task writes them back.
-    taken_finished: RefCell<BTreeMap<TaskId, BTreeSet<String>>>,
+    /// lane does them again, and this engine's release of the task writes them back. Each comes
+    /// with the todo names it had when its work finished; a task whose definition changed since
+    /// (or that is gone, or released) is forgotten.
+    taken_finished: RefCell<BTreeMap<TaskId, crate::remote_claims::FinishedLeaves>>,
 }
 
 /// What one lane's transaction decided.
@@ -1388,13 +1390,43 @@ impl Dispatcher {
     }
 
     /// The host's graph, with the leaves taken over finished from a released claim counted
-    /// done; `None` when the project is not loaded.
+    /// done; `None` when the project is not loaded. Those of a task the graph no longer has, or
+    /// whose definition changed since in a way that matters
+    /// ([`crate::remote_claims::marker_holds`]), are forgotten.
     pub(crate) fn graph(&self, cx: &App) -> Option<PickGraph> {
         let mut graph = self.parts().host.graph(cx)?;
-        for (task, leaves) in self.0.taken_finished.borrow().iter() {
-            graph.mark_finished(task, leaves.iter().map(String::as_str));
+        let mut taken = self.0.taken_finished.borrow_mut();
+        taken.retain(|task, (leaves, todos)| {
+            let now = crate::remote_claims::leaves_now(&graph, task);
+            now.is_some()
+                && crate::remote_claims::marker_holds(
+                    OwnerState::Active,
+                    leaves,
+                    todos,
+                    now.as_ref(),
+                )
+        });
+        for (task, (leaves, todos)) in taken.iter() {
+            graph.mark_finished(
+                task,
+                leaves
+                    .iter()
+                    .map(|leaf| (leaf.as_str(), todos.get(leaf).map(Vec::as_slice))),
+            );
         }
         Some(graph)
+    }
+
+    /// Counts the leaves `finished` (with their todos) under `task` done from now on, finished
+    /// by an earlier owner.
+    fn take_finished(&self, task: &TaskId, (leaves, todos): crate::remote_claims::FinishedLeaves) {
+        if leaves.is_empty() {
+            return;
+        }
+        let mut taken = self.0.taken_finished.borrow_mut();
+        let entry = taken.entry(task.clone()).or_default();
+        entry.0.extend(leaves);
+        entry.1.extend(todos);
     }
 
     pub(crate) fn downgrade(&self) -> Weak<Inner> {
@@ -2249,7 +2281,7 @@ impl Dispatcher {
         let run = bongos_hosted_model::note::HostedRun::from_env();
         let weak = self.downgrade();
         cx.spawn(async move |cx| {
-            let found = crate::remote_claims::recover(
+            let found = crate::remote_claims::recover_record(
                 remote.state.as_ref(),
                 &remote.engine,
                 &lane,
@@ -2269,7 +2301,10 @@ impl Dispatcher {
         &self,
         lane: &LaneId,
         of_store: bool,
-        found: Result<Option<TaskId>, bongos_project_repo::StateError>,
+        found: Result<
+            Option<(TaskId, crate::remote_claims::TaskClaim)>,
+            bongos_project_repo::StateError,
+        >,
         cx: &mut App,
     ) {
         self.0.claims.borrow_mut().remove(lane);
@@ -2294,7 +2329,14 @@ impl Dispatcher {
                 return;
             }
         };
-        if let Some(task) = task {
+        if let Some((task, record)) = task {
+            // The leaves the record says its owners finished count as done again, while its
+            // marker holds against the definition now, so the lane does not do them again and
+            // its release writes them back.
+            if let Some(graph) = self.parts().host.graph(cx) {
+                let now = crate::remote_claims::leaves_now(&graph, &task);
+                self.take_finished(&task, record.finished_against(now.as_ref()));
+            }
             if of_store {
                 // Without the graph the lane cannot tell an ended task: it looks again at the
                 // next pass.
@@ -2377,11 +2419,35 @@ impl Dispatcher {
     ) {
         // A lane that holds no task in the store may drop the claim its lane ref still names; a
         // store that cannot be read drops nothing (the passes release it later).
-        let replaces_previous = self
-            .parts()
-            .writer
-            .read(read_state)
-            .is_ok_and(|state| !self.lanes_hold(&state).iter().any(|(_, by)| by == &lane));
+        let read = self.parts().writer.read(read_state);
+        let replaces_previous = read
+            .as_ref()
+            .is_ok_and(|state| !self.lanes_hold(state).iter().any(|(_, by)| by == &lane));
+        // A leftover previous task the lane has done keeps its done record when replaced.
+        let previous_kept = match &read {
+            Ok(state) if replaces_previous => {
+                let done: Vec<&TaskId> = state
+                    .owners
+                    .iter()
+                    .filter(|(_, owner)| {
+                        owner.state == OwnerState::Done && owner.lane.as_ref() == Some(&lane)
+                    })
+                    .map(|(task, _)| task)
+                    .collect();
+                let graph = if done.is_empty() {
+                    None
+                } else {
+                    self.graph(cx)
+                };
+                done.into_iter()
+                    .filter_map(|task| {
+                        let kept = self.kept_at_release(state, graph.as_ref(), task)?;
+                        Some((task.clone(), kept))
+                    })
+                    .collect()
+            }
+            _ => BTreeMap::new(),
+        };
         self.0.claims.borrow_mut().insert(lane.clone());
         let waiter = self.parts().host.claim_waiter(cx);
         let runs_on = crate::engine_scope::runs_on_label(
@@ -2399,8 +2465,8 @@ impl Dispatcher {
                 candidates
                     .iter()
                     .filter_map(|task| {
-                        let names = crate::remote_claims::leaf_names(&graph, task)?;
-                        Some((task.clone(), names))
+                        let now = crate::remote_claims::leaves_now(&graph, task)?;
+                        Some((task.clone(), now))
                     })
                     .collect()
             })
@@ -2410,6 +2476,7 @@ impl Dispatcher {
             lane,
             candidates,
             leaves,
+            previous_kept,
             runs_on: Some(runs_on),
             replaces_previous,
             at: unix_now(self.parts().host.as_ref()),
@@ -2496,14 +2563,7 @@ impl Dispatcher {
     /// A task the store already has an owner for keeps it: this engine knows the task better.
     fn take_over(&self, lane: &LaneId, task: &TaskId, kept: &crate::remote_claims::KeptState) {
         // The leaves the earlier owner finished count as done here, so no lane does them again.
-        if !kept.finished.is_empty() {
-            self.0
-                .taken_finished
-                .borrow_mut()
-                .entry(task.clone())
-                .or_default()
-                .extend(kept.finished.iter().cloned());
-        }
+        self.take_finished(task, (kept.finished.clone(), kept.finished_todos.clone()));
         let now = self.parts().host.now();
         let written = self.parts().writer.transact(|tx| {
             let state = read_state_in(tx)?;
@@ -2702,6 +2762,11 @@ impl Dispatcher {
                     // Released, or nothing on the remote names this lane and task any more.
                     Ok(_) => {
                         inner.held.borrow_mut().remove(&key);
+                        // The remote has the finished leaves now; this engine counts them again
+                        // only once a lane of it takes the task over again.
+                        if !inner.held.borrow().iter().any(|(held, _)| held == &task) {
+                            inner.taken_finished.borrow_mut().remove(&task);
+                        }
                         // A lane may have waited for this release to claim the task again.
                         Dispatcher(inner).reevaluate(&lane, cx);
                     }

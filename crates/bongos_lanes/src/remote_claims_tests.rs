@@ -30,8 +30,8 @@ use crate::dispatcher_tests::counts_tests::{profile, set_count};
 use crate::dispatcher_tests::{Harness, builds, finish, harness, leaf, start, start_request};
 use crate::remote_claims::{
     ClaimNotes, ClaimOutcome, ClaimOwner, ClaimRequest, Decided, KeptState, LaneClaim,
-    LanesAuthority, Skip, TaskClaim, adopted_owner, claim, decide, give_back_earlier, held_claims,
-    lane_key, recover, release, task_ended, task_key,
+    LanesAuthority, LeafNow, LeavesNow, Skip, TaskClaim, adopted_owner, claim, decide,
+    give_back_earlier, held_claims, lane_key, recover, release, task_ended, task_key,
 };
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
@@ -299,6 +299,7 @@ fn request(lane: u32, candidates: &[&str]) -> ClaimRequest {
         runner: None,
         run: None,
         leaves: BTreeMap::new(),
+        previous_kept: BTreeMap::new(),
     }
 }
 
@@ -1311,43 +1312,45 @@ async fn a_won_claim_not_taken_over_a_done_owner_of_its_lane_is_released(cx: &mu
 #[gpui::test]
 async fn a_task_that_ends_again_after_reopening_is_released_again(cx: &mut TestAppContext) {
     let remote = Arc::new(FakeRemote::default());
-    let graph = PickGraph::new(
-        vec![task("g")],
-        vec![PickTask::group("g", &["a"]), leaf("a")],
-    );
-    let harness = remote_harness_with(&remote, graph);
+    let harness = remote_harness(&remote);
     let started = start(&harness, start_request(), cx).await;
     harness.update_graph(|tasks| finish(tasks, "a"));
     harness.set_run("a", RunStatus::Succeeded, cx);
-    let released = task_claim(&remote, "g").unwrap();
+    let released = task_claim(&remote, "a").unwrap();
+    assert_eq!(released.owner(), None);
     assert_eq!(
         released.state,
         Some(OwnerState::Done),
         "released once, done"
     );
 
-    // `g` reopens with another leaf: its done marker no longer holds, so the lane claims it
-    // again and the job ends before any other pass.
+    // `a` reopens: its done marker no longer holds, so the lane claims it again and the job
+    // ends before any other pass.
     harness.update_graph(|tasks| {
-        tasks.retain(|task| task.id.0 != "g");
-        tasks.push(PickTask::group("g", &["a", "b"]));
-        tasks.push(leaf("b"));
+        for task in tasks.iter_mut() {
+            if task.id.0 == "a" {
+                *task = reopened(leaf("a"));
+            }
+        }
     });
     cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
     cx.run_until_parked();
-    assert_eq!(harness.engine.job_tasks(), ["a", "b"]);
-    assert_eq!(task_claim(&remote, "g").unwrap().lane, Some(build(1)));
+    assert_eq!(harness.engine.job_tasks(), ["a", "a"]);
+    assert_eq!(task_claim(&remote, "a").unwrap().lane, Some(build(1)));
 
-    harness.update_graph(|tasks| finish(tasks, "b"));
-    harness.set_run("b", RunStatus::Succeeded, cx);
+    harness.update_graph(|tasks| finish(tasks, "a"));
+    harness.set_run("a", RunStatus::Succeeded, cx);
 
-    let released = task_claim(&remote, "g").unwrap();
+    let released = task_claim(&remote, "a").unwrap();
     assert_eq!(released.owner(), None, "released again");
     assert_eq!(released.state, Some(OwnerState::Done));
-    assert_eq!(
-        released.finished,
-        BTreeSet::from(["a".to_string(), "b".to_string()])
-    );
+    assert_eq!(released.finished, BTreeSet::from(["a".to_string()]));
+}
+
+/// `task` opened again after its work was done: a todo that started is open.
+fn reopened(mut task: PickTask) -> PickTask {
+    task.open_started = true;
+    task
 }
 
 #[gpui::test]
@@ -2263,6 +2266,7 @@ fn kept(state: OwnerState, commit: Option<&str>) -> KeptState {
         state,
         prepared_commit: commit.map(str::to_string),
         finished: BTreeSet::new(),
+        finished_todos: BTreeMap::new(),
     }
 }
 
@@ -3193,6 +3197,14 @@ fn names(names: &[&str]) -> BTreeSet<String> {
     names.iter().map(|name| name.to_string()).collect()
 }
 
+/// The leaves `names` under a task now, with no todos and none opened again.
+fn now(names: &[&str]) -> LeavesNow {
+    names
+        .iter()
+        .map(|name| (name.to_string(), LeafNow::default()))
+        .collect()
+}
+
 /// What a release of work in `state` keeps, with the leaves `finished`.
 fn kept_finished(state: OwnerState, finished: &[&str]) -> KeptState {
     KeptState {
@@ -3285,7 +3297,7 @@ async fn every_engine_skips_a_task_released_done(_cx: &mut TestAppContext) {
         None,
     );
     let before = remote.snapshot(&[tkey("t1")]);
-    let leaves = BTreeMap::from([(task("t1"), names(&["t1"]))]);
+    let leaves = BTreeMap::from([(task("t1"), now(&["t1"]))]);
 
     // A PC's lane and a hosted lane alike.
     for asked in [request(1, &["t1"]), hosted(1, &["t1"], "r1")] {
@@ -3334,9 +3346,9 @@ async fn a_marker_naming_a_leaf_the_definition_no_longer_has_is_ignored(_cx: &mu
         None,
     );
     let leaves = BTreeMap::from([
-        (task("t1"), names(&["a"])),
-        (task("t2"), names(&["a", "b"])),
-        (task("t3"), names(&["a", "b"])),
+        (task("t1"), now(&["a"])),
+        (task("t2"), now(&["a", "b"])),
+        (task("t3"), now(&["a", "b"])),
     ]);
     let ask = |lane: u32, id: &str| ClaimRequest {
         leaves: leaves.clone(),
@@ -3379,7 +3391,7 @@ async fn a_persons_take_over_keeps_the_finished_leaves(_cx: &mut TestAppContext)
         Some(&hosted_note(1, "tree-a")),
     );
     let asked = ClaimRequest {
-        leaves: BTreeMap::from([(task("g"), names(&["a", "b"]))]),
+        leaves: BTreeMap::from([(task("g"), now(&["a", "b"]))]),
         ..request(1, &["g"])
     };
 
@@ -3479,4 +3491,176 @@ async fn an_engine_taking_over_an_owner_with_one_leaf_finished_runs_only_the_oth
     assert_eq!(record.owner(), None);
     assert_eq!(record.state, Some(OwnerState::Done));
     assert_eq!(record.finished, names(&["a", "b"]));
+}
+
+fn todos(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| name.to_string()).collect()
+}
+
+/// `task` with the todos `names`.
+fn with_todos(mut task: PickTask, names: &[&str]) -> PickTask {
+    task.todos = todos(names);
+    task
+}
+
+#[gpui::test]
+async fn a_done_marker_is_ignored_once_a_leaf_got_another_todo_or_was_opened_again(
+    _cx: &mut TestAppContext,
+) {
+    let _notes = ClaimNotes::scoped();
+    let done = KeptState {
+        finished_todos: BTreeMap::from([("t1".to_string(), todos(&["implement"]))]),
+        ..kept_finished(OwnerState::Done, &["t1"])
+    };
+    let leaf_now = |names: &[&str], reopened: bool| {
+        BTreeMap::from([(
+            "t1".to_string(),
+            LeafNow {
+                todos: todos(names),
+                reopened,
+            },
+        )])
+    };
+    // The same definition keeps the marker; a record from before the todos were kept too.
+    assert!(done.marker_holds(Some(&leaf_now(&["implement"], false))));
+    let old = kept_finished(OwnerState::Done, &["t1"]);
+    assert!(old.marker_holds(Some(&leaf_now(&["implement", "fix"], false))));
+    // Another todo, or the leaf opened again: the marker no longer holds.
+    assert!(!done.marker_holds(Some(&leaf_now(&["implement", "fix"], false))));
+    assert!(!done.marker_holds(Some(&leaf_now(&["implement"], true))));
+    assert!(!old.marker_holds(Some(&leaf_now(&[], true))));
+
+    let remote = Arc::new(FakeRemote::default());
+    released(&remote, "t1", Some(&done), None);
+    let text = remote.records.lock()[&tkey("t1")].body.clone();
+    assert_eq!(
+        toml::from_str::<TaskClaim>(&text).unwrap(),
+        TaskClaim::released(&done)
+    );
+    let ask = |lane: u32, now: LeavesNow| ClaimRequest {
+        leaves: BTreeMap::from([(task("t1"), now)]),
+        ..request(lane, &["t1"])
+    };
+    // Unchanged: skipped as finished, waiting to merge.
+    let outcome = claim_on(&remote, &ask(1, leaf_now(&["implement"], false))).await;
+    assert!(
+        matches!(&outcome, ClaimOutcome::Idle { skipped, .. } if skipped[0].skip == Skip::Done),
+        "{outcome:?}"
+    );
+    assert_eq!(remote.swap_count(), 0);
+    // A new todo: taken as an ordinary released record, with nothing kept.
+    assert_eq!(
+        claim_on(&remote, &ask(1, leaf_now(&["implement", "fix"], false))).await,
+        ClaimOutcome::Claimed {
+            task: task("t1"),
+            adopted: false,
+            taken_over: None,
+        }
+    );
+    let record = task_claim(&remote, "t1").unwrap();
+    assert!(record.owned_by(&engine(), &build(1)), "{record:?}");
+    assert!(record.finished.is_empty() && record.finished_todos.is_empty());
+}
+
+#[gpui::test]
+async fn a_fresh_engine_takes_a_task_released_done_whose_leaf_got_another_todo(
+    cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let earlier = remote_harness_with(
+        &remote,
+        PickGraph::new(vec![task("a")], vec![with_todos(leaf("a"), &["implement"])]),
+    );
+    let _earlier = start(&earlier, start_request(), cx).await;
+    earlier.update_graph(|tasks| finish(tasks, "a"));
+    earlier.set_run("a", RunStatus::Succeeded, cx);
+    let marked = task_claim(&remote, "a").unwrap();
+    assert_eq!(marked.state, Some(OwnerState::Done));
+    assert_eq!(
+        marked.finished_todos,
+        BTreeMap::from([("a".to_string(), todos(&["implement"]))])
+    );
+
+    // A person added a todo to `a`: the fresh engine's definition has it, so `a` runs again.
+    let fresh = remote_harness_with(
+        &remote,
+        PickGraph::new(
+            vec![task("a")],
+            vec![with_todos(leaf("a"), &["implement", "fix"])],
+        ),
+    );
+    let _fresh = start(&fresh, start_request(), cx).await;
+
+    assert_eq!(fresh.engine.job_tasks(), ["a"]);
+    let record = task_claim(&remote, "a").unwrap();
+    assert!(record.owned_by(&engine(), &build(1)), "{record:?}");
+    assert!(record.finished.is_empty());
+}
+
+#[gpui::test]
+async fn a_restarted_engine_keeps_the_leaves_its_lane_took_over_finished(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    // Another engine's lane finished `a` under `g`, stopped and released it; this engine's lane
+    // took it over and runs `b`.
+    released(
+        &remote,
+        "g",
+        Some(&kept_finished(OwnerState::Stopped, &["a"])),
+        None,
+    );
+    let first = remote_harness_with(&remote, group_of_two());
+    let _first = start(&first, start_request(), cx).await;
+    assert_eq!(first.engine.job_tasks(), ["b"]);
+
+    // The PC restarts: a new dispatcher of the same engine, its store keeping the owner, over
+    // the same remote. It adopts its claim and still counts `a` finished.
+    let second = remote_harness_with(&remote, group_of_two());
+    second
+        .writer
+        .transact(|tx| put_owner(tx, &task("g"), &owner(&build(1), OwnerState::Active)))
+        .unwrap();
+    let _second = start(&second, start_request(), cx).await;
+
+    assert_eq!(second.engine.job_tasks(), ["b"], "a is not run again");
+    assert_eq!(task_claim(&remote, "g").unwrap().finished, names(&["a"]));
+
+    // `b` finishes: the release marks both done.
+    second.update_graph(|tasks| finish(tasks, "b"));
+    second.set_run("b", RunStatus::Succeeded, cx);
+
+    assert_eq!(second.engine.job_tasks(), ["b"]);
+    let record = task_claim(&remote, "g").unwrap();
+    assert_eq!(record.owner(), None);
+    assert_eq!(record.state, Some(OwnerState::Done));
+    assert_eq!(record.finished, names(&["a", "b"]));
+}
+
+#[gpui::test]
+async fn a_claim_replacing_a_previous_task_done_there_keeps_its_done_record(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &request(1, &["t0"])).await;
+    let swaps = remote.swap_count();
+    let done = kept_finished(OwnerState::Done, &["t0"]);
+    let asked = ClaimRequest {
+        replaces_previous: true,
+        previous_kept: BTreeMap::from([(task("t0"), done.clone())]),
+        ..request(1, &["t1"])
+    };
+
+    assert!(matches!(
+        claim_on(&remote, &asked).await,
+        ClaimOutcome::Claimed { adopted: false, .. }
+    ));
+
+    assert_eq!(remote.swap_count(), swaps + 1, "one swap");
+    assert_eq!(
+        task_claim(&remote, "t0").unwrap(),
+        TaskClaim::released(&done)
+    );
+    assert_eq!(
+        lane_claim(&remote, &engine(), &build(1)).unwrap().task,
+        task("t1")
+    );
 }

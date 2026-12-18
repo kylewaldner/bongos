@@ -439,7 +439,7 @@ fn hosted_explain(
             } else if claim.state == Some(OwnerState::Halted) {
                 claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
             } else if claim
-                .released_done(crate::remote_claims::leaf_names(&lanes.graph, &task).as_ref())
+                .released_done(crate::remote_claims::leaves_now(&lanes.graph, &task).as_ref())
             {
                 claimed.insert(
                     task,
