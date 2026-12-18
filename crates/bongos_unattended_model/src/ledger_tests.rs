@@ -971,3 +971,34 @@ fn the_export_carries_the_hosted_columns_and_an_old_line_still_imports() {
     let rows = import_rows(&[("jobs-2026-12.tsv".to_string(), old)]).unwrap();
     assert_eq!(jobs(&rows)[0].system, "");
 }
+
+#[test]
+fn a_step_whose_gate_a_project_rule_closed_records_that_nobody_was_asked() {
+    let gate = |node: &str, by: &str| {
+        [
+            Event::GateOpened {
+                key: key(node),
+                question: "Go?".to_string(),
+                person_only: false,
+            },
+            Event::GateClosed {
+                key: key(node),
+                by: by.to_string(),
+                edit: None,
+                comment: None,
+            },
+        ]
+    };
+    let mut events = vec![Event::Created];
+    events.extend(gate("work", bongos_workflow_model::record::BY_POLICY));
+    events.push(started("work", 1));
+    events.push(finished("work", 1, 0.0, 1, 1000, None, None));
+    events.extend(gate("review", "kyle"));
+    events.push(started("review", 1));
+    events.push(finished("review", 1, 0.0, 1, 1000, None, None));
+    let all = rows(&events, &[]);
+    let steps = steps(&all);
+    let of = |node: &str| steps.iter().find(|step| step.node == node).unwrap();
+    assert!(of("work").gate_not_asked);
+    assert!(!of("review").gate_not_asked);
+}

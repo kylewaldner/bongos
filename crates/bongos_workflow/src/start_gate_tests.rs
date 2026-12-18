@@ -17,7 +17,7 @@ use crate::lifecycle::BY_PERSON;
 use crate::runtime::fake::FakeRunner;
 use crate::runtime::{EVENTS_FILE, Finish, RunSpec, Runtime, RuntimeError};
 
-const POSTED: &str = r#"
+pub(crate) const POSTED: &str = r#"
 schema = 1
 name = "posted"
 start = "post"
@@ -36,7 +36,7 @@ const QUESTION: &str = "Post this to #team?\n\nThe build is green.";
 
 /// A built-in that asks `question` (when set) before each try and finishes only when told.
 #[derive(Default)]
-struct FakePost {
+pub(crate) struct FakePost {
     question: Mutex<Option<String>>,
     lifted: Mutex<bool>,
     started: Mutex<Vec<(String, NodeKey, u32)>>,
@@ -44,7 +44,7 @@ struct FakePost {
 }
 
 impl FakePost {
-    fn asking(question: &str) -> Arc<Self> {
+    pub(crate) fn asking(question: &str) -> Arc<Self> {
         let node = Self::default();
         *node.question.lock().unwrap() = Some(question.to_string());
         Arc::new(node)
@@ -61,7 +61,7 @@ impl FakePost {
         *self.question.lock().unwrap() = None;
     }
 
-    fn starts(&self) -> usize {
+    pub(crate) fn starts(&self) -> usize {
         self.started.lock().unwrap().len()
     }
 

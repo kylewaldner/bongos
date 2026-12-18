@@ -135,6 +135,9 @@ pub struct WorkflowEngine {
     merger: Merger,
     /// The project repository of each run started in a new-format project.
     projects: RunProjects,
+    /// Whether a node's gate reads the project's `[[gates]]` rules (`github_lanes.enabled`), set
+    /// at every tick ([`crate::gate_policy`]).
+    gate_policy_on: Arc<AtomicBool>,
     /// The runs loaded from disk whose project is not known yet ([`Self::place_runs`]).
     unplaced: Arc<Mutex<BTreeSet<RunId>>>,
     /// The runs whose `runs.unsandboxed` was warned about as misread.
@@ -490,12 +493,17 @@ impl WorkflowEngine {
     /// [`crate::task_link`]), so the lifecycle's runtime is set to hold it.
     pub fn with_lifecycle(dirs: LayerDirs, mut lifecycle: Lifecycle<EngineRunner>) -> Self {
         lifecycle.runtime_mut().hold_success(true);
+        let projects = RunProjects::default();
+        let gate_rules = crate::gate_policy::VerifiedGateRules::new(projects.clone());
+        let gate_policy_on = gate_rules.enabled();
+        lifecycle.runtime_mut().set_gate_rules(Box::new(gate_rules));
         Self {
             dirs,
             runs: Arc::new(Mutex::new(lifecycle)),
             writes: Arc::new(StoreWrites),
             merger: git_merger(),
-            projects: Arc::default(),
+            projects,
+            gate_policy_on,
             unplaced: Arc::default(),
             misread: Arc::default(),
             lookup: ProjectLookup::default(),
@@ -853,6 +861,11 @@ impl WorkflowEngine {
         self.refresh_runner_inputs(cx);
         let settings = WorkflowsSettings::get_global(cx).clone();
         let graph_edits = GraphEditSinks::is_set(cx);
+        self.gate_policy_on.store(
+            bongos_project_repo::GithubLanesSettings::try_get(cx)
+                .is_some_and(|settings| settings.enabled),
+            Ordering::SeqCst,
+        );
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
