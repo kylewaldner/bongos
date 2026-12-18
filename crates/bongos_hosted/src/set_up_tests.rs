@@ -225,6 +225,18 @@ impl Forge for World {
         workflow: &str,
     ) -> Result<(), ForgeError> {
         self.enter("workflow_disable")?;
+        // A workflow exists for the forge only when its file is on the default branch.
+        let base = Self::default_branch_of(&self.state(), repo.as_str());
+        if self
+            .get(
+                repo.as_str(),
+                &base,
+                &format!(".github/workflows/{workflow}"),
+            )
+            .is_none()
+        {
+            return Err(ForgeError::NotFound);
+        }
         self.state()
             .calls
             .push(format!("disabled {repo} {workflow}"));
@@ -451,7 +463,9 @@ fn the_separate_host_gets_a_pull_request_and_the_project_a_landing() {
         "{lines:?}"
     );
     assert!(
-        lines.contains(&format!("{PROJECT}: {WAKE_FILE} (definitions landing)")),
+        lines.contains(&format!(
+            "{PROJECT}: {WAKE_FILE} (pushed to the default branch of {PROJECT})"
+        )),
         "{lines:?}"
     );
 
@@ -494,7 +508,7 @@ fn the_project_repository_as_host_gets_a_landing_and_no_pull_request() {
         proposal
             .lines()
             .iter()
-            .all(|line| line.ends_with("(definitions landing)")),
+            .all(|line| line.ends_with(&format!("(pushed to the default branch of {PROJECT})"))),
         "{:?}",
         proposal.lines()
     );
@@ -607,10 +621,13 @@ fn a_denied_environment_call_is_reported_and_set_up_goes_on() {
         line.contains("FAILED") && line.contains("access denied"),
         "{line}"
     );
-    assert_eq!(
-        disabled(&world).len(),
-        2,
-        "both workflows are still disabled"
+    assert!(
+        report
+            .lines()
+            .iter()
+            .any(|line| line.starts_with("disable bongos-timer.yml: PENDING")),
+        "the disables were still tried: {:?}",
+        report.lines()
     );
     assert_eq!(world.open_prs().len(), 1, "the pull request was opened");
 }
@@ -621,7 +638,14 @@ fn both_workflows_end_disabled() {
         let world = World::new();
         all_secrets(&world);
         let proposal = proposal_of(&input);
-        let report = apply_to(&world, &proposal);
+        let mut report = apply_to(&world, &proposal);
+        if proposal.via == Via::PullRequest {
+            // The workflows reach the default branch when the pull request merges; the rerun
+            // then disables them.
+            merge(&world, HOST, "trunk");
+            world.clear_calls();
+            report = apply_to(&world, &proposal);
+        }
         assert!(!report.has_failures(), "{:?}", report.lines());
         let host = proposal.host.to_string();
         assert_eq!(
@@ -989,4 +1013,69 @@ fn a_plan_that_cannot_be_written_safely_is_refused_with_its_reason() {
     assert!(matches!(refusal, Refusal::Generate(_)), "{refusal:?}");
     assert!(refusal.to_string().contains("40 hexadecimal"), "{refusal}");
     assert_nothing_changes(&input);
+}
+
+#[test]
+fn on_the_pull_request_path_the_first_run_reports_the_disables_as_pending() {
+    let proposal = proposal_of(&separate());
+    let world = World::new();
+    all_secrets(&world);
+    let report = apply_to(&world, &proposal);
+    assert!(!report.has_failures(), "{:?}", report.lines());
+    assert!(disabled(&world).is_empty(), "{:?}", disabled(&world));
+    for name in ["bongos-dispatch.yml", "bongos-timer.yml"] {
+        let step = report
+            .steps
+            .iter()
+            .find(|step| step.name == format!("disable {name}"))
+            .expect("a disable step");
+        match &step.outcome {
+            Outcome::Pending(text) => {
+                assert!(text.contains("not on the default branch"), "{text}");
+                assert!(
+                    text.contains("run set up again after the pull request merges"),
+                    "{text}"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    // The steps after the disables still ran.
+    assert_eq!(world.open_prs().len(), 1);
+}
+
+#[test]
+fn a_rerun_after_the_pull_request_merges_disables_both_workflows() {
+    let proposal = proposal_of(&separate());
+    let world = World::new();
+    all_secrets(&world);
+    apply_to(&world, &proposal);
+    merge(&world, HOST, "trunk");
+    let report = apply_to(&world, &proposal);
+    assert!(!report.has_failures(), "{:?}", report.lines());
+    assert!(
+        !report
+            .steps
+            .iter()
+            .any(|step| matches!(step.outcome, Outcome::Pending(_))),
+        "{:?}",
+        report.lines()
+    );
+    assert_eq!(
+        disabled(&world),
+        vec![
+            format!("{HOST} bongos-dispatch.yml"),
+            format!("{HOST} bongos-timer.yml")
+        ]
+    );
+}
+
+#[test]
+fn the_landing_path_disables_in_the_same_run() {
+    let proposal = proposal_of(&in_project());
+    let world = World::new();
+    all_secrets(&world);
+    let report = apply_to(&world, &proposal);
+    assert!(!report.has_failures(), "{:?}", report.lines());
+    assert_eq!(disabled(&world).len(), 2, "{:?}", disabled(&world));
 }

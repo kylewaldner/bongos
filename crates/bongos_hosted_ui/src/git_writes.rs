@@ -161,9 +161,13 @@ impl GitWrites {
                 .trim()
                 .to_string(),
         };
+        let start = self
+            .git(&work, "git rev-parse", &["rev-parse", "HEAD"], &token)?
+            .trim()
+            .to_string();
         let mut last = String::new();
         for _ in 0..ATTEMPTS {
-            match self.attempt(&work, &target, files, message, &token) {
+            match self.attempt(&work, &start, &target, files, message, &token) {
                 Ok(()) => return Ok(()),
                 Err(error) => last = error,
             }
@@ -171,9 +175,12 @@ impl GitWrites {
         Err(last)
     }
 
+    /// One try, from `start` (the commit the clone began at) when the branch is new, so a commit
+    /// of an earlier failed try is never mistaken for a pushed one.
     fn attempt(
         &self,
         work: &Path,
+        start: &str,
         target: &str,
         files: &[GeneratedFile],
         message: &str,
@@ -189,7 +196,7 @@ impl GitWrites {
             self.git(
                 work,
                 "git checkout",
-                &["checkout", "--quiet", "-f", "-B", target],
+                &["checkout", "--quiet", "-f", "-B", target, start],
                 token,
             )?;
         } else {

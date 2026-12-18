@@ -123,6 +123,9 @@ pub struct JobOptions {
     pub kind: String,
     /// The time between two status reads.
     pub poll: Duration,
+    /// The firing of the scheduled trigger that started this job, when it has one; it is named on
+    /// the job's first log line.
+    pub firing: Option<String>,
 }
 
 /// The state of the job's lane in one status read.
@@ -197,7 +200,13 @@ pub fn run_job(
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     let started = clock.now();
-    log(&format!("github job: kind {}", options.kind));
+    match &options.firing {
+        Some(firing) => log(&format!(
+            "github job: kind {}, firing {firing}",
+            options.kind
+        )),
+        None => log(&format!("github job: kind {}", options.kind)),
+    }
     if let Err(text) = host.start() {
         host.record("start", &text);
         log(
