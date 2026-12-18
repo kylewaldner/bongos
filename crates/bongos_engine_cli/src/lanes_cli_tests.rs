@@ -27,6 +27,7 @@ struct Fake {
     pools: bool,
     work: bool,
     repository: bool,
+    github: bool,
     misses: RefCell<Vec<String>>,
     projects: Vec<ProjectRef>,
     cwd: PathBuf,
@@ -73,6 +74,7 @@ impl Fake {
             pools: true,
             work: true,
             repository: true,
+            github: true,
             misses: RefCell::new(Vec::new()),
             projects: vec![project("p1", "/work/one")],
             cwd: PathBuf::from("/elsewhere"),
@@ -186,6 +188,10 @@ impl Env for Fake {
 
     fn project_repository_enabled(&self) -> bool {
         self.repository
+    }
+
+    fn github_lanes_enabled(&self) -> bool {
+        self.github
     }
 
     fn now(&self) -> String {
@@ -720,7 +726,7 @@ fn only_the_lanes_words_are_taken() {
     assert!(is_lanes_word(Some("run")));
     assert!(is_lanes_word(Some("host")));
     for word in [
-        "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
+        "trigger", "queue", "pool", "profile", "wait", "decision", "ledger", "github",
     ] {
         assert!(is_lanes_word(Some(word)), "{word}");
     }
@@ -2025,4 +2031,77 @@ fn a_start_word_for_a_checkout_starts_a_host() {
         fake.log()[0],
         "start_host app-id bongos lanes start hand_over=false"
     );
+}
+
+const GITHUB_VERBS: [&str; 7] = [
+    "requirements",
+    "status",
+    "dispatch",
+    "job",
+    "finish",
+    "prepare",
+    "verify-job",
+];
+
+#[test]
+fn there_are_eleven_words_and_the_usage_lists_each() {
+    assert_eq!(WORDS.len(), 11);
+    let usage = usage();
+    for word in WORDS {
+        assert!(is_lanes_word(Some(word)), "{word}");
+        assert!(
+            usage
+                .lines()
+                .any(|line| line.trim_start().starts_with(word)),
+            "{word} is not in the usage:\n{usage}"
+        );
+    }
+}
+
+#[test]
+fn the_github_word_is_refused_while_its_setting_is_off() {
+    let mut fake = Fake::new();
+    fake.github = false;
+    for verb in GITHUB_VERBS {
+        let outcome = fake.run(&format!("github {verb}"));
+        assert_eq!(outcome.code, EXIT_REFUSED, "{verb}");
+        assert_eq!(outcome.stderr, format!("{GITHUB_OFF}\n"), "{verb}");
+    }
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+    // The other words do not look at the setting.
+    assert_eq!(fake.run("lanes status").code, EXIT_DONE);
+}
+
+#[test]
+fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
+    let fake = Fake::new();
+    for verb in GITHUB_VERBS {
+        let outcome = fake.run(&format!("github {verb}"));
+        assert_eq!(outcome.code, EXIT_DONE, "{verb}");
+    }
+    assert_eq!(
+        fake.log(),
+        GITHUB_VERBS
+            .iter()
+            .map(|verb| format!("read_mode p1 github {verb}"))
+            .collect::<Vec<_>>()
+    );
+    let fake = Fake::new();
+    fake.run("github requirements --json");
+    assert_eq!(fake.log(), ["read_mode p1 github requirements --json"]);
+}
+
+#[test]
+fn github_requirements_and_status_go_to_the_writer_as_the_github_command() {
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("github requirements --json").code, EXIT_DONE);
+    assert_eq!(fake.run("github status").code, EXIT_DONE);
+    assert_eq!(fake.run("github prepare").code, EXIT_DONE);
+    let sent = fake.sent();
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "requirements");
+    assert_eq!(payload["json"], true);
+    assert_eq!(extension_of(&sent[1]).1["verb"], "status");
+    assert_eq!(extension_of(&sent[2]).1["verb"], "prepare");
 }

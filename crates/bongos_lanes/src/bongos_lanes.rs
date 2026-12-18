@@ -32,6 +32,7 @@ mod engine_scope;
 mod env;
 mod exporter;
 mod gate_notify;
+mod github_host;
 mod hooks;
 mod host;
 mod job_trees;
@@ -215,6 +216,7 @@ pub fn init(cx: &mut App) {
     register_needs_you(cx);
     register_host(cx);
     read_modes::register(cx);
+    github_host::register(cx);
     observe_gates(notify::GateNotifier::system(), cx);
     WriterParticipants::register(Rc::new(recovery::LanesRecovery), cx);
     wait_graph_source::init(cx);
