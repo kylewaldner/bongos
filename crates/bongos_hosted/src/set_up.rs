@@ -383,7 +383,7 @@ pub fn apply(
         let name = file.rsplit('/').next().unwrap_or(file);
         match forge.workflow_disable(call, &proposal.host, name) {
             Ok(()) => report.push(format!("disable {name}"), Outcome::Done("disabled".into())),
-            Err(ForgeError::NotFound) => report.push(
+            Err(ForgeError::NotFound) if proposal.via == Via::PullRequest => report.push(
                 format!("disable {name}"),
                 Outcome::Pending(format!(
                     "{name} is not on the default branch of {} yet; run set up again after the \
