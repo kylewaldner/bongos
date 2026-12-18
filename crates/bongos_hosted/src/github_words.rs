@@ -27,6 +27,10 @@ pub const HOST_ONLY: &str =
 pub const JOB_PROCESS: &str =
     "runs as bongos-headless github job --project <checkout> --kind <kind>";
 
+/// What `dispatch` says when it reaches the read mode: it is a process mode of its own.
+pub const DISPATCH_PROCESS: &str =
+    "runs as bongos-headless github dispatch --project <checkout> [--report]";
+
 /// What a verb whose work is not built yet says.
 pub const NOT_AVAILABLE_YET: &str = "not available yet";
 
@@ -108,7 +112,10 @@ pub fn answer(
             Err(Refusal::refused(format!("github {verb} {HOST_ONLY}")))
         }
         "job" => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
-        "dispatch" | "finish" | "verify-job" => Err(Refusal::refused(format!(
+        "dispatch" => Err(Refusal::refused(format!(
+            "github dispatch {DISPATCH_PROCESS}"
+        ))),
+        "finish" | "verify-job" => Err(Refusal::refused(format!(
             "github {verb}: {NOT_AVAILABLE_YET}"
         ))),
         other => Err(Refusal::usage(format!(

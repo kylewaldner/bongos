@@ -150,7 +150,7 @@ fn runs_args_exact() {
             "--limit",
             "5",
             "--json",
-            "databaseId,status,conclusion,attempt,url,createdAt"
+            "databaseId,status,conclusion,attempt,url,createdAt,displayTitle"
         ])
     );
     assert_eq!(
@@ -370,4 +370,24 @@ fn secrets_values_never_appear() {
     assert!(!dump.contains("s3cr3t-value"));
     assert!(!dump.contains("tok-zzz"));
     assert!(dump.contains("<redacted>"));
+}
+
+#[test]
+fn owner_view_args_exact() {
+    assert_eq!(owner_view_args("acme"), strs(&["api", "users/acme"]));
+    assert_eq!(owner_view_args("a b"), strs(&["api", "users/a%20b"]));
+}
+
+#[test]
+fn fake_owner_is_user_replays_and_records() {
+    let forge = FakeForge::new();
+    forge.push_owner_is_user(Ok(true));
+    let opts = CallOptions::default();
+    assert_eq!(forge.owner_is_user(&opts, "someone"), Ok(true));
+    assert!(matches!(
+        forge.owner_is_user(&opts, "acme"),
+        Err(ForgeError::Other(_))
+    ));
+    assert_eq!(forge.calls()[0].method, "owner_is_user");
+    assert_eq!(forge.calls()[1].args, strs(&["acme"]));
 }

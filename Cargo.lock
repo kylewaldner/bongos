@@ -2917,10 +2917,14 @@ dependencies = [
  "bongos_confine",
  "bongos_forge",
  "bongos_hosted_model",
+ "bongos_project_repo_model",
  "bongos_workflow_model",
+ "chrono",
+ "serde",
  "serde_json",
  "smol",
  "tempfile",
+ "toml 0.8.23",
  "util",
 ]
 

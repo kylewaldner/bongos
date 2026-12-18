@@ -47,6 +47,7 @@ struct Checker<'a> {
     options: &'a PresenceOptions,
     repos: BTreeMap<String, Result<RepoInfo, ForgeError>>,
     secrets: BTreeMap<String, Result<Vec<String>, ForgeError>>,
+    owners: BTreeMap<String, bool>,
 }
 
 fn unknown(error: &ForgeError) -> Presence {
@@ -82,6 +83,19 @@ impl<'a> Checker<'a> {
             .clone()
     }
 
+    /// Whether `owner` is a personal account: listed in the options, else as the forge says. An
+    /// owner the forge cannot answer for is not known to be a person.
+    fn is_user(&mut self, owner: &str) -> bool {
+        if self.options.user_owners.contains(owner) {
+            return true;
+        }
+        let (forge, call) = (self.forge, &self.options.call);
+        *self
+            .owners
+            .entry(owner.to_string())
+            .or_insert_with(|| forge.owner_is_user(call, owner).unwrap_or(false))
+    }
+
     fn secret(&mut self, requirement: &mut Requirement) {
         let Some(home) = self
             .plan
@@ -109,7 +123,7 @@ impl<'a> Checker<'a> {
             Ok(_) => {
                 let owner = slug.as_str().split('/').next().unwrap_or_default();
                 requirement.notes.push(format!("add it to {slug}"));
-                requirement.presence = if self.options.user_owners.contains(owner) {
+                requirement.presence = if self.is_user(owner) {
                     Presence::Missing
                 } else {
                     Presence::unknown(format!(
@@ -298,6 +312,7 @@ pub fn with_presence_options(
         options,
         repos: BTreeMap::new(),
         secrets: BTreeMap::new(),
+        owners: BTreeMap::new(),
     };
     for requirement in &mut list {
         match requirement.kind {

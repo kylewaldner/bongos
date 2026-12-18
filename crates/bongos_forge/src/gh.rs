@@ -18,7 +18,7 @@ use crate::{
 };
 
 const PR_FIELDS: &str = "number,url,state,headRefName";
-const RUN_FIELDS: &str = "databaseId,status,conclusion,attempt,url,createdAt";
+const RUN_FIELDS: &str = "databaseId,status,conclusion,attempt,url,createdAt,displayTitle";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn s(value: &str) -> String {
@@ -186,6 +186,11 @@ pub fn secret_set_args(repo: &RepoRef, environment: &str, name: &str) -> Vec<Str
 
 pub fn repo_view_args(repo: &RepoRef) -> Vec<String> {
     vec![s("api"), format!("repos/{repo}")]
+}
+
+/// Reads an account: its `type` is `User` for a person and `Organization` otherwise.
+pub fn owner_view_args(owner: &str) -> Vec<String> {
+    vec![s("api"), format!("users/{}", encode(owner))]
 }
 
 pub fn file_view_args(repo: &RepoRef, path: &str, git_ref: &str) -> Vec<String> {
@@ -372,6 +377,8 @@ struct RawListedRun {
     attempt: Option<u32>,
     url: String,
     created_at: String,
+    #[serde(default)]
+    display_title: String,
 }
 
 #[derive(Deserialize)]
@@ -383,6 +390,10 @@ struct RawApiRun {
     path: Option<String>,
     html_url: String,
     created_at: String,
+    #[serde(default)]
+    display_title: Option<String>,
+    #[serde(default)]
+    name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -410,6 +421,12 @@ struct RawRepo {
 struct RawFile {
     content: String,
     sha: String,
+}
+
+#[derive(Deserialize)]
+struct RawOwner {
+    #[serde(rename = "type")]
+    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -536,6 +553,7 @@ impl Forge for GhForge {
                 workflow: s(workflow),
                 url: run.url,
                 created_at: run.created_at,
+                name: run.display_title,
             })
             .collect())
     }
@@ -555,6 +573,7 @@ impl Forge for GhForge {
             workflow: raw.path.unwrap_or_default(),
             url: raw.html_url,
             created_at: raw.created_at,
+            name: raw.display_title.or(raw.name).unwrap_or_default(),
         })
     }
 
@@ -604,6 +623,11 @@ impl Forge for GhForge {
             allow_squash_merge: raw.allow_squash_merge,
             allow_rebase_merge: raw.allow_rebase_merge,
         })
+    }
+
+    fn owner_is_user(&self, opts: &CallOptions, owner: &str) -> Result<bool, ForgeError> {
+        let raw: RawOwner = self.json(opts, &owner_view_args(owner))?;
+        Ok(raw.kind == "User")
     }
 
     fn file_view(
