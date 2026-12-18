@@ -19,6 +19,14 @@ use crate::requirements::{PresenceOptions, with_presence_options};
 pub const AUTHORITY_REFUSAL: &str =
     "hosted lanes need GitHub authority; run project: hand over authority first";
 
+/// What a verb that only the engine host of the project serves says when no host runs.
+pub const HOST_ONLY: &str =
+    "runs inside the project's engine host; start one with lanes start --project <checkout>";
+
+/// What `job` says when it reaches the read mode: it is a process mode of its own.
+pub const JOB_PROCESS: &str =
+    "runs as bongos-headless github job --project <checkout> --kind <kind>";
+
 /// What a verb whose work is not built yet says.
 pub const NOT_AVAILABLE_YET: &str = "not available yet";
 
@@ -96,7 +104,11 @@ pub fn answer(
                 Ok(status_text(&loaded, json))
             }
         }
-        "prepare" | "dispatch" | "job" | "finish" | "verify-job" => Err(Refusal::refused(format!(
+        "prepare" | "give-back" | "preflight" => {
+            Err(Refusal::refused(format!("github {verb} {HOST_ONLY}")))
+        }
+        "job" => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
+        "dispatch" | "finish" | "verify-job" => Err(Refusal::refused(format!(
             "github {verb}: {NOT_AVAILABLE_YET}"
         ))),
         other => Err(Refusal::usage(format!(
@@ -169,6 +181,7 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 "provider_job_limit_minutes": hosted.timing.provider_job_limit_minutes,
                 "job_minutes": hosted.timing.job_minutes,
                 "stop_new_work_minutes": hosted.timing.stop_new_work_minutes,
+                "idle_exit_seconds": hosted.timing.idle_exit_seconds,
             },
         });
         return serde_json::to_string_pretty(&doc).unwrap_or_default();
