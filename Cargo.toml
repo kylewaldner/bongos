@@ -283,6 +283,7 @@ members = [
     "crates/bongos_lanes",
     "crates/bongos_lanes_model",
     "crates/bongos_lanes_ui",
+    "crates/bongos_hosted_ui",
     "crates/bongos_scratch",
     "crates/bongos_notes",
     "crates/bongos_authority",
@@ -623,6 +624,7 @@ bongos_workflow = { path = "crates/bongos_workflow" }
 bongos_lanes = { path = "crates/bongos_lanes" }
 bongos_lanes_model = { path = "crates/bongos_lanes_model" }
 bongos_lanes_ui = { path = "crates/bongos_lanes_ui" }
+bongos_hosted_ui = { path = "crates/bongos_hosted_ui" }
 bongos_scratch = { path = "crates/bongos_scratch" }
 bongos_notes = { path = "crates/bongos_notes" }
 bongos_authority = { path = "crates/bongos_authority" }

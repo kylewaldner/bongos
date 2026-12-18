@@ -25,7 +25,12 @@ const HELD_BY_RESTORE: &str = "is being restored";
 const POLL: Duration = Duration::from_secs(2);
 
 /// Runs the job of `kind` for `project`; the driver's lines go to standard output as they come.
-pub(super) fn run(project: &ProjectRef, kind: &str, env: &dyn Env) -> Outcome {
+pub(super) fn run(
+    project: &ProjectRef,
+    kind: &str,
+    firing: Option<&str>,
+    env: &dyn Env,
+) -> Outcome {
     let mut host = CliJobHost {
         project: project.clone(),
         env,
@@ -37,6 +42,7 @@ pub(super) fn run(project: &ProjectRef, kind: &str, env: &dyn Env) -> Outcome {
     let options = JobOptions {
         kind: kind.to_string(),
         poll: POLL,
+        firing: firing.map(str::to_string),
     };
     let code = run_job(&mut host, &clock, &options, &mut |line| {
         let mut out = std::io::stdout().lock();

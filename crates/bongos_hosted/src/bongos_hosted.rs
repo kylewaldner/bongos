@@ -8,6 +8,7 @@
 //! - [`finish`]: the give-back of a hosted job's work and claim, at its start, end and finish.
 //! - [`github_words`]: the answers of the `github` command line word.
 //! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
+//! - [`set_up`]: the logic of `github: set up`, UI-free.
 
 pub mod checkouts;
 pub mod dispatch;
@@ -15,6 +16,7 @@ pub mod finish;
 pub mod github_words;
 pub mod job;
 pub mod requirements;
+pub mod set_up;
 
 #[cfg(test)]
 mod checkouts_tests;
@@ -28,3 +30,5 @@ mod github_words_tests;
 mod job_tests;
 #[cfg(test)]
 mod requirements_tests;
+#[cfg(test)]
+mod set_up_tests;

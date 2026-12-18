@@ -207,6 +207,7 @@ fn options() -> JobOptions {
     JobOptions {
         kind: "build".to_string(),
         poll: Duration::from_secs(2),
+        firing: None,
     }
 }
 
@@ -685,4 +686,24 @@ fn job_a_paused_lane_with_no_usage_limit_gives_back_at_rest_with_no_pause() {
     assert_eq!(code, EXIT_AT_REST, "{log:#?}");
     assert!(host.calls.contains(&"give-back end at rest".to_string()));
     assert_eq!(host.seams.as_ref().unwrap().pause, None);
+}
+
+#[test]
+fn job_names_its_firing_on_the_first_log_line() {
+    let start_fails = || FakeHost {
+        fail: Some("start".to_string()),
+        ..FakeHost::default()
+    };
+    let mut options = options();
+    options.firing = Some("nightly".to_string());
+    let mut log = Vec::new();
+    run_job(
+        &mut start_fails(),
+        &FakeClock::new(),
+        &options,
+        &mut |line| log.push(line.to_string()),
+    );
+    assert_eq!(log[0], "github job: kind build, firing nightly");
+    let (_, plain) = run(&mut start_fails(), &FakeClock::new());
+    assert_eq!(plain[0], "github job: kind build");
 }

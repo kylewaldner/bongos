@@ -2291,3 +2291,40 @@ fn github_job_needs_a_kind_and_starts_nothing_without_one() {
     assert!(outcome.stderr.contains("--kind"), "{}", outcome.stderr);
     assert!(fake.log().is_empty(), "{:?}", fake.log());
 }
+
+/// The shapes the generated workflow files call (`github dispatch --project`, `github job
+/// --project --kind [--firing]` and a bare `github finish`) are all accepted by the word.
+#[test]
+fn the_generated_workflows_command_shapes_parse() {
+    let parse = |line: &str| {
+        let args = std::iter::once("bongos").chain(line.split_whitespace());
+        LanesCli::try_parse_from(args).map_err(|error| error.to_string())
+    };
+    let job = parse("github job --project /p --kind implement").unwrap();
+    assert_eq!(job.project.as_deref(), Some("/p"));
+    let fired = parse("github job --project /p --kind implement --firing f1").unwrap();
+    let Word::Github {
+        verb: GithubWord::Job { kind, firing },
+    } = fired.word
+    else {
+        panic!("not a job");
+    };
+    assert_eq!(kind.as_deref(), Some("implement"));
+    assert_eq!(firing.as_deref(), Some("f1"));
+    let dispatch = parse("github dispatch --project /p").unwrap();
+    assert_eq!(dispatch.project.as_deref(), Some("/p"));
+    let Word::Github {
+        verb: GithubWord::Dispatch { args },
+    } = dispatch.word
+    else {
+        panic!("not a dispatch");
+    };
+    assert!(args.is_empty(), "--project is not swallowed: {args:?}");
+    let finish = parse("github finish").unwrap();
+    assert!(matches!(
+        finish.word,
+        Word::Github {
+            verb: GithubWord::Finish { .. }
+        }
+    ));
+}

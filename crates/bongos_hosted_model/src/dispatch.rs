@@ -10,6 +10,15 @@ use crate::Switches;
 pub struct WorkItem {
     /// Halted, or claimed elsewhere: never counted as ready.
     pub halted: bool,
+    /// Released with all its work finished, waiting to merge: never counted as ready.
+    pub done: bool,
+}
+
+impl WorkItem {
+    /// Whether a lane run could take it.
+    pub fn ready(&self) -> bool {
+        !self.halted && !self.done
+    }
 }
 
 /// A lane ref of a kind's slot.
@@ -223,7 +232,7 @@ pub fn plan(input: &PlanInput) -> Plan {
         out.fired.push(firing.clone());
     }
 
-    let ready_of = |kind: &KindInput| kind.explain.iter().filter(|w| !w.halted).count() as u32;
+    let ready_of = |kind: &KindInput| kind.explain.iter().filter(|w| w.ready()).count() as u32;
     // Kinds with ready work and nothing live keep one slot of the total.
     let needs_reserve: Vec<bool> = input
         .kinds
@@ -273,7 +282,7 @@ mod tests {
         KindInput {
             name: name.into(),
             cap,
-            explain: vec![WorkItem { halted: false }; ready],
+            explain: vec![WorkItem::default(); ready],
             lanes: Vec::new(),
         }
     }
@@ -421,12 +430,32 @@ mod tests {
     #[test]
     fn dispatch_halted_work_is_not_ready() {
         let mut k = kind("feature", 3, 1);
-        k.explain.push(WorkItem { halted: true });
-        k.explain.push(WorkItem { halted: true });
+        let halted = WorkItem {
+            halted: true,
+            ..WorkItem::default()
+        };
+        k.explain.push(halted);
+        k.explain.push(halted);
         assert_eq!(starts(&plan(&input(vec![k]))), vec![pair("feature", 1)]);
         let mut k = kind("feature", 3, 0);
-        k.explain.push(WorkItem { halted: true });
+        k.explain.push(halted);
         assert!(plan(&input(vec![k])).starts.is_empty());
+    }
+
+    #[test]
+    fn dispatch_work_finished_and_waiting_to_merge_is_not_ready() {
+        let done = WorkItem {
+            done: true,
+            ..WorkItem::default()
+        };
+        let mut k = kind("feature", 3, 1);
+        k.explain.push(done);
+        k.explain.push(done);
+        assert_eq!(starts(&plan(&input(vec![k]))), vec![pair("feature", 1)]);
+        let mut k = kind("feature", 3, 0);
+        k.explain.push(done);
+        let p = plan(&input(vec![k]));
+        assert!(p.starts.is_empty(), "{p:?}");
     }
 
     #[test]

@@ -101,7 +101,7 @@ fn is_enabled(cx: &App) -> bool {
 /// A repository with no writer (the read mode) has no opened authority and cannot ask for the
 /// writer's record, so its `[authority]` table is read from the project file at the commit it
 /// shows.
-async fn in_transaction(repo: &ProjectRepo) -> bool {
+pub async fn in_transaction(repo: &ProjectRepo) -> bool {
     if let Some(system) = repo.opened_authority() {
         return matches!(system.shared(), SharedWrites::InTransaction);
     }
@@ -762,7 +762,7 @@ impl PassStore for PassState {
 
 /// The token of the dispatcher's provider calls: the actions token the workflow passes, else the
 /// job's own token; with neither, `gh`'s own sign-in.
-fn actions_call() -> CallOptions {
+pub fn actions_call() -> CallOptions {
     [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
         .iter()
         .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
@@ -772,7 +772,7 @@ fn actions_call() -> CallOptions {
 
 /// The repository the workflows run in: the provider's own variable in a workflow run, else the
 /// declared workflow host, else the project's `origin`.
-fn workflow_repository(loaded: &Loaded) -> Option<RepoRef> {
+pub fn workflow_repository(loaded: &Loaded) -> Option<RepoRef> {
     if let Some(slug) = std::env::var("GITHUB_REPOSITORY")
         .ok()
         .and_then(|slug| RepoRef::parse(&slug))
@@ -792,8 +792,8 @@ fn workflow_repository(loaded: &Loaded) -> Option<RepoRef> {
 }
 
 /// What `explain` assigns to each hosted kind over the records of one pass: every remote claim
-/// and every released record kept halted is claimed elsewhere, and the pick prefers as a job of
-/// the kind would.
+/// and every released record kept halted or done is claimed elsewhere, and the pick prefers as
+/// a job of the kind would.
 fn hosted_explain(
     lanes: crate::read_modes::Loaded,
     state: bongos_lanes_model::LanesState,
@@ -827,6 +827,13 @@ fn hosted_explain(
                 );
             } else if claim.state == Some(OwnerState::Halted) {
                 claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
+            } else if claim
+                .released_done(crate::remote_claims::leaves_now(&lanes.graph, &task).as_ref())
+            {
+                claimed.insert(
+                    task,
+                    WaitReason::Other(format!("{id} is {}", crate::remote_claims::DONE_TEXT)),
+                );
             }
         }
         // Enough lanes of the kind that every task it would take is counted.
@@ -1158,11 +1165,25 @@ pub(crate) async fn project_workflow_hashes(
         .collect()
 }
 
+/// The reasons the hosted plan cannot be built; [`load`] fails with it, so a caller can take the
+/// errors with `downcast_ref`.
+#[derive(Debug)]
+pub struct PlanBuildError(pub Vec<bongos_hosted_model::plan::PlanError>);
+
+impl std::fmt::Display for PlanBuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reasons: Vec<String> = self.0.iter().map(ToString::to_string).collect();
+        write!(f, "the hosted plan cannot be built: {}", reasons.join("; "))
+    }
+}
+
+impl std::error::Error for PlanBuildError {}
+
 /// The project's definitions at the commit it shows, as the answers read them, with the
 /// project's profiles and the current hash of each workflow of the project and shipped layers.
 /// Owners known to be personal accounts are not known here: a secret missing from a repository
 /// stays `unknown`.
-async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
+pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
     let commit = repo.shown_commit().await?.0;
     let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let hosted = match file_at(repo, &commit, &hosted_path).await? {
@@ -1191,16 +1212,7 @@ async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
     let lanes = bongos_lanes_model::parse(&lanes_text)
         .map_err(|error| anyhow!("{lanes_path}: line {}: {}", error.line, error.message))?;
     let profiles = profiles_at(repo, &commit).await?;
-    let plan = HostedPlan::build(&project, &hosted, &lanes, &profiles).map_err(|errors| {
-        anyhow!(
-            "the hosted plan cannot be built: {}",
-            errors
-                .iter()
-                .map(ToString::to_string)
-                .collect::<Vec<_>>()
-                .join("; ")
-        )
-    })?;
+    let plan = HostedPlan::build(&project, &hosted, &lanes, &profiles).map_err(PlanBuildError)?;
     // The project repository is the project's own `origin`; its owner is not known to be a person,
     // so a secret missing there stays `unknown`.
     let remote = repo

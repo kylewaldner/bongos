@@ -81,7 +81,7 @@ fn view(tree: &Tree) -> HostedTree<'_> {
     HostedTree {
         files: tree
             .iter()
-            .map(|(path, text)| (path.as_str(), text.as_str()))
+            .map(|(path, text)| (path.as_str(), ("100644", "blob", text.as_str())))
             .collect(),
         texts: tree
             .iter()
@@ -380,4 +380,69 @@ fn hosted_the_verdict_reads_no_setting() {
     let first = hosted_protected(&input);
     assert!(matches!(first, CheckOutcome::Fail { .. }), "{first:?}");
     assert_eq!(hosted_protected(&input), first);
+}
+
+fn entry<'a>(mode: &'a str, kind: &'a str, object: &'a str) -> (&'a str, &'a str, &'a str) {
+    (mode, kind, object)
+}
+
+fn verdict_of(master: HostedTree, new: HostedTree) -> CheckOutcome {
+    hosted_protected(&HostedProtectedInput {
+        master,
+        new,
+        author: AuthorKind::Agent,
+    })
+}
+
+fn refusal_text(outcome: &CheckOutcome) -> String {
+    format!("{outcome:?}")
+}
+
+#[test]
+fn a_mode_only_change_of_a_hosted_workflow_is_a_change() {
+    let master = HostedTree {
+        files: BTreeMap::from([(WORKFLOW, entry("100644", "blob", "abc"))]),
+        texts: BTreeMap::new(),
+    };
+    let mut new = master.clone();
+    new.files.insert(WORKFLOW, entry("100755", "blob", "abc"));
+    let outcome = verdict_of(master.clone(), new);
+    assert_ne!(outcome, CheckOutcome::Pass);
+    assert!(refusal_text(&outcome).contains(WORKFLOW));
+    assert_eq!(verdict_of(master.clone(), master), CheckOutcome::Pass);
+}
+
+#[test]
+fn a_submodule_at_a_protected_path_is_a_change() {
+    let master = HostedTree {
+        files: BTreeMap::from([(WORKFLOW, entry("100644", "blob", "abc"))]),
+        texts: BTreeMap::new(),
+    };
+    let mut new = master.clone();
+    new.files.insert(WORKFLOW, entry("160000", "commit", "abc"));
+    assert_ne!(verdict_of(master, new), CheckOutcome::Pass);
+}
+
+#[test]
+fn a_project_or_lane_table_that_is_not_utf8_is_a_parse_error_not_missing() {
+    for path in [PROJECT, LANES] {
+        let master = HostedTree {
+            files: BTreeMap::from([(path, entry("100644", "blob", "a"))]),
+            texts: BTreeMap::from([(
+                path,
+                if path == PROJECT {
+                    PROJECT_TEXT
+                } else {
+                    LANES_TEXT
+                },
+            )]),
+        };
+        let new = HostedTree {
+            files: BTreeMap::from([(path, entry("100644", "blob", "b"))]),
+            texts: BTreeMap::from([(path, crate::protected::NOT_UTF8)]),
+        };
+        let outcome = verdict_of(master, new);
+        assert_ne!(outcome, CheckOutcome::Pass, "{path}");
+        assert!(refusal_text(&outcome).contains("does not parse"), "{path}");
+    }
 }
