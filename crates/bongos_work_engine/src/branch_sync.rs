@@ -554,6 +554,24 @@ pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Push
             give_back.task_id
         );
     }
+    push_given_back(target, give_back).await
+}
+
+/// [`give_back`] for an end that releases the task's claim afterwards: a last snapshot that
+/// fails is the give-back's error and nothing is pushed after it, so the claim is kept rather
+/// than released with work that never reached `origin`.
+pub async fn give_back_strict(
+    target: &SyncTarget,
+    give_back: &GiveBack,
+) -> Result<Pushed, SyncError> {
+    if let Some(work) = &give_back.work {
+        snapshot_and_push(target, &give_back.task_id, &work.worktree, &work.run_branch).await?;
+    }
+    push_given_back(target, give_back).await
+}
+
+/// The task branch's push of a give-back, after its last snapshot.
+async fn push_given_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Pushed, SyncError> {
     let pushed = push(target, &give_back.branch).await?;
     // With no branch pushed, the snapshot may hold the only copy of the work: it is kept.
     if give_back.succeeded
@@ -566,6 +584,56 @@ pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Push
         );
     }
     Ok(pushed)
+}
+
+/// The tree a given-back task's work is at on `origin`, as a hosted note counts tries on it: the
+/// tree of the task's snapshot ([`wip_ref`]) when it descends from the task branch's tip there,
+/// else the tree of that tip (never a comparison of commit times). `None` when `origin` has
+/// neither. Commits this checkout lacks are fetched first.
+pub async fn given_back_tree(
+    target: &SyncTarget,
+    task_id: &str,
+    branch: &str,
+) -> Result<Option<String>, SyncError> {
+    let git = target.git()?;
+    let snapshot_ref = wip_ref(task_id);
+    let branch_ref = head_ref(branch);
+    let listing = remote(
+        target,
+        &git,
+        &["ls-remote", ORIGIN, &branch_ref, &snapshot_ref],
+    )
+    .await?;
+    let listed = |wanted: &str| {
+        listing
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, name)| *name == wanted)
+            .map(|(sha, _)| sha.to_string())
+    };
+    let (tip, snapshot) = (listed(&branch_ref), listed(&snapshot_ref));
+    let mut missing = Vec::new();
+    for (sha, reference) in [(&tip, &branch_ref), (&snapshot, &snapshot_ref)] {
+        if let Some(sha) = sha
+            && resolve(&git, sha).await?.is_none()
+        {
+            missing.push(reference.clone());
+        }
+    }
+    if !missing.is_empty() {
+        let mut args = vec!["fetch", "--quiet", "--no-tags", ORIGIN];
+        args.extend(missing.iter().map(String::as_str));
+        remote(target, &git, &args).await?;
+    }
+    let commit = match (tip, snapshot) {
+        (Some(tip), Some(snapshot)) if is_ancestor(&git, &tip, &snapshot).await? => snapshot,
+        (Some(tip), _) => tip,
+        (None, Some(snapshot)) => snapshot,
+        (None, None) => return Ok(None),
+    };
+    local(&git, &["rev-parse", &format!("{commit}^{{tree}}")])
+        .await
+        .map(Some)
 }
 
 /// Where a lane job's run branch starts, once [`run_start`] synced the task branch.

@@ -2,11 +2,13 @@ use std::cell::Cell;
 use std::collections::VecDeque;
 use std::time::Duration;
 
+use bongos_hosted_model::note::EndClass;
 use serde_json::{Value, json};
 
+use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
     EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, JobClock, JobHost, JobOptions, JobTiming, LaneView,
-    LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES, run_job,
+    LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES, USAGE_LIMIT_KEY, run_job,
 };
 
 /// A goal and a task id the fake host puts in every answer; the job's log must never hold them.
@@ -42,20 +44,24 @@ struct FakeHost {
     calls: Vec<String>,
     /// The `lanes status` documents, in order; the last one repeats.
     statuses: VecDeque<Result<Value, String>>,
-    fail: Option<&'static str>,
+    fail: Option<String>,
     timing: Option<(u64, u64)>,
+    /// `job_minutes` of the hosted status; its default when `None`.
+    job_minutes: Option<u64>,
     recorded: Vec<String>,
     /// How many status reads to answer before the lane stops after a stop was sent.
     stopped_after_stop: Option<Value>,
     stop_sent: bool,
     /// How many `lanes start` calls answer that the host is not ready yet.
     not_ready_starts: u32,
+    /// When set, the end give-back runs the real give-back over these seams.
+    seams: Option<crate::finish_tests::Fake>,
 }
 
 impl FakeHost {
     fn answer(&mut self, call: &str) -> Result<String, String> {
         self.calls.push(call.to_string());
-        if self.fail == Some(call) {
+        if self.fail.as_deref() == Some(call) {
             Err(format!("{call} refused for task {TASK_ID} ({TASK_TEXT})"))
         } else {
             Ok(format!("{call} done for task {TASK_ID} ({TASK_TEXT})"))
@@ -71,12 +77,56 @@ impl JobHost for FakeHost {
     fn hosted_status(&mut self) -> Result<Value, String> {
         self.answer("github status")?;
         let (idle, stop) = self.timing.unwrap_or((120, 210));
-        Ok(json!({ "timing": { "idle_exit_seconds": idle, "stop_new_work_minutes": stop } }))
+        let job = self.job_minutes.unwrap_or(330);
+        Ok(json!({ "timing": {
+            "idle_exit_seconds": idle,
+            "stop_new_work_minutes": stop,
+            "job_minutes": job,
+        } }))
     }
 
-    fn give_back(&mut self, kind: &str) -> Result<String, String> {
+    fn give_back(
+        &mut self,
+        kind: &str,
+        caller: Caller,
+        outcome: JobOutcome,
+        pause_until: Option<u64>,
+    ) -> Result<String, String> {
         assert_eq!(kind, "build");
-        self.answer("give-back")
+        match caller {
+            Caller::Start => {
+                assert_eq!(outcome, JobOutcome::AtRest);
+                assert_eq!(pause_until, None);
+                self.answer("give-back")
+            }
+            _ => {
+                if let Some(seams) = self.seams.as_mut() {
+                    let request = GiveBackRequest {
+                        caller,
+                        outcome,
+                        pause_until,
+                    };
+                    give_back(seams, &request).map_err(|error| error.to_string())?;
+                }
+                let word = match outcome {
+                    JobOutcome::AtRest => "at rest",
+                    JobOutcome::Halted => "halted",
+                    JobOutcome::Deferred => "deferred",
+                    JobOutcome::Ended(class) => class_word(class),
+                };
+                let until = pause_until.map_or(String::new(), |until| format!(" until {until}"));
+                self.answer(&format!("give-back {} {word}{until}", caller.word()))
+            }
+        }
+    }
+
+    fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String> {
+        assert_eq!(kind, "build");
+        self.answer(&format!("mark-end {}", class_word(class)))
+    }
+
+    fn cancel_run(&mut self, run: &str) -> Result<String, String> {
+        self.answer(&format!("cancel {run}"))
     }
 
     fn prepare(&mut self) -> Result<String, String> {
@@ -210,6 +260,7 @@ fn job_runs_the_steps_in_order_and_stops_an_idle_lane() {
             "preflight",
             "lanes start",
             "lanes stop",
+            "give-back end at rest",
             "host stop",
         ]
     );
@@ -274,7 +325,7 @@ fn job_ends_failed_when_the_lane_halts_and_at_rest_when_it_pauses() {
 fn job_exits_not_ready_when_a_step_before_the_lanes_fails() {
     for step in ["give-back", "prepare", "preflight", "lanes start"] {
         let mut host = FakeHost {
-            fail: Some(step),
+            fail: Some(step.to_string()),
             ..FakeHost::default()
         };
         let clock = FakeClock::new();
@@ -296,7 +347,7 @@ fn job_exits_not_ready_when_a_step_before_the_lanes_fails() {
 #[test]
 fn job_exits_not_ready_when_the_host_does_not_start() {
     let mut host = FakeHost {
-        fail: Some("start"),
+        fail: Some("start".to_string()),
         ..FakeHost::default()
     };
     let (code, log) = run(&mut host, &FakeClock::new());
@@ -326,7 +377,7 @@ fn job_fails_when_the_status_cannot_be_read() {
 fn job_fails_when_the_host_cannot_be_stopped_after_a_clean_rest() {
     let mut host = FakeHost {
         statuses: VecDeque::from([Ok(status("stopped", None))]),
-        fail: Some("host stop"),
+        fail: Some("host stop".to_string()),
         ..FakeHost::default()
     };
     let (code, _) = run(&mut host, &FakeClock::new());
@@ -496,9 +547,151 @@ fn job_a_lane_starting_its_task_is_not_idle() {
 }
 
 #[test]
+fn job_at_its_deadline_sets_the_time_limit_cancels_the_live_run_and_gives_back() {
+    // job_minutes 21: the deadline is one minute in, long before stop_new_work_minutes.
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1")))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        timing: Some((30, 15)),
+        job_minutes: Some(21),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(clock.now() >= Duration::from_secs(60));
+    assert!(clock.now() <= Duration::from_secs(64), "{:?}", clock.now());
+    let after_start: Vec<&str> = host
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| *call != "lanes status")
+        .skip_while(|call| *call != "lanes start")
+        .collect();
+    assert_eq!(
+        after_start,
+        [
+            "lanes start",
+            "mark-end job-time-limit",
+            "lanes stop",
+            "cancel run-1",
+            "give-back end job-time-limit",
+            "host stop",
+        ]
+    );
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_end_gives_back_a_halted_lane_as_halted() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Ok(status("halted", None)),
+        ]),
+        ..FakeHost::default()
+    };
+    let (code, _) = run(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_FAILED);
+    assert!(
+        host.calls.contains(&"give-back end halted".to_string()),
+        "{:?}",
+        host.calls
+    );
+    assert!(!host.calls.iter().any(|call| call.starts_with("cancel")));
+}
+
+#[test]
+fn job_fails_when_its_end_give_back_fails_and_still_stops_the_host() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("stopped", None))]),
+        fail: Some("give-back end at rest".to_string()),
+        ..FakeHost::default()
+    };
+    let (code, log) = run(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    assert_eq!(host.calls.last().map(String::as_str), Some("host stop"));
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_timing_puts_the_deadline_twenty_minutes_before_job_minutes() {
+    let timing = JobTiming::from_status(&json!({ "timing": { "job_minutes": 90 } }));
+    assert_eq!(timing.deadline, Duration::from_secs(70 * 60));
+    let defaults = JobTiming::from_status(&json!({}));
+    assert_eq!(defaults.deadline, Duration::from_secs(310 * 60));
+    // A job shorter than the margin still gets a minute.
+    let short = JobTiming::from_status(&json!({ "timing": { "job_minutes": 15 } }));
+    assert_eq!(short.deadline, Duration::from_secs(60));
+}
+
+#[test]
+fn job_at_a_usage_limit_gives_back_its_task_and_pauses_lane_starts_until_the_reset() {
+    let mut limited = status("running", Some("run-1"));
+    limited["lanes"][0][USAGE_LIMIT_KEY] = json!({ "until": 1_700 });
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1"))), Ok(limited)]),
+        stopped_after_stop: Some(status("stopped", None)),
+        seams: Some(crate::finish_tests::Fake::holding(
+            crate::finish_tests::run("7", 1),
+            crate::finish_tests::run("7", 1),
+        )),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    // Ended at the read that showed the limit, not at the deadline or stop_new_work_minutes.
+    assert!(clock.now() < Duration::from_secs(10), "{:?}", clock.now());
+    let after_start: Vec<&str> = host
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| *call != "lanes status")
+        .skip_while(|call| *call != "lanes start")
+        .collect();
+    assert_eq!(
+        after_start,
+        [
+            "lanes start",
+            "mark-end usage-limit",
+            "lanes stop",
+            "cancel run-1",
+            "give-back end usage-limit until 1700",
+            "host stop",
+        ]
+    );
+    let seams = host.seams.as_ref().unwrap();
+    assert_eq!(seams.pause, Some(1_700), "the pause is written");
+    let record = seams.record.clone().unwrap();
+    assert_eq!(record.owner, None, "the claim is released");
+    assert!(!record.halted);
+    let note = record.note.unwrap();
+    assert_eq!(note.class, EndClass::UsageLimit);
+    assert_eq!(note.attempts, 0, "a usage limit is not a try");
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_a_paused_lane_with_no_usage_limit_gives_back_at_rest_with_no_pause() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("paused", None))]),
+        seams: Some(crate::finish_tests::Fake::holding(
+            crate::finish_tests::run("7", 1),
+            crate::finish_tests::run("7", 1),
+        )),
+        ..FakeHost::default()
+    };
+    let (code, log) = run(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(host.calls.contains(&"give-back end at rest".to_string()));
+    assert_eq!(host.seams.as_ref().unwrap().pause, None);
+}
+
+#[test]
 fn job_names_its_firing_on_the_first_log_line() {
     let start_fails = || FakeHost {
-        fail: Some("start"),
+        fail: Some("start".to_string()),
         ..FakeHost::default()
     };
     let mut options = options();

@@ -6,8 +6,9 @@
 //! points refuse while `github_lanes.enabled` is off, and every verb refuses under local
 //! authority before it reads anything.
 //!
-//! Three verbs only the writer serves, for `github job`: `give-back` (a claim this engine's lane
-//! still holds from an earlier run is released), `prepare` (the declared code repositories are
+//! Three verbs only the writer serves, for `github job` and `github finish`: `give-back` (the
+//! give-back of `bongos_hosted::finish`: the lane's work pushed, then its claim released with the
+//! note of how the job ended, at the job's start, its end and the workflow's finish), `prepare` (the declared code repositories are
 //! cloned or fetched, the project checkout gets its credential helper, and the engine-only
 //! secrets are set from the hosted settings) and `preflight` (the runner preflight of the active
 //! profile). The profile crate, which sits above this one, gives the engine-only secrets and the
@@ -23,11 +24,15 @@ use bongos_hosted::checkouts::{self, Repository};
 use bongos_hosted::dispatch::{
     EmptySeams, PassOptions, PassStore, PassWrite, Records, Stored, run_pass,
 };
+use bongos_hosted::finish::{
+    Caller, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release, parse_class,
+};
 use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded, Refusal, answer};
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::WorkItem;
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
+use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_profile_model::{Profile, parse_profile};
 use bongos_project_repo::{
@@ -45,6 +50,7 @@ use settings::Settings as _;
 use crate::accept_graph::file_at;
 use crate::definitions::{LANES_FILE, LANES_FOLDER};
 use crate::read_modes::{location, read_only_repo};
+use crate::remote_claims::{ClaimClass, ClaimNotes, RemoteAuthority};
 
 /// The namespace of the host command and the name of the read mode.
 pub const GITHUB_NAMESPACE: &str = "github";
@@ -283,41 +289,442 @@ pub(crate) fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> 
     })
 }
 
-/// `github give-back`: a claim this engine's lane of `kind` still holds from an earlier run (a
-/// hosted run's claim another run took) is released, keeping nothing. A plain release.
-fn give_back(repo: ProjectRepo, kind: String, cx: &mut App) -> Task<Result<Value>> {
+/// What `github give-back` is asked: who calls it and how the job ended.
+struct GiveBackAsk {
+    /// The lane kind; read from the engine id (`hosted-<kind>-<slot>`) when not given.
+    kind: Option<String>,
+    /// `None` for `mark-end`: only the class of the claim's release is set.
+    caller: Option<Caller>,
+    outcome: JobOutcome,
+    pause_until: Option<u64>,
+}
+
+impl GiveBackAsk {
+    fn parse(payload: &Value) -> Result<Self> {
+        let kind = payload["kind"].as_str().map(str::to_string);
+        let caller_word = payload["caller"].as_str().unwrap_or("start");
+        let caller = match caller_word {
+            "mark-end" => None,
+            word => Some(
+                Caller::parse(word)
+                    .with_context(|| format!("github give-back: {word} is not a caller"))?,
+            ),
+        };
+        let outcome = match payload["outcome"].as_str().unwrap_or("at-rest") {
+            "at-rest" => JobOutcome::AtRest,
+            "halted" => JobOutcome::Halted,
+            "deferred" => JobOutcome::Deferred,
+            word => JobOutcome::Ended(
+                parse_class(word)
+                    .with_context(|| format!("github give-back: {word} is not an end class"))?,
+            ),
+        };
+        Ok(Self {
+            kind,
+            caller,
+            outcome,
+            pause_until: payload["until"].as_u64(),
+        })
+    }
+}
+
+/// The lane kind of a hosted engine id, `hosted-<kind>-<slot>`.
+fn kind_of_engine(engine: &str) -> Option<String> {
+    let rest = engine.strip_prefix("hosted-")?;
+    let (kind, slot) = rest.rsplit_once('-')?;
+    (!kind.is_empty() && slot.parse::<u32>().is_ok()).then(|| kind.to_string())
+}
+
+/// One task the give-back may push: where its branch syncs, and the worktree of its live job.
+struct PushTarget {
+    target: bongos_work_engine::branch_sync::SyncTarget,
+    branch: String,
+    work: Option<bongos_work_engine::branch_sync::RunWork>,
+}
+
+/// The give-back's seams over this engine host: everything the app gives is read before the
+/// give-back runs on a thread of its own, where each call blocks on the store, git or the forge.
+/// The refresh and the dispatch of the dispatcher are asked for here and made after it, in order.
+struct HostGiveBack {
+    remote: RemoteAuthority,
+    lane: bongos_lanes_model::LaneId,
+    held: Result<Option<Held>, String>,
+    local: Vec<String>,
+    targets: BTreeMap<String, PushTarget>,
+    kept: BTreeMap<String, crate::remote_claims::KeptState>,
+    max_attempts: u32,
+    waiter: crate::remote_claims::ExecutorWaiter,
+    forge: GhForge,
+    call: CallOptions,
+    repository: Option<RepoRef>,
+    wants_refresh: bool,
+    wants_dispatch: bool,
+}
+
+impl GiveBackSeams for HostGiveBack {
+    fn local_tasks(&mut self) -> Vec<String> {
+        self.local.clone()
+    }
+
+    fn held(&mut self) -> Result<Option<Held>, String> {
+        self.held.clone()
+    }
+
+    fn push(&mut self, task: &str) -> Result<(), String> {
+        // A task with no branch in a repository with a URL has nothing to push.
+        let Some(push) = self.targets.get(task) else {
+            return Ok(());
+        };
+        let ending = bongos_work_engine::branch_sync::GiveBack {
+            task_id: task.to_string(),
+            branch: push.branch.clone(),
+            work: push.work.clone(),
+            succeeded: false,
+        };
+        // A last snapshot that fails is a failed push: the claim is not released after it.
+        smol::block_on(bongos_work_engine::branch_sync::give_back_strict(
+            &push.target,
+            &ending,
+        ))
+        .map(drop)
+        .map_err(|error| error.to_string())
+    }
+
+    fn run_class(&mut self, run: &HostedRun) -> Option<EndClass> {
+        let repository = self.repository.as_ref()?;
+        let id = run.run_id.parse::<u64>().ok()?;
+        let info = self.forge.run_view(&self.call, repository, id).ok()?;
+        Some(if info.conclusion.as_deref() == Some("timed_out") {
+            EndClass::JobTimeLimit
+        } else {
+            EndClass::RunnerLost
+        })
+    }
+
+    fn set_class(&mut self, task: &str, release: Release) {
+        let engine = &self.remote.engine;
+        let task_id = bongos_lanes_model::TaskId::new(task.to_string());
+        match release {
+            Release::Note(end) => {
+                let target = self
+                    .targets
+                    .get(task)
+                    .map(|push| (push.target.clone(), push.branch.clone()));
+                let task_name = task.to_string();
+                let tree: crate::remote_claims::TreeOf = std::sync::Arc::new(move || {
+                    let target = target.clone();
+                    let task = task_name.clone();
+                    Box::pin(async move {
+                        let (target, branch) = target?;
+                        bongos_work_engine::branch_sync::given_back_tree(&target, &task, &branch)
+                            .await
+                            .inspect_err(|error| {
+                                log::warn!("github: the given-back tree of {task}: {error}")
+                            })
+                            .ok()
+                            .flatten()
+                    })
+                });
+                ClaimNotes::set_class(
+                    engine,
+                    &task_id,
+                    ClaimClass {
+                        end,
+                        tree,
+                        max_attempts: self.max_attempts,
+                    },
+                );
+            }
+            Release::KeepHalted | Release::Plain => {
+                ClaimNotes::clear_class(engine, &task_id);
+                ClaimNotes::clear(engine, &task_id);
+            }
+        }
+    }
+
+    fn release(&mut self, task: &str, release: Release) -> Result<bool, String> {
+        let task_id = bongos_lanes_model::TaskId::new(task.to_string());
+        let kept = match release {
+            Release::KeepHalted => {
+                let kept = self.kept.get(task);
+                Some(crate::remote_claims::KeptState {
+                    state: bongos_lanes_model::OwnerState::Halted,
+                    prepared_commit: kept.and_then(|kept| kept.prepared_commit.clone()),
+                    finished: kept.map(|kept| kept.finished.clone()).unwrap_or_default(),
+                    finished_todos: kept
+                        .map(|kept| kept.finished_todos.clone())
+                        .unwrap_or_default(),
+                })
+            }
+            Release::Note(_) | Release::Plain => self.kept.get(task).cloned(),
+        };
+        smol::block_on(crate::remote_claims::release(
+            self.remote.state.as_ref(),
+            &self.remote.engine,
+            &self.lane,
+            &task_id,
+            kept.as_ref(),
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())
+    }
+
+    fn write_pause(&mut self, until: u64) -> Result<bool, String> {
+        use bongos_hosted::dispatch::{PAUSE_RECORD, PauseRecord};
+        let key = RecordKey::Hosted(PAUSE_RECORD.to_string());
+        let body = toml::to_string(&PauseRecord { until }).map_err(|error| error.to_string())?;
+        let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
+            self.remote.state.as_ref(),
+            std::slice::from_ref(&key),
+            |fresh| {
+                let record = fresh.get(&key);
+                let later = record
+                    .and_then(|record| toml::from_str::<PauseRecord>(&record.body).ok())
+                    .is_some_and(|pause| pause.until >= until);
+                if later {
+                    return bongos_project_repo::Decision::GiveUp;
+                }
+                bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
+                    key: key.clone(),
+                    expected: record.map(|record| record.version.clone()),
+                    body: Some(body.clone()),
+                }])
+            },
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())?;
+        Ok(matches!(
+            outcome,
+            bongos_project_repo::SwapOutcome::Written(_)
+        ))
+    }
+
+    fn refresh(&mut self) -> Result<(), String> {
+        self.wants_refresh = true;
+        Ok(())
+    }
+
+    fn dispatch_dispatcher(&mut self) -> Result<(), String> {
+        self.wants_dispatch = true;
+        Ok(())
+    }
+}
+
+/// `github give-back`: [`bongos_hosted::finish::give_back`] for this engine's one lane (the job's
+/// start, its end, `github finish`), or with caller `mark-end` only the class of the claim's
+/// release ([`bongos_hosted::finish::mark_end`]), set before the job's deadline cancels its run.
+/// It needs no lane to run: the claim is read from the remote, and a task's work is pushed by git
+/// alone.
+fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let ask = match GiveBackAsk::parse(&payload) {
+        Ok(ask) => ask,
+        Err(error) => return Task::ready(Err(error)),
+    };
     let remote = crate::host::remote_authority(&repo, cx);
     let runner = crate::engine_scope::EngineScope::current(cx).runner;
-    let run = bongos_hosted_model::note::HostedRun::from_env();
-    let waiter = crate::remote_claims::ExecutorWaiter::new(cx.background_executor().clone());
-    cx.background_spawn(async move {
+    let run = HostedRun::from_env();
+    let executor = cx.background_executor().clone();
+    let local_state = repo
+        .state()
+        .map(|state| state.read(crate::read_modes::read_pick_state));
+    cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
         let Some(remote) = remote? else {
             return Ok(json!({ "message": "no shared state: nothing to give back" }));
         };
+        let kind = ask
+            .kind
+            .clone()
+            .or_else(|| kind_of_engine(remote.engine.as_str()))
+            .with_context(|| format!("{} is not a hosted engine; name --kind", remote.engine))?;
         let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
             .with_context(|| format!("{kind} is not a lane kind"))?;
-        let released = crate::remote_claims::give_back_earlier(
-            remote.state.as_ref(),
-            &remote.engine,
-            &lane,
-            runner.as_deref(),
-            run.as_ref(),
-            remote.retry,
-            &waiter,
-        )
-        .await
-        .map_err(|error| anyhow!("{error}"))?;
-        Ok(json!({
-            "message": if released.is_some() {
-                "gave back an earlier run's claim"
-            } else {
-                "no earlier claim to give back"
+        let local_state = match local_state {
+            Some(Ok(read)) => Some(read.state),
+            Some(Err(error)) => {
+                log::warn!("github give-back: the lanes' state: {error:#}");
+                None
             }
-        }))
+            None => None,
+        };
+        let state = local_state.clone().unwrap_or_default();
+        let held = crate::remote_claims::lane_holding(remote.state.as_ref(), &remote.engine, &lane)
+            .await
+            .map_err(|error| error.to_string())
+            .map(|held| {
+                held.map(|(task, claim)| {
+                    let succeeded = state
+                        .owners
+                        .get(&task)
+                        .is_some_and(|owner| owner.state == bongos_lanes_model::OwnerState::Done);
+                    let this_run =
+                        runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
+                    Held {
+                        task: task.0,
+                        run: claim.run,
+                        this_run,
+                        succeeded,
+                    }
+                })
+            });
+        let local: Vec<String> = state
+            .lanes
+            .get(&lane)
+            .and_then(|record| record.job.as_ref())
+            .and_then(|job| match &job.subject {
+                bongos_lanes_model::RunSubject::Task(task) => Some(task.0.clone()),
+                bongos_lanes_model::RunSubject::Other(_) => None,
+            })
+            .into_iter()
+            .collect();
+        let mut tasks = local.clone();
+        if let Ok(Some(held)) = &held {
+            tasks.push(held.task.clone());
+        }
+        let settings = hosted_settings_shown(&repo).await.unwrap_or_default();
+        let project = repo.location().id.clone();
+        let (targets, kept) = cx.update(|cx| {
+            let mut targets = BTreeMap::new();
+            let mut kept = BTreeMap::new();
+            // The graph only confirms a done owner: finished work whose owner is done is
+            // released marked done (left to merge); with no owner nothing is marked.
+            let graph = bongos_work_engine::WorkStore::global(cx)
+                .and_then(|store| store.read(cx).snapshot())
+                .and_then(|tree| {
+                    bongos_lanes_model::from_work_tree(
+                        &tree,
+                        &project,
+                        &crate::host::live_facts(&tree, cx),
+                    )
+                });
+            for task in &tasks {
+                let id = bongos_lanes_model::TaskId::new(task.clone());
+                if let Some(owner_kept) = crate::remote_claims::KeptState::at_release(
+                    state.owners.get(&id),
+                    graph.as_ref(),
+                    &id,
+                ) {
+                    kept.insert(task.clone(), owner_kept);
+                }
+                let Some((target, branch)) =
+                    bongos_work_engine::branch_sync::task_target(task, true, cx)
+                else {
+                    continue;
+                };
+                let work = local
+                    .contains(task)
+                    .then(|| crate::job_trees::CurrentJobTrees::of(&lane, cx))
+                    .flatten()
+                    .and_then(|trees| crate::dispatch_job::run_work(&trees));
+                targets.insert(
+                    task.clone(),
+                    PushTarget {
+                        target,
+                        branch,
+                        work,
+                    },
+                );
+            }
+            (targets, kept)
+        });
+        let repository = std::env::var("GITHUB_REPOSITORY")
+            .ok()
+            .and_then(|slug| RepoRef::parse(&slug));
+        let mut seams = HostGiveBack {
+            remote,
+            lane,
+            held,
+            local,
+            targets,
+            kept,
+            max_attempts: settings.timing.max_attempts,
+            waiter: crate::remote_claims::ExecutorWaiter::new(executor),
+            forge: GhForge::new(),
+            call: actions_call(),
+            repository: repository.clone(),
+            wants_refresh: false,
+            wants_dispatch: false,
+        };
+        let request = ask.caller.map(|caller| GiveBackRequest {
+            caller,
+            outcome: ask.outcome,
+            pause_until: ask.pause_until,
+        });
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let answer = match (&request, ask.outcome) {
+                (Some(request), _) => bongos_hosted::finish::give_back(&mut seams, request)
+                    .map(|done| done.text())
+                    .map_err(|error| error.to_string()),
+                (None, JobOutcome::Ended(class)) => {
+                    bongos_hosted::finish::mark_end(&mut seams, class).map(|task| {
+                        if task.is_some() {
+                            "the end class of the claim's release is set".to_string()
+                        } else {
+                            "no claim to set an end class for".to_string()
+                        }
+                    })
+                }
+                (None, _) => Err("github give-back mark-end needs an end class".to_string()),
+            };
+            tx.send((answer, seams.wants_refresh, seams.wants_dispatch))
+                .ok();
+        });
+        let (answer, wants_refresh, wants_dispatch) = rx
+            .await
+            .map_err(|_| anyhow!("the give-back ended without an answer"))?;
+        let mut message = answer.map_err(|error| anyhow!(error))?;
+        if wants_refresh && let Some(system) = repo.opened_authority() {
+            if let Err(error) = system.refresh().await {
+                message.push_str(&format!("; the refresh failed: {error:#}"));
+            }
+        }
+        if wants_dispatch {
+            match dispatch_dispatcher(repository).await {
+                Ok(()) => message.push_str("; dispatched the dispatcher"),
+                Err(error) => {
+                    message.push_str(&format!("; the dispatcher was not dispatched: {error}"))
+                }
+            }
+        }
+        Ok(json!({ "message": message }))
     })
+}
+
+/// Dispatches the dispatcher workflow on the default branch of the repository the workflows run
+/// in, so its next pass does not wait for the timer.
+async fn dispatch_dispatcher(repository: Option<RepoRef>) -> Result<(), String> {
+    let repository =
+        repository.ok_or_else(|| "the repository the workflows run in is not known".to_string())?;
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let forge = GhForge::new();
+        let call = actions_call();
+        let git_ref = match std::env::var(DEFAULT_BRANCH_ENV) {
+            Ok(branch) if !branch.is_empty() => Ok(branch),
+            _ => forge
+                .repo_view(&call, &repository)
+                .map(|info| info.default_branch)
+                .map_err(|error| error.to_string()),
+        };
+        let file = bongos_hosted_model::generate::DISPATCH_FILE
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let result = git_ref.and_then(|git_ref| {
+            forge
+                .workflow_dispatch(&call, &repository, &file, &git_ref, &[])
+                .map_err(|error| error.to_string())
+        });
+        tx.send(result).ok();
+    });
+    rx.await
+        .map_err(|_| "the dispatch ended without an answer".to_string())?
 }
 
 /// The shared state of the remote authority as the dispatcher pass uses it. Each call blocks the
@@ -614,12 +1021,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             let report_only = payload["report"].as_bool().unwrap_or(false);
             return dispatch(repo, report_only, cx);
         }
-        "give-back" => {
-            let Some(kind) = payload["kind"].as_str().map(str::to_string) else {
-                return Task::ready(Err(anyhow!("github give-back names no lane kind")));
-            };
-            return give_back(repo, kind, cx);
-        }
+        "give-back" => return give_back(repo, payload, cx),
         _ => {}
     }
     cx.background_spawn(async move {

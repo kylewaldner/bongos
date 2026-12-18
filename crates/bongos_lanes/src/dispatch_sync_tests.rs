@@ -233,10 +233,18 @@ async fn a_jobs_end_closes_its_snapshot_gate_then_gives_back_and_releases(cx: &m
         tip(&repo.checkout, "refs/heads/t1")
     );
     assert_eq!(repo.snapshot(), None, "a success deletes the snapshot");
-    assert!(
-        task_claim(&remote, "a").is_none(),
+    // The claim is released after the push, the work still marked done: the done owner was not
+    // cleared while the push held the release back.
+    let released = task_claim(&remote, "a").expect("the done record stays");
+    assert_eq!(
+        released.owner(),
+        None,
         "the claim is released after the push"
     );
+    assert_eq!(released.state, Some(bongos_lanes_model::OwnerState::Done));
+    assert_eq!(released.finished.len(), 1, "{released:?}");
+    // Once released, the done owner may go.
+    assert!(!harness.state().owners.contains_key(&TaskId::new("a")));
 }
 
 #[gpui::test]

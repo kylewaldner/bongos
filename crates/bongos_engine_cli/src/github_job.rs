@@ -9,7 +9,9 @@ use std::io::Write as _;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+use bongos_hosted::finish::{Caller, JobOutcome, class_word};
 use bongos_hosted::job::{JobClock, JobHost, JobOptions, LanesStartError, run_job};
+use bongos_hosted_model::note::EndClass;
 use serde_json::{Value, json};
 
 use super::{
@@ -123,8 +125,33 @@ impl JobHost for CliJobHost<'_> {
         Self::json(&text)
     }
 
-    fn give_back(&mut self, kind: &str) -> Result<String, String> {
-        self.github("give-back", json!({ "kind": kind }))
+    fn give_back(
+        &mut self,
+        kind: &str,
+        caller: Caller,
+        outcome: JobOutcome,
+        pause_until: Option<u64>,
+    ) -> Result<String, String> {
+        self.github(
+            "give-back",
+            json!({
+                "kind": kind,
+                "caller": caller.word(),
+                "outcome": outcome_word(outcome),
+                "until": pause_until,
+            }),
+        )
+    }
+
+    fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String> {
+        self.github(
+            "give-back",
+            json!({ "kind": kind, "caller": "mark-end", "outcome": class_word(class) }),
+        )
+    }
+
+    fn cancel_run(&mut self, run: &str) -> Result<String, String> {
+        self.run(Command::CancelRun(run.to_string()))
     }
 
     fn prepare(&mut self) -> Result<String, String> {
@@ -178,6 +205,16 @@ impl JobHost for CliJobHost<'_> {
         if let Err(error) = written {
             log_failure(&self.detail, &error);
         }
+    }
+}
+
+/// The word of a job's outcome in the `give-back` payload.
+pub(super) fn outcome_word(outcome: JobOutcome) -> &'static str {
+    match outcome {
+        JobOutcome::AtRest => "at-rest",
+        JobOutcome::Halted => "halted",
+        JobOutcome::Deferred => "deferred",
+        JobOutcome::Ended(class) => class_word(class),
     }
 }
 
