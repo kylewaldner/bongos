@@ -18,7 +18,7 @@ use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_repo::{
     GithubLanesSettings, PeerIdentity, ProjectRepo, SharedWrites, StateReader,
 };
-use bongos_project_repo_model::authority::LOCAL;
+use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::ProjectFile;
@@ -52,12 +52,46 @@ fn is_enabled(cx: &App) -> bool {
 
 /// Whether the project's shared writes are made in its own transaction (local authority). A
 /// record that cannot be read counts as local: nothing hosted runs without a known authority.
-fn in_transaction(repo: &ProjectRepo) -> bool {
+///
+/// A repository with no writer (the read mode) has no opened authority and cannot ask for the
+/// writer's record, so its `[authority]` table is read from the project file at the commit it
+/// shows.
+async fn in_transaction(repo: &ProjectRepo) -> bool {
     if let Some(system) = repo.opened_authority() {
         return matches!(system.shared(), SharedWrites::InTransaction);
     }
-    repo.authority_record()
-        .map_or(true, |record| record.system == LOCAL)
+    let Ok(commit) = repo.shown_commit().await.map(|shown| shown.0) else {
+        return true;
+    };
+    match file_at(repo, &commit, PROJECT_FILE).await {
+        Ok(Some(text)) => local_in_project_file(&text),
+        _ => true,
+    }
+}
+
+/// Whether the text of a project file names local authority; text that cannot be read counts as
+/// local.
+fn local_in_project_file(text: &str) -> bool {
+    AuthorityRecord::parse_project_toml(text).map_or(true, |record| record.system == LOCAL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_in_project_file;
+
+    #[test]
+    fn a_github_authority_table_is_not_local() {
+        let text = "[authority]\nsystem = \"github\"\nhandoff = 1\n";
+        assert!(!local_in_project_file(text));
+    }
+
+    #[test]
+    fn local_missing_or_unreadable_authority_is_local() {
+        assert!(local_in_project_file("[authority]\nsystem = \"local\"\n"));
+        assert!(local_in_project_file("name = \"p\"\n"));
+        assert!(local_in_project_file("[authority\nsystem = "));
+        assert!(local_in_project_file("authority = 3\n"));
+    }
 }
 
 fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Value>> {
@@ -126,7 +160,7 @@ async fn run(
     args: &[String],
     enabled: bool,
 ) -> Result<String, Refusal> {
-    let local = in_transaction(repo);
+    let local = in_transaction(repo).await;
     let loaded = if !local && matches!(verb, "requirements" | "status") {
         Some(load(repo, enabled).await.map_err(|error| Refusal {
             code: 1,
