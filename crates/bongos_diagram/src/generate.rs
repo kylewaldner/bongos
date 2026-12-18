@@ -19,7 +19,6 @@ use bongos_workflow_model::InputValue;
 use editor::Editor;
 use gpui::{AnyWindowHandle, App, Context, Global, WeakEntity, Window};
 use serde_json::Value;
-use settings::Settings as _;
 use workspace::Workspace;
 
 use crate::actions::show_toast;
