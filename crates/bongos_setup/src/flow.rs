@@ -20,7 +20,6 @@ use gpui::{
     ParentElement as _, PathPromptOptions, Render, SharedString, Styled as _, Task, WeakEntity,
     Window,
 };
-use settings::Settings as _;
 use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*};
 use workspace::item::Item;
 use workspace::notifications::NotificationId;

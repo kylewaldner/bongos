@@ -4,7 +4,7 @@ use bongos_diagram_model::NodeMeta;
 use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
 use project::Project;
 use serde_json::json;
-use settings::SettingsStore;
+use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 use workspace::notifications::NotificationId;
 use workspace::{AppState, Workspace};

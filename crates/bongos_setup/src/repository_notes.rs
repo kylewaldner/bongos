@@ -7,7 +7,7 @@ use std::path::Path;
 use bongos_settings_editor::RowNotes;
 use bongos_setup_model::health;
 use gpui::{App, AppContext as _, Global, Task};
-use settings::{Settings as _, SettingsStore};
+use settings::SettingsStore;
 
 use crate::controls::problem_text;
 
