@@ -78,12 +78,18 @@ impl CheckoutError {
     }
 }
 
+/// What a clone or fetch that failed for `reason` says, without git's output (which can hold the
+/// repository's URL).
+pub fn failure_words(reason: FailureReason) -> &'static str {
+    match reason {
+        FailureReason::HostingRateLimit => "was refused by the host's rate limit",
+        _ => "is unavailable",
+    }
+}
+
 impl fmt::Display for CheckoutError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let what = match self.reason {
-            FailureReason::HostingRateLimit => "was refused by the host's rate limit",
-            _ => "is unavailable",
-        };
+        let what = failure_words(self.reason);
         write!(
             formatter,
             "repository {} {what} (token secret {}): {}",

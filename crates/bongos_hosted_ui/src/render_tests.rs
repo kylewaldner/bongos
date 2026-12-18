@@ -99,10 +99,12 @@ fn status_fixture() -> StatusData {
         verify: Some(VerifyRecord {
             nonce: "n".to_string(),
             passed: true,
+            checks: Vec::new(),
             hashes: BTreeMap::from([(
                 ".github/workflows/bongos-timer.yml".to_string(),
                 "abc".to_string(),
             )]),
+            ..VerifyRecord::default()
         }),
         provenance: Provenance::Cache {
             at: Some(NOW - 600),

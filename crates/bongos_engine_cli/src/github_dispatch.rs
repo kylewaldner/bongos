@@ -94,9 +94,10 @@ pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Ou
     in_host(project, env, "bongos github finish", "give-back", payload)
 }
 
-/// Sends the `github` command `verb` with `payload` to a live writer, or to an engine host this
-/// process starts and stops once it answered.
-fn in_host(
+/// Sends the `github` command `verb` with `payload` to the engine host of `project`: a live writer
+/// that is not a window serves it; otherwise this process starts a host (handed over from a window
+/// writer) under `label` and stops it once the command answered.
+pub(super) fn in_host(
     project: &ProjectRef,
     env: &dyn Env,
     label: &str,

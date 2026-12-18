@@ -393,7 +393,11 @@ fn generate_verify_takes_a_nonce() {
     let (_, files) = solo();
     let verify = &get(&files, VERIFY_FILE).content;
     assert!(verify.contains("      nonce:\n"));
-    assert!(verify.contains("github verify-job --nonce \"$NONCE\""));
+    assert!(
+        verify.contains(
+            "github verify-job --project '/tmp/bongos-hosted/project' --nonce \"$NONCE\""
+        )
+    );
     assert!(verify.contains("NONCE: ${{ inputs.nonce }}"));
 }
 

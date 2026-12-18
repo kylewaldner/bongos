@@ -121,6 +121,49 @@ fn hosted_hooks(source: &ProfileLaneSource, cx: &mut App) {
         }),
         cx,
     );
+    // The verify job's profile check: the dispatcher's preflight (the install actions, then the
+    // fast set), then the deep verify; a required requirement that fails fails it.
+    let verify = source.clone();
+    bongos_lanes::github_host::set_runner_verify(
+        std::rc::Rc::new(move |project, cx| {
+            let preflight = verify.preflight(project, PreflightScope::Dispatcher, cx);
+            let this = verify.clone();
+            let project = project.to_string();
+            cx.spawn(async move |cx| {
+                preflight.await.map_err(|problems| {
+                    let text: Vec<String> = problems
+                        .iter()
+                        .map(|problem| problem.message.clone())
+                        .collect();
+                    format!("the profile's install and preflight: {}", text.join("; "))
+                })?;
+                let deep =
+                    cx.update(|cx| this.verify(&project, crate::verify::VerifyScope::Deep, cx));
+                let report = deep.await;
+                let failed: Vec<String> = report
+                    .results
+                    .iter()
+                    .filter(|result| !result.advisory)
+                    .filter_map(|result| match &result.status {
+                        crate::verify::Status::Failed { .. } => Some(result.id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                if failed.is_empty() {
+                    Ok(format!(
+                        "installed; profile verify --deep passed ({} requirements)",
+                        report.results.len()
+                    ))
+                } else {
+                    Err(format!(
+                        "profile verify --deep failed: {}",
+                        failed.join(", ")
+                    ))
+                }
+            })
+        }),
+        cx,
+    );
 }
 
 /// A lane source that reads `repo`, a repository opened for reading only, in place of the
