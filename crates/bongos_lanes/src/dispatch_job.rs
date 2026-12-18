@@ -37,6 +37,7 @@ use bongos_lanes_model::{
 use bongos_project_repo::{CommitId, SharedWrites, StateTx};
 use bongos_work_engine::branch_sync::{self, RunWork, SnapshotGate, SyncTarget};
 use bongos_work_model::HistoryEntry;
+use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{RunStatus, StartRequest, StartSubject, WorkflowEvent};
 use bongos_workflow_model::InputValue;
 use bongos_workflow_model::record::{EndState, LaneRef, Lifecycle, StartedBy};
@@ -56,6 +57,18 @@ use crate::profile::LaneProfiles;
 use crate::staleness::{Staleness, StalenessCheck};
 use crate::store::{put_lane, put_owner, read_state, read_state_in};
 use crate::task_trees::LaneTaskTrees;
+
+/// The wait of a lane on a runner while it starts its task's worktree.
+pub(crate) const RUNNER_STARTS_TASK: &str = "starting the task's worktree on this runner";
+
+/// The tasks a lane on a runner started (or tried to) in this process.
+#[derive(Default)]
+struct RunnerTaskStarts(std::collections::BTreeSet<String>);
+
+impl gpui::Global for RunnerTaskStarts {}
+
+/// The entity a lane's start of its task on a runner runs in.
+struct RunnerTaskStarter;
 
 /// Who the history entries of lanes are written by.
 pub const HISTORY_BY: &str = "lanes";
@@ -660,11 +673,73 @@ impl Dispatcher {
                 }
                 None
             }
+            Err(refusal)
+                if refusal.kind == RefusalKind::NoTaskWorktree
+                    && self.start_task_on_runner(pending, cx) =>
+            {
+                Some(Cleared::Wait(WaitReason::Environment(
+                    RUNNER_STARTS_TASK.to_string(),
+                )))
+            }
             Err(refusal) if environment_refusal(refusal.kind) => {
                 Some(Cleared::Wait(WaitReason::Environment(refusal.to_string())))
             }
             Err(refusal) => Some(Cleared::Halt(refusal.to_string())),
         }
+    }
+
+    /// On an engine with a runner label nobody starts a task by hand, so the lane starts the
+    /// task of `pending` itself (its worktree, cut from the fetched remote), as `task: start`
+    /// would, and its lane is evaluated again once that is done. Whether a start began now (once
+    /// per task in this process); `false` on any other engine, whose lane waits for a person.
+    fn start_task_on_runner(&self, pending: &PendingJob, cx: &mut App) -> bool {
+        if crate::engine_scope::EngineScope::current(cx)
+            .runner
+            .is_none()
+        {
+            return false;
+        }
+        let RunSubject::Task(task) = &pending.job.subject else {
+            return false;
+        };
+        if bongos_work_engine::WorkStore::global(cx).is_none() {
+            return false;
+        }
+        // Once per task in this process: a start that did not give the task a worktree here (it
+        // waits for a person's approval, or failed) is not tried again, and the lane waits.
+        if !cx
+            .default_global::<RunnerTaskStarts>()
+            .0
+            .insert(task.0.clone())
+        {
+            return false;
+        }
+        let ctx = bongos_work_model::commands::Context::new(
+            format!("lane:{}", pending.lane),
+            bongos_work_model::now(),
+        );
+        let id = task.0.clone();
+        // The start reads the work store, so it runs in an entity of its own, kept until it ends.
+        let starter = cx.new(|_| RunnerTaskStarter);
+        let starting = starter.update(cx, |_, cx| {
+            bongos_work_engine::start_task_headless(&id, ctx, cx)
+        });
+        let lane = pending.lane.clone();
+        let weak = self.downgrade();
+        cx.spawn(async move |cx| {
+            let started = starting.await;
+            drop(starter);
+            cx.update(|cx| {
+                if let Err(refused) = &started {
+                    log::warn!("lanes: {lane} could not start its task on this runner: {refused}");
+                }
+                if let Some(inner) = weak.upgrade() {
+                    Dispatcher(inner).reevaluate(&lane, cx);
+                }
+            });
+        })
+        .detach();
+        true
     }
 
     /// `setup` with the tree an extension job with no task names: a fresh run worktree of its
