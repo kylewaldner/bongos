@@ -1120,7 +1120,8 @@ fn registered_match(named: &str, projects: &[ProjectRef], env: &dyn Env) -> bool
     })
 }
 
-/// The project of the checkout `info`: its state is the checkout's cache directory.
+/// The project of the checkout `info`: its state is the `state` folder of the checkout's cache
+/// directory.
 fn checkout_project(info: &CheckoutInfo, env: &dyn Env) -> ProjectRef {
     ProjectRef {
         id: info.id.clone(),
@@ -1129,7 +1130,9 @@ fn checkout_project(info: &CheckoutInfo, env: &dyn Env) -> ProjectRef {
             |name| name.to_string_lossy().into_owned(),
         ),
         folder: info.path.clone(),
-        state: crate::checkout_cache_dir(&env.state_dir(), &info.path),
+        // The engine of a checkout keeps its state (and its `host.json`) in the cache's `state`
+        // folder, as the cache's record of locations says.
+        state: crate::checkout_cache_dir(&env.state_dir(), &info.path).join("state"),
         checkout: Some(info.path.clone()),
     }
 }

@@ -1979,13 +1979,14 @@ fn a_checkout_project_keeps_its_state_in_the_checkout_cache() {
 
     assert_eq!(
         project.state,
-        crate::checkout_cache_dir(Path::new("/state"), Path::new("/code/app"))
+        crate::checkout_cache_dir(Path::new("/state"), Path::new("/code/app")).join("state")
     );
     assert_eq!(
         project.state,
         Path::new("/state")
             .join("engine-checkouts")
             .join(crate::project_hex("/code/app"))
+            .join("state")
     );
 }
 
