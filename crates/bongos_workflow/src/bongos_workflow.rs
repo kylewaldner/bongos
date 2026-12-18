@@ -10,6 +10,7 @@ pub mod admission;
 pub mod agent_confinement;
 pub mod builtin_merge;
 pub mod builtin_nodes;
+pub mod builtin_publish;
 pub mod builtin_run;
 pub mod builtin_wait;
 pub mod commands;
@@ -153,6 +154,8 @@ fn init_test_job_roots() {
 
 #[cfg(test)]
 mod admission_tests;
+#[cfg(test)]
+mod builtin_publish_tests;
 #[cfg(test)]
 mod builtin_run_tests;
 #[cfg(test)]

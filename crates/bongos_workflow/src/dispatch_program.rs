@@ -26,6 +26,60 @@ use crate::runner_program::{
 use crate::runtime::{Finish, NodeStart, RunBinding, RunFacts};
 use crate::worktrees::{Git, common_dir_of, repository_of};
 
+/// `with` with every `{{name}}` in its text values replaced from `scope` (`inputs.<name>` and
+/// `nodes.<node>.<field>`), so a node reads `with = { pr = "{{nodes.publish.pr}}" }` as the
+/// pull request's URL. A name with no value is an error when `strict`; otherwise that text is
+/// left as it was written.
+pub(crate) fn expand_with(
+    with: &toml::Table,
+    scope: &bongos_workflow_model::template::Scope,
+    strict: bool,
+) -> Result<toml::Table, String> {
+    fn value(
+        item: &toml::Value,
+        scope: &bongos_workflow_model::template::Scope,
+        strict: bool,
+    ) -> Result<toml::Value, String> {
+        Ok(match item {
+            toml::Value::String(text) if text.contains("{{") => {
+                match bongos_workflow_model::template::render(text, scope) {
+                    Ok(rendered) => toml::Value::String(rendered),
+                    Err(error) if strict => return Err(error.to_string()),
+                    Err(_) => item.clone(),
+                }
+            }
+            toml::Value::Array(items) => toml::Value::Array(
+                items
+                    .iter()
+                    .map(|item| value(item, scope, strict))
+                    .collect::<Result<_, _>>()?,
+            ),
+            toml::Value::Table(table) => toml::Value::Table(
+                table
+                    .iter()
+                    .map(|(key, item)| Ok((key.clone(), value(item, scope, strict)?)))
+                    .collect::<Result<_, String>>()?,
+            ),
+            other => other.clone(),
+        })
+    }
+    with.iter()
+        .map(|(key, item)| Ok((key.clone(), value(item, scope, strict)?)))
+        .collect()
+}
+
+/// The `settings` a program node reads: its `with`, expanded over the run's inputs and the
+/// results of the nodes that finished ([`expand_with`], a name with no value left as written).
+pub(crate) fn program_settings(
+    with: &toml::Table,
+    inputs: &[bongos_workflow_model::inputs::Input],
+    state: &bongos_workflow_model::RunState,
+) -> toml::Table {
+    let mut scope = crate::task_link::prompt_scope(inputs);
+    crate::dispatch_agent::add_results(&mut scope, state);
+    expand_with(with, &scope, false).unwrap_or_else(|_| with.clone())
+}
+
 /// The network entry that stands for the host of the task repository's push remote.
 pub(crate) const REMOTE_ENTRY: &str = "@remote";
 
@@ -167,7 +221,7 @@ impl NodeKind for ProgramNodes {
                 branch: binding.checkout.branch.clone().unwrap_or_default(),
                 run_branch: binding.worktree.branch.clone(),
             },
-            &definition_node.with,
+            &program_settings(&definition_node.with, &binding.inputs, node.state),
             Paths {
                 worktree: worktree.clone(),
                 scratch: scratch.clone(),

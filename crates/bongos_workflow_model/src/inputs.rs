@@ -3,7 +3,8 @@
 //!
 //! Sources: `task.goal`, `task.plan` (the task's `plan.md` when shared, else the nearest ancestor's
 //! shared one), `task.artifacts` (the task's shared artifacts; a human-only artifact is never
-//! listed), `task.pr`, `task.prs`, `task.base`, `task.branch`, `task.merge_is_ship`, `todo.name`
+//! listed), `task.pr`, `task.prs`, `task.base`, `task.branch`, `task.merge_is_ship`, `task.merge_method` (the task repository's declared `squash`, `merge` or
+//! `rebase`, `squash` when none is declared), `todo.name`
 //! and `literal:<text>`. An override for an input's name wins over its source. A required input
 //! with no value is `missing`.
 
@@ -79,6 +80,19 @@ pub fn resolve(
     todo: Option<usize>,
     overrides: &BTreeMap<String, InputValue>,
 ) -> Result<Vec<Input>, NoTaskInput> {
+    resolve_declared(definition, task, tree, todo, overrides, None)
+}
+
+/// [`resolve`] with the merge method the task's repository declares, which `task.merge_method`
+/// reads (the pure work tree does not hold the repositories' declarations).
+pub fn resolve_declared(
+    definition: &Definition,
+    task: Option<&Task>,
+    tree: &WorkTree,
+    todo: Option<usize>,
+    overrides: &BTreeMap<String, InputValue>,
+    merge_method: Option<&str>,
+) -> Result<Vec<Input>, NoTaskInput> {
     definition
         .inputs
         .iter()
@@ -87,7 +101,9 @@ pub fn resolve(
                 Some(value) => (Some(value.clone()), OVERRIDE_SOURCE.to_string()),
                 None => {
                     let value = match task {
-                        Some(task) => source_value(&input.from, task, tree, todo),
+                        Some(task) => {
+                            source_value_declared(&input.from, task, tree, todo, merge_method)
+                        }
                         None if reads_task(&input.from) => {
                             return Err(NoTaskInput {
                                 input: input.name.clone(),
@@ -123,6 +139,20 @@ pub fn source_value(
     tree: &WorkTree,
     todo: Option<usize>,
 ) -> Option<InputValue> {
+    source_value_declared(source, task, tree, todo, None)
+}
+
+/// The merge methods a repository may declare.
+pub const MERGE_METHODS: [&str; 3] = ["squash", "merge", "rebase"];
+
+/// [`source_value`] with the merge method the task's repository declares.
+pub fn source_value_declared(
+    source: &str,
+    task: &Task,
+    tree: &WorkTree,
+    todo: Option<usize>,
+    merge_method: Option<&str>,
+) -> Option<InputValue> {
     if let Some(value) = literal(source) {
         return Some(value);
     }
@@ -148,6 +178,13 @@ pub fn source_value(
         }
         "task.base" => field(|file| file.base.as_deref()),
         "task.branch" => field(|file| file.branch.as_deref()),
+        "task.merge_method" => Some(InputValue::Text(
+            merge_method
+                .map(str::trim)
+                .filter(|method| MERGE_METHODS.contains(method))
+                .unwrap_or(MERGE_METHODS[0])
+                .to_string(),
+        )),
         "task.merge_is_ship" => file
             .and_then(|file| file.merge_is_ship)
             .map(InputValue::Bool),

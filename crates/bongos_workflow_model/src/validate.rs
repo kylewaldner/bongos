@@ -22,6 +22,7 @@ use crate::template;
 pub const SHIPPED_PROGRAMS: &[&str] = &[
     "merge",
     "wait",
+    "publish",
     CHECKS_PROGRAM,
     SLACK_READ_PROGRAM,
     SLACK_POST_PROGRAM,
