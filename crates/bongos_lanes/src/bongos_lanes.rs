@@ -111,7 +111,7 @@ pub use host::{
 };
 pub use job_trees::{
     CurrentJobTrees, ExtraRepositories, JobRepositories, JobRepository, JobStart, JobTrees,
-    LaneJobRequest, StartedTrees, forbidden_for, prepare_lane_job, start_job_trees,
+    LaneJobRequest, RunSync, StartedTrees, forbidden_for, prepare_lane_job, start_job_trees,
 };
 pub use lane_control::{
     BOUND_REASON, DispatcherPhase, LaneEvent, LaneEvents, LaneStatus, LaneTarget, LanesStatus,
@@ -230,6 +230,8 @@ mod blocker_source_tests;
 mod create_tests;
 #[cfg(test)]
 mod definitions_tests;
+#[cfg(test)]
+mod dispatch_sync_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(unused))]
 mod dispatcher_tests;

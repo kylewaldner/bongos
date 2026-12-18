@@ -301,7 +301,7 @@ fn tkey(id: &str) -> RecordKey {
     task_key(&task(id)).unwrap()
 }
 
-fn task_claim(remote: &FakeRemote, id: &str) -> Option<TaskClaim> {
+pub(crate) fn task_claim(remote: &FakeRemote, id: &str) -> Option<TaskClaim> {
     remote
         .body(&tkey(id))
         .map(|body| toml::from_str(&body).unwrap())
@@ -555,7 +555,7 @@ fn finished_leaf() -> PickGraph {
     PickGraph::new(vec![task("a")], tasks)
 }
 
-fn remote_harness(remote: &Arc<FakeRemote>) -> Harness {
+pub(crate) fn remote_harness(remote: &Arc<FakeRemote>) -> Harness {
     remote_harness_with(remote, one_leaf())
 }
 

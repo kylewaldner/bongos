@@ -178,6 +178,21 @@ async fn run(
     )
 }
 
+/// The hosted settings' `timing.push_interval_minutes` of `repo` at `commit`; the default when
+/// there is no hosted settings file or it cannot be read.
+pub(crate) async fn push_interval_minutes(repo: &ProjectRepo, commit: &str) -> u32 {
+    let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
+    let read = match file_at(repo, commit, &hosted_path).await {
+        Ok(Some(text)) => HostedSettings::parse(&text).ok(),
+        Ok(None) => None,
+        Err(error) => {
+            log::warn!("lanes: reading {hosted_path}: {error:#}");
+            None
+        }
+    };
+    read.unwrap_or_default().timing.push_interval_minutes
+}
+
 /// The project's definitions at the commit it shows, as the answers read them. The profiles of
 /// the project are not read, and no workflow hash is known: a gate rule stays unchecked.
 async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {

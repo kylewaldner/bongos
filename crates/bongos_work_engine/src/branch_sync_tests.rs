@@ -441,6 +441,383 @@ fn the_setup_command_runs_once_in_a_primary_checkout_too() {
     );
 }
 
+impl Fixture {
+    /// A lane's run worktree of the task branch `t1` at `tip`: the run branch `run1` cut from it
+    /// and checked out in a linked worktree of the checkout.
+    fn run_tree(&self, tip: &str) -> PathBuf {
+        self.set_local("t1", tip);
+        let tree = self.base.join("lane-tree");
+        let tree_text = tree.to_string_lossy().into_owned();
+        git(
+            &self.checkout,
+            &["worktree", "add", "-q", "-b", "run1", &tree_text, "t1"],
+        );
+        tree
+    }
+
+    fn remote_snapshot(&self) -> Option<String> {
+        tip(&self.remote, &wip_ref("t1"))
+    }
+
+    /// Sets the remote's snapshot of `t1` to `sha`, as an earlier job's push would.
+    fn set_remote_snapshot(&self, sha: &str) {
+        git(
+            &self.seed,
+            &["push", "-q", "origin", &format!("+{sha}:{}", wip_ref("t1"))],
+        );
+    }
+}
+
+fn run_work(tree: &Path) -> RunWork {
+    RunWork {
+        worktree: tree.to_path_buf(),
+        run_branch: "run1".to_string(),
+    }
+}
+
+/// Every file under `dir` with its bytes, by path, `.git` files and directories included.
+fn files(dir: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                found.push((path.clone(), std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The paths of the tree of `commit`, in the checkout.
+fn tree_paths(fixture: &Fixture, commit: &str) -> Vec<String> {
+    git(&fixture.checkout, &["ls-tree", "-r", "--name-only", commit])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// A task tip whose tree has a committed `a.txt` and a `.gitignore` of `*.log`.
+fn task_tip_with_files(fixture: &Fixture) -> String {
+    std::fs::write(fixture.seed.join("a.txt"), "committed\n").unwrap();
+    std::fs::write(fixture.seed.join(".gitignore"), "*.log\n").unwrap();
+    git(&fixture.seed, &["add", "a.txt", ".gitignore"]);
+    git(&fixture.seed, &["commit", "-q", "-m", "files"]);
+    let tip = git(&fixture.seed, &["rev-parse", "HEAD"]);
+    fixture.set_remote("t1", &tip);
+    tip
+}
+
+/// Leaves uncommitted work in `tree`: `a.txt` changed, `b.txt` staged, `c.txt` untracked and
+/// `ignored.log` ignored.
+fn leave_work(tree: &Path) {
+    std::fs::write(tree.join("a.txt"), "changed\n").unwrap();
+    std::fs::write(tree.join("b.txt"), "staged\n").unwrap();
+    git(tree, &["add", "b.txt"]);
+    std::fs::write(tree.join("c.txt"), "untracked\n").unwrap();
+    std::fs::write(tree.join("ignored.log"), "ignored\n").unwrap();
+}
+
+#[test]
+fn a_snapshot_leaves_the_worktree_its_index_and_head_byte_identical() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    leave_work(&tree);
+    let tree_git_dir = fixture
+        .checkout
+        .join(".git")
+        .join("worktrees")
+        .join("lane-tree");
+    let before = (
+        files(&tree),
+        files(&tree_git_dir),
+        git(&tree, &["--no-optional-locks", "status", "--porcelain"]),
+        git(&fixture.checkout, &["for-each-ref"]),
+    );
+
+    let commit = smol::block_on(snapshot(&fixture.target(), &tree, "run1")).unwrap();
+
+    let after = (
+        files(&tree),
+        files(&tree_git_dir),
+        git(&tree, &["--no-optional-locks", "status", "--porcelain"]),
+        git(&fixture.checkout, &["for-each-ref"]),
+    );
+    assert_eq!(
+        before, after,
+        "nothing in the worktree, its index, HEAD or refs moved"
+    );
+    assert_eq!(git(&tree, &["rev-parse", "HEAD"]), tip);
+    assert_eq!(
+        git(&fixture.checkout, &["rev-parse", &format!("{commit}^")]),
+        tip
+    );
+}
+
+#[test]
+fn a_snapshot_holds_uncommitted_and_untracked_files_and_not_ignored_ones() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    leave_work(&tree);
+
+    let commit = smol::block_on(snapshot(&fixture.target(), &tree, "run1")).unwrap();
+
+    assert_eq!(
+        tree_paths(&fixture, &commit),
+        [".gitignore", "a.txt", "b.txt", "c.txt"]
+    );
+    let show = |path: &str| git(&fixture.checkout, &["show", &format!("{commit}:{path}")]);
+    assert_eq!(show("a.txt"), "changed");
+    assert_eq!(show("b.txt"), "staged");
+    assert_eq!(show("c.txt"), "untracked");
+}
+
+#[test]
+fn a_snapshot_is_one_forced_push_that_replaces_the_last() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    let target = fixture.target();
+    std::fs::write(tree.join("c.txt"), "one\n").unwrap();
+    let first = smol::block_on(snapshot_and_push(&target, "t1", &tree, "run1")).unwrap();
+    assert_eq!(fixture.remote_snapshot(), Some(first.clone()));
+
+    std::fs::write(tree.join("c.txt"), "two\n").unwrap();
+    let second = smol::block_on(snapshot_and_push(&target, "t1", &tree, "run1")).unwrap();
+
+    assert_ne!(first, second);
+    // Both stand on the run branch's tip, so the second is no descendant of the first: only a
+    // forced push replaces it.
+    assert_eq!(
+        git(&fixture.checkout, &["rev-parse", &format!("{second}^")]),
+        tip
+    );
+    assert_eq!(fixture.remote_snapshot(), Some(second.clone()));
+    assert_eq!(
+        git(&fixture.remote, &["show", &format!("{second}:c.txt")]),
+        "two",
+        "the pushed commit is complete"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failed_snapshot_push_is_dropped_and_the_next_pushes_a_newer_one() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    std::fs::write(tree.join("c.txt"), "older\n").unwrap();
+    // The remote refuses the first push it receives and takes the next.
+    let attempts = fixture.hook(&format!(
+        "[ \"$(wc -l < '{}')\" -ge 2 ]",
+        fixture.base.join("attempts").display()
+    ));
+    let mut results = Vec::new();
+    let ticks = futures::stream::iter([(), ()]);
+
+    smol::block_on(snapshot_every(
+        ticks,
+        &SnapshotGate::default(),
+        &fixture.target(),
+        "t1",
+        &run_work(&tree),
+        |pushed| {
+            results.push(pushed.clone());
+            // More work lands before the next tick.
+            std::fs::write(tree.join("c.txt"), "newer\n").unwrap();
+        },
+    ));
+
+    assert_eq!(lines(&attempts), 2);
+    assert_eq!(results.len(), 2);
+    assert!(results[0].is_err(), "{:?}", results[0]);
+    let newer = results[1].clone().unwrap();
+    assert_eq!(fixture.remote_snapshot(), Some(newer.clone()));
+    assert_eq!(
+        git(&fixture.remote, &["show", &format!("{newer}:c.txt")]),
+        "newer"
+    );
+}
+
+#[test]
+fn no_timed_snapshot_is_taken_once_the_job_end_closed_the_gate() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    let gate = SnapshotGate::default();
+    smol::block_on(gate.close());
+    let mut reports = 0;
+
+    smol::block_on(snapshot_every(
+        futures::stream::iter([()]),
+        &gate,
+        &fixture.target(),
+        "t1",
+        &run_work(&tree),
+        |_| reports += 1,
+    ));
+
+    assert_eq!(reports, 0);
+    assert_eq!(fixture.remote_snapshot(), None);
+}
+
+#[test]
+fn a_run_starts_at_a_snapshot_that_descends_from_the_task_branch() {
+    let fixture = Fixture::new();
+    let work = fixture.commit_on(&fixture.first, "work");
+    fixture.set_remote("t1", &work);
+    fixture.set_local("t1", &work);
+    let snapshot = fixture.commit_on(&work, "work in progress");
+    fixture.set_remote_snapshot(&snapshot);
+
+    let start = smol::block_on(run_start(&fixture.target(), "t1", "t1")).unwrap();
+
+    assert_eq!(
+        start,
+        Some(RunStart {
+            task_tip: work,
+            start: snapshot,
+        })
+    );
+}
+
+#[test]
+fn a_snapshot_that_does_not_descend_from_the_task_branch_is_ignored() {
+    let fixture = Fixture::new();
+    let work = fixture.commit_on(&fixture.first, "work");
+    fixture.set_remote("t1", &work);
+    let stale = fixture.commit_on(&fixture.first, "an older run's work");
+    fixture.set_remote_snapshot(&stale);
+
+    let start = smol::block_on(run_start(&fixture.target(), "t1", "t1")).unwrap();
+
+    assert_eq!(
+        start,
+        Some(RunStart {
+            task_tip: work.clone(),
+            start: work.clone(),
+        })
+    );
+    assert_eq!(
+        fixture.local_tip("t1"),
+        Some(work),
+        "a branch only on the remote is made here"
+    );
+}
+
+#[test]
+fn with_no_snapshot_a_run_starts_at_the_task_branch_tip() {
+    let fixture = Fixture::new();
+    let work = fixture.commit_on(&fixture.first, "work");
+    fixture.set_local("t1", &work);
+
+    let start = smol::block_on(run_start(&fixture.target(), "t1", "t1")).unwrap();
+
+    assert_eq!(
+        start,
+        Some(RunStart {
+            task_tip: work.clone(),
+            start: work,
+        })
+    );
+    assert_eq!(fixture.remote_snapshot(), None);
+}
+
+#[test]
+fn a_refused_push_at_the_job_end_leaves_the_work_in_the_last_snapshot() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    leave_work(&tree);
+    // Another engine moved the task branch meanwhile.
+    let theirs = fixture.commit_on(&fixture.first, "theirs");
+    fixture.set_remote("t1", &theirs);
+    let ending = GiveBack {
+        task_id: "t1".to_string(),
+        branch: "t1".to_string(),
+        work: Some(run_work(&tree)),
+        succeeded: true,
+    };
+
+    let error = smol::block_on(give_back(&fixture.target(), &ending)).unwrap_err();
+
+    assert_eq!(error.reason, FailureReason::PushRejected);
+    assert_eq!(fixture.remote_tip("t1"), Some(theirs), "nothing is forced");
+    let snapshot = fixture.remote_snapshot().expect("the snapshot is kept");
+    assert_eq!(
+        git(&fixture.remote, &["show", &format!("{snapshot}:a.txt")]),
+        "changed"
+    );
+    assert_eq!(
+        git(&fixture.remote, &["show", &format!("{snapshot}:c.txt")]),
+        "untracked"
+    );
+}
+
+#[test]
+fn a_successful_job_deletes_its_snapshot_and_a_dead_one_keeps_it() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    leave_work(&tree);
+    let target = fixture.target();
+    let mut ending = GiveBack {
+        task_id: "t1".to_string(),
+        branch: "t1".to_string(),
+        work: Some(run_work(&tree)),
+        succeeded: false,
+    };
+
+    let pushed = smol::block_on(give_back(&target, &ending)).unwrap();
+    assert_eq!(pushed, Pushed::Pushed);
+    let kept = fixture
+        .remote_snapshot()
+        .expect("a failed job keeps its snapshot");
+    assert_eq!(
+        git(&fixture.remote, &["show", &format!("{kept}:c.txt")]),
+        "untracked"
+    );
+
+    ending.succeeded = true;
+    let pushed = smol::block_on(give_back(&target, &ending)).unwrap();
+    assert_eq!(pushed, Pushed::Pushed);
+    assert_eq!(fixture.remote_snapshot(), None, "a success deletes it");
+    assert_eq!(fixture.remote_tip("t1"), Some(tip));
+    // Deleting a snapshot that is gone is no error.
+    smol::block_on(delete_snapshot(&target, "t1")).unwrap();
+}
+
+#[test]
+fn a_successful_job_with_no_branch_to_push_keeps_its_snapshot() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    leave_work(&tree);
+    let ending = GiveBack {
+        task_id: "t1".to_string(),
+        branch: "gone".to_string(),
+        work: Some(run_work(&tree)),
+        succeeded: true,
+    };
+
+    let pushed = smol::block_on(give_back(&fixture.target(), &ending)).unwrap();
+
+    assert_eq!(pushed, Pushed::NoBranch);
+    let kept = fixture
+        .remote_snapshot()
+        .expect("the snapshot holds the only copy of the work");
+    assert_eq!(
+        git(&fixture.remote, &["show", &format!("{kept}:c.txt")]),
+        "untracked"
+    );
+}
+
 fn repository(url: Option<&str>, token: Option<&str>) -> Repository {
     Repository {
         name: "app".to_string(),
