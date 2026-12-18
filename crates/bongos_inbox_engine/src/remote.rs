@@ -380,8 +380,7 @@ impl RemoteInboxes {
         let Some(root) = self.root.lock().clone() else {
             return Ok(false);
         };
-        let Some(inbox) =
-            RemoteInbox::for_project(repo, root, executor, publish_after_complete)?
+        let Some(inbox) = RemoteInbox::for_project(repo, root, executor, publish_after_complete)?
         else {
             self.inboxes.lock().remove(&repo.location().id);
             return Ok(false);
