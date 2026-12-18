@@ -8,7 +8,8 @@
 //! reported with the name of its step, and the rest of set up goes on; a rerun continues from
 //! what exists (a pushed branch is found by reading the files on it, a pull request by
 //! `pr_find`). Set up never changes a switch and ends with the dispatcher and timer workflows
-//! disabled. Secrets are listed by name; no value is read or written except the marker of the
+//! disabled; when they are only on the pull request's branch, the disable is reported as pending
+//! and the rerun after the pull request merges does it. Secrets are listed by name; no value is read or written except the marker of the
 //! timer environment.
 
 use std::collections::BTreeSet;
@@ -91,7 +92,7 @@ pub struct SetUpInput {
 pub enum Via {
     /// A branch and a pull request, on a declared repository.
     PullRequest,
-    /// A definitions landing, on the project repository.
+    /// A commit pushed straight to the default branch of the project repository.
     Landing,
 }
 
@@ -119,7 +120,7 @@ impl Proposal {
                 };
                 let how = match how {
                     Via::PullRequest => format!("pull request, branch {BRANCH}"),
-                    Via::Landing => "definitions landing".to_string(),
+                    Via::Landing => format!("pushed to the default branch of {repo}"),
                 };
                 format!("{repo}: {} ({how})", file.path)
             })
@@ -138,7 +139,8 @@ pub trait Writes {
         files: &[GeneratedFile],
         message: &str,
     ) -> Result<(), String>;
-    /// Lands `files` in the project repository as a definitions landing.
+    /// Pushes `files` in one commit straight to the default branch of the project repository
+    /// (not a definitions landing: those refuse hosted workflow files).
     fn land(&self, files: &[GeneratedFile], message: &str) -> Result<(), String>;
 }
 
@@ -186,6 +188,8 @@ pub enum Outcome {
     Done(String),
     /// Nothing to do.
     Unchanged(String),
+    /// The step cannot be done yet; a later run of set up does it.
+    Pending(String),
     /// The step failed; the rest went on.
     Failed(String),
 }
@@ -234,6 +238,7 @@ impl Report {
             .map(|step| match &step.outcome {
                 Outcome::Done(text) => format!("{}: {text}", step.name),
                 Outcome::Unchanged(text) => format!("{}: unchanged, {text}", step.name),
+                Outcome::Pending(text) => format!("{}: PENDING, {text}", step.name),
                 Outcome::Failed(text) => format!("{}: FAILED, {text}", step.name),
             })
             .collect();
@@ -378,6 +383,14 @@ pub fn apply(
         let name = file.rsplit('/').next().unwrap_or(file);
         match forge.workflow_disable(call, &proposal.host, name) {
             Ok(()) => report.push(format!("disable {name}"), Outcome::Done("disabled".into())),
+            Err(ForgeError::NotFound) => report.push(
+                format!("disable {name}"),
+                Outcome::Pending(format!(
+                    "{name} is not on the default branch of {} yet; run set up again after the \
+                     pull request merges, which disables it",
+                    proposal.host
+                )),
+            ),
             Err(error) => report.failed(format!("disable {name}"), error),
         }
     }

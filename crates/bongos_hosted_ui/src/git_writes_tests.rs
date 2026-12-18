@@ -210,3 +210,27 @@ fn a_path_outside_the_clone_is_refused() {
         .unwrap_err();
     assert!(error.contains("plain relative path"), "{error}");
 }
+
+#[cfg(unix)]
+#[test]
+fn a_new_branch_whose_first_push_is_rejected_is_pushed_by_the_retry() {
+    use std::os::unix::fs::PermissionsExt;
+    let remote = remote();
+    let hook = remote.bare.join("hooks").join("pre-receive");
+    let marker = remote.bare.join("rejected-once");
+    std::fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\nif [ -e '{0}' ]; then exit 0; fi\n: > '{0}'\necho rejected once >&2\nexit 1\n",
+            marker.display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    writes(&remote, false)
+        .push_branch(&repo(), "main", "set-up", &[file("b.txt", "b\n")], "add")
+        .unwrap();
+    assert!(marker.exists());
+    assert_eq!(shown(&remote, "set-up", "b.txt"), "b");
+    assert_eq!(commits_ahead(&remote, "set-up"), 1);
+}

@@ -673,11 +673,11 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         }
     };
     if let Word::Github {
-        verb: GithubWord::Job { kind, .. },
+        verb: GithubWord::Job { kind, firing },
     } = &parsed.word
     {
         return match kind {
-            Some(kind) => github_job::run(&project, kind, env),
+            Some(kind) => github_job::run(&project, kind, firing.as_deref(), env),
             None => Outcome::fail(EXIT_USAGE, "github job needs --kind <hosted lane kind>"),
         };
     }
