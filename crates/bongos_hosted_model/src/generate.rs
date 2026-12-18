@@ -57,6 +57,31 @@ pub const HOSTED_ENV_NAMES: [&str; 7] = [
     RUN_URL_ENV,
 ];
 
+/// The job's own token, for a step that calls the Actions API with it.
+pub const GITHUB_TOKEN_ENV: &str = "GITHUB_TOKEN";
+/// The variable a step that calls the Actions API reads its credential from.
+pub const ACTIONS_API_ENV: &str = "ACTIONS_API_TOKEN";
+/// The timer step's default branch.
+pub const DEFAULT_BRANCH_ENV: &str = "DEFAULT_BRANCH";
+/// The verify step's nonce.
+pub const NONCE_ENV: &str = "NONCE";
+/// The trigger lane's firing.
+pub const FIRING_ENV: &str = "FIRING";
+/// The wake step's token.
+pub const WAKE_ENV: &str = "WAKE";
+/// The variables the generator sets in a step's own `env`. With [`HOSTED_ENV_NAMES`], no secret
+/// may take one of these names, or one of the two would hide the other.
+pub const STEP_ENV_NAMES: [&str; 6] = [
+    GITHUB_TOKEN_ENV,
+    ACTIONS_API_ENV,
+    DEFAULT_BRANCH_ENV,
+    NONCE_ENV,
+    FIRING_ENV,
+    WAKE_ENV,
+];
+
+/// The name of the job in a lane file.
+pub const LANE_JOB: &str = "lane";
 /// The step that runs the lane's work.
 pub const JOB_STEP: &str = "bongos-job";
 /// The step that always runs after it and gives unfinished work back.
@@ -115,6 +140,11 @@ pub enum GenerateError {
     InvalidName(String),
     /// A definitions commit that is not 40 hexadecimal digits.
     InvalidDefinitionsCommit(String),
+    /// A secret or token named like a variable the generator sets itself ([`HOSTED_ENV_NAMES`],
+    /// [`STEP_ENV_NAMES`]).
+    ReservedSecretName(String),
+    /// A plan string that holds `${{`, which GitHub would evaluate as an expression.
+    Expression(String),
 }
 
 impl std::fmt::Display for GenerateError {
@@ -134,6 +164,14 @@ impl std::fmt::Display for GenerateError {
                     "definitions commit {commit:?} is not 40 hexadecimal digits"
                 )
             }
+            Self::ReservedSecretName(name) => write!(
+                f,
+                "secret name {name:?} is a variable the generated workflows set themselves"
+            ),
+            Self::Expression(value) => write!(
+                f,
+                "{value:?} holds `${{{{`, which GitHub would evaluate as an expression"
+            ),
         }
     }
 }
@@ -157,7 +195,10 @@ fn is_plain_name(name: &str) -> bool {
 
 /// Refuses what would break out of the places the generator writes it unquoted: secret and token
 /// names (YAML keys, `${{ secrets.X }}`, shell variables, `--git-credential`), hosted kind names
-/// (file names), the workflow host's owner and name (a URL) and the definitions commit.
+/// (file names), cache profiles and names (an unquoted cache key), `key_env` variables (shell
+/// variables), the workflow host's owner and name (a URL) and the definitions commit. It also
+/// refuses a secret named like a variable the generator sets itself, and `${{` in any plan string
+/// written into a file, quoted or not.
 fn validate(plan: &HostedPlan, options: &GenerateOptions) -> Result<(), GenerateError> {
     let commit = &options.definitions_commit;
     if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -183,10 +224,30 @@ fn validate(plan: &HostedPlan, options: &GenerateOptions) -> Result<(), Generate
         if !is_secret_name(name) {
             return Err(GenerateError::InvalidSecretName(name.into()));
         }
+        if HOSTED_ENV_NAMES.contains(&name) || STEP_ENV_NAMES.contains(&name) {
+            return Err(GenerateError::ReservedSecretName(name.into()));
+        }
+    }
+    for value in written_strings(plan) {
+        refuse_expression(value)?;
     }
     for kind in &plan.kinds {
         if !is_plain_name(&kind.name) {
             return Err(GenerateError::InvalidName(kind.name.clone()));
+        }
+    }
+    // The cache key is written unquoted.
+    for cache in &plan.caches {
+        for part in [&cache.profile, &cache.name] {
+            if !is_plain_name(part) {
+                return Err(GenerateError::InvalidName(part.clone()));
+            }
+        }
+        // A shell variable, written unquoted.
+        for variable in &cache.key_env {
+            if !is_secret_name(variable) {
+                return Err(GenerateError::InvalidName(variable.clone()));
+            }
         }
     }
     if let Some((owner, name)) = wake_host(plan) {
@@ -197,6 +258,40 @@ fn validate(plan: &HostedPlan, options: &GenerateOptions) -> Result<(), Generate
         }
     }
     Ok(())
+}
+
+/// Refuses a value GitHub would read as an expression wherever it is written, quoted or not.
+fn refuse_expression(value: &str) -> Result<(), GenerateError> {
+    if value.contains("${{") {
+        Err(GenerateError::Expression(value.into()))
+    } else {
+        Ok(())
+    }
+}
+
+/// Every plan string the generator writes into a file.
+fn written_strings(plan: &HostedPlan) -> impl Iterator<Item = &str> {
+    let kinds = plan
+        .kinds
+        .iter()
+        .flat_map(|kind| [kind.name.as_str(), kind.label.as_str()]);
+    let caches = plan.caches.iter().flat_map(|cache| {
+        [cache.profile.as_str(), cache.name.as_str()]
+            .into_iter()
+            .chain(cache.paths.iter().map(String::as_str))
+            .chain(cache.key_files.iter().map(String::as_str))
+            .chain(cache.key_env.iter().map(String::as_str))
+    });
+    let repositories = plan
+        .repositories
+        .iter()
+        .map(|repository| repository.url.as_str());
+    [plan.release_source.as_deref(), plan.release_pin.as_deref()]
+        .into_iter()
+        .flatten()
+        .chain(kinds)
+        .chain(caches)
+        .chain(repositories)
 }
 
 /// The owner and name of the workflow host when another repository hosts the workflows.
@@ -222,8 +317,12 @@ pub fn generate_checked(
     Ok(render_files(plan, options))
 }
 
-/// [`generate_checked`], with no files at all when the plan is refused. Nothing unvalidated is ever
-/// written; a caller that wants the reason calls [`generate_checked`].
+/// [`generate_checked`], with no files at all when the plan is refused.
+///
+/// **An empty result means "refused", never "the plan needs no files".** A caller that syncs the
+/// workflow directory to this list would delete every generated workflow on a refusal. Prefer
+/// [`generate_checked`], which tells a refusal from a result; use this only where an empty list is
+/// read as "write nothing". Nothing unvalidated is ever written.
 pub fn generate(plan: &HostedPlan, options: &GenerateOptions) -> Vec<GeneratedFile> {
     generate_checked(plan, options).unwrap_or_default()
 }
@@ -310,18 +409,42 @@ pub fn is_edited(content: &str) -> bool {
     }
 }
 
-/// The [`SAFETY_STEPS`] missing from a lane file: the steps (list items under `steps:`) with no
-/// direct `id:` key of that name, and a [`FINISH_STEP`] without `if: always()`. Steps are read by
-/// indentation, so an `id:` line inside a `run:` script or a nested mapping does not count; comments
-/// are skipped.
+/// The [`SAFETY_STEPS`] missing from a lane file: the steps of the [`LANE_JOB`] job (list items
+/// under its own `steps:` key, directly beneath the job) with no direct `id:` key of that name, and
+/// a [`FINISH_STEP`] without `if: always()`. Steps are read by indentation, so an `id:` line inside
+/// a nested mapping, another job's steps, and anything inside a block scalar (`run: |`, `key: >`)
+/// do not count; comments are skipped.
 pub fn safety_steps(content: &str) -> Vec<&'static str> {
+    fn uncomment(value: &str) -> &str {
+        value.split(" #").next().unwrap_or(value).trim()
+    }
     fn unquote(value: &str) -> &str {
-        let value = value.split(" #").next().unwrap_or(value).trim();
-        value.trim_matches(|c| c == '\'' || c == '"')
+        uncomment(value).trim_matches(|c| c == '\'' || c == '"')
+    }
+    /// The key of a `key:` line with nothing after the colon.
+    fn bare_key(line: &str) -> Option<&str> {
+        uncomment(line).strip_suffix(':').map(unquote)
+    }
+    /// Whether the value of a `key: value` line opens a block scalar.
+    fn opens_block(text: &str) -> bool {
+        text.split_once(": ").is_some_and(|(_, value)| {
+            let value = uncomment(value);
+            value
+                .strip_prefix(['|', '>'])
+                .is_some_and(|rest| rest.bytes().all(|b| matches!(b, b'-' | b'+' | b'0'..=b'9')))
+        })
     }
     // (id, if) of every step.
     let mut steps: Vec<(Option<&str>, Option<&str>)> = Vec::new();
+    // Lines deeper than this column are a block scalar's content.
+    let mut block: Option<usize> = None;
+    let mut in_jobs = false;
+    let mut job_indent: Option<usize> = None;
+    let mut in_lane = false;
+    // The indent of the lane job's own keys.
+    let mut child_indent: Option<usize> = None;
     let mut in_steps = false;
+    let mut steps_done = false;
     let mut item_indent: Option<usize> = None;
     for raw in content.lines() {
         let line = raw.trim_start();
@@ -329,18 +452,62 @@ pub fn safety_steps(content: &str) -> Vec<&'static str> {
             continue;
         }
         let indent = raw.len() - line.len();
+        if let Some(column) = block {
+            if indent > column {
+                continue;
+            }
+            block = None;
+        }
+        // The key after any `- ` item markers, and its column.
+        let mut text = line;
+        while let Some(rest) = text.strip_prefix("- ") {
+            text = rest.trim_start();
+        }
+        if opens_block(text) {
+            block = Some(raw.len() - text.len());
+        }
+        if indent == 0 {
+            in_jobs = bare_key(line) == Some("jobs");
+            job_indent = None;
+            // Only the first lane job counts.
+            steps_done |= in_lane;
+            in_lane = false;
+            in_steps = false;
+            continue;
+        }
+        if !in_jobs {
+            continue;
+        }
+        let job_at = *job_indent.get_or_insert(indent);
+        if indent <= job_at {
+            steps_done |= in_lane;
+            in_lane = bare_key(line) == Some(LANE_JOB);
+            child_indent = None;
+            in_steps = false;
+            continue;
+        }
+        if !in_lane || steps_done {
+            continue;
+        }
+        let child_at = *child_indent.get_or_insert(indent);
         if !in_steps {
-            in_steps = line == "steps:";
+            in_steps = indent == child_at && bare_key(line) == Some("steps");
             continue;
         }
         let item = line.starts_with("- ");
         match item_indent {
-            None if item => item_indent = Some(indent),
+            None if item && indent >= child_at => item_indent = Some(indent),
+            None if indent <= child_at => {
+                // The list ended empty.
+                in_steps = false;
+                steps_done = true;
+                continue;
+            }
             None => continue,
             Some(at) if indent < at || (indent == at && !item) => {
                 // The list ended.
                 in_steps = false;
-                item_indent = None;
+                steps_done = true;
                 continue;
             }
             Some(_) => {}
@@ -674,9 +841,6 @@ fn control_label(plan: &HostedPlan) -> String {
         .map_or_else(|| CONTROL_LABEL.to_string(), |kind| kind.label.clone())
 }
 
-/// The step-level variable a step that calls the Actions API reads its credential from.
-const ACTIONS_API_ENV: &str = "ACTIONS_API_TOKEN";
-
 /// The credential of the Actions API: the job's own token or the declared secret.
 fn actions_credential(plan: &HostedPlan) -> Option<String> {
     if plan.tokens.actions_uses_job_token() {
@@ -857,7 +1021,7 @@ fn dispatch_body(plan: &HostedPlan) -> String {
     )
     .id("bongos-dispatch");
     if plan.tokens.actions_uses_job_token() {
-        dispatch = dispatch.env("GITHUB_TOKEN", "${{ github.token }}".into());
+        dispatch = dispatch.env(GITHUB_TOKEN_ENV, "${{ github.token }}".into());
     }
     steps.push(dispatch);
 
@@ -895,7 +1059,7 @@ fn timer_body(plan: &HostedPlan) -> String {
   -H "Authorization: Bearer ${ACTIONS_API_ENV}" \
   -H "Accept: application/vnd.github+json" \
   "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/workflows/{dispatch_name}/dispatches" \
-  -d "{{\"ref\":\"$DEFAULT_BRANCH\"}}"
+  -d "{{\"ref\":\"${DEFAULT_BRANCH_ENV}\"}}"
 "#
     );
     let mut step = Step::run("Start the dispatcher", script);
@@ -903,7 +1067,7 @@ fn timer_body(plan: &HostedPlan) -> String {
         step = step.env(ACTIONS_API_ENV, credential);
     }
     step = step.env(
-        "DEFAULT_BRANCH",
+        DEFAULT_BRANCH_ENV,
         "${{ github.event.repository.default_branch }}".into(),
     );
     Job {
@@ -936,10 +1100,13 @@ fn verify_body(plan: &HostedPlan) -> String {
     steps.push(
         Step::run(
             "Verify",
-            format!("{} github verify-job --nonce \"$NONCE\"\n", shell(HEADLESS)),
+            format!(
+                "{} github verify-job --nonce \"${NONCE_ENV}\"\n",
+                shell(HEADLESS)
+            ),
         )
         .id("bongos-verify")
-        .env("NONCE", "${{ inputs.nonce }}".into()),
+        .env(NONCE_ENV, "${{ inputs.nonce }}".into()),
     );
     Job {
         name: "verify",
@@ -1028,8 +1195,9 @@ fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
         shell(name)
     );
     if is_trigger {
-        job_script.push_str(
-            "if [ -n \"${FIRING:-}\" ]; then\n  set -- \"$@\" --firing \"$FIRING\"\nfi\n",
+        let _ = write!(
+            job_script,
+            "if [ -n \"${{{FIRING_ENV}:-}}\" ]; then\n  set -- \"$@\" --firing \"${FIRING_ENV}\"\nfi\n",
         );
     }
     let _ = writeln!(job_script, "{} \"$@\"", shell(HEADLESS));
@@ -1038,11 +1206,11 @@ fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
         .id(FINISH_STEP)
         .condition("always()");
     if plan.tokens.actions_uses_job_token() {
-        job = job.env("GITHUB_TOKEN", "${{ github.token }}".into());
-        finish = finish.env("GITHUB_TOKEN", "${{ github.token }}".into());
+        job = job.env(GITHUB_TOKEN_ENV, "${{ github.token }}".into());
+        finish = finish.env(GITHUB_TOKEN_ENV, "${{ github.token }}".into());
     }
     if is_trigger {
-        job = job.env("FIRING", "${{ inputs.firing }}".into());
+        job = job.env(FIRING_ENV, "${{ inputs.firing }}".into());
     }
     steps.push(job);
     steps.push(finish);
@@ -1101,7 +1269,7 @@ fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
     }
 
     Job {
-        name: "lane",
+        name: LANE_JOB,
         condition: None,
         runs_on: kind.label.clone(),
         environment: None,
@@ -1126,7 +1294,7 @@ fn wake_body(plan: &HostedPlan) -> String {
     let script = match host {
         Some(host) => format!(
             r#"curl --fail --silent --show-error --proto '=https' -X POST \
-  -H "Authorization: Bearer $WAKE" \
+  -H "Authorization: Bearer ${WAKE_ENV}" \
   -H "Accept: application/vnd.github+json" \
   "$GITHUB_API_URL/repos/{host}/dispatches" \
   -d '{{"event_type":"{DISPATCH_EVENT}"}}'
@@ -1137,7 +1305,7 @@ fn wake_body(plan: &HostedPlan) -> String {
     };
     let mut step = Step::run("Wake the dispatcher", script);
     if let Some(wake) = plan.tokens.wake.as_deref() {
-        step = step.env("WAKE", secret(wake));
+        step = step.env(WAKE_ENV, secret(wake));
     }
     Job {
         name: "wake",

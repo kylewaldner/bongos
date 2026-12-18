@@ -476,11 +476,56 @@ fn generate_a_lane_without_its_finish_step_is_detected() {
 #[test]
 fn generate_safety_steps_read_step_keys_not_script_lines() {
     // An `id:` line inside a run script is not a step's id.
-    let in_script = "    steps:\n      - name: a\n        run: |\n          id: bongos-job\n          - id: bongos-finish\n";
+    let in_script = "jobs:\n  lane:\n    steps:\n      - name: a\n        run: |\n          id: bongos-job\n          - id: bongos-finish\n";
     assert_eq!(safety_steps(in_script), SAFETY_STEPS);
     // Nor is one in a nested mapping.
-    let nested = "    steps:\n      - name: a\n        with:\n          id: bongos-job\n      - name: b\n        id: bongos-finish\n        if: always()\n";
+    let nested = "jobs:\n  lane:\n    steps:\n      - name: a\n        with:\n          id: bongos-job\n      - name: b\n        id: bongos-finish\n        if: always()\n";
     assert_eq!(safety_steps(nested), [JOB_STEP]);
+    // A key after a block scalar in the same step still counts.
+    let after_block = "jobs:\n  lane:\n    steps:\n      - run: |\n          echo\n        id: bongos-job\n      - id: bongos-finish\n        if: always()\n";
+    assert!(safety_steps(after_block).is_empty());
+}
+
+#[test]
+fn generate_safety_steps_ignore_fake_steps_in_a_block_scalar() {
+    let steps =
+        "    steps:\n      - id: bongos-job\n      - id: bongos-finish\n        if: always()\n";
+    // A whole fake step list inside a block scalar, at a job's key or deeper.
+    for (key, indent) in [
+        ("    run: |", "      "),
+        ("    note: >-", "      "),
+        ("    text: |2 # c", "    "),
+    ] {
+        let fake: String = steps
+            .lines()
+            .map(|line| format!("{indent}{line}\n"))
+            .collect();
+        let content = format!("jobs:\n  lane:\n{key}\n{fake}    runs-on: x\n");
+        assert_eq!(safety_steps(&content), SAFETY_STEPS, "{content}");
+    }
+    // At the top level too: a block scalar before `jobs:` hides nothing real.
+    let top =
+        format!("description: |\n  jobs:\n    lane:\n{steps}jobs:\n  lane:\n    runs-on: x\n");
+    assert_eq!(safety_steps(&top), SAFETY_STEPS);
+    // A `steps:` that is not directly beneath the job does not count.
+    let deeper = format!(
+        "jobs:\n  lane:\n    with:\n  {}",
+        steps.replace('\n', "\n  ")
+    );
+    assert_eq!(safety_steps(&deeper), SAFETY_STEPS);
+}
+
+#[test]
+fn generate_safety_steps_count_only_the_lane_job() {
+    let steps =
+        "    steps:\n      - id: bongos-job\n      - id: bongos-finish\n        if: always()\n";
+    let other = format!("jobs:\n  other:\n    runs-on: x\n{steps}  lane:\n    runs-on: x\n");
+    assert_eq!(safety_steps(&other), SAFETY_STEPS);
+    // Split between the lane and a second job, the second job's step does not count.
+    let split = "jobs:\n  lane:\n    steps:\n      - id: bongos-job\n  other:\n    steps:\n      - id: bongos-finish\n        if: always()\n";
+    assert_eq!(safety_steps(split), [FINISH_STEP]);
+    let lane = format!("jobs:\n  lane:\n    runs-on: x\n{steps}  other:\n    runs-on: x\n");
+    assert!(safety_steps(&lane).is_empty());
 }
 
 #[test]
@@ -705,4 +750,106 @@ fn generate_refuses_a_definitions_commit_that_is_not_40_hex() {
         );
         assert_eq!(generate(&plan, &options), []);
     }
+}
+
+#[test]
+fn generate_refuses_a_cache_profile_or_name_that_is_not_plain() {
+    let (plan, _) = solo();
+    assert!(!plan.caches.is_empty());
+    for bad in ["a b", "a:b", "a'b", "a\nb", "", "a}"] {
+        let mut changed = plan.clone();
+        changed.caches[0].profile = bad.into();
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::InvalidName(bad.into())),
+            "{bad:?}"
+        );
+        let mut changed = plan.clone();
+        changed.caches[0].name = bad.into();
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::InvalidName(bad.into())),
+            "{bad:?}"
+        );
+    }
+    let mut changed = plan;
+    changed.caches[0].key_env = vec!["A$(id)".into()];
+    assert!(generate_checked(&changed, &options()).is_err());
+}
+
+#[test]
+fn generate_refuses_a_secret_named_like_a_generated_variable() {
+    let (plan, _) = solo();
+    for name in HOSTED_ENV_NAMES.iter().chain(&STEP_ENV_NAMES) {
+        let mut changed = plan.clone();
+        changed.secrets[0].name = (*name).into();
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::ReservedSecretName((*name).into())),
+            "{name}"
+        );
+        let mut changed = plan.clone();
+        changed.tokens.wake = Some((*name).into());
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::ReservedSecretName((*name).into())),
+            "{name}"
+        );
+    }
+    // Every step-level variable the files set is in the list.
+    for (_, files) in both() {
+        for file in &files {
+            let mut in_step_env = false;
+            for line in file.content.lines() {
+                if line == "        env:" {
+                    in_step_env = true;
+                    continue;
+                }
+                if in_step_env && line.starts_with("          ") && !line.starts_with("           ")
+                {
+                    let name = line.trim().split(':').next().unwrap();
+                    assert!(STEP_ENV_NAMES.contains(&name), "{}: {name}", file.path);
+                } else {
+                    in_step_env = false;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn generate_refuses_an_expression_in_any_written_string() {
+    let (plan, _) = solo();
+    let bad = "x${{ github.token }}";
+    let edits: Vec<Box<dyn Fn(&mut HostedPlan)>> = vec![
+        Box::new(|p| p.release_source = Some(bad.into())),
+        Box::new(|p| p.release_pin = Some(bad.into())),
+        Box::new(|p| p.kinds[0].label = bad.into()),
+        Box::new(|p| p.kinds[0].name = bad.into()),
+        Box::new(|p| p.caches[0].profile = bad.into()),
+        Box::new(|p| p.caches[0].name = bad.into()),
+        Box::new(|p| p.caches[0].paths.push(bad.into())),
+        Box::new(|p| p.caches[0].key_files.push(bad.into())),
+        Box::new(|p| p.caches[0].key_env.push(bad.into())),
+    ];
+    for (index, edit) in edits.iter().enumerate() {
+        let mut changed = plan.clone();
+        edit(&mut changed);
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::Expression(bad.into())),
+            "edit {index}"
+        );
+        assert_eq!(generate(&changed, &options()), []);
+    }
+    let (mut plan, _) = private();
+    for repository in &mut plan.repositories {
+        repository.url = format!("https://example.com/o/{bad}");
+    }
+    assert_eq!(
+        generate_checked(&plan, &options()),
+        Err(GenerateError::Expression(format!(
+            "https://example.com/o/{bad}"
+        )))
+    );
 }
