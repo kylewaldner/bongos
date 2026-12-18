@@ -1,0 +1,399 @@
+# Scenario for feature 65-github-hosted-lanes. Sourced by script/bongos/smoke after the base flow (the
+# app is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME, DISPLAY,
+# the proxy and the helpers of lib.sh. Debug builds only. Modelled on scenarios 85 and 86.
+#
+# Setup: a project, Hosted Demo, with one hosted lane kind `build` (runner label bongos-smoke), its
+# hosted settings (definitions/github/github.toml), a runner profile whose [runner.settings] turn the
+# lanes, authority and hosted lanes on, one declared code repository `demo` whose URL git maps to a
+# local bare repository ($CODE_BARE, through `url.<path>.insteadOf` in the runner's git configuration),
+# a program-node workflow "fake job" that commits a note and merges its run into the task branch, and
+# one task. The lane kind is attended: the smoke sandbox has no working OS sandbox, and an unattended
+# run never runs a program unsandboxed. A window adds it from a bare
+# repository and hands its authority over to GitHub by keys (as scenario 85 does).
+#
+# The stages run in this order and the run stops at the first that fails:
+#   1. job: the scenario, acting as the runner, runs `bongos-headless github job --project <clone>
+#      --kind build` in a second home with BONGOS_ENGINE_ID=hosted-build-1 and the runner label. The
+#      task is claimed by that engine on the remote, worked by the workflow, and its branch is pushed
+#      to the code remote; the job exits 0 once its lane has been idle for idle_exit_seconds, its log
+#      holds no task text, and the engine host exits.
+# The stages that follow are not built yet; the scenario prints one `stage-pending <name> (step N)`
+# line for each and returns 0 after the passing stages. Each later step that passes a stage adds it
+# above and removes its line:
+#   give-back (18), cancel (19), dispatcher (21), dead job continued (22), trigger job (24),
+#   merged (27), verify (36), publish, flag, keys and gate not asked (39).
+# The scenario leaves the app quit and restores settings.json.
+
+if [ -n "${stock:-}" ]; then
+  say "smoke: scenario 65-github-hosted-lanes skipped under BONGOS_STOCK=1: the stock run has no hosted lanes"
+  return 0
+fi
+
+for tool in git python3 pgrep timeout; do
+  command -v "$tool" >/dev/null || { echo "bongos: $tool is not installed; the scenario needs it" >&2; exit 1; }
+done
+
+fail() {
+  echo "bongos: $*" >&2
+  exit 1
+}
+
+HOME_ONE=$HOME
+HOME_TWO=/tmp/h2
+mkdir -p "$RUN/home2-65"
+ln -sfn "$RUN/home2-65" "$HOME_TWO"
+
+CONFIG_DIR="$HOME_ONE/$BONGOS_CONFIG_PATH"
+SETTINGS_FILE="$CONFIG_DIR/settings.json"
+LOGS_DIR="$HOME_ONE/${BONGOS_LOG_PATH%/*}"
+DATA_DIR="${LOGS_DIR%/logs}"
+PROJ="$DATA_DIR/projects/hosted-demo"
+SEED="$RUN/seed-65"
+BARE="$RUN/remote-65/hosted-demo.git"
+CODE_BARE="$RUN/remote-65/demo.git"
+CODE="$RUN/code-65/demo"
+CODE_URL="https://example.invalid/bongos/demo.git"
+CHECKOUT="$RUN/checkout-65"
+NOTE="$HOME_ONE/note.txt"
+GIT_ID=(-c user.name=bongos -c user.email=bongos@example.invalid)
+HEADLESS="$(dirname "$BONGOS_BIN")/bongos-headless"
+ENGINE_ID=hosted-build-1
+LABEL=bongos-smoke
+GOAL="Write the hosted note"
+JOB_OUT="$RUN/job-65.out"
+JOB_ERR="$RUN/job-65.err"
+
+# --- Input -----------------------------------------------------------------------------------
+
+wkeys() { act keys ctrl+c w "$@"; }
+
+choose() {
+  act type_text "$1"
+  act keys Return
+}
+
+focus_center() {
+  local WINDOW X Y WIDTH HEIGHT SCREEN
+  eval "$(xdo getwindowgeometry --shell "$WIN")"
+  xdo mousemove --window "$WIN" $((WIDTH * 3 / 4)) $((HEIGHT / 3)) click 1
+  wait_for_settled
+}
+
+click_confirm() {
+  local WINDOW X Y WIDTH HEIGHT SCREEN
+  eval "$(xdo getwindowgeometry --shell "$WIN")"
+  xdo mousemove --window "$WIN" $((WIDTH / 2)) 106 click 1
+  wait_for_settled
+}
+
+launch_drawn() {
+  launch "$@"
+  wait_for_window
+  poll 60 "a rendered frame" ui_rendered
+  wait_for_settled
+}
+
+# --- The remote ------------------------------------------------------------------------------
+
+new_id() { cat /proc/sys/kernel/random/uuid; }
+iso_now() { date -u +%Y-%m-%dT%H:%M:%SZ; }
+main_names() { git -C "$BARE" show main:definitions/project.toml 2>/dev/null | grep -qE "$1"; }
+has_state() { [ -n "$(git -C "$BARE" for-each-ref --format='%(refname)' 'refs/bongos/state/' 2>/dev/null)" ]; }
+# The engine that owns the task ref of <task id>, empty when nobody does.
+task_owner() {
+  local text
+  text=$(git -C "$BARE" show "refs/bongos/state/v1/task/$1:record.toml" 2>/dev/null) || return 0
+  python3 -I -c '
+import sys, tomllib
+body = tomllib.loads(sys.stdin.read()).get("body", "")
+record = tomllib.loads(body) if isinstance(body, str) else body
+print(record.get("engine", "") if record.get("lane") else "")
+' <<<"$text"
+}
+# The branches of the code remote other than main, one per line.
+task_branches() { git -C "$CODE_BARE" for-each-ref --format='%(refname:short)' refs/heads/ | grep -vx main || true; }
+
+# --- The project ---------------------------------------------------------------------------------
+
+build_seed() {
+  rm -rf "$SEED"
+  mkdir -p "$SEED/definitions/lanes" "$SEED/definitions/github" "$SEED/definitions/profiles/runner" \
+    "$SEED/definitions/workflows/fake-job" "$SEED/definitions/tasks/write-note"
+  git init -q -b main "$SEED"
+  printf '* text=auto\n' >"$SEED/.gitattributes"
+  : >"$SEED/definitions/plan.md"
+  PROJECT_ID=$(new_id)
+  TASK_ID=$(new_id)
+  cat >"$SEED/definitions/project.toml" <<TOML
+schema = 1
+id = "$PROJECT_ID"
+title = "Hosted Demo"
+repositories = ["demo"]
+
+[rebalance]
+on_landing = false
+
+[code_repository.demo]
+url = "$CODE_URL"
+token = "DEMO_TOKEN"
+TOML
+  cat >"$SEED/definitions/task.toml" <<TOML
+schema = 1
+id = "$PROJECT_ID"
+goal = "Hosted Demo"
+kind = "other"
+created = $(iso_now)
+TOML
+  # Written as the work store writes it (its todo has an id), so the runner's start of the task
+  # changes its state alone and no definition.
+  cat >"$SEED/definitions/tasks/write-note/task.toml" <<TOML
+schema = 1
+id = "$TASK_ID"
+goal = "$GOAL"
+kind = "pr-ship"
+created = $(iso_now)
+work_kind = "docs"
+
+[[todos]]
+id = "$(new_id)"
+name = "implement"
+TOML
+  cat >"$SEED/definitions/lanes/lanes.toml" <<TOML
+schema = 1
+owner = "top"
+
+[[kind]]
+name = "build"
+runner = "$LABEL"
+areas = false
+rules = ["prepare"]
+unattended = false
+
+[rules.prepare]
+work_kind = "docs"
+state = ["ready", "in-progress"]
+workflow = "fake job"
+TOML
+  cat >"$SEED/definitions/github/github.toml" <<'TOML'
+schema = 1
+trigger_kind = "build"
+
+[tokens]
+project = "PROJECT_TOKEN"
+actions = "job"
+
+[timing]
+idle_exit_seconds = 10
+TOML
+  cat >"$SEED/definitions/profiles/runner/profile.toml" <<TOML
+schema = 1
+name = "runner"
+
+[runner]
+labels = ["$LABEL"]
+
+[runner.settings.lanes]
+reevaluate_interval = 2
+on_interruption = "ask"
+
+[runner.settings.lanes.host]
+idle_exit_seconds = 600
+
+[runner.settings.workflows.programs]
+unsandboxed = "allow"
+
+[runner.settings.project_authority]
+enabled = true
+fresh_seconds = 5
+refresh_interval_seconds = 5
+
+[runner.settings.github_lanes]
+enabled = true
+TOML
+  cat >"$SEED/definitions/workflows/fake-job/workflow.toml" <<'TOML'
+schema = 1
+name = "fake job"
+description = "A job that commits a note"
+start = "work"
+
+[inputs]
+goal = { type = "text", from = "task.goal" }
+
+[nodes.work]
+kind = "program"
+purpose = "Commit a note"
+script = "job.py"
+language = "python"
+permissions = { commands = ["git"], network = [], mcp = [] }
+output = { result = { type = "choice", values = ["ok"] } }
+routes = [{ to = "merge" }]
+
+[nodes.merge]
+kind = "program"
+purpose = "Bring the run branch into the task branch"
+use = "merge"
+with = { style = "merge-commit" }
+output = { result = { type = "choice", values = ["merged", "conflict"] } }
+routes = [
+  { when = { result = "merged" }, to = "done" },
+  { when = { result = "conflict" }, to = "stuck" },
+]
+
+[ends.done]
+kind = "success"
+
+[ends.stuck]
+kind = "failure"
+reason = "merge conflict needs a hand"
+TOML
+  cat >"$SEED/definitions/workflows/fake-job/job.py" <<'PY'
+import json
+import os
+import subprocess
+
+with open(os.environ["BONGOS_STATE"]) as state_file:
+    goal = json.load(state_file)["inputs"].get("goal", "")
+# Some work in the run's tree: a run whose end state equals its start fails as no progress.
+with open("note.txt", "w") as note:
+    note.write(goal + "\n")
+for args in (["add", "note.txt"], ["-c", "user.name=bongos", "-c", "user.email=bongos@example.invalid",
+                                   "commit", "-qm", goal]):
+    subprocess.run(["git"] + args, capture_output=True)
+with open(os.environ["BONGOS_RESULT"], "w") as out:
+    json.dump({"result": "ok"}, out)
+PY
+  git -C "$SEED" add -A
+  git -C "$SEED" "${GIT_ID[@]}" commit -qm "the hosted demo project"
+  mkdir -p "$(dirname "$BARE")"
+  git init -q --bare -b main "$BARE"
+  git -C "$SEED" push -q "$BARE" main
+}
+
+# The window's settings: the code repository as a checkout of this machine.
+write_settings() {
+  mkdir -p "$(dirname "$1")"
+  cat >"$1" <<JSON
+{
+  "base_keymap": "Emacs",
+  "task_builder": { "enabled": false },
+  "project_repository": { "enabled": true },
+  "workflows": { "programs": { "unsandboxed": "allow" } },
+  "work": {
+    "repositories": [
+      { "name": "demo", "path": "$CODE", "deployments": true, "merge_is_ship": true, "branch_template": "{slug}" }
+    ]
+  },
+  "project_authority": { "enabled": true, "fresh_seconds": 5, "refresh_interval_seconds": 5 },
+  "lanes": { "reevaluate_interval": 2, "on_interruption": "ask", "host": { "idle_exit_seconds": 600 } }
+}
+JSON
+}
+
+# ---------------------------------------------------------------------------------------------
+step "setup: a project with one hosted kind, handed over to github by keys"
+mkdir -p "$RUN/config-backup"
+cp "$SETTINGS_FILE" "$RUN/config-backup/settings-65.json"
+for home in "$HOME_ONE" "$HOME_TWO"; do
+  printf '[user]\n\tname = bongos\n\temail = bongos@example.invalid\n' >"$home/.gitconfig"
+done
+# The runner reaches the declared URL through the bare repository.
+printf '[url "%s"]\n\tinsteadOf = %s\n' "$CODE_BARE" "$CODE_URL" >>"$HOME_TWO/.gitconfig"
+mkdir -p "$(dirname "$CODE_BARE")"
+git init -q --bare -b main "$CODE_BARE"
+git init -q -b main "$CODE"
+printf '# demo\n' >"$CODE/README.md"
+git -C "$CODE" add README.md
+git -C "$CODE" "${GIT_ID[@]}" commit -qm "first commit"
+git -C "$CODE" push -q "$CODE_BARE" main
+build_seed
+# A program node's own sandbox cannot see the run's files inside the smoke sandbox (see scenario 85).
+mkdir -p "$RUN/no-bwrap"
+printf '#!/bin/sh\necho "bwrap is not available in this scenario" >&2\nexit 1\n' >"$RUN/no-bwrap/bwrap"
+chmod +x "$RUN/no-bwrap/bwrap"
+export PATH="$RUN/no-bwrap:$PATH"
+printf 'a note the editor holds focus in\n' >"$NOTE"
+write_settings "$SETTINGS_FILE"
+launch_drawn
+focus_center
+wkeys g a
+choose "$BARE"
+poll 90 "the clone in $PROJ" test -d "$PROJ/repository/.git"
+poll 30 "the project list" test -s "$HOME_ONE/.local/state/bongos/project-repositories.toml"
+quit_app
+launch_drawn "$NOTE"
+focus_center
+keys ctrl+c w g shift+h
+wait_for_settled
+act keys Return
+wait_for_settled
+click_confirm
+act type_text Confirm
+keys Return
+poll 120 "the remote's main to name github" main_names 'github' || fail "the hand over did not reach the remote: $(git -C "$BARE" show main:definitions/project.toml)"
+poll 60 "shared state on the remote" has_state || fail "no refs/bongos/state on the remote after the hand over"
+quit_app
+cp "$RUN/config-backup/settings-65.json" "$SETTINGS_FILE"
+say "smoke: the hosted demo project is under github authority on $BARE"
+
+# ---------------------------------------------------------------------------------------------
+step "job: the runner runs github job; the task is claimed, worked and its branch pushed"
+git clone -q "$BARE" "$CHECKOUT"
+# The command line of the runner reads github_lanes.enabled from its settings file; the engine host
+# under the runner label reads the profile's [runner.settings] instead.
+mkdir -p "$HOME_TWO/$BONGOS_CONFIG_PATH"
+printf '{ "github_lanes": { "enabled": true } }\n' >"$HOME_TWO/$BONGOS_CONFIG_PATH/settings.json"
+[ -z "$(task_owner "$TASK_ID")" ] || fail "the task had an owner before the job started: $(task_owner "$TASK_ID")"
+env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" \
+  BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" \
+  BONGOS_HOSTED_RUN_ID=6500 BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL=https://example.invalid/runs/6500 \
+  DEMO_TOKEN=demo-token-value PROJECT_TOKEN=project-token-value \
+  timeout 300 "$HEADLESS" github job --project "$CHECKOUT" --kind build >"$JOB_OUT" 2>"$JOB_ERR" </dev/null &
+JOB_PID=$!
+job_running() { kill -0 "$JOB_PID" 2>/dev/null; }
+claimed() {
+  [ "$(task_owner "$TASK_ID")" = "$ENGINE_ID" ] && return 0
+  job_running || fail "github job exited before the task was claimed: $(cat "$JOB_OUT") $(cat "$JOB_ERR")"
+  return 1
+}
+poll 180 "the job's lane to claim the task" claimed || fail "the task was not claimed by $ENGINE_ID: $(cat "$JOB_OUT")"
+say "smoke: $ENGINE_ID claimed the task"
+# The task branch on the code remote, once it holds the note the workflow committed.
+noted_branch() {
+  local branch
+  for branch in $(task_branches); do
+    git -C "$CODE_BARE" show "$branch:note.txt" 2>/dev/null | grep -qxF "$GOAL" && { echo "$branch"; return 0; }
+  done
+  return 1
+}
+pushed() { noted_branch >/dev/null; }
+poll 180 "the task branch with the workflow's note on the code remote" pushed ||
+  fail "no task branch with the note reached $CODE_BARE (branches: $(task_branches | tr '\n' ' ')): $(cat "$JOB_OUT")"
+BRANCH=$(noted_branch)
+say "smoke: the workflow's work is on $BRANCH of the code remote"
+job_done() { ! job_running; }
+poll 240 "github job to exit" job_done || fail "github job did not exit: $(cat "$JOB_OUT")"
+JOB_CODE=0
+wait "$JOB_PID" || JOB_CODE=$?
+[ "$JOB_CODE" = 0 ] || fail "github job exited $JOB_CODE: $(cat "$JOB_OUT") $(cat "$JOB_ERR")"
+grep -qF "lanes stop sent" "$JOB_OUT" || fail "the job log does not say it stopped the lane: $(cat "$JOB_OUT")"
+! grep -qF -e "$GOAL" -e "$TASK_ID" "$JOB_OUT" "$JOB_ERR" || fail "the job log holds task text: $(cat "$JOB_OUT")"
+CHECKOUT_REAL=$(cd "$CHECKOUT" && pwd -P)
+our_engine_hosts() {
+  local pid
+  for pid in $(pgrep -f -- '--engine-host' || true); do
+    if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$CHECKOUT_REAL"; then
+      echo "$pid"
+    fi
+  done
+}
+engines_gone() { [ -z "$(our_engine_hosts)" ]; }
+poll 120 "the runner's engine host to exit" engines_gone || fail "the engine host still runs after the job"
+say "smoke: github job exited 0 with its lane at rest; its log holds no task text: $(tr '\n' '|' <"$JOB_OUT")"
+
+# ---------------------------------------------------------------------------------------------
+# The stages that are not built yet, each with the step that passes it.
+for pending in "give-back (step 18)" "cancel (step 19)" "dispatcher (step 21)" \
+  "dead job continued (step 22)" "trigger job (step 24)" "merged (step 27)" "verify (step 36)" \
+  "publish, flag, keys and gate not asked (step 39)"; do
+  say "stage-pending $pending"
+done
