@@ -1054,7 +1054,7 @@ run_firing_job 6504 "$RUN/checkout-65-fire-2" "$FIRE_TWO_OUT" || FIRE_TWO_CODE=$
 [ "$FIRE_TWO_CODE" = 0 ] || fail "the second trigger job exited $FIRE_TWO_CODE: $(cat "$FIRE_TWO_OUT") $(cat "$FIRE_TWO_OUT.err")"
 [ "$(firing_claim_run)" = 6503 ] || fail "the second job took the claim: $(firing_claim_run)"
 DETAILS=$(find "$HOME_TWO_REAL" -name hosted-job-build.log -print)
-grep -hF "firing: not fired: ClaimedElsewhere" $DETAILS >/dev/null || fail "no detail file says the second job did not fire: $DETAILS"
+[ -n "$DETAILS" ] && grep -hF "firing: not fired: ClaimedElsewhere" $DETAILS >/dev/null </dev/null || fail "no detail file says the second job did not fire: $DETAILS"
 say "smoke: the trigger job claimed firing $FIRING_ID and fired once; a second job with the same id fired nothing"
 
 # ---------------------------------------------------------------------------------------------
