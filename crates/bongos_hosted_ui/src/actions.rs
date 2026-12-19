@@ -36,6 +36,11 @@ pub mod github {
             /// Generates the workflow files again and opens one pull request (or landing) with
             /// the changes; edited files are kept unless replaced.
             RegenerateWorkflows,
+            /// Turns one of the GitHub-hosted switches on or off, after confirmation, as your
+            /// own change to the settings file.
+            Switch,
+            /// Asks a live GitHub-hosted run to stop.
+            CancelRun,
         ]
     );
 }
@@ -64,6 +69,8 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<github::Sync>(),
         TypeId::of::<github::SetUp>(),
         TypeId::of::<github::RegenerateWorkflows>(),
+        TypeId::of::<github::Switch>(),
+        TypeId::of::<github::CancelRun>(),
     ]
 }
 
@@ -312,8 +319,231 @@ fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     .detach();
 }
 
+fn switch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if !enabled(cx) {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    }
+    let repos = bongos_work::OpenProjectRepos::listed(cx);
+    let [project] = repos.as_slice() else {
+        show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
+        return;
+    };
+    let repo = project.repo().clone();
+    cx.spawn_in(window, async move |workspace, cx| {
+        let open = |text: String, cx: &mut gpui::AsyncWindowContext| {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    open_text_buffer(
+                        crate::switch::SWITCH_TITLE.to_string(),
+                        text,
+                        workspace,
+                        window,
+                        cx,
+                    )
+                })
+                .ok();
+        };
+        let for_read = repo.clone();
+        let context = cx
+            .background_spawn(async move { crate::switch::read_context(&for_read) })
+            .await;
+        let context = match context {
+            Ok(context) => context,
+            Err(text) => {
+                let text = if text.ends_with('\n') {
+                    text
+                } else {
+                    format!("{text}\n")
+                };
+                open(text, cx);
+                return;
+            }
+        };
+        let current = bongos_hosted_model::HostedSettings::parse(&context.text)
+            .map(|settings| settings.switches)
+            .unwrap_or_default();
+        let mut labels: Vec<String> = crate::switch::SWITCH_KEYS
+            .iter()
+            .map(|key| {
+                let on = crate::switch::switch_value(&current, key).unwrap_or(false);
+                format!("{key} ({})", if on { "on" } else { "off" })
+            })
+            .collect();
+        labels.push("Cancel".to_string());
+        let buttons: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let picked = workspace.update_in(cx, |_, window, cx| {
+            window.prompt(gpui::PromptLevel::Info, "Which switch?", None, &buttons, cx)
+        });
+        let Ok(picked) = picked else { return };
+        let Ok(index) = picked.await else { return };
+        let Some(key) = crate::switch::SWITCH_KEYS.get(index).copied() else {
+            return;
+        };
+        let on = !crate::switch::switch_value(&current, key).unwrap_or(false);
+        let question = crate::switch::confirm_question(key, on);
+        let answer = workspace.update_in(cx, |_, window, cx| {
+            window.prompt(
+                gpui::PromptLevel::Info,
+                &question,
+                None,
+                &["Change", "Cancel"],
+                cx,
+            )
+        });
+        let Ok(answer) = answer else { return };
+        if answer.await != Ok(0) {
+            return;
+        }
+        let text = cx
+            .background_spawn(async move {
+                let input = crate::switch::SwitchInput {
+                    text: &context.text,
+                    author: bongos_project_repo_model::AuthorKind::Person,
+                    records: &context.records,
+                    options: &context.options,
+                };
+                let lines = crate::switch::change_switch(
+                    &input,
+                    key,
+                    on,
+                    &bongos_forge::GhForge::new(),
+                    &context.writes,
+                );
+                crate::switch::report_text(&lines)
+            })
+            .await;
+        open(text, cx);
+    })
+    .detach();
+}
+
+fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if !enabled(cx) {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    }
+    let repos = bongos_work::OpenProjectRepos::listed(cx);
+    let [project] = repos.as_slice() else {
+        show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
+        return;
+    };
+    let repo = project.repo().clone();
+    cx.spawn_in(window, async move |workspace, cx| {
+        let open = |text: String, cx: &mut gpui::AsyncWindowContext| {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    open_text_buffer(
+                        crate::cancel::CANCEL_TITLE.to_string(),
+                        text,
+                        workspace,
+                        window,
+                        cx,
+                    )
+                })
+                .ok();
+        };
+        let for_target = repo.clone();
+        let target = cx
+            .background_spawn(async move { crate::cancel::read_target(&for_target) })
+            .await;
+        let target = match target {
+            Ok(target) => target,
+            Err(text) => {
+                open(text, cx);
+                return;
+            }
+        };
+        let question = format!("Ask run {} to cancel?", target.run_id);
+        let answer = workspace.update_in(cx, |_, window, cx| {
+            window.prompt(
+                gpui::PromptLevel::Info,
+                &question,
+                None,
+                &["Cancel run", "Keep"],
+                cx,
+            )
+        });
+        let Ok(answer) = answer else { return };
+        if answer.await != Ok(0) {
+            return;
+        }
+        let for_write = repo.clone();
+        let run_id = target.run_id.to_string();
+        let progress_seconds = target.progress_seconds;
+        let holds = target.lane_holds_task;
+        let written = cx
+            .background_spawn(async move {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs());
+                let store = crate::cancel::RepoCancelStore { repo: &for_write };
+                crate::cancel::request_cancel(&store, &run_id, now).map(|outcome| (outcome, now))
+            })
+            .await;
+        let (outcome, now) = match written {
+            Ok(written) => written,
+            Err(error) => {
+                open(format!("FAILED, writing the cancel record: {error}\n"), cx);
+                return;
+            }
+        };
+        let offered = match &outcome {
+            crate::cancel::CancelOutcome::AlreadyRequested { at: Some(at) } => {
+                crate::cancel::offer_run_cancel(
+                    crate::cancel::intervals_elapsed(*at, now, progress_seconds),
+                    holds,
+                )
+            }
+            _ => false,
+        };
+        let mut text =
+            crate::cancel::outcome_lines(&target.run_id.to_string(), &outcome, offered).join("\n");
+        text.push('\n');
+        open(text.clone(), cx);
+        if !offered {
+            return;
+        }
+        let answer = workspace.update_in(cx, |_, window, cx| {
+            window.prompt(
+                gpui::PromptLevel::Info,
+                "Cancel the run through GitHub now?",
+                None,
+                &["Cancel through GitHub", "Keep"],
+                cx,
+            )
+        });
+        let Ok(answer) = answer else { return };
+        if answer.await != Ok(0) {
+            return;
+        }
+        let line = cx
+            .background_spawn(async move {
+                crate::cancel::cancel_through_forge(
+                    &bongos_forge::GhForge::new(),
+                    &target.call,
+                    &target.host,
+                    target.run_id,
+                )
+            })
+            .await;
+        open(format!("{line}\n"), cx);
+    })
+    .detach();
+}
+
 /// Registers the handlers of the actions on a workspace.
 pub fn register(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &github::Switch, window: &mut Window, cx: &mut Context<Workspace>| {
+            switch(workspace, window, cx);
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &github::CancelRun, window: &mut Window, cx: &mut Context<Workspace>| {
+            cancel_run(workspace, window, cx);
+        },
+    );
     workspace.register_action(
         |workspace,
          _: &github::RegenerateWorkflows,
