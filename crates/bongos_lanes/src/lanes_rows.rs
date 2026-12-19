@@ -5,7 +5,11 @@
 
 use std::collections::BTreeMap;
 
+use bongos_hosted_model::note::HostedRun;
 use bongos_lanes_model::{AreaExemption, DryRun, LaneId, LaneState, PickOutcome, TaskId};
+use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
+
+use crate::remote_claims::LaneClaim;
 
 use crate::dry_run::{Arrivals, idle_reasons_with, no_arrivals};
 use crate::lane_control::{DispatcherPhase, LanesStatus};
@@ -223,3 +227,119 @@ pub fn time_in_job(started: &str, now: chrono::DateTime<chrono::Utc>) -> Option<
         _ => format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60),
     })
 }
+
+/// The place a hosted lane's row names as where its jobs run.
+pub const HOSTED_PLACE: &str = "github";
+
+/// What the view knows of one hosted lane: its lane ref's claim and state, the hosted run that
+/// holds it, and where the ref was read from.
+pub struct HostedLaneFacts<'a> {
+    pub lane: &'a LaneId,
+    pub state: LaneState,
+    pub claim: &'a LaneClaim,
+    /// The hosted run that took the claim, when the task ref records one.
+    pub run: Option<&'a HostedRun>,
+    /// When the lane's job started (RFC 3339).
+    pub started: Option<&'a str>,
+    pub provenance: &'a Provenance,
+}
+
+/// One hosted lane's row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedRow {
+    pub id: LaneId,
+    pub kind: String,
+    pub slot: u32,
+    /// Always [`HOSTED_PLACE`].
+    pub place: &'static str,
+    pub state: LaneState,
+    pub task: TaskId,
+    pub run_url: Option<String>,
+    /// The phase the lane's run reports; `None` for a claim with no progress yet.
+    pub phase: Option<String>,
+    pub in_job: Option<String>,
+    /// Where the row was read from and how old it is; empty when live.
+    pub provenance: String,
+}
+
+impl HostedRow {
+    /// The row as the Lanes view shows it: "build-2  github  running  task-7  phase verify  12m
+    /// https://...  (remote, 4 s ago)". Parts that are not known are left out.
+    pub fn text(&self) -> String {
+        let mut parts = vec![
+            self.id.to_string(),
+            self.place.to_string(),
+            format!("{:?}", self.state).to_lowercase(),
+            self.task.0.clone(),
+        ];
+        if let Some(phase) = &self.phase {
+            parts.push(format!("phase {phase}"));
+        }
+        if let Some(in_job) = &self.in_job {
+            parts.push(in_job.clone());
+        }
+        if let Some(url) = &self.run_url {
+            parts.push(url.clone());
+        }
+        let mut text = parts.join("  ");
+        if !self.provenance.is_empty() {
+            text.push_str(&format!("  ({})", self.provenance));
+        }
+        text
+    }
+}
+
+/// The hosted rows for `lanes` at `now`; `now_secs` is the same instant for the provenance label.
+pub fn hosted_rows(
+    lanes: &[HostedLaneFacts],
+    now: chrono::DateTime<chrono::Utc>,
+    now_secs: UnixSeconds,
+) -> Vec<HostedRow> {
+    lanes
+        .iter()
+        .map(|lane| HostedRow {
+            id: lane.lane.clone(),
+            kind: lane.lane.kind.clone(),
+            slot: lane.lane.index,
+            place: HOSTED_PLACE,
+            state: lane.state,
+            task: lane.claim.task.clone(),
+            run_url: lane
+                .run
+                .map(|run| run.url.clone())
+                .filter(|url| !url.is_empty()),
+            phase: lane
+                .claim
+                .progress
+                .as_ref()
+                .map(|progress| progress.phase.clone())
+                .filter(|phase| !phase.is_empty()),
+            in_job: lane.started.and_then(|started| time_in_job(started, now)),
+            provenance: lane.provenance.label(now_secs),
+        })
+        .collect()
+}
+
+/// Live hosted jobs against one cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapUsage {
+    pub name: String,
+    pub live: u32,
+    pub cap: u32,
+}
+
+/// The header's live-per-cap line: "hosted jobs: total 3 of 16, build 1 of 2". `None` when there
+/// is no cap to report, so a view with the setting off adds nothing to its header.
+pub fn caps_line(caps: &[CapUsage]) -> Option<String> {
+    if caps.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = caps
+        .iter()
+        .map(|cap| format!("{} {} of {}", cap.name, cap.live, cap.cap))
+        .collect();
+    Some(format!("hosted jobs: {}", parts.join(", ")))
+}
+
+#[cfg(test)]
+mod hosted_tests;

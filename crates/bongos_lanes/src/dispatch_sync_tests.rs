@@ -375,6 +375,54 @@ async fn a_job_in_a_fresh_run_worktree_pushes_timed_snapshots_and_gives_its_work
     );
 }
 
+/// A run worktree an earlier, failed job of the lane left in the lane's entry.
+fn stale_work() -> bongos_work_engine::branch_sync::RunWork {
+    bongos_work_engine::branch_sync::RunWork {
+        worktree: std::path::PathBuf::from("stale-worktree-of-an-earlier-job"),
+        run_branch: "stale-run".to_string(),
+    }
+}
+
+#[gpui::test]
+async fn a_start_with_no_run_worktree_yet_does_not_use_the_lanes_earlier_work(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    set_sync(true, cx);
+    let repo = Repo::new();
+    let remote = Arc::new(FakeRemote::default());
+    // The engine has no worktree for the run (it still waits on its preflight).
+    let harness = remote_harness(&remote);
+    *harness.host.sync_target.borrow_mut() = Some((repo.target(), "t1".to_string()));
+    let lane = LaneId::new("build", 1);
+    cx.update(|cx| crate::job_trees::CurrentRunWork::set(lane.clone(), stale_work(), cx));
+
+    let started = start(&harness, start_request(), cx).await;
+    let dispatcher = started.dispatcher.as_ref().unwrap();
+
+    assert_eq!(cx.update(|cx| crate::job_trees::job_work(&lane, cx)), None);
+    assert!(dispatcher.0.snapshots.borrow().is_empty(), "no timer");
+}
+
+#[gpui::test]
+async fn a_start_replaces_the_lanes_earlier_run_worktree_entry(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    set_sync(true, cx);
+    let repo = Repo::new();
+    let remote = Arc::new(FakeRemote::default());
+    let harness = fresh_harness(&remote, &repo);
+    let lane = LaneId::new("build", 1);
+    cx.update(|cx| crate::job_trees::CurrentRunWork::set(lane.clone(), stale_work(), cx));
+
+    let _started = start(&harness, start_request(), cx).await;
+
+    assert_eq!(
+        cx.update(|cx| crate::job_trees::job_work(&lane, cx)),
+        Some(repo.work()),
+        "the new job's tree, not the failed job's"
+    );
+}
+
 #[gpui::test]
 async fn a_job_in_no_tree_takes_no_snapshot(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
