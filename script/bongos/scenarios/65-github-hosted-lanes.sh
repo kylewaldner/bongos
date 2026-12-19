@@ -258,6 +258,9 @@ unsandboxed = "allow"
 enabled = true
 fresh_seconds = 5
 refresh_interval_seconds = 5
+# The remote is a local bare repository: GitHub's six pushes a minute would hold each job's ledger
+# rows and its end's give-back behind whole minutes of the write budget.
+max_writes_per_minute = 600
 
 [runner.settings.github_lanes]
 enabled = true
