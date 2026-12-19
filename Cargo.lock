@@ -2921,6 +2921,7 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_lanes_model",
  "bongos_project_repo_model",
+ "bongos_supervision_model",
  "bongos_workflow_model",
  "chrono",
  "serde",
