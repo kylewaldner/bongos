@@ -272,6 +272,80 @@ impl PassStore for RacingStore {
     }
 }
 
+/// A store whose swaps fail with `error` and whose reads answer `read` once its swap failed.
+struct FailingStore {
+    inner: FakeStore,
+    error: &'static str,
+    read: Option<&'static str>,
+    swapped: Cell<bool>,
+}
+
+impl PassStore for FailingStore {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        match self.read {
+            Some(read) if self.swapped.get() => Err(read.to_string()),
+            _ => self.inner.read_fresh(keys),
+        }
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        self.inner.list_hosted()
+    }
+
+    fn swap(&self, _writes: Vec<PassWrite>) -> Result<(), String> {
+        self.swapped.set(true);
+        Err(self.error.to_string())
+    }
+}
+
+#[test]
+fn a_claim_the_remote_refused_says_what_the_remote_answered() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut sweep = FakeSweep::new(vec![workflow("nightly", 100)]);
+    pass_with(
+        &store,
+        &forge,
+        &mut sweep,
+        &FakeEffects::default(),
+        1_800_000_000,
+    );
+    let mut failing = FailingStore {
+        inner: store,
+        error: "remote unreachable",
+        read: None,
+        swapped: Cell::new(false),
+    };
+    let mut fire = |_: &FiringRecord| -> Result<String, String> { panic!("nothing is fired") };
+    let job = run_firing(&failing, "nightly-100", claimant("77"), &mut fire).unwrap();
+    assert_eq!(
+        job,
+        FiringJob::NotClaimed(NotClaimed::RemoteFailed(
+            "the claim's swap failed: remote unreachable".to_string()
+        ))
+    );
+    failing.read = Some("fetch timed out");
+    failing.swapped.set(false);
+    let job = run_firing(&failing, "nightly-100", claimant("77"), &mut fire).unwrap();
+    assert_eq!(
+        job,
+        FiringJob::NotClaimed(NotClaimed::RemoteFailed(
+            "the claim's swap failed: remote unreachable; reading the record again failed: \
+             fetch timed out"
+                .to_string()
+        ))
+    );
+}
+
+#[test]
+fn a_firing_record_with_only_its_trigger_and_due_time_reads() {
+    let record = FiringRecord::parse("trigger = \"demo-note\"\ndue = 1\n").unwrap();
+    assert_eq!(record.trigger, "demo-note");
+    assert_eq!(record.due, 1);
+    assert!(record.inputs.is_empty() && record.claimed.is_none());
+    assert_eq!(FiringRecord::parse(&record.to_toml_string()), Some(record));
+}
+
 #[test]
 fn the_claim_of_a_firing_and_the_mark_are_swaps_with_one_winner() {
     let forge = forge();

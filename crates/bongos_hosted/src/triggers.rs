@@ -201,8 +201,8 @@ pub enum NotClaimed {
     /// Another job claimed it, now or before (a job that died after claiming is not replaced).
     ClaimedElsewhere,
     /// The swap failed for another reason (the remote): the record stays unclaimed, nothing is
-    /// fired, and the next pass starts another job.
-    RemoteFailed,
+    /// fired, and the next pass starts another job. The text says what the remote answered.
+    RemoteFailed(String),
 }
 
 /// What a job did for its firing.
@@ -243,7 +243,7 @@ pub fn claim_firing(
         Ok(()) => Ok(Ok(record)),
         // A failed swap is a lost claim only when the record now shows another claim; otherwise
         // the remote failed and the record stays unclaimed.
-        Err(_) => Ok(Err(
+        Err(error) => Ok(Err(
             match store.read_fresh(std::slice::from_ref(&key_again)) {
                 Ok(mut now) => match now.remove(&key_again) {
                     Some(stored)
@@ -252,10 +252,14 @@ pub fn claim_firing(
                     {
                         NotClaimed::ClaimedElsewhere
                     }
-                    Some(_) => NotClaimed::RemoteFailed,
+                    Some(_) => {
+                        NotClaimed::RemoteFailed(format!("the claim's swap failed: {error}"))
+                    }
                     None => NotClaimed::Gone,
                 },
-                Err(_) => NotClaimed::RemoteFailed,
+                Err(read) => NotClaimed::RemoteFailed(format!(
+                    "the claim's swap failed: {error}; reading the record again failed: {read}"
+                )),
             },
         )),
     }
