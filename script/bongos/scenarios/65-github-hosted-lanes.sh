@@ -988,6 +988,9 @@ FIRING_ID=demo-1
 FIRING_REF="refs/bongos/state/v1/hosted/firing-$FIRING_ID"
 # The project declares one trigger (its timer never comes due here) and the slow task becomes a
 # quick one, so the lane that follows the firing finishes it and the job ends.
+# The branch moved since this checkout last pushed (the dead job's work and its continuation).
+git -C "$EDIT" fetch -q origin "$PROJECT_BRANCH"
+git -C "$EDIT" checkout -q --detach FETCH_HEAD
 mkdir -p "$EDIT/definitions/triggers"
 cat >"$EDIT/definitions/triggers/triggers.toml" <<TOML
 schema = 1
