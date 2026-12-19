@@ -712,6 +712,33 @@ fn a_snapshot_that_does_not_descend_from_the_task_branch_is_ignored() {
 }
 
 #[test]
+fn a_snapshot_that_cannot_be_fetched_does_not_fail_the_start() {
+    let fixture = Fixture::new();
+    let work = fixture.commit_on(&fixture.first, "work");
+    fixture.set_local("t1", &work);
+    // The remote lists a snapshot ref whose commit it no longer holds, so the fetch fails.
+    let snapshot = fixture.commit_on(&work, "work in progress");
+    fixture.set_remote_snapshot(&snapshot);
+    let object = fixture
+        .remote
+        .join("objects")
+        .join(&snapshot[..2])
+        .join(&snapshot[2..]);
+    std::fs::remove_file(&object).expect("the pushed commit is a loose object");
+
+    let start = smol::block_on(run_start(&fixture.target(), "t1", "t1")).unwrap();
+
+    assert_eq!(
+        start,
+        Some(RunStart {
+            task_tip: work.clone(),
+            start: work,
+        }),
+        "the run starts at the task branch's tip"
+    );
+}
+
+#[test]
 fn with_no_snapshot_a_run_starts_at_the_task_branch_tip() {
     let fixture = Fixture::new();
     let work = fixture.commit_on(&fixture.first, "work");

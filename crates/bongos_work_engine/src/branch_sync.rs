@@ -671,8 +671,33 @@ pub async fn run_start(
     let Some(task_tip) = task_tip else {
         return Ok(None);
     };
-    let start = match fetch_snapshot(target, &git, task_id).await? {
-        Some(snapshot) if is_ancestor(&git, &task_tip, &snapshot).await? => snapshot,
+    // The snapshot only refines the start: the task branch's tip is a valid start without it, so
+    // a snapshot that cannot be fetched or checked is logged and skipped, never a failed start.
+    let snapshot = match fetch_snapshot(target, &git, task_id).await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            log::warn!(
+                "branch sync: the snapshot of {task_id} could not be fetched ({error}); \
+                 the run starts at {branch} at {task_tip}"
+            );
+            None
+        }
+    };
+    let descends = match &snapshot {
+        Some(snapshot) => match is_ancestor(&git, &task_tip, snapshot).await {
+            Ok(descends) => descends,
+            Err(error) => {
+                log::warn!(
+                    "branch sync: the snapshot {snapshot} of {task_id} could not be checked \
+                     ({error}); it is ignored"
+                );
+                false
+            }
+        },
+        None => false,
+    };
+    let start = match snapshot {
+        Some(snapshot) if descends => snapshot,
         Some(snapshot) => {
             log::info!(
                 "branch sync: the snapshot {snapshot} of {task_id} does not descend from \

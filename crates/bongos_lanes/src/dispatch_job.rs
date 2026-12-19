@@ -736,15 +736,28 @@ impl Dispatcher {
         let trees = setup.trees.clone();
         let lane_trees = setup.lane_trees.clone();
         let request = self.start_request(pending, setup);
+        // The lane's earlier job (one that failed keeps its entries) or a refused start must never
+        // lend its work to this job: both entries are forgotten before any is set.
+        CurrentRunWork::clear(&pending.lane, cx);
         match self.parts().engine.start(request, cx) {
             Ok(_) => {
                 if let Some(trees) = trees {
                     self.start_snapshots(pending, run_work(&trees), cx);
                     CurrentJobTrees::set(pending.lane.clone(), trees, cx);
-                } else if let Some(work) = self.parts().engine.run_worktree(&pending.job.run_id) {
+                } else {
+                    CurrentJobTrees::clear(&pending.lane, cx);
                     // A job in a fresh run worktree: its snapshots and give-back push that tree.
-                    CurrentRunWork::set(pending.lane.clone(), work.clone(), cx);
-                    self.start_snapshots(pending, Some(work), cx);
+                    // A start still waiting on its preflight has none yet: no tree is recorded
+                    // and no snapshot runs, rather than the lane's earlier one being used.
+                    if let Some(work) = self.parts().engine.run_worktree(&pending.job.run_id) {
+                        CurrentRunWork::set(pending.lane.clone(), work.clone(), cx);
+                        self.start_snapshots(pending, Some(work), cx);
+                    } else {
+                        log::info!(
+                            "lanes: the run {} has no worktree yet; its work is not snapshot",
+                            pending.job.run_id
+                        );
+                    }
                 }
                 if let (Some(setup), Some(task_trees)) = (lane_trees, LaneTaskTrees::global(cx)) {
                     task_trees.set_lane(&self.0.config.project, pending.lane.clone(), setup);

@@ -476,7 +476,16 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         .into_iter()
         .chain(halted_now)
     {
-        items.insert(needs_you_id(&task, &note), (task, note));
+        let id = needs_you_id(&task, &note);
+        // One item whose id is no valid record name is skipped and reported; it never ends the
+        // step for the others.
+        if let Err(error) = RecordKey::Inbox(id.clone()).validated() {
+            report.notes.push(format!(
+                "health: the needs-you item of task {task} was skipped: its id is not a valid record name ({error})"
+            ));
+            continue;
+        }
+        items.insert(id, (task, note));
     }
     if !remote_error && !items.is_empty() {
         if acting {

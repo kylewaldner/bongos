@@ -850,3 +850,23 @@ fn the_tab_row_shows_the_arrival_and_the_chain_only_when_the_graph_has_them() {
         "{shown}"
     );
 }
+
+// A job of another engine shows its system and its run link; a local job shows neither.
+#[test]
+fn a_job_of_another_engine_shows_its_system_and_run_link() {
+    let mut other = job(
+        "0190dddd-0000-7000-8000-000000000004",
+        "2026-12-01T12:00:00Z",
+        JobOutcome::Running,
+    );
+    other.system = "github".to_string();
+    other.run_url = "https://example.test/runs/9".to_string();
+    let text = crate::ledger_view::job_text(&other, false);
+    assert!(text.contains("system github"), "{text}");
+    assert!(text.ends_with("https://example.test/runs/9"), "{text}");
+
+    other.system = bongos_unattended_model::ledger::LOCAL_SYSTEM.to_string();
+    other.run_url.clear();
+    let text = crate::ledger_view::job_text(&other, false);
+    assert!(!text.contains("system"), "{text}");
+}
