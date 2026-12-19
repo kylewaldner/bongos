@@ -367,6 +367,16 @@ async fn a_rewritten_adoption_does_not_end_the_wait_for_the_first_check(cx: &mut
     assert!(!engine.system.flips().check_pending());
 }
 
+#[gpui::test]
+async fn a_write_after_the_system_settled_is_taken(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = open_unsettled(&remote, "engine-a", cx).await;
+    bongos_project_repo::AuthoritySystem::settled(engine.system.as_ref()).await;
+    assert!(!engine.system.flips().check_pending());
+    assert_eq!(write(&engine).await, Ok(()));
+}
+
 async fn open_unsettled(remote: &Remote, name: &str, cx: &TestAppContext) -> Engine {
     Engine::open_unsettled(remote, name, TestTimer::new(cx.executor(), false), cx).await
 }

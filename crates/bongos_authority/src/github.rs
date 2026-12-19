@@ -548,6 +548,13 @@ impl AuthoritySystem for GithubAuthority {
         })
     }
 
+    /// Waits for the adoptions of the remote main the refreshes started: until the first one
+    /// decided, writes are refused as unreachable.
+    fn settled(&self) -> Task<()> {
+        let adoption = self.adoption.clone();
+        self.executor.spawn(async move { adoption.settled().await })
+    }
+
     fn handoff(&self) -> Arc<dyn HandoffSide> {
         Arc::new(GithubHandoff {
             store: self.store.clone(),

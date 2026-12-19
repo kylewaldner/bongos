@@ -160,6 +160,13 @@ pub trait AuthoritySystem: Send + Sync + 'static {
     /// Brings the local view of the shared state up to date.
     fn refresh(&self) -> Task<Result<RefreshReport>>;
 
+    /// Resolves once the work the refreshes so far started after they answered has ended (for a
+    /// remote, the adoption of its main, which writes wait for after the first good fetch). A
+    /// write made right after a host's first refresh waits for it, or it is refused.
+    fn settled(&self) -> Task<()> {
+        Task::ready(())
+    }
+
     /// The side of the system that exports and imports state when the authority is handed over.
     fn handoff(&self) -> Arc<dyn HandoffSide>;
 

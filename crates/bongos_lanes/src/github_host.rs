@@ -977,6 +977,16 @@ fn claim_firing_verb(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
         }
         let id = id.ok_or_else(|| anyhow!("github firing names no firing"))?;
         let remote = remote?.ok_or_else(|| anyhow!(AUTHORITY_REFUSAL))?;
+        // The claim is the job's first write, made before its lanes start: a host that just
+        // started takes no write until its first refresh reached the remote and the adoption of
+        // the remote main that refresh started decided, so both are waited for here.
+        if let Some(system) = repo.opened_authority() {
+            system
+                .refresh()
+                .await
+                .context("refreshing the project's shared state")?;
+            system.settled().await;
+        }
         let claimant = bongos_hosted::triggers::FiringClaim {
             engine: remote.engine.as_str().to_string(),
             run_id: run.map(|run| run.run_id).unwrap_or_default(),
