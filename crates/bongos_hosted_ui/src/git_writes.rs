@@ -134,10 +134,14 @@ impl GitWrites {
         base: Option<&str>,
         target: Option<&str>,
         files: &[GeneratedFile],
+        removals: &[String],
         message: &str,
     ) -> Result<(), String> {
         for file in files {
             check_path(&file.path)?;
+        }
+        for path in removals {
+            check_path(path)?;
         }
         let token = self.token_of(repo);
         let scratch = tempfile::tempdir().map_err(|error| format!("making a folder: {error}"))?;
@@ -167,7 +171,7 @@ impl GitWrites {
             .to_string();
         let mut last = String::new();
         for _ in 0..ATTEMPTS {
-            match self.attempt(&work, &start, &target, files, message, &token) {
+            match self.attempt(&work, &start, &target, files, removals, message, &token) {
                 Ok(()) => return Ok(()),
                 Err(error) => last = error,
             }
@@ -177,12 +181,14 @@ impl GitWrites {
 
     /// One try, from `start` (the commit the clone began at) when the branch is new, so a commit
     /// of an earlier failed try is never mistaken for a pushed one.
+    #[allow(clippy::too_many_arguments)]
     fn attempt(
         &self,
         work: &Path,
         start: &str,
         target: &str,
         files: &[GeneratedFile],
+        removals: &[String],
         message: &str,
         token: &Option<(String, OsString)>,
     ) -> Result<(), String> {
@@ -223,9 +229,16 @@ impl GitWrites {
             std::fs::write(&path, &file.content)
                 .map_err(|error| format!("writing {}: {error}", file.path))?;
         }
-        let mut add = vec!["add", "--"];
-        add.extend(files.iter().map(|file| file.path.as_str()));
-        self.git(work, "git add", &add, token)?;
+        if !files.is_empty() {
+            let mut add = vec!["add", "--"];
+            add.extend(files.iter().map(|file| file.path.as_str()));
+            self.git(work, "git add", &add, token)?;
+        }
+        if !removals.is_empty() {
+            let mut remove = vec!["rm", "--quiet", "--ignore-unmatch", "--"];
+            remove.extend(removals.iter().map(String::as_str));
+            self.git(work, "git rm", &remove, token)?;
+        }
         let unchanged = self
             .git_output(work, &["diff", "--cached", "--quiet"], token, "git diff")?
             .status
@@ -283,7 +296,19 @@ impl Writes for GitWrites {
         files: &[GeneratedFile],
         message: &str,
     ) -> Result<(), String> {
-        self.publish(repo, Some(base), Some(branch), files, message)
+        self.publish(repo, Some(base), Some(branch), files, &[], message)
+    }
+
+    fn push_branch_removing(
+        &self,
+        repo: &RepoRef,
+        base: &str,
+        branch: &str,
+        files: &[GeneratedFile],
+        removals: &[String],
+        message: &str,
+    ) -> Result<(), String> {
+        self.publish(repo, Some(base), Some(branch), files, removals, message)
     }
 
     fn land(&self, files: &[GeneratedFile], message: &str) -> Result<(), String> {
@@ -291,6 +316,19 @@ impl Writes for GitWrites {
             .project
             .as_ref()
             .ok_or_else(|| "the project repository is not known".to_string())?;
-        self.publish(project, None, None, files, message)
+        self.publish(project, None, None, files, &[], message)
+    }
+
+    fn land_removing(
+        &self,
+        files: &[GeneratedFile],
+        removals: &[String],
+        message: &str,
+    ) -> Result<(), String> {
+        let project = self
+            .project
+            .as_ref()
+            .ok_or_else(|| "the project repository is not known".to_string())?;
+        self.publish(project, None, None, files, removals, message)
     }
 }

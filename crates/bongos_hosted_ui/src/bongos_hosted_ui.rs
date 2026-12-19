@@ -7,10 +7,12 @@
 //!   (the refusal under local authority, else its buffer).
 //! - [`repo_source`]: the source over a project repository and the forge.
 //! - [`set_up`]: the window half of `github: set up`.
+//! - [`regenerate`]: the window half of `github: regenerate workflows`.
 //! - [`actions`]: the actions, their palette filter and their handlers.
 
 pub mod actions;
 pub mod git_writes;
+pub mod regenerate;
 pub mod render;
 pub mod repo_source;
 pub mod set_up;
@@ -23,6 +25,8 @@ pub use source::{Command, HostedSource, produce};
 mod actions_tests;
 #[cfg(test)]
 mod git_writes_tests;
+#[cfg(test)]
+mod regenerate_tests;
 #[cfg(test)]
 mod render_tests;
 #[cfg(test)]
