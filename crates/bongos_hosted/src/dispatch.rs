@@ -880,6 +880,24 @@ pub fn run_pass(
     } else {
         finished_firings(&records, &live_run_ids)
     };
+    // The deletion comes first so the pass record names only the records that are gone; a failed
+    // one is noted and tried again by the next pass.
+    let mut deleted = Vec::new();
+    if !finished.is_empty() {
+        let names: Vec<String> = finished.iter().map(|(name, _)| name.clone()).collect();
+        let keys = finished
+            .into_iter()
+            .map(|(name, version)| (hosted(&name), version))
+            .collect();
+        match store.delete(keys) {
+            Ok(()) => deleted = names,
+            Err(error) => {
+                let note = format!("claimed firing records were not deleted: {error}");
+                skipped.push(note.clone());
+                report.seams.notes.push(note);
+            }
+        }
+    }
     let mut pending = carried;
     pending.extend(starts.iter().cloned());
     let record = PassRecord {
@@ -908,7 +926,7 @@ pub fn run_pass(
         failure: report.failure.clone(),
         firings_written: report.seams.firings.clone(),
         firings_lost: report.seams.firings_lost.clone(),
-        firings_deleted: finished.iter().map(|(name, _)| name.clone()).collect(),
+        firings_deleted: deleted,
     };
     store
         .swap(vec![PassWrite {
@@ -919,20 +937,6 @@ pub fn run_pass(
         .map_err(PassError::State)?;
     report.record = Some(record);
     report.plan = planned;
-
-    // The deletion follows the record that names it; a failed one is tried by the next pass.
-    if !finished.is_empty() {
-        let keys = finished
-            .into_iter()
-            .map(|(name, version)| (hosted(&name), version))
-            .collect();
-        if let Err(error) = store.delete(keys) {
-            report
-                .seams
-                .notes
-                .push(format!("claimed firing records were not deleted: {error}"));
-        }
-    }
 
     // The dispatch calls, after the record of what they start.
     let mut limited = false;

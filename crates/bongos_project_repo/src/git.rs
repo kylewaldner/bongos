@@ -1593,9 +1593,11 @@ pub fn classify_push_failure(exit_ok: bool, stdout: &str, stderr: &str) -> PushF
                 || line.contains("(fetch first)")
                 || line.contains("(already exists)"));
         let lower = line.to_lowercase();
-        let lock_lost = (lower.contains("cannot lock ref")
-            || lower.contains("lock packed-refs")
-            || lower.contains("packed-refs.lock"))
+        // A lock another writer holds (its lock file exists) or a ref that moved under us is a
+        // lost swap; a name clash or an unresolvable reference is permanent.
+        let lock_lost = (lower.contains("cannot lock ref") || lower.contains("packed-refs"))
+            && (lower.contains("file exists")
+                || (lower.contains("is at ") && lower.contains("but expected")))
             && !lower.contains("permission denied");
         lease_rejection || lock_lost
     });
