@@ -54,10 +54,14 @@
 #      the give-back. The next `github job` (run 6511, another fresh runner) takes the task, its run
 #      starts at the dead job's snapshot, and the fake job, now let finish, adds its line and merges:
 #      the task branch on the code remote holds the dead job's note with one more line.
+#   7. a trigger job: the record hosted/firing-<id> is written on the remote as the dispatcher's
+#      pass writes it for a workflow action, naming a manual trigger; `github job --firing <id>`
+#      claims the record by swap and fires the trigger once before its lane starts. The record
+#      carries the claim, the job's log says the firing was done, and a second job with the same
+#      firing id fires nothing.
 # The stages that follow are not built yet; the scenario prints one `stage-pending <name> (step N)`
 # line for each and returns 0 after the passing stages. Each later step that passes a stage adds it
 # above and removes its line:
-#   trigger job (24),
 #   merged (27), publish, flag, keys and gate not asked (39).
 # The scenario leaves the app quit and restores settings.json.
 
@@ -979,8 +983,86 @@ CONTINUED=$(continued_branch) || fail "no task branch holds the dead job's work 
 say "smoke: run 6511 continued the dead job's pushed work; $CONTINUED holds it with one more line"
 
 # ---------------------------------------------------------------------------------------------
+step "a trigger job: a firing record is claimed by one job, which fires the trigger once"
+FIRING_ID=demo-1
+FIRING_REF="refs/bongos/state/v1/hosted/firing-$FIRING_ID"
+# The project declares one trigger (its timer never comes due here) and the slow task becomes a
+# quick one, so the lane that follows the firing finishes it and the job ends.
+# The branch moved since this checkout last pushed (the dead job's work and its continuation).
+git -C "$EDIT" fetch -q origin "$PROJECT_BRANCH"
+git -C "$EDIT" checkout -q --detach FETCH_HEAD
+mkdir -p "$EDIT/definitions/triggers"
+cat >"$EDIT/definitions/triggers/triggers.toml" <<TOML
+schema = 1
+
+[[trigger]]
+name = "demo-note"
+on = { timer = { at = ["03:00"] } }
+action = { workflow = "fake job", task = "$TASK_ID" }
+TOML
+sed -i 's/^goal = "Slow hosted note"$/goal = "Quick hosted note"/' "$EDIT/definitions/tasks/slow-note/task.toml"
+grep -qx 'goal = "Quick hosted note"' "$EDIT/definitions/tasks/slow-note/task.toml" || fail "the task edit did not apply"
+git -C "$EDIT" add -A
+git -C "$EDIT" "${GIT_ID[@]}" commit -qm "a trigger and a quick task"
+git -C "$EDIT" push -q origin "HEAD:refs/heads/$PROJECT_BRANCH"
+# The record the dispatcher's pass writes for a workflow action, here written by hand.
+FIRING_BODY=$(python3 -I -c 'import json, sys; print(json.dumps(sys.argv[1]))' 'trigger = "demo-note"
+due = 1
+')
+FIRING_TEXT=$(printf 'schema = 1\nhandoff = %s\nbody = %s' "$HANDOFF" "$FIRING_BODY")
+FIRING_BLOB=$(printf '%s\n' "$FIRING_TEXT" | git -C "$BARE" hash-object -w --stdin)
+FIRING_TREE=$(printf '100644 blob %s\tFORMAT\n100644 blob %s\trecord.toml\n' "$FORMAT_BLOB" "$FIRING_BLOB" | git -C "$BARE" mktree)
+FIRING_COMMIT=$(git -C "$BARE" "${GIT_ID[@]}" commit-tree "$FIRING_TREE" -m "hosted/firing-$FIRING_ID")
+git -C "$BARE" update-ref "$FIRING_REF" "$FIRING_COMMIT"
+firing_claim_run() {
+  git -C "$BARE" show "$FIRING_REF:record.toml" 2>/dev/null | python3 -I -c '
+import sys, tomllib
+body = tomllib.loads(sys.stdin.read()).get("body", "")
+record = tomllib.loads(body) if isinstance(body, str) else body
+print((record.get("claimed") or {}).get("run_id", ""))
+'
+}
+[ -z "$(firing_claim_run)" ] || fail "the firing record is claimed before any job"
+run_firing_job() {
+  local run_id=$1 checkout=$2 out=$3
+  git clone -q "$BARE" "$checkout"
+  env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" \
+    BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" BONGOS_HOSTED_ROLE=lane \
+    BONGOS_HOSTED_RUN_ID="$run_id" BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL="https://example.invalid/runs/$run_id" \
+    DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" \
+    timeout 420 "$HEADLESS" github job --project "$checkout" --kind build --firing "$FIRING_ID" >"$out" 2>"$out.err" </dev/null
+}
+FIRE_ONE_OUT="$RUN/job-65-fire-1.out"
+FIRE_ONE_CODE=0
+run_firing_job 6503 "$RUN/checkout-65-fire-1" "$FIRE_ONE_OUT" || FIRE_ONE_CODE=$?
+[ "$FIRE_ONE_CODE" = 0 ] || fail "the trigger job exited $FIRE_ONE_CODE: $(cat "$FIRE_ONE_OUT") $(cat "$FIRE_ONE_OUT.err")"
+grep -qF "firing $FIRING_ID" "$FIRE_ONE_OUT" || fail "the job log does not name its firing: $(cat "$FIRE_ONE_OUT")"
+grep -qF "github job: firing: done (the trigger)" "$FIRE_ONE_OUT" || fail "the job log does not show the firing: $(cat "$FIRE_ONE_OUT")"
+[ "$(firing_claim_run)" = 6503 ] || fail "the firing record is not claimed by run 6503: $(git -C "$BARE" show "$FIRING_REF:record.toml" 2>&1)"
+FIRE_ONE_REAL=$(cd "$RUN/checkout-65-fire-1" && pwd -P)
+fire_one_hosts_gone() {
+  local pid
+  for pid in $(pgrep -f -- '--engine-host' || true); do
+    if tr '\0' '\n' <"/proc/$pid/cmdline" 2>/dev/null | grep -qxF -- "$FIRE_ONE_REAL"; then
+      return 1
+    fi
+  done
+  return 0
+}
+poll 120 "the trigger job's engine host to exit" fire_one_hosts_gone || fail "the trigger job's engine host still runs"
+# A second job with the same firing id finds the record claimed and fires nothing.
+FIRE_TWO_OUT="$RUN/job-65-fire-2.out"
+FIRE_TWO_CODE=0
+run_firing_job 6504 "$RUN/checkout-65-fire-2" "$FIRE_TWO_OUT" || FIRE_TWO_CODE=$?
+[ "$FIRE_TWO_CODE" = 0 ] || fail "the second trigger job exited $FIRE_TWO_CODE: $(cat "$FIRE_TWO_OUT") $(cat "$FIRE_TWO_OUT.err")"
+[ "$(firing_claim_run)" = 6503 ] || fail "the second job took the claim: $(firing_claim_run)"
+DETAILS=$(find "$HOME_TWO_REAL" -name hosted-job-build.log -print)
+[ -n "$DETAILS" ] && grep -hF "firing: not fired: ClaimedElsewhere" $DETAILS >/dev/null </dev/null || fail "no detail file says the second job did not fire: $DETAILS"
+say "smoke: the trigger job claimed firing $FIRING_ID and fired once; a second job with the same id fired nothing"
+
+# ---------------------------------------------------------------------------------------------
 # The stages that are not built yet, each with the step that passes it.
-for pending in "trigger job (step 24)" "merged (step 27: waits for results shared with the hosted dispatcher)" \
+for pending in "merged (step 27: waits for results shared with the hosted dispatcher)" \
   "publish, flag, keys and gate not asked (step 39)"; do
   say "stage-pending $pending"
 done

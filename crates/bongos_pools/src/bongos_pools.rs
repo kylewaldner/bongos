@@ -159,12 +159,12 @@ pub use store::{PoolStore, ProcessProbe, StoreContext, Transacted, system_now, t
 pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after, slot_label};
 pub use triggers::{
     AppTriggerHost, FIRING_IN_PROGRESS, FireOutcome, FiredItem, Firing, FiringKind, FiringMarker,
-    FiringResult, HANDED_BACK_WHY, HistoryEntry, InFlightStart, InFlightStarts, LanesStarter,
-    OUTSIDE_SLOT, PreflightCheck, RecordResult, SettledMarkers, TRIGGERS_COMMANDS,
-    TRIGGERS_NAMESPACE, TriggerClock, TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits,
-    TriggerPreflight, TriggerQueues, TriggerRecord, Triggers, TriggersCommand, TriggersParts,
-    consumer_unattended, preflight_refusal_text, preflight_timeout_text, push_fields, read_trigger,
-    source_text, system_trigger_clock, trigger_overrides,
+    FiringResult, HANDED_BACK_WHY, HOSTED_ROLE_VARIABLE, HistoryEntry, HostedRole, InFlightStart,
+    InFlightStarts, LanesStarter, OUTSIDE_SLOT, PreflightCheck, RecordResult, SettledMarkers,
+    TRIGGERS_COMMANDS, TRIGGERS_NAMESPACE, TriggerClock, TriggerEvent, TriggerEvents, TriggerHost,
+    TriggerLimits, TriggerPreflight, TriggerQueues, TriggerRecord, Triggers, TriggersCommand,
+    TriggersParts, consumer_unattended, preflight_refusal_text, preflight_timeout_text,
+    push_fields, read_trigger, source_text, system_trigger_clock, trigger_overrides,
 };
 pub use triggers_exporter::{TRIGGERS_EXPORT_NAMESPACE, TRIGGERS_STATE_FILE, TriggersExporter};
 

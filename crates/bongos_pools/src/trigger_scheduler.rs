@@ -198,6 +198,9 @@ impl Triggers {
     /// Sweeps every timer trigger once: fires its due slot and records its missed ones. How
     /// long until the earliest next slot; `None` when no timer has one.
     pub fn sweep(&self, cx: &mut App) -> Option<Duration> {
+        if !self.hosted_role().sweeps_triggers() {
+            return None;
+        }
         let now = self.now();
         let mut next: Option<DateTime<Utc>> = None;
         for decl in self.decls().iter() {
@@ -454,6 +457,8 @@ impl TriggerBook {
         }
         triggers.settle_markers(cx);
         triggers.observe_runs(cx);
+        // A lane job of a hosted project watches no queue and sweeps no timer (its sweep answers
+        // nothing); the `RunEnded` triggers of its own runs are the observed runs'.
         let scheduler = (triggers.run_scheduler(cx), triggers.run_watch(cx));
         let earlier = self.0.borrow_mut().insert(
             project,

@@ -170,6 +170,10 @@ impl JobHost for FakeHost {
         self.answer("preflight")
     }
 
+    fn fire_firing(&mut self, firing: &str) -> Result<String, String> {
+        self.answer(&format!("fire {firing}"))
+    }
+
     fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
         assert_eq!(kind, "build");
         if self.not_ready_starts > 0 {
@@ -866,4 +870,51 @@ fn job_reads_the_cancel_record_every_ten_seconds_and_a_failed_read_is_not_a_canc
             .any(|line| line.starts_with("cancel record:"))
     );
     assert!(!host.calls.iter().any(|call| call.contains("cancelled")));
+}
+
+#[test]
+fn job_with_a_firing_fires_it_once_before_its_lane_starts() {
+    let mut options = options();
+    options.firing = Some("nightly-7".to_string());
+    let mut host = FakeHost::default();
+    host.statuses.push_back(Ok(status("stopped", None)));
+    let mut log = Vec::new();
+    run_job(&mut host, &FakeClock::new(), &options, &mut |line| {
+        log.push(line.to_string())
+    });
+    let fired: Vec<usize> = host
+        .calls
+        .iter()
+        .enumerate()
+        .filter(|(_, call)| call.starts_with("fire "))
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(fired.len(), 1);
+    assert_eq!(host.calls[fired[0]], "fire nightly-7");
+    let lanes = host.calls.iter().position(|c| c == "lanes start").unwrap();
+    let preflight = host.calls.iter().position(|c| c == "preflight").unwrap();
+    assert!(preflight < fired[0] && fired[0] < lanes);
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_without_a_firing_fires_nothing_and_a_failed_firing_still_runs_the_lane() {
+    let mut host = FakeHost::default();
+    host.statuses.push_back(Ok(status("stopped", None)));
+    run(&mut host, &FakeClock::new());
+    assert!(!host.calls.iter().any(|call| call.starts_with("fire ")));
+
+    let mut options = options();
+    options.firing = Some("nightly-7".to_string());
+    let mut host = FakeHost {
+        fail: Some("fire nightly-7".to_string()),
+        ..FakeHost::default()
+    };
+    host.statuses.push_back(Ok(status("stopped", None)));
+    let mut log = Vec::new();
+    run_job(&mut host, &FakeClock::new(), &options, &mut |line| {
+        log.push(line.to_string())
+    });
+    assert!(host.calls.contains(&"lanes start".to_string()));
+    assert_no_task_text(&log);
 }

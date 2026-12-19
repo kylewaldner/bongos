@@ -1580,10 +1580,11 @@ fn parse_ref_lines(text: &str, strip: &str) -> Vec<(String, String)> {
 
 /// Classifies a failed git network command from its exit state, standard output (the
 /// `--porcelain` lines of a push) and standard error. A lease failure is told by the
-/// rejected status text of a porcelain line, or by the remote's report that another writer
-/// moved the ref under the lease; never by loose words elsewhere. Other lock failures (a
-/// leftover lock file, a ref name clash, a refused file system) are not stale, since
-/// retrying would not clear them.
+/// rejected status text of a porcelain line, or by git's report that it could not lock a ref
+/// (`cannot lock ref`, `packed-refs`): another writer moved the ref under the lease, or held
+/// its lock (or the packed refs' lock) at that moment, so the write was lost to it and a fresh
+/// read and a retry settle it; never by loose words elsewhere. A lock the file system refuses
+/// (permission denied) is a denial, which a retry would not clear.
 pub fn classify_push_failure(exit_ok: bool, stdout: &str, stderr: &str) -> PushFailure {
     let stale = stdout.lines().chain(stderr.lines()).any(|line| {
         let rejected = line.contains("[rejected]") || line.contains("[remote rejected]");
@@ -1591,11 +1592,14 @@ pub fn classify_push_failure(exit_ok: bool, stdout: &str, stderr: &str) -> PushF
             && (line.contains("(stale info)")
                 || line.contains("(fetch first)")
                 || line.contains("(already exists)"));
-        // receive-pack's text when the ref moved between its check and its update.
-        let moved_under_lease = line.contains("cannot lock ref")
-            && line.contains("is at ")
-            && line.contains(" but expected ");
-        lease_rejection || moved_under_lease
+        let lower = line.to_lowercase();
+        // A lock another writer holds (its lock file exists) or a ref that moved under us is a
+        // lost swap; a name clash or an unresolvable reference is permanent.
+        let lock_lost = (lower.contains("cannot lock ref") || lower.contains("packed-refs"))
+            && (lower.contains("file exists")
+                || (lower.contains("is at ") && lower.contains("but expected")))
+            && !lower.contains("permission denied");
+        lease_rejection || lock_lost
     });
     if stale {
         return PushFailure::Stale;

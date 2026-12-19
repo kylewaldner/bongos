@@ -963,6 +963,54 @@ fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
     })
 }
 
+/// `github firing`: claims the firing record `hosted/firing-<id>` of the payload's `firing` by a
+/// swap for this job's engine and run. The answer's message is `{"claimed": <bool>, "trigger":
+/// <name or null>, "why": <text or null>}`; a claim another job won (or a record already gone) is
+/// an answer, not an error. The caller fires the trigger when it holds the claim.
+fn claim_firing_verb(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let run = HostedRun::from_env();
+    let id = payload["firing"].as_str().map(str::to_string);
+    cx.spawn(async move |_| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let id = id.ok_or_else(|| anyhow!("github firing names no firing"))?;
+        let remote = remote?.ok_or_else(|| anyhow!(AUTHORITY_REFUSAL))?;
+        // The claim is the job's first write, made before its lanes start: a host that just
+        // started takes no write until its first refresh reached the remote and the adoption of
+        // the remote main that refresh started decided, so both are waited for here.
+        if let Some(system) = repo.opened_authority() {
+            system
+                .refresh()
+                .await
+                .context("refreshing the project's shared state")?;
+            system.settled().await;
+        }
+        let claimant = bongos_hosted::triggers::FiringClaim {
+            engine: remote.engine.as_str().to_string(),
+            run_id: run.map(|run| run.run_id).unwrap_or_default(),
+        };
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let store = PassState {
+                state: remote.state,
+            };
+            tx.send(bongos_hosted::triggers::claim_firing(&store, &id, claimant))
+                .ok();
+        });
+        let claimed = rx
+            .await
+            .map_err(|_| anyhow!("the firing claim ended without an answer"))?
+            .map_err(|error| anyhow!(error))?;
+        let message = match claimed {
+            Ok(record) => json!({ "claimed": true, "trigger": record.trigger, "why": null }),
+            Err(why) => json!({ "claimed": false, "trigger": null, "why": format!("{why:?}") }),
+        };
+        Ok(json!({ "message": message.to_string() }))
+    })
+}
+
 /// Dispatches the dispatcher workflow on the default branch of the repository the workflows run
 /// in, so its next pass does not wait for the timer.
 async fn dispatch_dispatcher(repository: Option<RepoRef>) -> Result<(), String> {
@@ -1017,6 +1065,20 @@ impl PassStore for PassState {
                 _ => None,
             })
             .collect())
+    }
+
+    fn delete(&self, keys: Vec<(RecordKey, String)>) -> Result<(), String> {
+        let writes = keys
+            .into_iter()
+            .map(|(key, version)| bongos_project_repo::RecordWrite {
+                key,
+                expected: Some(version),
+                body: None,
+            })
+            .collect();
+        smol::block_on(self.state.swap(writes))
+            .map(drop)
+            .map_err(|error| error.to_string())
     }
 
     fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
@@ -1658,6 +1720,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "give-back" => return give_back(repo, payload, cx),
         "progress" => return progress(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
+        "firing" => return claim_firing_verb(repo, payload, cx),
         _ => {}
     }
     cx.background_spawn(async move {

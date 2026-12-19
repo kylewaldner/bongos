@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::triggers::finished_firings;
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::{
@@ -83,6 +84,10 @@ pub trait PassStore {
     fn list_hosted(&self) -> Result<Vec<String>, String>;
     /// Applies all writes as one atomic change, or none.
     fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String>;
+    /// Deletes records, each at the version given, as one atomic change.
+    fn delete(&self, _keys: Vec<(RecordKey, String)>) -> Result<(), String> {
+        Err("this store cannot delete records".to_string())
+    }
 }
 
 /// What a seam is shown.
@@ -111,6 +116,10 @@ pub struct SeamReport {
     pub canceled: Vec<String>,
     /// What the seam has to say, for the pass's report (and the record's `skipped`).
     pub notes: Vec<String>,
+    /// The ids of the firing records the triggers seam wrote: unclaimed, to be dispatched.
+    pub firings: Vec<String>,
+    /// The firings the triggers seam lost: their mark was claimed, but no record was written.
+    pub firings_lost: Vec<String>,
     /// The first sightings of claims whose run could not be read, as the record keeps them;
     /// `None` keeps the previous record's.
     pub claims_seen: Option<Vec<ClaimSeen>>,
@@ -245,6 +254,15 @@ pub struct PassRecord {
     /// Why the pass ended early ([`HOSTING_RATE_LIMIT`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
+    /// The firing records this pass wrote.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub firings_written: Vec<String>,
+    /// The firings whose mark this pass claimed and whose record it could not write: lost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub firings_lost: Vec<String>,
+    /// The claimed firing records whose run is not live, which this pass deleted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub firings_deleted: Vec<String>,
 }
 
 impl PassRecord {
@@ -595,6 +613,8 @@ pub fn run_pass(
     // Name and creation time (unix seconds) of every listed run whose time can be read.
     let mut created: Vec<(String, u64)> = Vec::new();
     let mut timer_live = false;
+    // The ids of the runs listed as not completed, for the claimed firings' liveness.
+    let mut live_run_ids: Vec<String> = Vec::new();
     let mut workflows: Vec<String> = options.kinds.iter().map(|k| workflow_file(k)).collect();
     workflows.push(TIMER_WORKFLOW.to_string());
     let mut rate_limited = false;
@@ -607,6 +627,11 @@ pub fn run_pass(
                         .any(|run| run_state(&run.status) != RunState::Completed);
                 } else {
                     runs.extend(list.iter().map(|run| listed_run(run, now)));
+                    live_run_ids.extend(
+                        list.iter()
+                            .filter(|run| run_state(&run.status) != RunState::Completed)
+                            .map(|run| run.id.to_string()),
+                    );
                     lane_runs.extend(list.iter().cloned());
                     created.extend(
                         list.iter()
@@ -648,6 +673,8 @@ pub fn run_pass(
         seam.gave_back.extend(report.gave_back);
         seam.canceled.extend(report.canceled);
         seam.notes.extend(report.notes);
+        seam.firings.extend(report.firings);
+        seam.firings_lost.extend(report.firings_lost);
         if report.claims_seen.is_some() {
             seam.claims_seen = report.claims_seen;
         }
@@ -752,7 +779,22 @@ pub fn run_pass(
                 age_minutes: minutes_between(start.at, now),
             })
             .collect(),
-        firings: unclaimed_firings(&records),
+        firings: {
+            let mut firings = unclaimed_firings(&records);
+            for id in &report.seams.firings {
+                if !firings.iter().any(|firing| firing.id == *id) {
+                    firings.push(Firing { id: id.clone() });
+                }
+            }
+            // A firing a still-pending start carries is already dispatched; its job will claim it.
+            firings.retain(|firing| {
+                !carried
+                    .iter()
+                    .any(|start| start.firing.as_deref() == Some(firing.id.as_str()))
+            });
+            firings.sort_by(|a, b| a.id.cmp(&b.id));
+            firings
+        },
         total_cap: settings.caps.total,
         trigger_kind: settings.trigger_kind.clone(),
         switches: settings.switches,
@@ -831,6 +873,31 @@ pub fn run_pass(
         return Ok(report);
     }
 
+    // The claimed firing records whose run is not live. A listing that stopped at a rate limit is
+    // incomplete: nothing is judged finished on it.
+    let finished = if rate_limited {
+        Vec::new()
+    } else {
+        finished_firings(&records, &live_run_ids)
+    };
+    // The deletion comes first so the pass record names only the records that are gone; a failed
+    // one is noted and tried again by the next pass.
+    let mut deleted = Vec::new();
+    if !finished.is_empty() {
+        let names: Vec<String> = finished.iter().map(|(name, _)| name.clone()).collect();
+        let keys = finished
+            .into_iter()
+            .map(|(name, version)| (hosted(&name), version))
+            .collect();
+        match store.delete(keys) {
+            Ok(()) => deleted = names,
+            Err(error) => {
+                let note = format!("claimed firing records were not deleted: {error}");
+                skipped.push(note.clone());
+                report.seams.notes.push(note);
+            }
+        }
+    }
     let mut pending = carried;
     pending.extend(starts.iter().cloned());
     let record = PassRecord {
@@ -857,6 +924,9 @@ pub fn run_pass(
             .clone()
             .unwrap_or_else(|| previous.lanes_seen.clone()),
         failure: report.failure.clone(),
+        firings_written: report.seams.firings.clone(),
+        firings_lost: report.seams.firings_lost.clone(),
+        firings_deleted: deleted,
     };
     store
         .swap(vec![PassWrite {
@@ -898,6 +968,7 @@ pub fn run_pass(
             }
         }
     }
+    release_failed_firings(store, &mut report);
     if report.timer == TimerOutcome::Started {
         if limited {
             report.timer = TimerOutcome::Failed("not dispatched: the provider's rate limit".into());
@@ -915,6 +986,50 @@ pub fn run_pass(
         }
     }
     Ok(report)
+}
+
+/// A start whose dispatch failed stays pending (its slot counts until the grace ends), but its
+/// firing was never handed to a job: the record is rewritten without the firing, so the next pass
+/// dispatches it again. A failed rewrite leaves the firing held until the grace ends.
+fn release_failed_firings(store: &dyn PassStore, report: &mut PassReport) {
+    let Some(mut record) = report.record.clone() else {
+        return;
+    };
+    let mut changed = false;
+    for (failed, _) in &report.failed {
+        if failed.firing.is_none() {
+            continue;
+        }
+        for pending in record.pending.iter_mut().filter(|pending| {
+            pending.kind == failed.kind && pending.slot == failed.slot && pending.at == failed.at
+        }) {
+            pending.firing = None;
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    let key = hosted(PASS_RECORD);
+    let version = match store.read_fresh(std::slice::from_ref(&key)) {
+        Ok(mut read) => read.remove(&key).map(|stored| stored.version),
+        Err(_) => None,
+    };
+    let Some(version) = version else {
+        return;
+    };
+    let written = store.swap(vec![PassWrite {
+        key,
+        expected: Some(version),
+        body: record.to_toml_string(),
+    }]);
+    match written {
+        Ok(()) => report.record = Some(record),
+        Err(error) => report
+            .seams
+            .notes
+            .push(format!("a failed start's firing was not released: {error}")),
+    }
 }
 
 impl PassReport {
