@@ -1350,8 +1350,6 @@ struct HostSeams {
     merged: HostMerged,
     /// The trigger step, when the pools crate gave one.
     triggers: Option<PassTriggers>,
-    /// The remote records the trigger step writes its firings to.
-    store: PassState,
 }
 
 impl PassSeams for HostSeams {
@@ -1370,7 +1368,6 @@ impl PassSeams for HostSeams {
         HostedTriggers {
             sweep: &mut *triggers.sweep,
             effects: &*triggers.effects,
-            store: &self.store,
         }
         .triggers(input)
     }
@@ -1599,9 +1596,6 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         });
         let mut seams = HostSeams {
             triggers,
-            store: PassState {
-                state: remote.state.clone(),
-            },
             health: HostHealth {
                 state: remote.state.clone(),
                 locks: repo.opened_authority().and_then(|system| system.locks()),

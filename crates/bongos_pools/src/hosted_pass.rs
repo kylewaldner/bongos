@@ -6,7 +6,7 @@
 //! commit the pass reads, and [`PassEffects`] makes the remote writes of a firing, both over the
 //! triggers' remote marks ([`RemoteTriggerMarks`]), so two passes never fire one due time or one
 //! tip. The pass itself ([`bongos_hosted::triggers::HostedTriggers`]) claims the mark and writes
-//! the firing record; a job fires it ([`crate::TriggersCommand`]'s `inputs`).
+//! the firing record in that same swap; a job fires it ([`crate::TriggersCommand`]'s `inputs`).
 //!
 //! - A timer is due at the latest slot of its schedule after its mark's `last_slot`, not later than
 //!   now and not older than the tolerance (the same decision as the engine's scheduler,
@@ -28,8 +28,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bongos_hosted::checkouts::{Repository, credential_helper};
+use bongos_hosted::dispatch::PassWrite;
 use bongos_hosted::triggers::{DueTrigger, TipClaim, TriggerAction, TriggerEffects, TriggerSweep};
 use bongos_pools_model::{Action, On, TriggerDecl, decide_slots, effective_schedule};
+use bongos_project_repo::RecordWrite;
 use bongos_project_repo_model::declared_repositories;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use chrono::{DateTime, Utc};
@@ -312,25 +314,45 @@ pub struct PassEffects {
     pub queues: Arc<RemoteQueueStore>,
 }
 
+/// The pass's writes of a firing as writes of the shared state.
+fn record_writes(firing: Vec<PassWrite>) -> Vec<RecordWrite> {
+    firing
+        .into_iter()
+        .map(|write| RecordWrite {
+            key: write.key,
+            expected: write.expected,
+            body: Some(write.body),
+        })
+        .collect()
+}
+
 impl TriggerEffects for PassEffects {
-    fn claim_mark(&self, trigger: &str, due: u64) -> Result<bool, String> {
+    fn claim_mark(&self, trigger: &str, due: u64, firing: Vec<PassWrite>) -> Result<bool, String> {
         let due = i64::try_from(due)
             .ok()
             .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
             .ok_or_else(|| format!("{due} is not a time"))?;
-        smol::block_on(self.marks.mark(trigger, due))
+        smol::block_on(self.marks.mark_with(trigger, due, record_writes(firing)))
             .map(|outcome| outcome == MarkOutcome::Won)
             .map_err(|error| format!("{error:#}"))
     }
 
-    fn claim_tip(&self, trigger: &str, tip: &str) -> Result<TipClaim, String> {
-        smol::block_on(self.marks.mark_tip(trigger, tip))
-            .map(|outcome| match outcome {
-                TipOutcome::Recorded => TipClaim::Recorded,
-                TipOutcome::Won { .. } => TipClaim::Moved,
-                TipOutcome::Unchanged { .. } => TipClaim::Unchanged,
-            })
-            .map_err(|error| format!("{error:#}"))
+    fn claim_tip(
+        &self,
+        trigger: &str,
+        tip: &str,
+        firing: Vec<PassWrite>,
+    ) -> Result<TipClaim, String> {
+        smol::block_on(
+            self.marks
+                .mark_tip_with(trigger, tip, record_writes(firing)),
+        )
+        .map(|outcome| match outcome {
+            TipOutcome::Recorded => TipClaim::Recorded,
+            TipOutcome::Won { .. } => TipClaim::Moved,
+            TipOutcome::Unchanged { .. } | TipOutcome::Claimed { .. } => TipClaim::Unchanged,
+        })
+        .map_err(|error| format!("{error:#}"))
     }
 
     fn push_queue(

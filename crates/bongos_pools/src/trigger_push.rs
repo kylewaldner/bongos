@@ -16,8 +16,16 @@
 //!   started is handed back with the tip it replaced. Two sweeps of one tip claim once: the
 //!   second sees the first's `last_tip`.
 //! - Under a remote authority the mark is the remote `trigger/<name>` record, swapped to the tip
-//!   before the firing starts ([`crate::RemoteTriggerMarks::fire_tip`]): the engine whose swap
-//!   wins fires, so two engines that sweep one tip fire once. The local record keeps the tip too.
+//!   with this engine's pending claim of the firing before the claim here
+//!   ([`crate::RemoteTriggerMarks::mark_tip`]): the engine whose swap wins fires, so two engines
+//!   that sweep one tip fire once. The local record keeps the tip too. A claim here that is
+//!   written (claimed, a duplicate of a firing written before) settles the pending claim; one
+//!   that is refused, skipped (busy) or fails gives the tip back on the remote, and so does the
+//!   hand-back of a claim whose run never started ([`crate::Triggers::settle_markers`]): the mark
+//!   holds the tip before it again and the next sweep that sees the tip fires it, here or on
+//!   another engine. A crash between the swap and the claim leaves the pending claim: this engine
+//!   takes it over at its next sweep, another once the claim is stale (see
+//!   [`crate::RemoteTriggerMarks`]).
 //!
 //! Everything here is off while `github_lanes.enabled` is off: a push trigger declared then is
 //! parsed and validated, but never evaluated. The repository's url and token come from the host
@@ -34,7 +42,7 @@ use bongos_project_repo::GithubLanesSettings;
 use gpui::{App, AsyncApp, Task};
 use settings::Settings as _;
 
-use crate::remote_triggers::RemoteTip;
+use crate::remote_triggers::TipOutcome;
 use crate::triggers::{
     FireOutcome, FireWith, Firing, TriggerRecord, Triggers, get_record, put_record,
 };
@@ -208,45 +216,92 @@ impl Triggers {
             match record.last_tip.as_deref() {
                 None => self.record_first_tip(name, tip),
                 Some(last) if last == tip => {}
-                Some(_) => async_cx.update(|cx| self.fire_push(name, tip, cx)),
+                Some(_) => {
+                    async_cx.update(|cx| self.fire_push(name, tip, cx));
+                }
             }
             return;
         };
-        let fired = marks
-            .fire_tip(name, tip, || async {
-                async_cx.update(|cx| self.fire_push(name, tip, cx))
-            })
-            .await;
-        match fired {
-            Ok(RemoteTip::Fired(())) => {}
+        match marks.mark_tip(name, tip).await {
+            Ok(TipOutcome::Won { .. }) => {
+                let outcome = async_cx.update(|cx| self.fire_push(name, tip, cx));
+                // A firing written here (now, or before: a duplicate) keeps the tip; any other
+                // outcome wrote no firing, so the tip goes back for the next sweep to fire.
+                let kept = matches!(
+                    outcome,
+                    FireOutcome::Claimed { .. } | FireOutcome::Duplicate
+                );
+                let settled = if kept {
+                    marks.settle_tip(name, tip).await
+                } else {
+                    marks.give_back_tip(name, tip).await
+                };
+                if let Err(error) = settled {
+                    // The pending claim stays: this engine's next sweep takes it over.
+                    log::warn!(
+                        "triggers: {project}: {} the firing of {name} at tip {tip}: {error:#}",
+                        if kept { "settling" } else { "giving back" }
+                    );
+                }
+            }
+            // This engine moved the mark to the tip and its claim was handed back here, but the
+            // give-back did not reach the remote: it is given back now, for the next sweep.
+            Ok(TipOutcome::Unchanged { by })
+                if by == *marks.engine() && self.handed_back_here(name, tip) =>
+            {
+                if let Err(error) = marks.give_back_tip(name, tip).await {
+                    log::warn!(
+                        "triggers: {project}: giving back the firing of {name} at tip {tip}: \
+                         {error:#}"
+                    );
+                }
+            }
             // The remote holds the tip: this engine's record learns it without firing.
-            Ok(RemoteTip::Recorded | RemoteTip::Unchanged { .. }) => {
+            Ok(TipOutcome::Recorded | TipOutcome::Unchanged { .. }) => {
                 self.record_first_tip(name, tip)
             }
+            Ok(TipOutcome::Claimed { by }) => log::debug!(
+                "triggers: {project}: {name}: the firing of tip {tip} is claimed by {by}"
+            ),
             Err(error) => log::warn!("triggers: {project}: marking {name} at tip {tip}: {error:#}"),
         }
     }
 
     /// Fires push trigger `name` for `tip` and logs a refusal or failure.
-    fn fire_push(&self, name: &str, tip: &str, cx: &mut App) {
+    fn fire_push(&self, name: &str, tip: &str, cx: &mut App) -> FireOutcome {
         let with = FireWith {
             tip: Some(tip.to_string()),
             ..FireWith::default()
         };
-        match self.fire_with(
+        let outcome = self.fire_with(
             name,
             Firing::Event {
                 key: firing_key(tip),
             },
             with,
             cx,
-        ) {
-            FireOutcome::Refused { why } | FireOutcome::Failed { why } => log::warn!(
+        );
+        if let FireOutcome::Refused { why } | FireOutcome::Failed { why } = &outcome {
+            log::warn!(
                 "triggers: {}: firing {name} at tip {tip}: {why}",
                 self.project()
-            ),
-            _ => {}
+            );
         }
+        outcome
+    }
+
+    /// Whether this engine's record of push trigger `name` neither holds `tip` nor a firing of
+    /// it: a claim of `tip` written here was handed back.
+    fn handed_back_here(&self, name: &str, tip: &str) -> bool {
+        let key = firing_key(tip);
+        self.record(name).ok().flatten().is_some_and(|record| {
+            record.last_tip.as_deref() != Some(tip)
+                && record.firing.is_none()
+                && !record
+                    .history
+                    .iter()
+                    .any(|entry| entry.key.as_deref() == Some(key.as_str()))
+        })
     }
 
     /// Records `tip` as push trigger `name`'s mark when it has none, without firing.

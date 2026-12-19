@@ -151,7 +151,7 @@ pub use remote_queues::{
     ItemView, QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView, SecondsClock, queue_key,
 };
 pub use remote_triggers::{
-    MarkOutcome, RemoteFire, RemoteTip, RemoteTriggerMarks, TipOutcome, TriggerMark, trigger_key,
+    MarkOutcome, PendingTip, RemoteFire, RemoteTriggerMarks, TipOutcome, TriggerMark, trigger_key,
 };
 pub use run_release::{HoldLevel, ReleaseFilter, ReleasedHold, reacquire_run, release_run};
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
@@ -350,7 +350,7 @@ pub fn register_host_busy(book: TriggerBook, cx: &mut App) {
     HostBusySources::register_keep_alive(
         Rc::new(move |cx| {
             TriggersSettings::try_get(cx).is_some_and(|settings| settings.keep_host_alive)
-                && book.has_scheduled_timer()
+                && book.has_scheduled_timer(cx)
         }),
         cx,
     );

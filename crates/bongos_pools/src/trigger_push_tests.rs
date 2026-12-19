@@ -18,7 +18,7 @@ use crate::remote_triggers::{RemoteTriggerMarks, TipOutcome, TriggerMark, trigge
 use crate::trigger_push::{PushRemote, PushToken, ls_remote_tip};
 use crate::triggers::FireWith;
 use crate::triggers_tests::{Bench, base, entry, file, hours};
-use crate::{FireOutcome, Firing, TriggerRecord};
+use crate::{DEFAULT_LOCK_EXPIRY_SECONDS, FireOutcome, Firing, TriggerRecord};
 
 const TRIGGER: &str = "deploy";
 
@@ -181,7 +181,12 @@ fn end_runs(bench: &Bench) {
 }
 
 fn marks(remote: &Arc<FakeRemote>, name: &str) -> Arc<RemoteTriggerMarks> {
-    let clock = Clock::new();
+    marks_at(remote, name, &Clock::new())
+}
+
+/// The marks of engine `name` with `clock` as its clock.
+fn marks_at(remote: &Arc<FakeRemote>, name: &str, clock: &Clock) -> Arc<RemoteTriggerMarks> {
+    let clock = clock.clone();
     Arc::new(RemoteTriggerMarks::new(
         engine(name),
         remote.clone(),
@@ -474,7 +479,11 @@ async fn two_engines_sweeping_one_tip_fire_it_once(cx: &mut TestAppContext) {
     assert_eq!(fired, 1, "one engine's swap won");
     let mark = mark_of(&remote);
     assert_eq!(mark.tip, Some(tip.clone()));
-    assert_eq!(mark.sequence, 2);
+    assert_eq!(mark.pending, None, "the winner settled its claim");
+    assert_eq!(
+        mark.sequence, 3,
+        "the swap that claimed and the one that settled"
+    );
     let winner = if desk.engine.requests().is_empty() {
         &laptop
     } else {
@@ -491,18 +500,23 @@ async fn two_engines_sweeping_one_tip_fire_it_once(cx: &mut TestAppContext) {
         desk.engine.requests().len() + laptop.engine.requests().len(),
         1
     );
-    assert_eq!(mark_of(&remote).sequence, 2);
+    assert_eq!(mark_of(&remote).sequence, 3);
 }
 
-// Invariant: crash between two writes, on the remote. The tip is swapped before the firing
-// starts, so an engine that marked a tip and died fires nothing twice: no engine fires it again.
+// Invariant: crash between two writes, on the remote. An engine that swapped a tip and died before
+// its claim leaves its claim pending: while it may still be settling nothing fires elsewhere, and
+// once this engine has seen the dead engine's ledger ref unchanged for the lock expiry it takes
+// the claim over and fires the tip once. The tip is not lost.
 #[gpui::test]
-async fn a_tip_marked_before_a_crash_is_not_fired_again(cx: &mut TestAppContext) {
+async fn a_crash_between_the_mark_and_the_claim_does_not_lose_the_tip(cx: &mut TestAppContext) {
     let mut origin = Origin::new();
     let first = origin.push_commit();
     let bench = bench_over(&origin, cx);
     let remote = Arc::new(FakeRemote::default());
-    bench.triggers.set_remote_marks(marks(&remote, "laptop"));
+    let clock = Clock::new();
+    bench
+        .triggers
+        .set_remote_marks(marks_at(&remote, "laptop", &clock));
     sweep(&bench, cx).await;
 
     let tip = origin.push_commit();
@@ -510,12 +524,201 @@ async fn a_tip_marked_before_a_crash_is_not_fired_again(cx: &mut TestAppContext)
     let outcome = futures::executor::block_on(dead.mark_tip(TRIGGER, &tip)).unwrap();
     assert!(matches!(outcome, TipOutcome::Won { .. }), "{outcome:?}");
     drop(dead);
+    let pending = mark_of(&remote).pending.expect("the claim is pending");
+    assert_eq!(pending.engine, engine("desk"));
 
     sweep(&bench, cx).await;
+    clock.advance(DEFAULT_LOCK_EXPIRY_SECONDS - 1);
+    sweep(&bench, cx).await;
     assert!(bench.engine.requests().is_empty());
-    assert_eq!(mark_of(&remote).engine, engine("desk"));
-    // This engine did not fire it, so its own record keeps the last tip it fired for.
     assert_eq!(bench.record(TRIGGER).last_tip, Some(first));
+
+    clock.advance(1);
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(sha_of(&bench, 0), tip);
+    let mark = mark_of(&remote);
+    assert_eq!(mark.tip, Some(tip));
+    assert_eq!(mark.engine, engine("laptop"));
+    assert_eq!(mark.pending, None);
+    sweep(&bench, cx).await;
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1, "the tip fires once");
+}
+
+// An engine that swapped a tip and stopped before its claim takes its own pending claim over at its
+// next sweep, without waiting for the lock expiry.
+#[gpui::test]
+async fn an_engine_takes_over_its_own_claim_left_by_a_crash(cx: &mut TestAppContext) {
+    let mut origin = Origin::new();
+    origin.push_commit();
+    let bench = bench_over(&origin, cx);
+    let remote = Arc::new(FakeRemote::default());
+    bench.triggers.set_remote_marks(marks(&remote, "laptop"));
+    sweep(&bench, cx).await;
+
+    let tip = origin.push_commit();
+    let earlier = marks(&remote, "laptop");
+    let outcome = futures::executor::block_on(earlier.mark_tip(TRIGGER, &tip)).unwrap();
+    assert!(matches!(outcome, TipOutcome::Won { .. }), "{outcome:?}");
+    drop(earlier);
+
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(sha_of(&bench, 0), tip);
+    assert_eq!(mark_of(&remote).pending, None);
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1);
+}
+
+// Invariant: a claim here that writes no firing gives the tip back. An engine whose claim is
+// skipped (its last run still active) restores the mark to the tip before, so another engine that
+// is not busy fires the tip; the engine that skipped it does not fire it later.
+#[gpui::test]
+async fn a_skipped_claim_gives_the_tip_back_on_the_remote(cx: &mut TestAppContext) {
+    let mut origin = Origin::new();
+    origin.push_commit();
+    let desk = bench_over(&origin, cx);
+    let laptop = Bench::new("p", &pusher(), cx);
+    laptop
+        .host
+        .push_remotes
+        .borrow_mut()
+        .insert("app".to_string(), origin.remote());
+    let remote = Arc::new(FakeRemote::default());
+    desk.triggers.set_remote_marks(marks(&remote, "desk"));
+    laptop.triggers.set_remote_marks(marks(&remote, "laptop"));
+    sweep(&desk, cx).await;
+    sweep(&laptop, cx).await;
+
+    let busy = origin.push_commit();
+    sweep(&desk, cx).await;
+    assert_eq!(desk.engine.requests().len(), 1);
+
+    let next = origin.push_commit();
+    sweep(&desk, cx).await;
+    assert_eq!(desk.engine.requests().len(), 1, "the run is still active");
+    assert!(matches!(
+        desk.record(TRIGGER).last_result,
+        Some(crate::FiringResult::Skipped { .. })
+    ));
+    let mark = mark_of(&remote);
+    assert_eq!(mark.tip, Some(busy), "the tip went back");
+    assert_eq!(mark.pending, None);
+
+    sweep(&laptop, cx).await;
+    assert_eq!(laptop.engine.requests().len(), 1);
+    assert_eq!(sha_of(&laptop, 0), next);
+    assert_eq!(mark_of(&remote).tip, Some(next));
+
+    end_runs(&desk);
+    sweep(&desk, cx).await;
+    sweep(&laptop, cx).await;
+    assert_eq!(desk.engine.requests().len(), 1);
+    assert_eq!(laptop.engine.requests().len(), 1);
+}
+
+// Invariant: crash between two writes, handed back. A claim whose run never started is handed back
+// at the next writer start, on the remote too: the mark holds the tip before it again, so the next
+// sweep fires the tip.
+#[gpui::test]
+async fn a_handed_back_claim_gives_the_tip_back_on_the_remote(cx: &mut TestAppContext) {
+    let mut origin = Origin::new();
+    let first = origin.push_commit();
+    let bench = bench_over(&origin, cx);
+    let remote = Arc::new(FakeRemote::default());
+    let marks = marks(&remote, "desk");
+    bench.triggers.set_remote_marks(marks.clone());
+    sweep(&bench, cx).await;
+    let tip = origin.push_commit();
+
+    // A sweep's steps, with the start dropped as a writer that died would leave it.
+    let outcome = futures::executor::block_on(marks.mark_tip(TRIGGER, &tip)).unwrap();
+    assert!(matches!(outcome, TipOutcome::Won { .. }), "{outcome:?}");
+    let with = FireWith {
+        tip: Some(tip.clone()),
+        ..FireWith::default()
+    };
+    cx.update(|cx| {
+        let key = format!("push {tip}");
+        let outcome = bench
+            .triggers
+            .fire_with(TRIGGER, Firing::Event { key }, with, cx);
+        assert!(
+            matches!(outcome, FireOutcome::Claimed { .. }),
+            "{outcome:?}"
+        );
+        drop(bench.triggers.starts().take_all());
+    });
+    cx.run_until_parked();
+    assert!(futures::executor::block_on(marks.settle_tip(TRIGGER, &tip)).unwrap());
+    assert_eq!(mark_of(&remote).tip, Some(tip.clone()));
+
+    let settled = cx.update(|cx| bench.triggers.settle_markers(cx));
+    assert_eq!(settled.handed_back, vec![TRIGGER.to_string()]);
+    cx.run_until_parked();
+    let mark = mark_of(&remote);
+    assert_eq!(mark.tip, Some(first));
+    assert_eq!(mark.pending, None);
+    assert!(bench.engine.requests().is_empty());
+
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(sha_of(&bench, 0), tip);
+    assert_eq!(mark_of(&remote).tip, Some(tip));
+}
+
+// `keep_host_alive` counts a push trigger as a swept trigger while `github_lanes.enabled` is on,
+// so a project with only push triggers keeps its host up; with the setting off it does not.
+#[gpui::test]
+async fn a_push_trigger_counts_as_swept_only_while_the_setting_is_on(cx: &mut TestAppContext) {
+    enable(false, cx);
+    let bench = Bench::new("p", &pusher(), cx);
+    assert!(!cx.update(|cx| bench.triggers.has_timer(cx)));
+    enable(true, cx);
+    assert!(cx.update(|cx| bench.triggers.has_timer(cx)));
+    let timer = Bench::new("q", &file(&[crate::triggers_tests::nightly("")]), cx);
+    enable(false, cx);
+    assert!(cx.update(|cx| timer.triggers.has_timer(cx)));
+}
+
+// The stored inputs of a `trigger fire` command may set only the inputs the trigger declares: any
+// other name is refused before the claim, so nothing is recorded or started.
+#[gpui::test]
+async fn stored_inputs_the_trigger_does_not_declare_are_refused(cx: &mut TestAppContext) {
+    let origin = Origin::new();
+    let bench = bench_over(&origin, cx);
+    let fire = |inputs: &[(&str, &str)]| crate::TriggersCommand::Fire {
+        name: TRIGGER.to_string(),
+        scheduled: false,
+        person: None,
+        inputs: Some(
+            inputs
+                .iter()
+                .map(|(name, text)| (name.to_string(), text.to_string()))
+                .collect(),
+        ),
+    };
+    let refused = cx.update(|cx| {
+        crate::host_commands::trigger_reply(
+            &bench.triggers,
+            fire(&[("sha", "abc"), ("token", "x")]),
+            false,
+            cx,
+        )
+    });
+    let error = format!("{:#}", refused.unwrap_err());
+    assert!(error.contains("token"), "{error}");
+    assert!(error.contains("it declares sha"), "{error}");
+    assert_eq!(bench.record(TRIGGER), TriggerRecord::default());
+
+    cx.update(|cx| {
+        crate::host_commands::trigger_reply(&bench.triggers, fire(&[("sha", "abc")]), false, cx)
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(sha_of(&bench, 0), "abc");
 }
 
 // A mark written for a timer (no tip in its body) reads as a mark with no tip: the first tip is
