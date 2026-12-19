@@ -441,7 +441,7 @@ pub(crate) fn wait_text(row: &WaitingRow, now: DateTime<Utc>) -> String {
     text
 }
 
-fn job_text(job: &JobRow, open: bool) -> String {
+pub(crate) fn job_text(job: &JobRow, open: bool) -> String {
     let what = if job.goal.is_empty() {
         job.task.as_str()
     } else {
@@ -457,6 +457,13 @@ fn job_text(job: &JobRow, open: bool) -> String {
     );
     if job.test_mode {
         text.push_str("  [test]");
+    }
+    // A job of another engine names its system and where a person sees its hosted run.
+    if !job.system.is_empty() && job.system != bongos_unattended_model::ledger::LOCAL_SYSTEM {
+        text.push_str(&format!("  system {}", job.system));
+    }
+    if !job.run_url.is_empty() {
+        text.push_str(&format!("  {}", job.run_url));
     }
     text
 }

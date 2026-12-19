@@ -215,6 +215,34 @@ pub fn nothing_reason_with(
     }
 }
 
+/// Why a hosted lane takes no task, one phrase each as `lanes: dry run` shows it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HostedWait {
+    /// The task is held by a lane of another engine's remote claim.
+    RemoteClaim { engine: String },
+    /// The holding lane halted and needs a person.
+    Halted,
+    /// The holder finished and its work waits to merge.
+    FinishedWaitingToMerge,
+    /// A cap (`total` or a kind) has no room.
+    CapFull { name: String },
+    /// A switch (`dispatch` or `health_actions`) is off.
+    SwitchOff { name: String },
+}
+
+impl HostedWait {
+    /// The reason as the dry run writes it.
+    pub fn text(&self) -> String {
+        match self {
+            HostedWait::RemoteClaim { engine } => format!("held by a remote claim of {engine}"),
+            HostedWait::Halted => "halted, needs you".to_string(),
+            HostedWait::FinishedWaitingToMerge => "finished, waiting to merge".to_string(),
+            HostedWait::CapFull { name } => format!("cap {name} is full"),
+            HostedWait::SwitchOff { name } => format!("switch {name} is off"),
+        }
+    }
+}
+
 /// The idle reason of every lane the dry run found nothing for.
 pub fn idle_reasons(dry: &DryRun, wait_text: &WaitTextFormatters) -> BTreeMap<LaneId, String> {
     idle_reasons_with(dry, wait_text, &no_arrivals)
@@ -237,3 +265,6 @@ pub fn idle_reasons_with(
         })
         .collect()
 }
+
+#[cfg(test)]
+mod hosted_tests;

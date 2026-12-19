@@ -15,6 +15,7 @@
 pub mod actions;
 pub mod cancel;
 pub mod git_writes;
+pub mod graph_mark;
 pub mod regenerate;
 pub mod render;
 pub mod repo_source;
@@ -31,6 +32,8 @@ mod actions_tests;
 mod cancel_tests;
 #[cfg(test)]
 mod git_writes_tests;
+#[cfg(test)]
+mod graph_mark_tests;
 #[cfg(test)]
 mod regenerate_tests;
 #[cfg(test)]
