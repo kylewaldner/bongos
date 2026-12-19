@@ -5,8 +5,9 @@
 //! any hook is registered), then the run is started. A refusal is cleared in a second
 //! transaction: one of the machine leaves the lane waiting, any other halts the lane and its
 //! task. The end of a job comes from its run's status changes. Under a remote authority with
-//! `github_lanes.enabled` on, a running job in a lane tree pushes a work-in-progress snapshot of
-//! it every `push_interval_minutes` (`start_snapshots`), and a job's end takes a last snapshot and
+//! `github_lanes.enabled` on, a running job pushes a work-in-progress snapshot of its tree (its
+//! lane tree, or the fresh run worktree the engine made, [`crate::job_trees::job_work`]) every
+//! `push_interval_minutes` (`start_snapshots`), and a job's end takes a last snapshot and
 //! pushes its task branch before the lane's claim on the task may be released
 //! (`push_then_release`).
 //!
@@ -47,7 +48,7 @@ use crate::dispatcher::{
     AheadLanding, Dispatcher, JobSetup, PendingJob, RefreshFirst, environment_refusal, held_task,
 };
 use crate::hooks::{BeforeJob, JobEnd as HookEnd, JobHookCx, JobHooks, after_job_of};
-use crate::job_trees::{CurrentJobTrees, JobTrees};
+use crate::job_trees::{CurrentJobTrees, CurrentRunWork, JobTrees};
 use crate::pick_extension::{
     JobChange, LaneAfterJob, PickExtension, PickExtensions, extension_job_changed, lane_after_run,
     lane_after_unstarted, with_parts,
@@ -738,8 +739,12 @@ impl Dispatcher {
         match self.parts().engine.start(request, cx) {
             Ok(_) => {
                 if let Some(trees) = trees {
-                    self.start_snapshots(pending, &trees, cx);
+                    self.start_snapshots(pending, run_work(&trees), cx);
                     CurrentJobTrees::set(pending.lane.clone(), trees, cx);
+                } else if let Some(work) = self.parts().engine.run_worktree(&pending.job.run_id) {
+                    // A job in a fresh run worktree: its snapshots and give-back push that tree.
+                    CurrentRunWork::set(pending.lane.clone(), work.clone(), cx);
+                    self.start_snapshots(pending, Some(work), cx);
                 }
                 if let (Some(setup), Some(task_trees)) = (lane_trees, LaneTaskTrees::global(cx)) {
                     task_trees.set_lane(&self.0.config.project, pending.lane.clone(), setup);
@@ -1139,6 +1144,7 @@ impl Dispatcher {
             Ok(Some(lane)) => {
                 if matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
                     CurrentJobTrees::clear(&lane, cx);
+                    CurrentRunWork::clear(&lane, cx);
                 }
                 if ended {
                     self.parts().host.snapshot_after_job(&lane, run, state, cx);
@@ -1184,7 +1190,7 @@ impl Dispatcher {
         })?;
         let (target, branch) = self.parts().host.task_sync_target(&task, cx)?;
         // Read before the job's trees are forgotten at its end.
-        let work = CurrentJobTrees::of(&lane, cx).and_then(|trees| run_work(&trees));
+        let work = crate::job_trees::job_work(&lane, cx);
         Some(GiveBack {
             lane,
             task: task.clone(),
@@ -1209,22 +1215,21 @@ impl Dispatcher {
         remote && branch_sync::enabled(cx)
     }
 
-    /// Starts the timed work-in-progress snapshots of `pending`'s job, which runs in `trees`, when
-    /// its task branch syncs with its remote: every `push_interval_minutes`
-    /// ([`crate::dispatcher::LanesHost::snapshot_interval`]) its primary tree is snapshot and force-pushed to the
+    /// Starts the timed work-in-progress snapshots of `pending`'s job, whose work is `work` (its
+    /// primary lane tree, or the fresh run worktree the engine made), when its task branch syncs
+    /// with its remote: every `push_interval_minutes`
+    /// ([`crate::dispatcher::LanesHost::snapshot_interval`]) that tree is snapshot and force-pushed to the
     /// task's snapshot ref ([`branch_sync::snapshot_every`]). A snapshot that fails is dropped.
     /// They stop at the job's end, whose last snapshot comes after any in flight.
-    fn start_snapshots(&self, pending: &PendingJob, trees: &JobTrees, cx: &mut App) {
+    fn start_snapshots(&self, pending: &PendingJob, work: Option<RunWork>, cx: &mut App) {
         let RunSubject::Task(task) = &pending.job.subject else {
             return;
         };
         if !self.syncs_branches(cx) {
             return;
         }
-        let (Some((target, _)), Some(work)) = (
-            self.parts().host.task_sync_target(task, cx),
-            run_work(trees),
-        ) else {
+        let (Some((target, _)), Some(work)) = (self.parts().host.task_sync_target(task, cx), work)
+        else {
             return;
         };
         let interval = self.parts().host.snapshot_interval(cx);

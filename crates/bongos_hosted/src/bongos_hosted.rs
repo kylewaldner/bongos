@@ -7,6 +7,7 @@
 //! - [`dispatch`]: the dispatcher pass of `github dispatch`, which starts hosted lane jobs.
 //! - [`finish`]: the give-back of a hosted job's work and claim, at its start, end and finish.
 //! - [`github_words`]: the answers of the `github` command line word.
+//! - [`health`]: the dispatcher pass's health step, which gives back the claims of dead jobs.
 //! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
 //! - [`progress`]: the progress a hosted lane publishes for its live run, and the cancel record.
 //! - [`set_up`]: the logic of `github: set up`, UI-free.
@@ -16,6 +17,7 @@ pub mod checkouts;
 pub mod dispatch;
 pub mod finish;
 pub mod github_words;
+pub mod health;
 pub mod job;
 pub mod progress;
 pub mod requirements;
@@ -30,6 +32,8 @@ mod dispatch_tests;
 mod finish_tests;
 #[cfg(test)]
 mod github_words_tests;
+#[cfg(test)]
+mod health_tests;
 #[cfg(test)]
 mod job_tests;
 #[cfg(test)]

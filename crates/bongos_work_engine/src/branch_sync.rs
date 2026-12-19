@@ -31,7 +31,9 @@
 //! - A lane job's start ([`run_start`]) syncs the task branch as [`prepare_start`] does, then
 //!   starts the run branch at the task's snapshot when `origin` has one that descends from the
 //!   task branch's tip; a snapshot that does not is ignored, and with none the run branch starts
-//!   at the task branch's tip.
+//!   at the task branch's tip. A task branch that a start makes here from `origin/<branch>` (a
+//!   job in a fresh run worktree on a fresh machine) is made at that snapshot instead
+//!   ([`snapshot_from`]), so the run continues the work a dead job pushed.
 
 use std::ffi::OsString;
 use std::fmt;
@@ -681,6 +683,30 @@ pub async fn run_start(
         None => task_tip.clone(),
     };
     Ok(Some(RunStart { task_tip, start }))
+}
+
+/// The task's snapshot ([`wip_ref`]) on `origin`, fetched here, when it descends from `tip` and
+/// is not `tip` itself: the work a dead or ended job of the task pushed on top of the branch.
+/// `None` when `origin` has none, or one that does not descend from `tip`.
+pub async fn snapshot_from(
+    target: &SyncTarget,
+    task_id: &str,
+    tip: &str,
+) -> Result<Option<String>, SyncError> {
+    let git = target.git()?;
+    match fetch_snapshot(target, &git, task_id).await? {
+        Some(snapshot) if snapshot != tip && is_ancestor(&git, tip, &snapshot).await? => {
+            Ok(Some(snapshot))
+        }
+        Some(snapshot) => {
+            log::info!(
+                "branch sync: the snapshot {snapshot} of {task_id} does not descend from {tip}; \
+                 it is ignored"
+            );
+            Ok(None)
+        }
+        None => Ok(None),
+    }
 }
 
 /// Fetches the task's snapshot from `origin` into the same ref here; its commit, `None` when

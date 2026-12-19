@@ -2,11 +2,13 @@
 //! which starts the hosted lane jobs the project's work needs.
 //!
 //! A pass reads the shared state once (the task records of the graph's tasks, the lane records of
-//! every slot of every hosted kind and the `hosted/` records the remote lists), runs the four
-//! seams (health, watchers, triggers and merged pull requests; empty until they are built), asks
-//! the picker's `explain` what each hosted kind would take, lists the runs of each generated
-//! workflow file, plans with [`bongos_hosted_model::dispatch::plan`], writes the pass record and
-//! then dispatches one workflow run per planned start, with its `slot` input.
+//! every slot of every hosted kind and the `hosted/` records the remote lists), lists the runs of
+//! each generated workflow file, runs the four seams (health, [`crate::health`]; watchers,
+//! triggers and merged pull requests, empty until they are built), reads the records again when
+//! the health step gave a claim back, asks the picker's `explain` what each hosted kind would
+//! take, plans with [`bongos_hosted_model::dispatch::plan`], writes the pass record (with what
+//! the seams gave back and said) and then dispatches one workflow run per planned start, with
+//! its `slot` input.
 //!
 //! The pass record (`hosted/pass`) is written once, by one swap, before any dispatch call: it
 //! names the starts the pass intends, so a pass that dies after it over-counts pending starts
@@ -89,6 +91,15 @@ pub struct SeamInput<'a> {
     pub settings: &'a HostedSettings,
     pub report_only: bool,
     pub now: u64,
+    /// The pass's engine id.
+    pub engine: &'a str,
+    pub forge: &'a dyn Forge,
+    /// The repository the workflows run in.
+    pub repo: &'a RepoRef,
+    pub call: &'a CallOptions,
+    /// The runs of every lane workflow file the pass listed; `None` when a listing was cut short
+    /// (a rate limit), so no seam judges a slot dead from it.
+    pub runs: Option<&'a [RunInfo]>,
 }
 
 /// What a seam did (or, with `health_actions` off or `--report`, would do).
@@ -98,8 +109,11 @@ pub struct SeamReport {
     pub gave_back: Vec<String>,
     /// Runs canceled, one line each.
     pub canceled: Vec<String>,
-    /// What the seam has to say, for the pass's report.
+    /// What the seam has to say, for the pass's report (and the record's `skipped`).
     pub notes: Vec<String>,
+    /// The first sightings of claims whose run could not be read, as the record keeps them;
+    /// `None` keeps the previous record's.
+    pub claims_seen: Option<Vec<ClaimSeen>>,
 }
 
 /// The four steps of a pass before the plan. Each does nothing until it is built.
@@ -168,6 +182,14 @@ pub struct PauseSeen {
     pub at: u64,
 }
 
+/// When a pass first saw a claim (at its version) whose run could not be read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimSeen {
+    pub task: String,
+    pub version: String,
+    pub at: u64,
+}
+
 /// The body of `hosted/pass`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassRecord {
@@ -192,6 +214,10 @@ pub struct PassRecord {
     pub timer_started_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_seen: Option<PauseSeen>,
+    /// First sightings of hosted claims whose run could not be read, for the health step's
+    /// `unknown_run_grace_minutes`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub claims_seen: Vec<ClaimSeen>,
     /// Why the pass ended early ([`HOSTING_RATE_LIMIT`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
@@ -538,32 +564,10 @@ pub fn run_pass(
         .and_then(|stored| PassRecord::parse(&stored.body))
         .unwrap_or_default();
 
-    let seam_input = SeamInput {
-        records: &records,
-        settings,
-        report_only: options.report_only,
-        now,
-    };
-    let mut seam = SeamReport::default();
-    for report in [
-        seams.health(&seam_input),
-        seams.watchers(&seam_input),
-        seams.triggers(&seam_input),
-        seams.merged(&seam_input),
-    ] {
-        seam.gave_back.extend(report.gave_back);
-        seam.canceled.extend(report.canceled);
-        seam.notes.extend(report.notes);
-    }
-
-    let mut explained = explain(&records);
-    let mut report = PassReport {
-        seams: seam,
-        ..PassReport::default()
-    };
-
     // The runs of every generated workflow file the pass starts.
     let mut runs = Vec::new();
+    // The lane workflows' runs as listed, for the seams.
+    let mut lane_runs: Vec<RunInfo> = Vec::new();
     // Name and creation time (unix seconds) of every listed run whose time can be read.
     let mut created: Vec<(String, u64)> = Vec::new();
     let mut timer_live = false;
@@ -579,6 +583,7 @@ pub fn run_pass(
                         .any(|run| run_state(&run.status) != RunState::Completed);
                 } else {
                     runs.extend(list.iter().map(|run| listed_run(run, now)));
+                    lane_runs.extend(list.iter().cloned());
                     created.extend(
                         list.iter()
                             .filter_map(|run| Some((run.name.clone(), run_created(run)?))),
@@ -597,6 +602,48 @@ pub fn run_pass(
             }
         }
     }
+
+    let seam_input = SeamInput {
+        records: &records,
+        settings,
+        report_only: options.report_only,
+        now,
+        engine: &options.engine,
+        forge,
+        repo: &options.repo,
+        call: &options.call,
+        runs: (!rate_limited).then_some(lane_runs.as_slice()),
+    };
+    let mut seam = SeamReport::default();
+    for report in [
+        seams.health(&seam_input),
+        seams.watchers(&seam_input),
+        seams.triggers(&seam_input),
+        seams.merged(&seam_input),
+    ] {
+        seam.gave_back.extend(report.gave_back);
+        seam.canceled.extend(report.canceled);
+        seam.notes.extend(report.notes);
+        if report.claims_seen.is_some() {
+            seam.claims_seen = report.claims_seen;
+        }
+    }
+
+    // A claim the health step gave back is free now: the plan reads the records again.
+    let reread;
+    let records = if seam.gave_back.is_empty() {
+        &records
+    } else {
+        reread = store
+            .read_fresh(&key_set(options, &listed))
+            .map_err(PassError::State)?;
+        &reread
+    };
+    let mut explained = explain(records);
+    let mut report = PassReport {
+        seams: seam,
+        ..PassReport::default()
+    };
 
     let verify = if !rate_limited && settings.switches.dispatch {
         match verify_state(&records, options, forge) {
@@ -747,6 +794,7 @@ pub fn run_pass(
     if rate_limited {
         skipped.push("the provider's rate limit ended the pass".to_string());
     }
+    skipped.extend(report.seams.notes.iter().cloned());
 
     if options.report_only {
         if planned.held.is_none() {
@@ -771,6 +819,11 @@ pub fn run_pass(
             timer_pending
         },
         pause_seen,
+        claims_seen: report
+            .seams
+            .claims_seen
+            .clone()
+            .unwrap_or_else(|| previous.claims_seen.clone()),
         failure: report.failure.clone(),
     };
     store

@@ -186,6 +186,50 @@ impl CurrentJobTrees {
     }
 }
 
+/// The fresh run worktree of each lane's current job that runs in no lane tree (the engine made
+/// it), in memory only: what its snapshots and its give-back push.
+#[derive(Clone, Default)]
+pub struct CurrentRunWork(Arc<RwLock<BTreeMap<LaneId, bongos_work_engine::branch_sync::RunWork>>>);
+
+impl Global for CurrentRunWork {}
+
+impl CurrentRunWork {
+    pub fn set(lane: LaneId, work: bongos_work_engine::branch_sync::RunWork, cx: &mut App) {
+        cx.default_global::<Self>()
+            .0
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(lane, work);
+    }
+
+    pub fn of(lane: &LaneId, cx: &App) -> Option<bongos_work_engine::branch_sync::RunWork> {
+        cx.try_global::<Self>()?
+            .0
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(lane)
+            .cloned()
+    }
+
+    /// Forgets the run worktree of `lane`'s job when it ends.
+    pub fn clear(lane: &LaneId, cx: &mut App) {
+        if let Some(map) = cx.try_global::<Self>() {
+            map.0
+                .write()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(lane);
+        }
+    }
+}
+
+/// The work of `lane`'s current job: its primary lane tree and run branch when it runs in lane
+/// trees, else the fresh run worktree the engine made for it.
+pub fn job_work(lane: &LaneId, cx: &App) -> Option<bongos_work_engine::branch_sync::RunWork> {
+    CurrentJobTrees::of(lane, cx)
+        .and_then(|trees| crate::dispatch_job::run_work(&trees))
+        .or_else(|| CurrentRunWork::of(lane, cx))
+}
+
 /// One repository of a job and where its run branch starts.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobRepository {

@@ -28,12 +28,13 @@ use bongos_engine_host::{HostCommands, HostHandler, ReadExit, ReadModes};
 use bongos_forge::{CallOptions, Forge as _, GhForge, RepoRef};
 use bongos_hosted::checkouts::{self, Repository};
 use bongos_hosted::dispatch::{
-    EmptySeams, PassOptions, PassStore, PassWrite, Records, Stored, run_pass,
+    PassOptions, PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport, Stored, run_pass,
 };
 use bongos_hosted::finish::{
     Caller, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release, parse_class,
 };
 use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded, Refusal, answer};
+use bongos_hosted::health::{CedeWrite, HealthSeams, WriteError};
 use bongos_hosted::progress::{
     Begin, Outcome, ProgressWriter, WriteResult, build as build_progress, cancel_name,
     cancel_requested,
@@ -671,9 +672,8 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                 };
                 let work = local
                     .contains(task)
-                    .then(|| crate::job_trees::CurrentJobTrees::of(&lane, cx))
-                    .flatten()
-                    .and_then(|trees| crate::dispatch_job::run_work(&trees));
+                    .then(|| crate::job_trees::job_work(&lane, cx))
+                    .flatten();
                 targets.insert(
                     task.clone(),
                     PushTarget {
@@ -1003,19 +1003,7 @@ struct PassState {
 impl PassStore for PassState {
     fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
         let fresh = smol::block_on(self.state.read_fresh(keys)).map_err(|e| format!("{e:#}"))?;
-        Ok(fresh
-            .records
-            .into_iter()
-            .map(|(key, record)| {
-                (
-                    key,
-                    Stored {
-                        version: record.version,
-                        body: record.body,
-                    },
-                )
-            })
-            .collect())
+        Ok(records_of(fresh))
     }
 
     fn list_hosted(&self) -> Result<Vec<String>, String> {
@@ -1042,6 +1030,128 @@ impl PassStore for PassState {
         smol::block_on(self.state.swap(writes))
             .map(drop)
             .map_err(|error| error.to_string())
+    }
+}
+
+fn records_of(fresh: bongos_project_repo::Fresh) -> Records {
+    fresh
+        .records
+        .into_iter()
+        .map(|(key, record)| {
+            (
+                key,
+                Stored {
+                    version: record.version,
+                    body: record.body,
+                },
+            )
+        })
+        .collect()
+}
+
+fn write_error(error: bongos_project_repo::StateError) -> WriteError {
+    match error {
+        bongos_project_repo::StateError::Contention { .. } => WriteError::Lost(error.to_string()),
+        error => WriteError::Remote(error.to_string()),
+    }
+}
+
+/// The health step's seams over the remote authority: the shared state, its locks, and the code
+/// remote of each task (read by git alone). Each call blocks the pass's own thread.
+struct HostHealth {
+    state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+    locks: Option<std::sync::Arc<dyn bongos_project_repo::SharedLocks>>,
+    /// Where each task's branch syncs, by task id.
+    targets: BTreeMap<String, (bongos_work_engine::branch_sync::SyncTarget, String)>,
+    project: String,
+}
+
+impl HealthSeams for HostHealth {
+    fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
+        smol::block_on(self.state.read_fresh(keys))
+            .map(records_of)
+            .map_err(|error| format!("{error:#}"))
+    }
+
+    fn cede(&mut self, writes: Vec<CedeWrite>) -> Result<(), WriteError> {
+        let writes = writes
+            .into_iter()
+            .map(|write| bongos_project_repo::RecordWrite {
+                key: write.key,
+                expected: Some(write.expected),
+                body: write.body,
+            })
+            .collect();
+        smol::block_on(self.state.cede(writes))
+            .map(drop)
+            .map_err(write_error)
+    }
+
+    fn delete(&mut self, key: &RecordKey, version: &str) -> Result<(), WriteError> {
+        smol::block_on(self.state.swap(vec![bongos_project_repo::RecordWrite {
+            key: key.clone(),
+            expected: Some(version.to_string()),
+            body: None,
+        }]))
+        .map(drop)
+        .map_err(write_error)
+    }
+
+    fn create(&mut self, key: &RecordKey, body: &str) -> Result<bool, String> {
+        match smol::block_on(self.state.swap(vec![bongos_project_repo::RecordWrite {
+            key: key.clone(),
+            expected: None,
+            body: Some(body.to_string()),
+        }])) {
+            Ok(_) => Ok(true),
+            Err(bongos_project_repo::StateError::Contention { .. }) => Ok(false),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
+    fn expired_locks(
+        &mut self,
+    ) -> Result<Vec<(String, bongos_project_repo_model::authority::LockRecord)>, String> {
+        match &self.locks {
+            Some(locks) => smol::block_on(locks.expired()).map_err(|error| error.to_string()),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn break_lock(
+        &mut self,
+        name: &str,
+        seen: &bongos_project_repo_model::authority::LockRecord,
+    ) -> Result<(), WriteError> {
+        let Some(locks) = &self.locks else {
+            return Err(WriteError::Remote("this authority has no locks".into()));
+        };
+        smol::block_on(locks.break_lock(name, seen)).map_err(write_error)
+    }
+
+    fn tree(&mut self, task: &str) -> Option<String> {
+        let (target, branch) = self.targets.get(task)?;
+        smol::block_on(bongos_work_engine::branch_sync::given_back_tree(
+            target, task, branch,
+        ))
+        .inspect_err(|error| log::warn!("github dispatch: the given-back tree of {task}: {error}"))
+        .ok()
+        .flatten()
+    }
+
+    fn project(&self) -> String {
+        self.project.clone()
+    }
+}
+
+/// The seams of the dispatcher pass: the health step; the others are not built yet.
+struct HostSeams {
+    health: HostHealth,
+}
+
+impl PassSeams for HostSeams {
+    fn health(&mut self, input: &SeamInput) -> SeamReport {
+        bongos_hosted::health::give_back(&mut self.health, input)
     }
 }
 
@@ -1212,7 +1322,25 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             .iter()
             .map(|kind| kind.name.clone())
             .collect();
-        let task_ids = lanes.graph.walk().map(|task| task.id.0.clone()).collect();
+        let task_ids: Vec<String> = lanes.graph.walk().map(|task| task.id.0.clone()).collect();
+        // Where each task's branch syncs, for the tree of the work a dead job pushed.
+        let targets = cx.update(|cx| {
+            task_ids
+                .iter()
+                .filter_map(|task| {
+                    let target = bongos_work_engine::branch_sync::task_target(task, true, cx)?;
+                    Some((task.clone(), target))
+                })
+                .collect::<BTreeMap<_, _>>()
+        });
+        let mut seams = HostSeams {
+            health: HostHealth {
+                state: remote.state.clone(),
+                locks: repo.opened_authority().and_then(|system| system.locks()),
+                targets,
+                project: project.clone(),
+            },
+        };
         let explain = hosted_explain(lanes, read.state, kinds.clone(), loaded.hosted.switches);
         let options = PassOptions {
             engine: remote.engine.as_str().to_string(),
@@ -1242,7 +1370,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             };
             let result = git_ref.and_then(|git_ref| {
                 options.git_ref = git_ref;
-                run_pass(&state, &forge, &mut EmptySeams, &explain, &options)
+                run_pass(&state, &forge, &mut seams, &explain, &options)
                     .map_err(|error| error.to_string())
             });
             tx.send(result).ok();
