@@ -1575,6 +1575,108 @@ it is off nothing here is used and the four commands refuse.
   reports failure, and refs moved by another actor between two reads inside one operation are not
   handled: the person fixes them by hand (break the lock, release the claim, run the command again).
 
+## GitHub-hosted lanes
+
+A lane kind can run as a GitHub Actions job instead of on your machine. A dispatcher workflow starts
+one job per planned lane; each job installs `bongos-headless`, clones the project, claims a task and
+works it under the project's GitHub authority. The feature is off until the user setting
+`github_lanes.enabled` is true (default false; `pr_poll_seconds` 120 and `status_refresh_seconds` 60
+are the polling intervals). While it is off the `github` actions are hidden and every `github` word
+says so. Every verb also refuses under local authority: run `project: hand over authority` first.
+
+- **Declarations.** Four files hold everything; no name is defaulted.
+  - `definitions/lanes.toml`: a `[[kind]]` with `runner = "<label>"` is hosted, for example
+    `runner = "ubuntu-24.04"`. A label ending in `-latest` is a moving alias and the requirements
+    list warns about it.
+  - A project profile: `[runner] labels = ["ubuntu-24.04"]` says which profile a runner with that
+    label uses. `[runner.settings]` is the user-settings layer of such a runner (`github_lanes`
+    among the sections it may hold); no settings file of the runner is read. `[[variable]]` and
+    `[[cache]]` bind secrets and caches to kinds.
+  - `definitions/project.toml`: `[code_repository.<name>]` with `url`, `token`, optional
+    `read_token`, `default_branch` and `merge_method`, and optional `[[gates]]` rules.
+  - `definitions/github/github.toml`: `schema = 1`, `workflow_host` (a code repository name; leave it
+    out to host in the project repository), `release_source` (where hosted jobs download
+    `bongos-headless`), `trigger_kind`, `[switches]`, `[caps]` (`account_jobs` 20, `reserve_jobs` 4,
+    `total` 16, `kind = { implement = 4 }`, 1 per kind otherwise), `[tokens]` (secret names only:
+    `project`, `project_repository`, `actions`, `wake`, `agent`) and `[timing]` (`job_minutes` 330,
+    `stop_new_work_minutes` 210, `max_pause_minutes` 360, and more). Watchers
+    (`definitions/watchers/*.toml`, the `stall` and `overrun` built-ins) judge hosted runs from the
+    progress they publish.
+- **Set up.** `github: requirements` lists what must exist outside bongos (secret names, the
+  repositories, merge methods, workflow files, the `bongos-timer` environment) and whether each is
+  present, missing or unknown; no secret value is ever read. `github: set up` shows the files it will
+  write, asks, then writes `bongos-dispatch.yml`, `bongos-timer.yml`, `bongos-verify.yml` and one
+  `bongos-lane-<kind>.yml` into the host under `.github/workflows/`, and `bongos-wake.yml` into the
+  project repository when another repository hosts the workflows. A separate host gets them on the
+  branch `bongos/workflows` with one pull request; the project repository itself gets a push to its
+  default branch. A rerun changes nothing that is already right, leaves files you edited by hand
+  alone, and finishes the steps a first run left pending after the pull request merges. Set up never
+  turns a switch on. `github: regenerate workflows` opens a pull request with the changes after you
+  edit the definitions.
+- **Switches.** `[switches]` in `github.toml` has `dispatch` (the dispatcher starts jobs),
+  `health_actions` (give back dead jobs' claims, inbox items for stalled runs), `two_lanes`,
+  `stacking` and `cancel` (a watcher may cancel a run that is waiting or silent). All start off.
+  `github: switch` flips one after confirmation as your own commit; a job's same change is refused,
+  and `dispatch` stays off until a verify passed. While `dispatch` or `health_actions` is on the
+  workflows are enabled; with both off they are disabled. A usage limit makes a job record
+  `hosted/pause`, and the dispatcher starts nothing until it passes. `github: cancel run` asks one
+  live run to stop. Also: `github: requirements`, `github: status` (caps, switches, limits),
+  `github: sync`.
+- **Words.** `bongos-headless github requirements|status [--json]` answer anywhere. The workflows
+  run `github dispatch --project <checkout> [--report]`, `github job --project <checkout> --kind
+  <kind>`, `github finish`, `github verify-job --nonce <nonce>` and `github prepare` (clones the
+  declared repositories with a credential helper that reads each token from the environment).
+- **Tokens.** Create one fine-grained token per row, limited to the repositories named, and store it
+  as a secret under the name `github.toml` gives it. The generated files never put a token in a
+  URL. Minimum scopes, as the plan states them:
+  - `tokens.project`: contents and pull requests of the project repository, read and write.
+  - `tokens.project_repository`: not a credential; it holds the project's clone URL.
+  - `tokens.actions`: `job` uses the workflow's own token (the files then ask for `actions: write`).
+    Another name is a token with Actions write on the workflow host, to start and cancel runs.
+  - `tokens.wake` (only with a separate host, stored in the project repository): permission to send
+    a repository dispatch to the host, nothing else.
+  - each `code_repository` `token`: contents and pull requests of that repository, read and write.
+    `read_token`: contents of it, read only. Give each repository its own token, not the project's.
+  - `tokens.agent`: whatever the agent's provider issues. Profile secrets: what their tools need.
+- **Worked example.** The project `acme/atlas-app` is private. Its jobs run in the public repository
+  `acme/atlas-lanes`, where standard runners are free (a private host bills its owner's minutes,
+  and a wait timer needs a paid plan; bongos cannot see either and reports them as unknown).
+
+  ```toml
+  # atlas-app: definitions/project.toml
+  [code_repository.app]
+  url = "https://github.com/acme/atlas-app.git"
+  token = "APP_TOKEN"
+  [code_repository.lanes]
+  url = "https://github.com/acme/atlas-lanes.git"
+  token = "LANES_TOKEN"
+
+  # atlas-app: definitions/lanes.toml
+  [[kind]]
+  name = "implement"
+  runner = "ubuntu-24.04"
+
+  # atlas-app: definitions/github/github.toml
+  schema = 1
+  workflow_host = "lanes"
+  release_source = "https://github.com/acme/atlas-app/releases"
+  trigger_kind = "implement"
+  [caps]
+  kind = { implement = 3 }
+  [tokens]
+  project = "PROJECT_TOKEN"
+  project_repository = "PROJECT_REPOSITORY"
+  actions = "ACTIONS_TOKEN"
+  wake = "WAKE_TOKEN"
+  ```
+
+  Steps: turn on `github_lanes.enabled`; run `project: hand over authority`; run `github:
+  requirements`; add the secrets it lists to `acme/atlas-lanes` (all but `WAKE_TOKEN`, which goes to
+  `acme/atlas-app`); run `github: set up` and merge the pull request in `acme/atlas-lanes`; run it
+  again to disable the timer and dispatcher; run the verify job (`github verify-job`) and, once it
+  passes, `github: switch` `dispatch` on. Each repository's `merge_method` must be one its settings
+  allow.
+
 ## Headless binary
 
 `bongos-headless` runs a project's lanes with no display and no display libraries: the same engine as
