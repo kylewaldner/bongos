@@ -1232,6 +1232,47 @@ fn work_page_with(
         items
     }
 
+    fn github_lanes_section() -> [SettingsPageItem; 4] {
+        macro_rules! github_item {
+            ($title:expr, $description:expr, $key:ident) => {
+                SettingsPageItem::SettingItem(SettingItem {
+                    title: $title,
+                    description: $description,
+                    field: Box::new(SettingField {
+                        organization_override: None,
+                        json_path: Some(concat!("github_lanes.", stringify!($key))),
+                        pick: |settings_content| {
+                            settings_content.github_lanes.as_ref()?.$key.as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content.github_lanes.get_or_insert_default().$key = value;
+                        },
+                    }),
+                    metadata: None,
+                    files: USER,
+                })
+            };
+        }
+        [
+            SettingsPageItem::SectionHeader("GitHub-Hosted Lanes"),
+            github_item!(
+                "Enable GitHub-Hosted Lanes",
+                "Whether lanes that run as workflow jobs on GitHub are on. While they are off, no hosted lane starts and the github commands are hidden from the command palette.",
+                enabled
+            ),
+            github_item!(
+                "Pull Request Poll Seconds",
+                "Seconds between two polls of the pull requests of hosted lanes.",
+                pr_poll_seconds
+            ),
+            github_item!(
+                "Status Refresh Seconds",
+                "Seconds between two refreshes of the status of hosted lanes.",
+                status_refresh_seconds
+            ),
+        ]
+    }
+
     fn lanes_section() -> [SettingsPageItem; 10] {
         macro_rules! lanes_item {
             ($title:expr, $description:expr, $key:ident) => {
@@ -1783,6 +1824,7 @@ fn work_page_with(
             confinement_section(agent_steps, task_checks),
             notes_section(),
             lanes_section(),
+            github_lanes_section(),
             pools_section(effective.as_ref()),
             queues_section(effective.as_ref()),
             triggers_section(effective.as_ref()),

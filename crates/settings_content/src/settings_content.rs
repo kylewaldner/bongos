@@ -1639,7 +1639,7 @@ pub struct ProjectAuthoritySettingsContent {
 pub struct GithubLanesSettingsContent {
     /// Whether GitHub-hosted lanes are on. While it is off, nothing here is used.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// How many seconds pass between two polls of the pull requests of hosted lanes.
     ///

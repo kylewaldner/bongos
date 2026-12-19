@@ -53,7 +53,7 @@ mod tests {
         let content =
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
         let settings = GithubLanesSettings::from_settings(&content);
-        assert!(!settings.enabled);
+        assert!(settings.enabled);
         assert_eq!(settings.pr_poll_seconds, DEFAULT_PR_POLL_SECONDS);
         assert_eq!(
             settings.status_refresh_seconds,
