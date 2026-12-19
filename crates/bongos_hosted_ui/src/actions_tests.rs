@@ -17,6 +17,8 @@ const NAMES: &[&str] = &[
     "github::Sync",
     "github::SetUp",
     "github::RegenerateWorkflows",
+    "github::Switch",
+    "github::CancelRun",
 ];
 
 fn use_default_settings(cx: &mut TestAppContext) {

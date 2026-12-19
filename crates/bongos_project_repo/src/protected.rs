@@ -144,6 +144,24 @@ const CODE_REPOSITORY_TABLE: &str = "code_repository";
 const GATES_ARRAY: &str = "gates";
 const APPROVAL: &str = "only a person can change it; the owner's own commit is the approval";
 
+/// The refusal of a change to the one file `path` (from the repository root) judged as `author`,
+/// by the `hosted-protected` rule; `None` when the author may make it. A window command asks it
+/// before writing a hosted setting.
+pub fn hosted_settings_refusal(author: AuthorKind, path: &str) -> Option<String> {
+    let mut new = HostedTree::default();
+    new.files.insert(path, ("100644", "blob", "changed"));
+    let input = HostedProtectedInput {
+        master: HostedTree::default(),
+        new,
+        author,
+    };
+    match hosted_protected(&input) {
+        CheckOutcome::Pass => None,
+        CheckOutcome::Fail { message, .. } => Some(message),
+        CheckOutcome::NoVerdict { reason, .. } => Some(reason),
+    }
+}
+
 /// The `hosted-protected` verdict: a change judged as anything but a person is refused when it
 /// changes `definitions/github/**`, a `[code_repository.<name>]` table or `[[gates]]` of
 /// `project.toml`, a `runner` key of the lane table, a `.github/workflows/bongos-*.yml` file,
