@@ -12,6 +12,7 @@ pub mod move_commands_engine;
 pub mod oneoffs_engine;
 pub mod opening;
 pub mod overview;
+pub mod pr_watch;
 pub mod project_repos;
 pub mod projects_engine;
 pub mod rebase_engine;
@@ -29,6 +30,8 @@ pub mod worktrees_engine;
 
 #[cfg(test)]
 mod headless_tests;
+#[cfg(test)]
+mod pr_watch_tests;
 
 use std::sync::Arc;
 

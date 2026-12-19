@@ -17,6 +17,11 @@ pub struct Template {
     pub description: &'static str,
 }
 
+/// The name of the shipped `ship PR` workflow.
+pub const SHIP_PR: &str = "ship PR";
+/// The name of the shipped `babysit PR` workflow.
+pub const BABYSIT_PR: &str = "babysit PR";
+
 /// The shipped definitions, in the order the `workflow: new` list shows them.
 pub const TEMPLATES: &[Template] = &[
     Template {
@@ -30,12 +35,12 @@ pub const TEMPLATES: &[Template] = &[
         description: "One agent implements the current todo",
     },
     Template {
-        name: "ship PR",
+        name: SHIP_PR,
         dir: "ship-pr",
         description: "Rebase when the parent PR merged, wait for CI and fix it, ask before merging, merge and wait for the deploy",
     },
     Template {
-        name: "babysit PR",
+        name: BABYSIT_PR,
         dir: "babysit-pr",
         description: "Watch a pull request: fix red CI (at most five passes), ask before merging when it is green",
     },

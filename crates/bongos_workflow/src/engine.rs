@@ -2368,6 +2368,7 @@ impl WorkflowEngine {
             } = event;
             self.export_run(run, *state, cx);
             self.end_landing_wait(run, *state);
+            self.watch_pull_requests_at_end(run, *state, cx);
             if matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
                 self.pinned
                     .lock()
@@ -2442,6 +2443,44 @@ impl WorkflowEngine {
                 }
             })
             .detach();
+        }
+    }
+
+    /// When a `ship PR` or `babysit PR` run ends, reads the pull requests of the tasks' results
+    /// once ([`bongos_work::pr_watch`]): a pull request the run merged, or one merged meanwhile,
+    /// is then recorded as merged. A no-op while `github_lanes.enabled` is off.
+    fn watch_pull_requests_at_end(&self, run: &str, state: RunStatus, cx: &mut App) {
+        if !matches!(
+            state,
+            RunStatus::Succeeded | RunStatus::Cancelled | RunStatus::Failed
+        ) {
+            return;
+        }
+        let Some(workflow) = self
+            .lifecycle()
+            .record(run)
+            .map(|record| record.workflow.clone())
+        else {
+            return;
+        };
+        if workflow != crate::shipped::SHIP_PR && workflow != crate::shipped::BABYSIT_PR {
+            return;
+        }
+        let authority = match self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+        {
+            Some(repo) if bongos_work::branch_sync::shares_remotely(Some(repo)) => {
+                bongos_work::pr_watch::Authority::Remote
+            }
+            _ => bongos_work::pr_watch::Authority::Local,
+        };
+        if let Some(watching) =
+            bongos_work::pr_watch::run(bongos_work::pr_watch::Trigger::RunEnded, authority, cx)
+        {
+            watching.detach();
         }
     }
 

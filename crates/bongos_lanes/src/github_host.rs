@@ -54,6 +54,7 @@ use bongos_project_repo::{
 use bongos_project_repo_model::Problem;
 use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL, RecordKey, RecordKind};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
+use bongos_work_engine::pr_watch;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::ProjectFile;
 use bongos_workflow_model::FailureReason;
@@ -1144,14 +1145,55 @@ impl HealthSeams for HostHealth {
     }
 }
 
-/// The seams of the dispatcher pass: the health step; the others are not built yet.
+/// The merged pull requests step of the pass: the pull requests of the tasks' results, read from
+/// the provider. What it found is written after the pass, through the work store.
+struct HostMerged {
+    /// Whether `github_lanes.enabled` is on.
+    enabled: bool,
+    watched: Vec<pr_watch::WatchedPr>,
+    found: Arc<std::sync::Mutex<Vec<pr_watch::Verdict>>>,
+}
+
+impl HostMerged {
+    fn read(&mut self, input: &SeamInput) -> SeamReport {
+        let mut report = SeamReport::default();
+        // `--report` changes nothing, and each pass is its own process: it is due every time.
+        if input.report_only || !self.enabled || self.watched.is_empty() {
+            return report;
+        }
+        let verdicts = pr_watch::poll(&self.watched, input.forge, input.call);
+        for verdict in &verdicts {
+            let state = match verdict.state {
+                bongos_work_model::ResultState::Merged => "merged",
+                _ => "closed",
+            };
+            report.notes.push(format!(
+                "pull request of task {} is {state}: {}",
+                verdict.task, verdict.url
+            ));
+        }
+        self.found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(verdicts);
+        report
+    }
+}
+
+/// The seams of the dispatcher pass: the health step and the merged pull requests; the others are
+/// not built yet.
 struct HostSeams {
     health: HostHealth,
+    merged: HostMerged,
 }
 
 impl PassSeams for HostSeams {
     fn health(&mut self, input: &SeamInput) -> SeamReport {
         bongos_hosted::health::give_back(&mut self.health, input)
+    }
+
+    fn merged(&mut self, input: &SeamInput) -> SeamReport {
+        self.merged.read(input)
     }
 }
 
@@ -1333,12 +1375,32 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 })
                 .collect::<BTreeMap<_, _>>()
         });
+        // The pull requests of the tasks' results, as the work store shows them now.
+        let (merged_enabled, watched) = cx.update(|cx| {
+            let enabled =
+                pr_watch::PollSettings::current(cx).is_some_and(|settings| settings.enabled);
+            let watched = if enabled {
+                bongos_work_engine::WorkStore::global(cx)
+                    .and_then(|store| store.read(cx).snapshot())
+                    .map(|tree| pr_watch::watched(&tree))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            (enabled, watched)
+        });
+        let merged_found = Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut seams = HostSeams {
             health: HostHealth {
                 state: remote.state.clone(),
                 locks: repo.opened_authority().and_then(|system| system.locks()),
                 targets,
                 project: project.clone(),
+            },
+            merged: HostMerged {
+                enabled: merged_enabled,
+                watched,
+                found: merged_found.clone(),
             },
         };
         let explain = hosted_explain(lanes, read.state, kinds.clone(), loaded.hosted.switches);
@@ -1379,6 +1441,15 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             .await
             .map_err(|_| anyhow!("the dispatcher pass ended without an answer"))?
             .map_err(|error| anyhow!(error))?;
+        let merged = std::mem::take(
+            &mut *merged_found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if !merged.is_empty() {
+            let written = cx.update(|cx| pr_watch::apply(merged, cx)).await;
+            log::info!("github dispatch: {written} pull request result(s) written");
+        }
         Ok(json!({ "message": report.text() }))
     })
 }

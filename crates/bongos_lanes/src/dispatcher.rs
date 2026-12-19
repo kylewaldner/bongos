@@ -40,6 +40,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
 use bongos_work_engine::branch_sync::{self, SnapshotGate, SyncTarget};
+use bongos_work_engine::pr_watch;
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{
     Refusal, RunId, RunStatus, RunTree, StartRequest, WorkflowEngine, WorkflowEvent,
@@ -1532,7 +1533,26 @@ impl Dispatcher {
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                cx.update(|cx| Dispatcher(inner).evaluate(true, cx));
+                let dispatcher = Dispatcher(inner);
+                // The merged pull requests are read first, at most every `pr_poll_seconds`; a
+                // task they free is taken by a pass after the writes.
+                let watching = cx.update(|cx| {
+                    let authority = if dispatcher.remote_claims().is_some() {
+                        pr_watch::Authority::Remote
+                    } else {
+                        pr_watch::Authority::Local
+                    };
+                    let watching = pr_watch::run(pr_watch::Trigger::Tick, authority, cx);
+                    dispatcher.evaluate(true, cx);
+                    watching
+                });
+                drop(dispatcher);
+                if let Some(watching) = watching
+                    && watching.await > 0
+                    && let Some(inner) = weak.upgrade()
+                {
+                    cx.update(|cx| Dispatcher(inner).evaluate(true, cx));
+                }
             }
         }));
         self.0.triggers.borrow_mut().extend(triggers);
