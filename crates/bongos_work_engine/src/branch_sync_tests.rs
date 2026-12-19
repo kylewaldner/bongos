@@ -917,9 +917,16 @@ fn under_local_authority_or_with_the_setting_off_nothing_is_synced(cx: &mut Test
         cx.set_global(store);
         GithubLanesSettings::register(cx);
     });
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.github_lanes.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
     let declared = repository(Some("https://github.com/o/app"), None);
     cx.update(|cx| {
-        assert!(!enabled(cx), "off by default");
+        assert!(!enabled(cx), "off when the setting says so");
         assert!(start_target(&declared, None, cx).is_none());
         assert!(task_target("t1", true, cx).is_none());
     });

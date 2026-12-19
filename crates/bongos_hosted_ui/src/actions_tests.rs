@@ -104,6 +104,13 @@ async fn dispatching_an_action_while_the_setting_is_off_shows_the_off_toast(
     cx: &mut TestAppContext,
 ) {
     let (workspace, cx) = workspace_with_actions(cx).await;
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.github_lanes.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
     for name in NAMES {
         workspace.update(cx, |workspace, cx| {
             workspace.dismiss_notification(&NotificationId::unique::<HostedToast>(), cx)

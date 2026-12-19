@@ -14491,6 +14491,7 @@ mod pools_page_tests {
             headers[lanes..],
             [
                 "Lanes",
+                "GitHub-Hosted Lanes",
                 "Pools",
                 "Queues",
                 "Triggers",
