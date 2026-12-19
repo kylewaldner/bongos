@@ -13,9 +13,9 @@ def run(*argv):
 
 def main():
     with open(os.environ["BONGOS_STATE"]) as state_file:
-        pr = json.load(state_file)["inputs"].get("pr")
-    if not pr:
-        sys.exit("this workflow needs a pull request: set the task's pull request first")
+        pr = json.load(state_file)["settings"].get("pr")
+    if not pr or "{{" in pr:
+        sys.exit("no pull request: `with.pr` is empty (the publish node gives it)")
 
     view = run("gh", "pr", "view", pr, "--json", "headRefName")
     if view.returncode != 0:

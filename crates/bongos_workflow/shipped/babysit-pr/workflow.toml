@@ -1,10 +1,10 @@
 schema = 1
 name = "babysit PR"
 description = "Watch a pull request: fix red CI (at most five passes), ask before merging when it is green"
-start = "check"
+start = "publish"
 
 [inputs]
-pr = { type = "text", from = "task.pr" }
+merge_method = { type = "text", from = "task.merge_method" }
 
 [defaults]
 agent = "claude"
@@ -32,6 +32,15 @@ max_cost_usd = 5.0
 max_minutes = 30
 retries = 2
 
+# Pushes the branch and adopts its open pull request, or opens one when it has none; every later
+# node reads the pull request as `nodes.publish.pr`.
+[nodes.publish]
+kind = "program"
+purpose = "Push the branch and make sure it has an open pull request"
+use = "publish"
+output = { pr = { type = "text", outcome = "pr" } }
+routes = [{ to = "check" }]
+
 # `waiting` never routes: while the script reports it the node sleeps and checks again with no
 # agent running, so a run can wait for days. The run gives up after workflows.wait_give_up_days.
 [nodes.check]
@@ -39,6 +48,7 @@ kind = "program"
 purpose = "Check CI and report green, red, waiting, merged or closed"
 script = "check_ci.py"
 language = "python"
+with = { pr = "{{nodes.publish.pr}}" }
 permissions = { commands = ["gh"], network = ["@remote"], mcp = [] }
 polls = { value = "waiting" }
 output = { result = { type = "choice", values = ["green", "red", "waiting", "merged", "closed"] } }
@@ -62,6 +72,7 @@ kind = "program"
 purpose = "Push the fix to the pull request"
 script = "push.py"
 language = "python"
+with = { pr = "{{nodes.publish.pr}}" }
 permissions = { commands = ["gh", "git"], network = ["@remote"], mcp = [] }
 output = { result = { type = "choice", values = ["pushed", "rejected"] } }
 routes = [
@@ -76,7 +87,7 @@ script = "merge_pr.py"
 language = "python"
 gate = { when = "before", question = "CI is green. Merge this pull request?" }
 permissions = { commands = ["gh"], network = ["@remote"], mcp = [] }
-with = { method = "squash" }
+with = { pr = "{{nodes.publish.pr}}", method = "{{inputs.merge_method}}" }
 output = { result = { type = "choice", values = ["merged", "blocked"] } }
 routes = [
   { when = { result = "merged" }, to = "done" },

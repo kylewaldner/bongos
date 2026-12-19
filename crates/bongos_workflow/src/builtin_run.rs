@@ -14,7 +14,8 @@
 //! passes again, until the condition is satisfied, fails, or `with.give_up_minutes` (default 7
 //! days) pass, which ends the try with "wait timed out". Its other `with` keys are `condition`,
 //! `pr`, `command` (an argv list), `merge_is_ship` and `env`: the names of the writer's variables
-//! the wait's process gets besides its own (a name that is not set is skipped).
+//! the wait's process gets besides its own (a name that is not set is skipped). Text values are
+//! expanded first (`{{inputs.x}}`, `{{nodes.n.f}}`), a name with no value left as written.
 //!
 //! How the passes start is decided once, in `start` before the poll thread (a wait that runs no
 //! process needs no decision): the wait's sandbox policy (see [`builtin_wait`]) and the sandbox
@@ -642,7 +643,13 @@ impl WaitNode {
     /// The first pass's request, and the poll interval.
     fn request(&self, start: &BuiltinStart<'_>) -> Result<(WaitRequest, Duration), Failure> {
         let binding = binding(start)?;
-        let with = node_with(start)?;
+        // `{{inputs.x}}` and `{{nodes.n.f}}` in `with` read the run's inputs and the results of
+        // the nodes that finished, so `pr = "{{nodes.publish.pr}}"` is the published pull request.
+        let with = &crate::dispatch_program::program_settings(
+            node_with(start)?,
+            &binding.inputs,
+            start.state,
+        );
         let key = start.key;
         let condition = with
             .get("condition")
