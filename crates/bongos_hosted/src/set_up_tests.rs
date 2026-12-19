@@ -6,13 +6,14 @@ use bongos_forge::{
     RunInfo, SecretScope, WorkflowInfo,
 };
 use bongos_hosted_model::generate::{
-    DISPATCH_FILE, FileTarget, GenerateOptions, GeneratedFile, TIMER_FILE, WAKE_FILE,
+    DISPATCH_FILE, FileTarget, GenerateOptions, GeneratedFile, HASH_MARKER, TIMER_FILE, WAKE_FILE,
 };
 use bongos_hosted_model::plan::fixtures::{Fixture, host_is_project, private_with_host};
 
 use crate::github_words::AUTHORITY_REFUSAL;
 use crate::set_up::{
-    BRANCH, Outcome, Proposal, Refusal, Report, SetUpInput, Via, Writes, apply, propose, run,
+    BRANCH, Choices, FileChange, Outcome, Proposal, Refusal, Report, SetUpInput, Via, Writes,
+    apply, apply_regenerate, plan_regenerate, propose, run,
 };
 
 const PROJECT: &str = "owner/project";
@@ -120,6 +121,12 @@ impl World {
         self.state()
             .files
             .insert((repo.into(), git_ref.into(), path.into()), text.to_string());
+    }
+
+    fn remove(&self, repo: &str, git_ref: &str, path: &str) {
+        self.state()
+            .files
+            .remove(&(repo.into(), git_ref.into(), path.into()));
     }
 
     fn get(&self, repo: &str, git_ref: &str, path: &str) -> Option<String> {
@@ -354,6 +361,36 @@ impl Writes for GitWrites {
         let base = World::default_branch_of(&self.0.state(), PROJECT);
         for file in files {
             self.0.put(PROJECT, &base, &file.path, &file.content);
+        }
+        Ok(())
+    }
+
+    fn push_branch_removing(
+        &self,
+        repo: &RepoRef,
+        base: &str,
+        branch: &str,
+        files: &[GeneratedFile],
+        removals: &[String],
+        message: &str,
+    ) -> Result<(), String> {
+        self.push_branch(repo, base, branch, files, message)?;
+        for path in removals {
+            self.0.remove(repo.as_str(), branch, path);
+        }
+        Ok(())
+    }
+
+    fn land_removing(
+        &self,
+        files: &[GeneratedFile],
+        removals: &[String],
+        message: &str,
+    ) -> Result<(), String> {
+        self.land(files, message)?;
+        let base = World::default_branch_of(&self.0.state(), PROJECT);
+        for path in removals {
+            self.0.remove(PROJECT, &base, path);
         }
         Ok(())
     }
@@ -1082,4 +1119,178 @@ fn the_landing_path_disables_in_the_same_run() {
     let report = apply_to(&world, &proposal);
     assert!(!report.has_failures(), "{:?}", report.lines());
     assert_eq!(disabled(&world).len(), 2, "{:?}", disabled(&world));
+}
+
+const OLD_FILE: &str = ".github/workflows/bongos-retired.yml";
+
+/// Puts every generated file of `proposal` on the default branch of its repository.
+fn put_generated(world: &World, proposal: &Proposal) {
+    for file in &proposal.files {
+        let repo = match file.target {
+            FileTarget::WorkflowHost => proposal.host.as_str(),
+            FileTarget::ProjectRepository => PROJECT,
+        };
+        let base = World::default_branch_of(&world.state(), repo);
+        world.put(repo, &base, &file.path, &file.content);
+    }
+}
+
+/// An older generation of `content`: another body, with a header that matches it.
+fn stale_of(content: &str) -> String {
+    let marker_end = content.find(HASH_MARKER).unwrap();
+    let line_end = content[marker_end..].find('\n').unwrap() + marker_end + 1;
+    let body = format!("{}# an older generation\n", &content[line_end..]);
+    let head = &content[..marker_end];
+    format!(
+        "{head}{}{}\n{body}",
+        HASH_MARKER,
+        bongos_hosted_model::generate::content_hash(&body)
+    )
+}
+
+fn regenerate(
+    world: &Arc<World>,
+    proposal: &Proposal,
+    existing: &[(FileTarget, String)],
+    choices: &Choices,
+) -> (crate::set_up::RegeneratePlan, Report) {
+    let plan = plan_regenerate(proposal, &CallOptions::default(), world.as_ref(), existing)
+        .expect("a plan");
+    let report = apply_regenerate(
+        proposal,
+        &plan,
+        choices,
+        &CallOptions::default(),
+        world.as_ref(),
+        &GitWrites(world.clone()),
+    );
+    (plan, report)
+}
+
+fn change_of(plan: &crate::set_up::RegeneratePlan, path: &str) -> FileChange {
+    plan.files
+        .iter()
+        .find(|file| file.path == path)
+        .unwrap_or_else(|| panic!("{path} is not in the plan"))
+        .change
+}
+
+#[test]
+fn an_unedited_stale_file_is_replaced() {
+    let world = World::new();
+    let proposal = proposal_of(&in_project());
+    put_generated(&world, &proposal);
+    let new = proposal
+        .files
+        .iter()
+        .find(|f| f.path == DISPATCH_FILE)
+        .unwrap();
+    let base = World::default_branch_of(&world.state(), PROJECT);
+    world.put(PROJECT, &base, DISPATCH_FILE, &stale_of(&new.content));
+    let (plan, report) = regenerate(&world, &proposal, &[], &Choices::default());
+    assert_eq!(change_of(&plan, DISPATCH_FILE), FileChange::Replace);
+    assert_eq!(world.mutating(), vec!["land"], "{:?}", report.lines());
+    assert_eq!(
+        world.get(PROJECT, &base, DISPATCH_FILE).unwrap(),
+        new.content
+    );
+}
+
+#[test]
+fn an_edited_file_is_shown_and_kept_unless_the_person_replaces_it() {
+    let world = World::new();
+    let proposal = proposal_of(&in_project());
+    put_generated(&world, &proposal);
+    let new = proposal
+        .files
+        .iter()
+        .find(|f| f.path == TIMER_FILE)
+        .unwrap();
+    let base = World::default_branch_of(&world.state(), PROJECT);
+    let edited = format!("{}# by hand\n", new.content);
+    world.put(PROJECT, &base, TIMER_FILE, &edited);
+
+    let (plan, report) = regenerate(&world, &proposal, &[], &Choices::default());
+    assert_eq!(change_of(&plan, TIMER_FILE), FileChange::KeepEdited);
+    assert!(plan.has_changes());
+    let shown = plan.files.iter().find(|f| f.path == TIMER_FILE).unwrap();
+    assert!(shown.shows_diff());
+    assert_eq!(shown.current.as_deref(), Some(edited.as_str()));
+    assert!(world.mutating().is_empty(), "{:?}", report.lines());
+    assert_eq!(world.get(PROJECT, &base, TIMER_FILE).unwrap(), edited);
+
+    let mut choices = Choices::default();
+    choices.replace_edited.insert(TIMER_FILE.to_string());
+    let (_, report) = regenerate(&world, &proposal, &[], &choices);
+    assert_eq!(world.mutating(), vec!["land"], "{:?}", report.lines());
+    assert_eq!(world.get(PROJECT, &base, TIMER_FILE).unwrap(), new.content);
+}
+
+#[test]
+fn a_file_the_generator_no_longer_writes_is_offered_and_never_deleted_silently() {
+    let world = World::new();
+    let proposal = proposal_of(&in_project());
+    put_generated(&world, &proposal);
+    let base = World::default_branch_of(&world.state(), PROJECT);
+    world.put(PROJECT, &base, OLD_FILE, "# bongos-generated: gone\n");
+    let existing = [
+        (FileTarget::WorkflowHost, OLD_FILE.to_string()),
+        (
+            FileTarget::WorkflowHost,
+            ".github/workflows/ci.yml".to_string(),
+        ),
+    ];
+
+    let (plan, report) = regenerate(&world, &proposal, &existing, &Choices::default());
+    assert_eq!(change_of(&plan, OLD_FILE), FileChange::OfferDelete);
+    assert_eq!(
+        plan.questions().len(),
+        1,
+        "a file bongos did not write is not offered"
+    );
+    assert!(world.mutating().is_empty(), "{:?}", report.lines());
+    assert!(world.get(PROJECT, &base, OLD_FILE).is_some());
+
+    let mut choices = Choices::default();
+    choices.delete.insert(OLD_FILE.to_string());
+    let (_, report) = regenerate(&world, &proposal, &existing, &choices);
+    assert_eq!(world.mutating(), vec!["land"], "{:?}", report.lines());
+    assert!(world.get(PROJECT, &base, OLD_FILE).is_none());
+}
+
+#[test]
+fn nothing_changed_opens_nothing() {
+    for input in [in_project(), separate()] {
+        let world = World::new();
+        let proposal = proposal_of(&input);
+        put_generated(&world, &proposal);
+        let (plan, report) = regenerate(&world, &proposal, &[], &Choices::default());
+        assert!(!plan.has_changes());
+        assert!(world.mutating().is_empty(), "{:?}", report.lines());
+        assert!(world.open_prs().is_empty());
+        assert!(matches!(report.steps[0].outcome, Outcome::Unchanged(_)));
+    }
+}
+
+#[test]
+fn a_separate_host_gets_one_pull_request_for_the_stale_files() {
+    let world = World::new();
+    let proposal = proposal_of(&separate());
+    put_generated(&world, &proposal);
+    let base = World::default_branch_of(&world.state(), HOST);
+    let new = proposal
+        .files
+        .iter()
+        .find(|f| f.path == DISPATCH_FILE)
+        .unwrap();
+    world.put(HOST, &base, DISPATCH_FILE, &stale_of(&new.content));
+    world.put(HOST, &base, OLD_FILE, "# bongos-generated: gone\n");
+    let existing = [(FileTarget::WorkflowHost, OLD_FILE.to_string())];
+    let mut choices = Choices::default();
+    choices.delete.insert(OLD_FILE.to_string());
+    let (_, report) = regenerate(&world, &proposal, &existing, &choices);
+    assert_eq!(world.count("pr_open"), 1, "{:?}", report.lines());
+    assert_eq!(world.count("push_branch"), 1);
+    assert_eq!(world.get(HOST, BRANCH, DISPATCH_FILE).unwrap(), new.content);
+    assert!(world.get(HOST, BRANCH, OLD_FILE).is_none());
 }

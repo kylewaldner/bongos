@@ -19,7 +19,7 @@ use bongos_forge::{
 };
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GenerateError, GenerateOptions, GeneratedFile, TIMER_FILE,
-    generate_checked, is_edited,
+    WORKFLOWS_DIR, generate_checked, is_edited,
 };
 use bongos_hosted_model::plan::{HostedPlan, PlanError, SecretHome, WorkflowHost};
 use bongos_hosted_model::requirements::TIMER_ENVIRONMENT;
@@ -142,6 +142,37 @@ pub trait Writes {
     /// Pushes `files` in one commit straight to the default branch of the project repository
     /// (not a definitions landing: those refuse hosted workflow files).
     fn land(&self, files: &[GeneratedFile], message: &str) -> Result<(), String>;
+    /// [`Writes::push_branch`] that also deletes `removals` (paths) in the same commit. The
+    /// default refuses a non-empty `removals`.
+    fn push_branch_removing(
+        &self,
+        repo: &RepoRef,
+        base: &str,
+        branch: &str,
+        files: &[GeneratedFile],
+        removals: &[String],
+        message: &str,
+    ) -> Result<(), String> {
+        if removals.is_empty() {
+            self.push_branch(repo, base, branch, files, message)
+        } else {
+            Err("this writer cannot delete files".to_string())
+        }
+    }
+    /// [`Writes::land`] that also deletes `removals` (paths) in the same commit. The default
+    /// refuses a non-empty `removals`.
+    fn land_removing(
+        &self,
+        files: &[GeneratedFile],
+        removals: &[String],
+        message: &str,
+    ) -> Result<(), String> {
+        if removals.is_empty() {
+            self.land(files, message)
+        } else {
+            Err("this writer cannot delete files".to_string())
+        }
+    }
 }
 
 /// Checks the refusals and builds the list to confirm. Reads nothing and writes nothing.
@@ -347,9 +378,14 @@ pub fn apply(
         Ok(base) => {
             let todo = pending(forge, call, &proposal.host, &base, &host_files, &mut report);
             match proposal.via {
-                Via::Landing => land(&todo, writes, "workflow files", &mut report),
+                Via::Landing => land(&todo, &[], writes, "workflow files", &mut report),
                 Via::PullRequest => {
-                    pull_request(proposal, call, forge, writes, &base, &todo, &mut report);
+                    let change = Change {
+                        files: &todo,
+                        removals: &[],
+                        title: PR_TITLE,
+                    };
+                    pull_request(proposal, call, forge, writes, &base, &change, &mut report);
                 }
             }
         }
@@ -360,7 +396,7 @@ pub fn apply(
             Err(error) => report.failed("read the default branch of the project", error),
             Ok(base) => {
                 let todo = pending(forge, call, project, &base, &wake_files, &mut report);
-                land(&todo, writes, "wake workflow", &mut report);
+                land(&todo, &[], writes, "wake workflow", &mut report);
             }
         }
     }
@@ -399,17 +435,28 @@ pub fn apply(
     report
 }
 
-fn land(todo: &[GeneratedFile], writes: &dyn Writes, what: &str, report: &mut Report) {
+fn land(
+    todo: &[GeneratedFile],
+    removals: &[String],
+    writes: &dyn Writes,
+    what: &str,
+    report: &mut Report,
+) {
     let name = format!("land {what}");
-    if todo.is_empty() {
+    if todo.is_empty() && removals.is_empty() {
         report.push(
             name,
             Outcome::Unchanged("the files are as generated".into()),
         );
         return;
     }
-    match writes.land(todo, &format!("add the bongos {what}")) {
-        Ok(()) => report.push(name, Outcome::Done(paths(todo))),
+    let message = if removals.is_empty() {
+        format!("add the bongos {what}")
+    } else {
+        format!("update the bongos {what}")
+    };
+    match writes.land_removing(todo, removals, &message) {
+        Ok(()) => report.push(name, Outcome::Done(change_text(todo, removals))),
         Err(error) => report.failed(name, error),
     }
 }
@@ -422,17 +469,34 @@ fn paths(files: &[GeneratedFile]) -> String {
         .join(", ")
 }
 
+fn change_text(files: &[GeneratedFile], removals: &[String]) -> String {
+    let mut parts = vec![paths(files)];
+    if !removals.is_empty() {
+        parts.push(format!("deleted {}", removals.join(", ")));
+    }
+    parts.retain(|part| !part.is_empty());
+    parts.join("; ")
+}
+
+/// What one pull request carries: files to write, paths to delete, and the title.
+struct Change<'a> {
+    files: &'a [GeneratedFile],
+    removals: &'a [String],
+    title: &'a str,
+}
+
 fn pull_request(
     proposal: &Proposal,
     call: &CallOptions,
     forge: &dyn Forge,
     writes: &dyn Writes,
     base: &str,
-    todo: &[GeneratedFile],
+    change: &Change<'_>,
     report: &mut Report,
 ) {
     let host = &proposal.host;
-    if todo.is_empty() {
+    let todo = change.files;
+    if todo.is_empty() && change.removals.is_empty() {
         report.push(
             "host files",
             Outcome::Unchanged("the files are as generated; no branch, no pull request".into()),
@@ -451,14 +515,27 @@ fn pull_request(
             }
         }
     }
+    for path in change.removals {
+        match forge.file_view(call, host, path, BRANCH) {
+            Err(ForgeError::NotFound) => {}
+            Ok(_) => pushed = false,
+            Err(error) => {
+                report.failed(format!("read {path} on {BRANCH}"), error);
+                return;
+            }
+        }
+    }
     if pushed {
         report.push(
             format!("push {BRANCH}"),
             Outcome::Unchanged("the branch already holds the files".into()),
         );
     } else {
-        match writes.push_branch(host, base, BRANCH, todo, PR_TITLE) {
-            Ok(()) => report.push(format!("push {BRANCH}"), Outcome::Done(paths(todo))),
+        match writes.push_branch_removing(host, base, BRANCH, todo, change.removals, change.title) {
+            Ok(()) => report.push(
+                format!("push {BRANCH}"),
+                Outcome::Done(change_text(todo, change.removals)),
+            ),
             Err(error) => {
                 report.failed(format!("push {BRANCH}"), error);
                 return;
@@ -476,12 +553,13 @@ fn pull_request(
         }
         Ok(_) => {
             let request = PrRequest {
-                title: PR_TITLE.to_string(),
+                title: change.title.to_string(),
                 body: format!(
                     "The workflow files of the project's GitHub-hosted lanes:\n\n{}",
                     {
-                        let lines: Vec<String> =
+                        let mut lines: Vec<String> =
                             todo.iter().map(|f| format!("- {}", f.path)).collect();
+                        lines.extend(change.removals.iter().map(|p| format!("- delete {p}")));
                         lines.join("\n")
                     }
                 ),
@@ -558,4 +636,256 @@ pub fn run(
         return Ok(None);
     }
     Ok(Some(apply(&proposal, &input.call, forge, writes)))
+}
+
+/// The title of the pull request that regenerates the workflows.
+pub const REGENERATE_TITLE: &str = "Regenerate the bongos workflows";
+
+/// What regenerating does with one file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileChange {
+    /// The repository holds exactly what the generator writes.
+    Unchanged,
+    /// The generator writes a file the repository does not have.
+    Create,
+    /// The file is an unedited stale generation: it is replaced.
+    Replace,
+    /// The file was edited by hand: it is shown as a diff and kept unless the person replaces it.
+    KeepEdited,
+    /// The generator no longer writes the file: it is offered for deletion, never deleted
+    /// without the person's choice.
+    OfferDelete,
+}
+
+/// One file of a regeneration.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedFile {
+    pub path: String,
+    pub target: FileTarget,
+    pub change: FileChange,
+    /// The text in the repository now (`None` when the file is missing).
+    pub current: Option<String>,
+    /// What the generator writes now (`None` when it no longer writes the file).
+    pub generated: Option<GeneratedFile>,
+}
+
+impl PlannedFile {
+    /// Whether the person has something to look at: a diff to show.
+    pub fn shows_diff(&self) -> bool {
+        self.change != FileChange::Unchanged
+    }
+}
+
+/// What the person chose; anything not chosen is kept.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Choices {
+    /// Edited files (paths) to replace with the generated text.
+    pub replace_edited: BTreeSet<String>,
+    /// Files the generator no longer writes (paths) to delete.
+    pub delete: BTreeSet<String>,
+}
+
+/// Every file of a regeneration.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RegeneratePlan {
+    pub files: Vec<PlannedFile>,
+}
+
+impl RegeneratePlan {
+    /// Whether any file differs from what the generator writes.
+    pub fn has_changes(&self) -> bool {
+        self.files.iter().any(PlannedFile::shows_diff)
+    }
+
+    /// The files the person is asked about: edited ones and offered deletions.
+    pub fn questions(&self) -> Vec<&PlannedFile> {
+        self.files
+            .iter()
+            .filter(|file| {
+                matches!(
+                    file.change,
+                    FileChange::KeepEdited | FileChange::OfferDelete
+                )
+            })
+            .collect()
+    }
+
+    /// The files and deletions `choices` leave to write, for the repository of `target`.
+    fn writes(&self, target: FileTarget, choices: &Choices) -> (Vec<GeneratedFile>, Vec<String>) {
+        let mut files = Vec::new();
+        let mut removals = Vec::new();
+        for file in self.files.iter().filter(|file| file.target == target) {
+            match (file.change, &file.generated) {
+                (FileChange::Create | FileChange::Replace, Some(generated)) => {
+                    files.push(generated.clone());
+                }
+                (FileChange::KeepEdited, Some(generated))
+                    if choices.replace_edited.contains(&file.path) =>
+                {
+                    files.push(generated.clone());
+                }
+                (FileChange::OfferDelete, _) if choices.delete.contains(&file.path) => {
+                    removals.push(file.path.clone());
+                }
+                _ => {}
+            }
+        }
+        (files, removals)
+    }
+}
+
+/// Whether `path` is a workflow file bongos wrote (and so may offer to delete).
+fn is_bongos_workflow(path: &str) -> bool {
+    path.strip_prefix(WORKFLOWS_DIR)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .is_some_and(|name| name.starts_with("bongos-") && !name.contains('/'))
+}
+
+/// Reads each file of the proposal (and each of `existing` the generator no longer writes) from
+/// the default branch of its repository and decides what regenerating does with it. `existing`
+/// lists the bongos workflow files the repositories hold now. Writes nothing.
+pub fn plan_regenerate(
+    proposal: &Proposal,
+    call: &CallOptions,
+    forge: &dyn Forge,
+    existing: &[(FileTarget, String)],
+) -> Result<RegeneratePlan, String> {
+    let project = proposal.project.as_ref().unwrap_or(&proposal.host);
+    let repo_of = |target: FileTarget| match target {
+        FileTarget::WorkflowHost => &proposal.host,
+        FileTarget::ProjectRepository => project,
+    };
+    let declared_branch = match &proposal.plan.host {
+        WorkflowHost::Repository(name) => proposal
+            .plan
+            .repositories
+            .iter()
+            .find(|repository| &repository.name == name)
+            .and_then(|repository| repository.default_branch.as_deref()),
+        WorkflowHost::ProjectRepository => None,
+    };
+    let branch_of = |target: FileTarget| {
+        let declared = (target == FileTarget::WorkflowHost)
+            .then_some(declared_branch)
+            .flatten();
+        default_branch(forge, call, repo_of(target), declared)
+            .map_err(|error| format!("reading the default branch of {}: {error}", repo_of(target)))
+    };
+    let read = |target: FileTarget, path: &str, branch: &str| match forge.file_view(
+        call,
+        repo_of(target),
+        path,
+        branch,
+    ) {
+        Ok(content) => Ok(Some(content.text)),
+        Err(ForgeError::NotFound) => Ok(None),
+        Err(error) => Err(format!("reading {path}: {error}")),
+    };
+    let mut plan = RegeneratePlan::default();
+    for generated in &proposal.files {
+        let branch = branch_of(generated.target)?;
+        let current = read(generated.target, &generated.path, &branch)?;
+        let change = match &current {
+            None => FileChange::Create,
+            Some(text) if *text == generated.content => FileChange::Unchanged,
+            Some(text) if is_edited(text) => FileChange::KeepEdited,
+            Some(_) => FileChange::Replace,
+        };
+        plan.files.push(PlannedFile {
+            path: generated.path.clone(),
+            target: generated.target,
+            change,
+            current,
+            generated: Some(generated.clone()),
+        });
+    }
+    for (target, path) in existing {
+        let written = proposal
+            .files
+            .iter()
+            .any(|file| file.target == *target && &file.path == path);
+        if written || !is_bongos_workflow(path) {
+            continue;
+        }
+        let branch = branch_of(*target)?;
+        if let Some(text) = read(*target, path, &branch)? {
+            plan.files.push(PlannedFile {
+                path: path.clone(),
+                target: *target,
+                change: FileChange::OfferDelete,
+                current: Some(text),
+                generated: None,
+            });
+        }
+    }
+    Ok(plan)
+}
+
+/// Writes what `plan` and `choices` say, as one pull request (a separate host) or one landing
+/// (the project repository). Nothing to write opens nothing.
+pub fn apply_regenerate(
+    proposal: &Proposal,
+    plan: &RegeneratePlan,
+    choices: &Choices,
+    call: &CallOptions,
+    forge: &dyn Forge,
+    writes: &dyn Writes,
+) -> Report {
+    let mut report = Report::default();
+    let (host_files, host_removals) = plan.writes(FileTarget::WorkflowHost, choices);
+    let (wake_files, wake_removals) = plan.writes(FileTarget::ProjectRepository, choices);
+    if host_files.is_empty()
+        && host_removals.is_empty()
+        && wake_files.is_empty()
+        && wake_removals.is_empty()
+    {
+        report.push(
+            "regenerate",
+            Outcome::Unchanged("nothing to write; no branch, no pull request, no landing".into()),
+        );
+        return report;
+    }
+    if !(host_files.is_empty() && host_removals.is_empty()) {
+        match proposal.via {
+            Via::Landing => land(
+                &host_files,
+                &host_removals,
+                writes,
+                "workflow files",
+                &mut report,
+            ),
+            Via::PullRequest => {
+                let declared = match &proposal.plan.host {
+                    WorkflowHost::Repository(name) => proposal
+                        .plan
+                        .repositories
+                        .iter()
+                        .find(|repository| &repository.name == name)
+                        .and_then(|repository| repository.default_branch.as_deref()),
+                    WorkflowHost::ProjectRepository => None,
+                };
+                match default_branch(forge, call, &proposal.host, declared) {
+                    Err(error) => report.failed("read the default branch of the host", error),
+                    Ok(base) => {
+                        let change = Change {
+                            files: &host_files,
+                            removals: &host_removals,
+                            title: REGENERATE_TITLE,
+                        };
+                        pull_request(proposal, call, forge, writes, &base, &change, &mut report);
+                    }
+                }
+            }
+        }
+    }
+    if !(wake_files.is_empty() && wake_removals.is_empty()) {
+        land(
+            &wake_files,
+            &wake_removals,
+            writes,
+            "wake workflow",
+            &mut report,
+        );
+    }
+    report
 }

@@ -123,6 +123,9 @@ pub struct SeamReport {
     /// The first sightings of claims whose run could not be read, as the record keeps them;
     /// `None` keeps the previous record's.
     pub claims_seen: Option<Vec<ClaimSeen>>,
+    /// The first sightings of the lane refs the watchers judged ([`crate::watch`]); `None` keeps
+    /// the previous record's.
+    pub lanes_seen: Option<Vec<LaneSeen>>,
 }
 
 /// The four steps of a pass before the plan. Each does nothing until it is built.
@@ -199,6 +202,24 @@ pub struct ClaimSeen {
     pub at: u64,
 }
 
+/// When a pass first saw a lane ref at one commit, and what its progress looked like then; the
+/// watchers judge a record's age from this, never from the runner's clock.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaneSeen {
+    /// `<engine>/<lane>`.
+    pub lane: String,
+    /// The lane ref's commit.
+    pub version: String,
+    /// When this reader first saw that commit, in unix seconds.
+    pub at: u64,
+    /// The `progress_at` the record carried (the runner's clock), compared for change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_at: Option<i64>,
+    /// When this reader first saw that `progress_at`, in unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress_seen: Option<i64>,
+}
+
 /// The body of `hosted/pass`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PassRecord {
@@ -227,6 +248,9 @@ pub struct PassRecord {
     /// `unknown_run_grace_minutes`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub claims_seen: Vec<ClaimSeen>,
+    /// First sightings of the hosted lane refs the watchers judged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lanes_seen: Vec<LaneSeen>,
     /// Why the pass ended early ([`HOSTING_RATE_LIMIT`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<String>,
@@ -654,6 +678,9 @@ pub fn run_pass(
         if report.claims_seen.is_some() {
             seam.claims_seen = report.claims_seen;
         }
+        if report.lanes_seen.is_some() {
+            seam.lanes_seen = report.lanes_seen;
+        }
     }
 
     // A claim the health step gave back is free now: the plan reads the records again.
@@ -873,6 +900,11 @@ pub fn run_pass(
             .claims_seen
             .clone()
             .unwrap_or_else(|| previous.claims_seen.clone()),
+        lanes_seen: report
+            .seams
+            .lanes_seen
+            .clone()
+            .unwrap_or_else(|| previous.lanes_seen.clone()),
         failure: report.failure.clone(),
         firings_written: report.seams.firings.clone(),
         firings_lost: report.seams.firings_lost.clone(),
