@@ -173,6 +173,12 @@ pub enum TriggersCommand {
         /// executable.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
+        /// The inputs a hosted firing stored (`hosted/firing-<id>`), as the texts the workflow
+        /// starts with. When present they replace the sources of the declaration's `inputs`
+        /// (which a push trigger's `push.sha` could not be read from here); absent, the
+        /// declaration's sources are read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inputs: Option<BTreeMap<String, String>>,
     },
     /// `trigger list`: the declared triggers and their records.
     List,
@@ -238,6 +244,12 @@ pub struct FiringMarker {
     /// A copying queue trigger's `copied_through` before the claim, given back with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_copied: Option<u64>,
+    /// The branch tip a push trigger's claim recorded as `last_tip`, and the one it replaced
+    /// (`previous_tip`), given back with the claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_tip: Option<String>,
 }
 
 /// The record of one trigger. Times are [`stamp`]s.
@@ -270,6 +282,11 @@ pub struct TriggerRecord {
     /// evaluation, the queue's last item then): it copies only items pushed after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_through: Option<u64>,
+    /// The branch tip a push trigger last fired for (at its first evaluation, the tip then,
+    /// recorded without firing). Written in the claim's transaction, with the firing record, and
+    /// never cleared: a tip equal to it is a duplicate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_tip: Option<String>,
 }
 
 impl TriggerRecord {
@@ -633,6 +650,13 @@ pub trait TriggerHost {
     /// The primary checkout of the project's repository `name`; with no name, its only one.
     fn project_repository(&self, name: Option<&str>, cx: &App) -> Option<PathBuf>;
 
+    /// Where a push trigger asks for the tip of a branch of the declared code repository
+    /// `repository`: its url and token. `None` (the default) when the repository is not declared
+    /// here or has no url; the trigger is then not swept.
+    fn push_remote(&self, _repository: &str, _cx: &App) -> Option<crate::trigger_push::PushRemote> {
+        None
+    }
+
     /// Whether a run is unattended when its trigger does not say.
     fn project_unattended(&self, _cx: &App) -> bool {
         PROJECT_UNATTENDED.value
@@ -780,6 +804,10 @@ impl TriggerHost for AppTriggerHost {
         bongos_workflow::ProjectUnattended::choice(&self.project, cx).value
     }
 
+    fn push_remote(&self, repository: &str, cx: &App) -> Option<crate::trigger_push::PushRemote> {
+        crate::hosted_pass::declared_push_remote(&self.project, repository, cx)
+    }
+
     fn project_repository(&self, name: Option<&str>, cx: &App) -> Option<PathBuf> {
         let inputs = LocationInputs::from_app(&self.project, cx).ok()?;
         match name {
@@ -902,26 +930,37 @@ pub const HOSTED_ROLE_VARIABLE: &str = "BONGOS_HOSTED_ROLE";
 /// The role an engine has under hosted dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HostedRole {
-    /// An engine that is not hosted, or the dispatcher pass: sweeps the triggers.
+    /// An engine that is not hosted: sweeps the timers and the push triggers itself.
     #[default]
+    Unhosted,
+    /// The engine of the dispatcher pass: the pass sweeps the timers and the push triggers (once,
+    /// through the remote marks), so this engine's own scheduler does not. It still watches the
+    /// queues, which the pass does not.
     Dispatcher,
     /// A lane job: no timer is swept here, only the `RunEnded` triggers of its own runs fire.
     Lane,
 }
 
 impl HostedRole {
-    /// The role named by the value of [`HOSTED_ROLE_VARIABLE`]: `dispatcher` is the dispatcher,
-    /// any other value a lane job; no value means the engine is not hosted.
+    /// The role named by the value of [`HOSTED_ROLE_VARIABLE`]: `dispatcher` is the dispatcher
+    /// pass's engine, any other value a lane job; no value means the engine is not hosted.
     pub fn from_value(value: Option<&str>) -> HostedRole {
         match value {
-            None | Some("dispatcher") => HostedRole::Dispatcher,
+            None => HostedRole::Unhosted,
+            Some("dispatcher") => HostedRole::Dispatcher,
             Some(_) => HostedRole::Lane,
         }
     }
 
-    /// Whether the timers of the triggers are swept by an engine of this role.
+    /// Whether the timers and the push triggers are swept by an engine of this role: only an
+    /// engine that is not hosted does; under a runner label the dispatcher pass sweeps them.
+    pub fn sweeps_timers(self) -> bool {
+        self == HostedRole::Unhosted
+    }
+
+    /// Whether the queue and condition triggers are watched by an engine of this role.
     pub fn sweeps_triggers(self) -> bool {
-        self == HostedRole::Dispatcher
+        self != HostedRole::Lane
     }
 }
 
@@ -969,6 +1008,12 @@ pub(crate) struct FireWith {
     pub(crate) pending: Option<String>,
     /// The item a queue trigger takes in the claim's transaction.
     pub(crate) take: Option<Take>,
+    /// The branch tip a push trigger's firing is for (`push.sha`); the claim records it as the
+    /// record's `last_tip`.
+    pub(crate) tip: Option<String>,
+    /// The texts the workflow starts with, in place of the declaration's sources (a hosted
+    /// firing's stored inputs).
+    pub(crate) inputs: Option<BTreeMap<String, String>>,
 }
 
 enum Claim {
@@ -1064,18 +1109,65 @@ pub struct FiredItem {
     pub consumed: bool,
 }
 
+/// The source of a push trigger's firing that reads the branch tip it fired for.
+pub const PUSH_SHA_SOURCE: &str = "push.sha";
+
+/// The overrides a hosted firing's stored inputs (`hosted/firing-<id>`) give: each must be an
+/// input trigger `decl`'s workflow action declares (`push.sha` is stored under the input that
+/// reads it), so a stored record cannot set an input the trigger never sets. Any other name is
+/// refused, naming the inputs the trigger declares.
+pub fn stored_overrides(
+    decl: &TriggerDecl,
+    stored: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, InputValue>, String> {
+    let Action::Workflow { inputs, .. } = &decl.action else {
+        return Err(format!("trigger {} has no workflow action", decl.name));
+    };
+    let undeclared: Vec<&str> = stored
+        .keys()
+        .filter(|name| !inputs.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    if !undeclared.is_empty() {
+        let declared: Vec<&str> = inputs.keys().map(String::as_str).collect();
+        return Err(format!(
+            "trigger {}: the stored inputs {} are not inputs the trigger declares ({})",
+            decl.name,
+            undeclared.join(", "),
+            if declared.is_empty() {
+                "it declares none".to_string()
+            } else {
+                format!("it declares {}", declared.join(", "))
+            }
+        ));
+    }
+    Ok(stored
+        .iter()
+        .map(|(name, text)| (name.clone(), InputValue::Text(text.clone())))
+        .collect())
+}
+
 /// The text one source of a trigger's `inputs` or push `fields` gives: `literal:<text>` is the
-/// text and `item.<field>` the field of the item the firing took (`Ok(None)` when the item does
-/// not set that field). Any other source is refused: a trigger cannot set it, and the
+/// text, `item.<field>` the field of the item the firing took (`Ok(None)` when the item does
+/// not set that field) and `push.sha` the branch tip a push trigger fired for. Any other source is refused: a trigger cannot set it, and the
 /// `pool-references` landing check refuses it too.
 pub fn source_text(
     trigger: &str,
     name: &str,
     source: &str,
     item: Option<&Item>,
+    tip: Option<&str>,
 ) -> Result<Option<String>, String> {
     if let Some(text) = source.strip_prefix("literal:") {
         return Ok(Some(text.to_string()));
+    }
+    if source == PUSH_SHA_SOURCE {
+        return match tip {
+            Some(tip) => Ok(Some(tip.to_string())),
+            None => Err(format!(
+                "trigger {trigger}: `{name}` reads {source}, but the firing is not a push"
+            )),
+        };
     }
     if let Some(field) = source.strip_prefix("item.") {
         return match item {
@@ -1101,10 +1193,11 @@ pub fn trigger_overrides(
     trigger: &str,
     inputs: &BTreeMap<String, String>,
     item: Option<&Item>,
+    tip: Option<&str>,
 ) -> Result<BTreeMap<String, InputValue>, String> {
     let mut overrides = BTreeMap::new();
     for (name, source) in inputs {
-        if let Some(text) = source_text(trigger, name, source, item)? {
+        if let Some(text) = source_text(trigger, name, source, item, tip)? {
             overrides.insert(name.clone(), InputValue::Text(text));
         }
     }
@@ -1117,10 +1210,11 @@ pub fn push_fields(
     trigger: &str,
     fields: &BTreeMap<String, String>,
     item: Option<&Item>,
+    tip: Option<&str>,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for (name, source) in fields {
-        if let Some(text) = source_text(trigger, name, source, item)? {
+        if let Some(text) = source_text(trigger, name, source, item, tip)? {
             out.insert(name.clone(), text);
         }
     }
@@ -1163,6 +1257,8 @@ pub fn workflow_request(
     decl: &TriggerDecl,
     run: &str,
     fired: Option<&FiredItem>,
+    tip: Option<&str>,
+    stored: Option<&BTreeMap<String, String>>,
     host: &dyn TriggerHost,
     cx: &App,
 ) -> Result<StartRequest, String> {
@@ -1210,7 +1306,10 @@ pub fn workflow_request(
         }
     };
     request.workflow = Some(workflow.clone());
-    request.overrides = trigger_overrides(&decl.name, inputs, fired.map(|fired| &fired.item))?;
+    request.overrides = match stored {
+        Some(stored) => stored_overrides(decl, stored)?,
+        None => trigger_overrides(&decl.name, inputs, fired.map(|fired| &fired.item), tip)?,
+    };
     request.started_by = StartedBy::Trigger;
     request.run_id = Some(run.to_string());
     request.unattended = Some(match fired.filter(|fired| fired.consumed) {
@@ -1414,7 +1513,12 @@ pub struct SettledMarkers {
 /// How one marker settled.
 enum MarkerEnd {
     Started,
-    HandedBack { what: String, reopened: Vec<u64> },
+    /// `tip` is the branch tip a push trigger's claim recorded, given back here too.
+    HandedBack {
+        what: String,
+        reopened: Vec<u64>,
+        tip: Option<String>,
+    },
 }
 
 /// Gives back, in `record`, what the claim of the firing that reserved `marker.run` wrote: its
@@ -1473,6 +1577,10 @@ pub(crate) fn hand_back(record: &mut TriggerRecord, marker: &FiringMarker, zone:
     }
     if let Some(previous) = marker.previous_copied {
         record.copied_through = Some(previous);
+    }
+    // A push claim's tip, only while it is still the one recorded.
+    if marker.tip.is_some() && record.last_tip == marker.tip {
+        record.last_tip = marker.previous_tip.clone();
     }
     record.firing = None;
     what
@@ -1558,11 +1666,16 @@ impl Triggers {
         !self.starts().is_empty()
     }
 
-    /// Whether a timer trigger is declared.
-    pub fn has_timer(&self) -> bool {
-        self.decls()
-            .iter()
-            .any(|decl| matches!(decl.on, On::Timer(_)))
+    /// Whether a trigger the scheduler sweeps is declared: a timer, or a push trigger while
+    /// `github_lanes.enabled` is on (push triggers are swept only then).
+    pub fn has_timer(&self, cx: &App) -> bool {
+        let pushes = bongos_project_repo::GithubLanesSettings::try_get(cx)
+            .is_some_and(|settings| settings.enabled);
+        self.decls().iter().any(|decl| match decl.on {
+            On::Timer(_) => true,
+            On::Push { .. } => pushes,
+            _ => false,
+        })
     }
 
     pub fn limits(&self) -> TriggerLimits {
@@ -1713,11 +1826,18 @@ impl Triggers {
             }
             match self.settle_marker(&writer, &name, &run, cx) {
                 Ok(Some(MarkerEnd::Started)) => settled.started.push(name),
-                Ok(Some(MarkerEnd::HandedBack { what, reopened })) => {
+                Ok(Some(MarkerEnd::HandedBack {
+                    what,
+                    reopened,
+                    tip,
+                })) => {
                     log::info!(
                         "triggers: {}: {name}: firing of {what} handed back: {HANDED_BACK_WHY}",
                         self.project()
                     );
+                    if let Some(tip) = tip {
+                        self.give_back_remote_tip(&name, tip);
+                    }
                     if !reopened.is_empty() {
                         log::info!(
                             "triggers: {}: {name}: queue items {reopened:?} reopened with no \
@@ -1768,9 +1888,9 @@ impl Triggers {
             let what = hand_back(&mut record, &marker, zone);
             let reopened = crate::queues::reopen_trigger_claims(tx, name, run)?;
             put_record(tx, name, &record)?;
-            Ok(Some((what, reopened)))
+            Ok(Some((what, reopened, marker.tip.clone())))
         })?;
-        let Some((what, reopened)) = handed_back else {
+        let Some((what, reopened, tip)) = handed_back else {
             return Ok(None);
         };
         // Under a remote authority the items reopen there too, for any engine to take.
@@ -1778,7 +1898,32 @@ impl Triggers {
         Ok(Some(MarkerEnd::HandedBack {
             what,
             reopened: reopened.iter().map(|item| item.seq).collect(),
+            tip,
         }))
+    }
+
+    /// Under a remote authority, gives back on the remote the tip a push trigger's handed-back
+    /// claim recorded ([`crate::RemoteTriggerMarks::give_back_tip`]), so the next sweep that sees
+    /// it fires it, here or on another engine. A give-back that fails is logged; the mark then
+    /// keeps the tip.
+    fn give_back_remote_tip(&self, name: &str, tip: String) {
+        let Some(marks) = self.remote_marks() else {
+            return;
+        };
+        let project = self.project().to_string();
+        let name = name.to_string();
+        self.0
+            .parts
+            .background
+            .spawn(async move {
+                if let Err(error) = marks.give_back_tip(&name, &tip).await {
+                    log::warn!(
+                        "triggers: {project}: {name}: giving back tip {tip} on the remote: \
+                         {error:#}"
+                    );
+                }
+            })
+            .detach();
     }
 
     /// The firings' part of a handover drain (D13 "Release"), called once the trigger and timer
@@ -1899,7 +2044,14 @@ impl Triggers {
                 FireOutcome::Skipped { why }
             }
             Ok(Claim::Claimed { run, item }) => {
-                self.start(decl, run.clone(), item.or(with.item), cx);
+                self.start(
+                    decl,
+                    run.clone(),
+                    item.or(with.item),
+                    with.tip,
+                    with.inputs,
+                    cx,
+                );
                 FireOutcome::Claimed { run }
             }
             Ok(Claim::Nothing) => FireOutcome::NothingToTake,
@@ -1945,10 +2097,13 @@ impl Triggers {
             }
             let duplicate = match firing {
                 Firing::Scheduled { slot } => record.last_slot().is_some_and(|last| *slot <= last),
-                Firing::Event { key } => record
-                    .history
-                    .iter()
-                    .any(|entry| entry.key.as_deref() == Some(key.as_str())),
+                Firing::Event { key } => {
+                    record
+                        .history
+                        .iter()
+                        .any(|entry| entry.key.as_deref() == Some(key.as_str()))
+                        || (with.tip.is_some() && record.last_tip == with.tip)
+                }
                 Firing::Manual { .. } => false,
             };
             // A pending condition row whose firing is dealt with (fired already, or skipped
@@ -1998,6 +2153,9 @@ impl Triggers {
                 if let Firing::Scheduled { slot } = firing {
                     record.last_slot = Some(stamp(slot));
                 }
+                if with.tip.is_some() {
+                    record.last_tip = with.tip.clone();
+                }
                 let result = FiringResult::Skipped { why: why.clone() };
                 entry.result = Some(result.clone());
                 record.last_result = Some(result);
@@ -2015,10 +2173,15 @@ impl Triggers {
                 key: entry.key.clone(),
                 pending: with.pending.clone(),
                 previous_copied: None,
+                tip: with.tip.clone(),
+                previous_tip: record.last_tip.clone(),
             });
             if let Firing::Scheduled { slot } = firing {
                 record.last_slot = Some(stamp(slot));
                 record.last_fired = Some(stamp(slot));
+            }
+            if with.tip.is_some() {
+                record.last_tip = with.tip.clone();
             }
             record.last_run = Some(run.clone());
             entry.run = Some(run.clone());
@@ -2135,6 +2298,8 @@ impl Triggers {
             key: None,
             pending: None,
             previous_copied: None,
+            tip: None,
+            previous_tip: None,
         };
         let fired = match take {
             Take::Copy(queue) => {
@@ -2242,7 +2407,15 @@ impl Triggers {
     ///   its writer to an engine host, the handover drain finds no firing in flight. When the
     ///   start fails, the record is rewritten `Failed` by the writer of the moment: here while
     ///   this process still writes the project, else by sending `RecordResult` to the engine host.
-    fn start(&self, decl: TriggerDecl, run: String, fired: Option<FiredItem>, cx: &mut App) {
+    fn start(
+        &self,
+        decl: TriggerDecl,
+        run: String,
+        fired: Option<FiredItem>,
+        tip: Option<String>,
+        stored: Option<BTreeMap<String, String>>,
+        cx: &mut App,
+    ) {
         let parts = &self.0.parts;
         let settler = Settler {
             project: parts.project.clone(),
@@ -2339,6 +2512,8 @@ impl Triggers {
                             &decl,
                             &reserved,
                             fired.as_ref(),
+                            tip.as_deref(),
+                            stored.as_ref(),
                             host.as_ref(),
                             cx,
                         )
@@ -2370,7 +2545,7 @@ impl Triggers {
                 Action::Push { queue, fields } => {
                     let by = format!("trigger {}", decl.name);
                     let checked = async_cx.update(|cx| {
-                        let fields = push_fields(&decl.name, fields, item)?;
+                        let fields = push_fields(&decl.name, fields, item, tip.as_deref())?;
                         let queues = queues
                             .as_ref()
                             .ok_or_else(|| "this process keeps no queues".to_string())?;

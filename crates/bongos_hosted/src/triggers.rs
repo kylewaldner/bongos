@@ -5,15 +5,20 @@
 //!
 //! 1. A `dispatcher` action is a no-op: it asks lanes to start, which the pass does anyway.
 //! 2. The remote mark (`trigger/<name>`) is claimed by a swap ([`TriggerEffects::claim_mark`]);
-//!    the pass whose swap lost does nothing, so a due time fires once.
+//!    the pass whose swap lost does nothing, so a due time fires once. A push trigger's mark
+//!    holds the branch tip last fired for and is claimed by [`TriggerEffects::claim_tip`]: the
+//!    first tip seen is only recorded, a tip the mark holds fires nothing, and a new tip fires
+//!    once, for the pass whose swap moved it.
 //! 3. A `push` action is written to the remote queue at once.
 //! 4. A `workflow` action cannot run in the pass: the pass writes `hosted/firing-<id>` (the
 //!    trigger's name and inputs) and the plan starts one job of the trigger kind with the input
 //!    `firing=<id>`.
 //!
-//! The mark is claimed before the firing record is written, so a crash between the two loses that
-//! firing (a due time marked is never fired again); the pass record names it. A dispatch call that
-//! fails leaves the record unclaimed, and the next pass dispatches it again.
+//! The firing record is written in the same swap that claims the mark, so a crash or a failed
+//! write leaves both or neither: a swap that fails moves no mark, and the next pass fires the due
+//! time or the tip again. A `push` action's item is pushed after the mark is claimed, so a push
+//! that fails loses that firing; the pass record names it. A dispatch call that fails leaves the
+//! record unclaimed, and the next pass dispatches it again.
 //!
 //! The job ([`run_firing`]) claims the record by a swap, so one job wins, and then fires the
 //! trigger once before its lane loop. A job that claimed the record and died is not fired again:
@@ -32,8 +37,11 @@ use crate::dispatch::{
 /// What a due trigger does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TriggerAction {
-    /// Pushes an item with `text` onto the remote queue `queue`.
-    QueuePush { queue: String, text: String },
+    /// Pushes an item with `fields` onto the remote queue `queue`.
+    QueuePush {
+        queue: String,
+        fields: BTreeMap<String, String>,
+    },
     /// Runs a workflow, in a job of the trigger kind; `inputs` go to the firing record.
     Workflow { inputs: BTreeMap<String, String> },
     /// Asks the lanes to start: nothing to do in the pass.
@@ -44,8 +52,11 @@ pub enum TriggerAction {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DueTrigger {
     pub name: String,
-    /// The due time, in unix seconds.
+    /// The due time, in unix seconds; for a push trigger, the time of the sweep.
     pub due: u64,
+    /// The branch tip a push trigger fired for; `None` for a timer. The mark of a trigger with a
+    /// tip is claimed by tip, not by due time.
+    pub tip: Option<String>,
     pub action: TriggerAction,
 }
 
@@ -55,13 +66,38 @@ pub trait TriggerSweep {
     fn due(&mut self, now: u64) -> Result<Vec<DueTrigger>, String>;
 }
 
-/// The remote writes of a firing.
+/// The remote writes of a firing. A claim writes `firing` (the firing's record, when it has one)
+/// in the same swap as the mark, and only when the swap claims the firing; a claim that fails
+/// writes neither.
 pub trait TriggerEffects {
     /// Swaps the mark of `trigger` to `due`; `true` when this swap won, `false` when the due time
     /// was marked already.
-    fn claim_mark(&self, trigger: &str, due: u64) -> Result<bool, String>;
-    /// Pushes an item onto the remote queue.
-    fn push_queue(&self, queue: &str, text: &str) -> Result<(), String>;
+    fn claim_mark(&self, trigger: &str, due: u64, firing: Vec<PassWrite>) -> Result<bool, String>;
+    /// Swaps the mark of push trigger `trigger` to `tip`; what the swap came to.
+    fn claim_tip(
+        &self,
+        trigger: &str,
+        tip: &str,
+        firing: Vec<PassWrite>,
+    ) -> Result<TipClaim, String>;
+    /// Pushes an item with `fields` onto the remote queue `queue`, for `trigger`.
+    fn push_queue(
+        &self,
+        trigger: &str,
+        queue: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<(), String>;
+}
+
+/// What a swap of a push trigger's mark came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TipClaim {
+    /// The mark held no tip: the swap recorded this one and nothing fires.
+    Recorded,
+    /// The swap moved the mark from another tip: this pass fires.
+    Moved,
+    /// The mark holds this tip already, or an engine's unsettled claim of it: nothing fires.
+    Unchanged,
 }
 
 /// The job that claimed a firing record.
@@ -109,7 +145,6 @@ pub fn firing_key(id: &str) -> RecordKey {
 pub struct HostedTriggers<'a> {
     pub sweep: &'a mut dyn TriggerSweep,
     pub effects: &'a dyn TriggerEffects,
-    pub store: &'a dyn PassStore,
 }
 
 impl PassSeams for HostedTriggers<'_> {
@@ -143,20 +178,43 @@ impl HostedTriggers<'_> {
             return;
         }
         let id = firing_id(&trigger.name, trigger.due);
-        match self.effects.claim_mark(&trigger.name, trigger.due) {
+        // A workflow's firing record goes in the swap that claims the mark.
+        let firing = match &trigger.action {
+            TriggerAction::Workflow { inputs } => vec![PassWrite {
+                key: firing_key(&id),
+                expected: None,
+                body: FiringRecord {
+                    trigger: trigger.name.clone(),
+                    due: trigger.due,
+                    inputs: inputs.clone(),
+                    claimed: None,
+                }
+                .to_toml_string(),
+            }],
+            TriggerAction::QueuePush { .. } | TriggerAction::Dispatcher => Vec::new(),
+        };
+        let claimed = match &trigger.tip {
+            Some(tip) => self
+                .effects
+                .claim_tip(&trigger.name, tip, firing)
+                .map(|claim| claim == TipClaim::Moved),
+            None => self.effects.claim_mark(&trigger.name, trigger.due, firing),
+        };
+        match claimed {
             Ok(true) => {}
             Ok(false) => return,
             Err(error) => {
                 report.notes.push(format!(
-                    "trigger {}: its mark could not be claimed: {error}",
+                    "trigger {}: its mark could not be claimed, so nothing was written and the \
+                     next pass tries again: {error}",
                     trigger.name
                 ));
                 return;
             }
         }
         match &trigger.action {
-            TriggerAction::QueuePush { queue, text } => {
-                if let Err(error) = self.effects.push_queue(queue, text) {
+            TriggerAction::QueuePush { queue, fields } => {
+                if let Err(error) = self.effects.push_queue(&trigger.name, queue, fields) {
                     report.firings_lost.push(id);
                     report.notes.push(format!(
                         "trigger {}: the push to {queue} failed after its mark was claimed: {error}",
@@ -164,30 +222,7 @@ impl HostedTriggers<'_> {
                     ));
                 }
             }
-            TriggerAction::Workflow { inputs } => {
-                let record = FiringRecord {
-                    trigger: trigger.name.clone(),
-                    due: trigger.due,
-                    inputs: inputs.clone(),
-                    claimed: None,
-                };
-                let write = PassWrite {
-                    key: firing_key(&id),
-                    expected: None,
-                    body: record.to_toml_string(),
-                };
-                match self.store.swap(vec![write]) {
-                    Ok(()) => report.firings.push(id),
-                    Err(error) => {
-                        report.firings_lost.push(id.clone());
-                        report.notes.push(format!(
-                            "trigger {}: firing {id} was lost: its record could not be written \
-                             after its mark was claimed: {error}",
-                            trigger.name
-                        ));
-                    }
-                }
-            }
+            TriggerAction::Workflow { .. } => report.firings.push(id),
             TriggerAction::Dispatcher => {}
         }
     }

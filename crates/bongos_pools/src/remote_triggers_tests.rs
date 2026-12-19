@@ -7,8 +7,11 @@ use bongos_project_repo_model::authority::RetryPolicy;
 use chrono::{DateTime, TimeDelta, Utc};
 use gpui::TestAppContext;
 
+use crate::DEFAULT_LOCK_EXPIRY_SECONDS;
 use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
-use crate::remote_triggers::{MarkOutcome, RemoteFire, RemoteTriggerMarks, trigger_key};
+use crate::remote_triggers::{
+    MarkOutcome, RemoteFire, RemoteTriggerMarks, TipOutcome, TriggerMark, trigger_key,
+};
 use crate::triggers::stamp;
 
 const TRIGGER: &str = "nightly";
@@ -218,4 +221,118 @@ async fn two_engines_fire_one_trigger_at_the_same_due_time_and_exactly_one_swap_
     let mark = laptop.read(TRIGGER).await.unwrap().unwrap();
     assert_eq!(mark.engine, engine("desk"));
     assert_eq!(mark.sequence, 1);
+}
+
+/// The mark of `TRIGGER`, which must exist.
+async fn mark_now(marks: &RemoteTriggerMarks) -> TriggerMark {
+    marks.read(TRIGGER).await.unwrap().expect("a mark")
+}
+
+// Invariant: a give-back or a settle touches only this engine's claim of the tip it names. A newer
+// tip has moved the mark: neither does anything, and the mark is as it was.
+#[gpui::test]
+async fn a_newer_tip_leaves_the_give_back_and_the_settle_of_an_older_one_nothing_to_do(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = marks(&remote, "desk", &clock);
+    assert!(matches!(
+        desk.mark_tip(TRIGGER, "t0").await.unwrap(),
+        TipOutcome::Recorded
+    ));
+    assert!(matches!(
+        desk.mark_tip(TRIGGER, "t1").await.unwrap(),
+        TipOutcome::Won { .. }
+    ));
+    assert!(matches!(
+        desk.mark_tip(TRIGGER, "t2").await.unwrap(),
+        TipOutcome::Won { .. }
+    ));
+    let before = mark_now(&desk).await;
+    assert_eq!(before.tip.as_deref(), Some("t2"));
+
+    assert!(!desk.give_back_tip(TRIGGER, "t1").await.unwrap());
+    assert!(!desk.settle_tip(TRIGGER, "t1").await.unwrap());
+    assert_eq!(mark_now(&desk).await, before, "nothing was written");
+}
+
+// Invariant: another engine that took this engine's pending claim over owns the tip now: this
+// engine's give-back and settle do nothing, and the mark keeps the other engine's claim.
+#[gpui::test]
+async fn a_claim_another_engine_took_over_is_not_given_back_or_settled(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = marks(&remote, "desk", &clock);
+    let laptop = marks(&remote, "laptop", &clock);
+    desk.mark_tip(TRIGGER, "t0").await.unwrap();
+    assert!(matches!(
+        desk.mark_tip(TRIGGER, "t1").await.unwrap(),
+        TipOutcome::Won { .. }
+    ));
+
+    // The desk stays silent for the lock expiry; the laptop takes its claim over.
+    assert!(matches!(
+        laptop.mark_tip(TRIGGER, "t1").await.unwrap(),
+        TipOutcome::Claimed { .. }
+    ));
+    clock.advance(DEFAULT_LOCK_EXPIRY_SECONDS);
+    assert_eq!(
+        laptop.mark_tip(TRIGGER, "t1").await.unwrap(),
+        TipOutcome::Won {
+            previous: "t0".to_string()
+        }
+    );
+    let before = mark_now(&laptop).await;
+    assert_eq!(before.engine, engine("laptop"));
+    assert_eq!(before.tip.as_deref(), Some("t1"));
+    assert!(before.pending.is_some());
+
+    assert!(!desk.give_back_tip(TRIGGER, "t1").await.unwrap());
+    assert!(!desk.settle_tip(TRIGGER, "t1").await.unwrap());
+    assert_eq!(mark_now(&desk).await, before, "nothing was written");
+}
+
+// Invariant: a mark with no tip before it has nothing to give back: the first tip only recorded
+// is never taken away, and a settle finds no pending claim.
+#[gpui::test]
+async fn a_mark_with_no_previous_tip_has_nothing_to_give_back(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = marks(&remote, "desk", &clock);
+    assert!(matches!(
+        desk.mark_tip(TRIGGER, "t0").await.unwrap(),
+        TipOutcome::Recorded
+    ));
+    let before = mark_now(&desk).await;
+    assert_eq!(before.previous_tip, None);
+
+    assert!(!desk.give_back_tip(TRIGGER, "t0").await.unwrap());
+    assert!(!desk.settle_tip(TRIGGER, "t0").await.unwrap());
+    assert_eq!(mark_now(&desk).await, before, "nothing was written");
+
+    // No mark at all: nothing to do either.
+    assert!(!desk.give_back_tip("other", "t0").await.unwrap());
+    assert!(!desk.settle_tip("other", "t0").await.unwrap());
+}
+
+// Control for the guards: this engine's own claim is given back, pending or settled, and the mark
+// holds the tip before it again with no claim.
+#[gpui::test]
+async fn an_own_claim_is_given_back_pending_or_settled(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = marks(&remote, "desk", &clock);
+    desk.mark_tip(TRIGGER, "t0").await.unwrap();
+
+    desk.mark_tip(TRIGGER, "t1").await.unwrap();
+    assert!(desk.give_back_tip(TRIGGER, "t1").await.unwrap());
+    let mark = mark_now(&desk).await;
+    assert_eq!(mark.tip.as_deref(), Some("t0"));
+    assert_eq!(mark.pending, None);
+
+    desk.mark_tip(TRIGGER, "t1").await.unwrap();
+    assert!(desk.settle_tip(TRIGGER, "t1").await.unwrap());
+    assert!(desk.give_back_tip(TRIGGER, "t1").await.unwrap());
+    assert_eq!(mark_now(&desk).await.tip.as_deref(), Some("t0"));
 }

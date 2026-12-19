@@ -180,6 +180,12 @@ pub enum On {
         workflow: Option<String>,
         result: RunResult,
     },
+    /// A new tip of `branch` of the declared code repository `repository`. Its mark is the tip
+    /// last fired for; a sweep asks the remote for the tip and fires once per new one.
+    Push {
+        repository: String,
+        branch: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -631,6 +637,19 @@ fn strings_map(
     map
 }
 
+/// Why `branch` cannot name a branch a push trigger asks the remote for, if it cannot.
+fn branch_problem(branch: &str) -> Option<&'static str> {
+    if branch.starts_with('-') {
+        Some("must not start with a dash")
+    } else if branch.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        Some("must not hold a space or a control character")
+    } else if branch.contains("..") || branch.ends_with('/') {
+        Some("is not a branch name")
+    } else {
+        None
+    }
+}
+
 fn parse_on(
     trigger: &str,
     value: &toml::Value,
@@ -716,8 +735,31 @@ fn parse_on(
             })
         }
         ("run_ended", _) => problem("run_ended must be a table".to_string()),
+        ("push", toml::Value::Table(table)) => {
+            for key in table.keys() {
+                if !["repository", "branch"].contains(&key.as_str()) {
+                    return problem(format!("unknown key \"{key}\" in push"));
+                }
+            }
+            let named = |key: &str| table.get(key).and_then(toml::Value::as_str);
+            let Some(repository) = named("repository").filter(|name| !name.trim().is_empty())
+            else {
+                return problem("push needs a repository".to_string());
+            };
+            let Some(branch) = named("branch").filter(|name| !name.is_empty()) else {
+                return problem("push needs a branch".to_string());
+            };
+            if let Some(why) = branch_problem(branch) {
+                return problem(format!("push branch \"{branch}\" {why}"));
+            }
+            Some(On::Push {
+                repository: repository.to_string(),
+                branch: branch.to_string(),
+            })
+        }
+        ("push", _) => problem("push must be a table".to_string()),
         (other, _) => problem(format!(
-            "on \"{other}\" is not timer, queue, all_done, task_done or run_ended"
+            "on \"{other}\" is not timer, queue, all_done, task_done, run_ended or push"
         )),
     }
 }

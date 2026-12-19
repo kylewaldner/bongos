@@ -654,3 +654,100 @@ action = { push = { queue = "fixes", fields = { test = "todo.name" } } }
         ]
     );
 }
+
+const PUSH_TRIGGERS: &str = r#"schema = 1
+[[trigger]]
+name = "deploy"
+on = { push = { repository = "app", branch = "main" } }
+action = { workflow = "triage report", inputs = { goal = "push.sha" } }
+
+[[trigger]]
+name = "lost"
+on = { push = { repository = "nowhere", branch = "main" } }
+action = { workflow = "triage report" }
+
+[[trigger]]
+name = "bare"
+on = { push = { repository = "bare", branch = "main" } }
+action = { workflow = "triage report" }
+"#;
+
+#[test]
+fn a_push_trigger_names_a_declared_repository_with_a_url() {
+    let inputs = ReferenceInputs {
+        triggers: PUSH_TRIGGERS.to_string(),
+        project_workflows: vec![workflow("triage-report", PLAIN)],
+        repositories: Some(BTreeMap::from([
+            ("app".to_string(), true),
+            ("bare".to_string(), false),
+        ])),
+        ..base()
+    };
+    let at = |needle: &str| line_of(PUSH_TRIGGERS, needle);
+    assert_eq!(
+        lines(&inputs),
+        [
+            format!(
+                "triggers/triggers.toml line {}: trigger `lost`: repository `nowhere` is not a declared code repository",
+                at("repository = \"nowhere\"")
+            ),
+            format!(
+                "triggers/triggers.toml line {}: trigger `bare`: repository `bare` has no url",
+                at("repository = \"bare\"")
+            ),
+        ]
+    );
+    // With the repositories unknown, the names are not judged.
+    let unknown = ReferenceInputs {
+        repositories: None,
+        ..inputs
+    };
+    assert!(lines(&unknown).is_empty(), "{:?}", lines(&unknown));
+}
+
+#[test]
+fn only_a_push_trigger_may_read_push_sha() {
+    let triggers = r#"schema = 1
+[[trigger]]
+name = "nightly"
+on = { timer = { at = ["03:00"] } }
+action = { workflow = "triage report", task = "0193-task", inputs = { goal = "push.sha" } }
+"#;
+    let inputs = ReferenceInputs {
+        triggers: triggers.to_string(),
+        project_workflows: vec![workflow("triage-report", PLAIN)],
+        ..base()
+    };
+    assert_eq!(
+        lines(&inputs),
+        [format!(
+            "triggers/triggers.toml line {}: trigger `nightly`: input `goal` reads \"push.sha\"; a trigger sets only literal:<text> and item.<field>",
+            line_of(triggers, "push.sha")
+        )]
+    );
+}
+
+#[test]
+fn the_declared_repositories_are_read_from_the_project_file() {
+    use crate::references::{declared_repositories_in, read_inputs};
+    let dir = tempfile::tempdir().unwrap();
+    // No project file: the repositories are not known and not judged.
+    assert_eq!(declared_repositories_in(dir.path()), None);
+    assert_eq!(read_inputs(dir.path(), None).repositories, None);
+
+    std::fs::write(dir.path().join("project.toml"), "title = \"p\"\n").unwrap();
+    assert_eq!(declared_repositories_in(dir.path()), Some(BTreeMap::new()));
+
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "title = \"p\"\n[code_repository.app]\nurl = \"https://example.com/o/app.git\"\n\
+         [code_repository.bare]\n",
+    )
+    .unwrap();
+    let expected = BTreeMap::from([("app".to_string(), true), ("bare".to_string(), false)]);
+    assert_eq!(declared_repositories_in(dir.path()), Some(expected.clone()));
+    assert_eq!(read_inputs(dir.path(), None).repositories, Some(expected));
+
+    std::fs::write(dir.path().join("project.toml"), "= not toml").unwrap();
+    assert_eq!(declared_repositories_in(dir.path()), None);
+}

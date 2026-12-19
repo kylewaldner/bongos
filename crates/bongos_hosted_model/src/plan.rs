@@ -160,6 +160,15 @@ pub struct PlanCache {
     pub saved_by: Vec<String>,
 }
 
+/// A branch of a declared code repository that a `push` trigger watches: a push to it wakes the
+/// dispatcher when that repository hosts the workflows.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PushBranch {
+    /// The declared code repository, by name.
+    pub repository: String,
+    pub branch: String,
+}
+
 /// What the generator and the requirements list read.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct HostedPlan {
@@ -180,6 +189,9 @@ pub struct HostedPlan {
     pub tokens: Tokens,
     /// The gate rules that do not ask (`ask = false`): the ones that let work through.
     pub gates_not_asked: Vec<GateRule>,
+    /// The branches the project's `push` triggers watch; [`HostedPlan::build`] leaves it empty,
+    /// since the triggers are read from the definitions ([`HostedPlan::with_push_branches`]).
+    pub push_branches: Vec<PushBranch>,
 }
 
 /// A reason a plan cannot be built.
@@ -391,7 +403,33 @@ impl HostedPlan {
                 .into_iter()
                 .filter(|rule| !rule.ask)
                 .collect(),
+            push_branches: Vec::new(),
         })
+    }
+
+    /// This plan with the branches the project's `push` triggers watch, sorted and without
+    /// repeats.
+    pub fn with_push_branches(mut self, branches: impl IntoIterator<Item = PushBranch>) -> Self {
+        self.push_branches = branches
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self
+    }
+
+    /// The branches of the workflow host a push wakes the dispatcher for: those the `push`
+    /// triggers watch in the declared repository that hosts the workflows. Empty when the project
+    /// repository hosts them.
+    pub fn host_push_branches(&self) -> Vec<&str> {
+        let WorkflowHost::Repository(host) = &self.host else {
+            return Vec::new();
+        };
+        self.push_branches
+            .iter()
+            .filter(|watched| &watched.repository == host)
+            .map(|watched| watched.branch.as_str())
+            .collect()
     }
 }
 

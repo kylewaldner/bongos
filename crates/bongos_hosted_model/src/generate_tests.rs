@@ -377,6 +377,77 @@ fn generate_dispatch_triggers() {
     assert!(dispatch.contains("  repository_dispatch:"));
 }
 
+fn watching(repository: &str, branch: &str) -> crate::plan::PushBranch {
+    crate::plan::PushBranch {
+        repository: repository.into(),
+        branch: branch.into(),
+    }
+}
+
+#[test]
+fn generate_dispatch_wakes_on_a_push_to_the_watched_branch_of_the_host() {
+    let plan = private_with_host().build().unwrap();
+    let plain = generate(&plan, &options());
+    let plan = plan.with_push_branches([
+        watching("actions-host", "release/1"),
+        watching("actions-host", "main"),
+        watching("actions-host", "main"),
+        // Another repository's branch is not the host's: a push there wakes nothing.
+        watching("app", "trunk"),
+    ]);
+    let files = generate(&plan, &options());
+    let dispatch = &get(&files, DISPATCH_FILE).content;
+    let event = "  push:\n    branches:\n      - 'main'\n      - 'release/1'\n";
+    assert!(dispatch.contains(event), "{dispatch}");
+    assert!(!dispatch.contains("trunk"));
+    assert!(!dispatch.contains("definitions/**"));
+    // Only the dispatch file differs.
+    for file in &files {
+        if file.path != DISPATCH_FILE {
+            assert_eq!(
+                file.content,
+                get(&plain, &file.path).content,
+                "{}",
+                file.path
+            );
+        }
+    }
+    // The dispatch file is the plain one with the push event added after the schedule.
+    let before = &get(&plain, DISPATCH_FILE).content;
+    assert!(!before.contains("  push:"));
+    assert_eq!(
+        dispatch.replacen(event, "", 1).lines().count(),
+        before.lines().count()
+    );
+}
+
+#[test]
+fn generate_dispatch_ignores_push_branches_when_the_project_repository_hosts() {
+    let plan = host_is_project()
+        .build()
+        .unwrap()
+        .with_push_branches([watching("app", "main")]);
+    let files = generate(&plan, &options());
+    let (_, plain) = solo();
+    assert_eq!(
+        get(&files, DISPATCH_FILE).content,
+        get(&plain, DISPATCH_FILE).content
+    );
+    assert!(plan.host_push_branches().is_empty());
+}
+
+#[test]
+fn generate_refuses_a_push_branch_that_holds_an_expression() {
+    let plan = private_with_host()
+        .build()
+        .unwrap()
+        .with_push_branches([watching("actions-host", "${{ secrets.X }}")]);
+    assert!(matches!(
+        generate_checked(&plan, &options()),
+        Err(GenerateError::Expression(_))
+    ));
+}
+
 #[test]
 fn generate_timer_waits_in_its_environment_and_only_starts_the_dispatcher() {
     for (_, files) in both() {

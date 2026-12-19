@@ -313,6 +313,7 @@ fn fire(name: &str, scheduled: bool, person: Option<&str>) -> TriggersCommand {
         name: name.to_string(),
         scheduled,
         person: person.map(str::to_string),
+        inputs: None,
     }
 }
 

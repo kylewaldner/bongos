@@ -375,6 +375,9 @@ fn on_json(on: &On) -> Value {
             "workflow": workflow,
             "result": format!("{result:?}").to_lowercase(),
         }),
+        On::Push { repository, branch } => {
+            json!({ "kind": "push", "repository": repository, "branch": branch })
+        }
     }
 }
 
@@ -400,6 +403,7 @@ pub fn trigger_reply(
             name,
             scheduled,
             person,
+            inputs,
         } => {
             let decl = triggers
                 .decl(&name)
@@ -423,7 +427,15 @@ pub fn trigger_reply(
                     by: by_of(person.as_deref(), may_attest),
                 }
             };
-            fired_reply(&name, triggers.fire(&name, firing, cx))
+            // Stored inputs are checked before the claim, so a refused one records nothing.
+            if let Some(inputs) = &inputs {
+                crate::triggers::stored_overrides(&decl, inputs).map_err(anyhow::Error::msg)?;
+            }
+            let with = crate::triggers::FireWith {
+                inputs,
+                ..Default::default()
+            };
+            fired_reply(&name, triggers.fire_with(&name, firing, with, cx))
         }
         TriggersCommand::List => {
             let writer = triggers

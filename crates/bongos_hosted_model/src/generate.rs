@@ -290,12 +290,17 @@ fn written_strings(plan: &HostedPlan) -> impl Iterator<Item = &str> {
         .repositories
         .iter()
         .map(|repository| repository.url.as_str());
+    let branches = plan
+        .push_branches
+        .iter()
+        .map(|watched| watched.branch.as_str());
     [plan.release_source.as_deref(), plan.release_pin.as_deref()]
         .into_iter()
         .flatten()
         .chain(kinds)
         .chain(caches)
         .chain(repositories)
+        .chain(branches)
 }
 
 /// The owner and name of the workflow host when another repository hosts the workflows.
@@ -995,6 +1000,13 @@ fn dispatch_body(plan: &HostedPlan) -> String {
     let pushes = !plan.host.is_separate();
     if pushes {
         out.push_str(&render_push_trigger(&[], &[DEFINITIONS_PATHS]));
+    } else {
+        // A `push` trigger of the repository that hosts the workflows: a push to its branch wakes
+        // the dispatcher, whose sweep asks the remote for the tip.
+        let watched = plan.host_push_branches();
+        if !watched.is_empty() {
+            out.push_str(&render_push_trigger(&watched, &[]));
+        }
     }
     out.push_str(permissions(plan));
     out.push_str(&concurrency(DISPATCH_EVENT));

@@ -46,12 +46,13 @@ fn end_runs(bench: &Bench) {
     }
 }
 
-// A lane job of a hosted project (role not dispatcher) never fires a due timer; the dispatcher
-// does, once.
+// A lane job of a hosted project never fires a due timer, and neither does the engine of the
+// dispatcher pass (the pass sweeps the timers through the remote marks); an engine that is not
+// hosted does, once.
 #[gpui::test]
 fn a_lane_job_does_not_fire_a_due_timer(cx: &mut TestAppContext) {
     use crate::HostedRole;
-    assert_eq!(HostedRole::from_value(None), HostedRole::Dispatcher);
+    assert_eq!(HostedRole::from_value(None), HostedRole::Unhosted);
     assert_eq!(
         HostedRole::from_value(Some("dispatcher")),
         HostedRole::Dispatcher
@@ -67,7 +68,22 @@ fn a_lane_job_does_not_fire_a_due_timer(cx: &mut TestAppContext) {
 
     bench.triggers.set_hosted_role(HostedRole::Dispatcher);
     bench.sweep(cx);
+    assert!(bench.engine.requests().is_empty());
+    assert_eq!(bench.record("nightly").last_slot, None);
+
+    bench.triggers.set_hosted_role(HostedRole::Unhosted);
+    bench.sweep(cx);
     assert_eq!(bench.engine.requests().len(), 1);
+}
+
+// The queue watch stays on for the dispatcher pass's engine (the pass sweeps no queue) and is off
+// for a lane job.
+#[test]
+fn only_a_lane_job_stops_watching_the_queues() {
+    use crate::HostedRole;
+    assert!(HostedRole::Unhosted.sweeps_triggers() && HostedRole::Unhosted.sweeps_timers());
+    assert!(HostedRole::Dispatcher.sweeps_triggers() && !HostedRole::Dispatcher.sweeps_timers());
+    assert!(!HostedRole::Lane.sweeps_triggers() && !HostedRole::Lane.sweeps_timers());
 }
 
 // A slot within the tolerance (30 minutes) is due and fires; an older one is missed, recorded

@@ -44,23 +44,76 @@ impl TriggerSweep for FakeSweep {
 #[derive(Default)]
 struct FakeEffects {
     marks: RefCell<BTreeMap<String, u64>>,
-    pushed: RefCell<Vec<(String, String)>>,
+    tips: RefCell<BTreeMap<String, String>>,
+    pushed: RefCell<Vec<(String, BTreeMap<String, String>)>>,
 }
 
-impl TriggerEffects for FakeEffects {
-    fn claim_mark(&self, trigger: &str, due: u64) -> Result<bool, String> {
-        let mut marks = self.marks.borrow_mut();
+impl FakeEffects {
+    /// The effects over `store`, where a claim writes its firing record.
+    fn over<'a>(&'a self, store: &'a FakeStore) -> OverStore<'a> {
+        OverStore {
+            effects: self,
+            store,
+        }
+    }
+}
+
+/// [`FakeEffects`] whose claims write their firing records to `store` in the swap of the mark:
+/// a firing write that fails moves no mark.
+struct OverStore<'a> {
+    effects: &'a FakeEffects,
+    store: &'a FakeStore,
+}
+
+impl OverStore<'_> {
+    fn write(&self, firing: Vec<PassWrite>) -> Result<(), String> {
+        if firing.is_empty() {
+            return Ok(());
+        }
+        self.store.swap(firing)
+    }
+}
+
+impl TriggerEffects for OverStore<'_> {
+    fn claim_mark(&self, trigger: &str, due: u64, firing: Vec<PassWrite>) -> Result<bool, String> {
+        let mut marks = self.effects.marks.borrow_mut();
         if marks.get(trigger).is_some_and(|marked| *marked >= due) {
             return Ok(false);
         }
+        self.write(firing)?;
         marks.insert(trigger.to_string(), due);
         Ok(true)
     }
 
-    fn push_queue(&self, queue: &str, text: &str) -> Result<(), String> {
-        self.pushed
+    fn claim_tip(
+        &self,
+        trigger: &str,
+        tip: &str,
+        firing: Vec<PassWrite>,
+    ) -> Result<TipClaim, String> {
+        let mut tips = self.effects.tips.borrow_mut();
+        let claim = match tips.get(trigger) {
+            None => TipClaim::Recorded,
+            Some(held) if held == tip => return Ok(TipClaim::Unchanged),
+            Some(_) => TipClaim::Moved,
+        };
+        if claim == TipClaim::Moved {
+            self.write(firing)?;
+        }
+        tips.insert(trigger.to_string(), tip.to_string());
+        Ok(claim)
+    }
+
+    fn push_queue(
+        &self,
+        _trigger: &str,
+        queue: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        self.effects
+            .pushed
             .borrow_mut()
-            .push((queue.to_string(), text.to_string()));
+            .push((queue.to_string(), fields.clone()));
         Ok(())
     }
 }
@@ -69,6 +122,7 @@ fn workflow(name: &str, due: u64) -> DueTrigger {
     DueTrigger {
         name: name.to_string(),
         due,
+        tip: None,
         action: TriggerAction::Workflow {
             inputs: BTreeMap::from([("flavor".to_string(), "full".to_string())]),
         },
@@ -116,10 +170,10 @@ fn pass_with(
     effects: &FakeEffects,
     now: u64,
 ) -> PassReport {
+    let effects = effects.over(store);
     let mut seams = HostedTriggers {
         sweep,
-        effects,
-        store,
+        effects: &effects,
     };
     let mut opts = options(trigger_settings(), &["build"]);
     opts.now = now;
@@ -169,19 +223,56 @@ fn a_queue_push_action_lands_in_the_remote_queue_at_once() {
     let mut sweep = FakeSweep::new(vec![DueTrigger {
         name: "feed".to_string(),
         due: 5,
+        tip: None,
         action: TriggerAction::QueuePush {
             queue: "inbox".to_string(),
-            text: "look at it".to_string(),
+            fields: BTreeMap::from([("text".to_string(), "look at it".to_string())]),
         },
     }]);
     let effects = FakeEffects::default();
     pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_000);
     assert_eq!(
         *effects.pushed.borrow(),
-        [("inbox".to_string(), "look at it".to_string())]
+        [(
+            "inbox".to_string(),
+            BTreeMap::from([("text".to_string(), "look at it".to_string())])
+        )]
     );
     assert!(firing_names(&store).is_empty());
     assert!(lane_dispatches(&forge).is_empty());
+}
+
+fn on_tip(name: &str, due: u64, tip: &str) -> DueTrigger {
+    DueTrigger {
+        tip: Some(tip.to_string()),
+        ..workflow(name, due)
+    }
+}
+
+#[test]
+fn a_push_trigger_fires_once_for_a_new_tip_and_the_first_tip_only_records() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let effects = FakeEffects::default();
+
+    // The first tip is recorded and fires nothing.
+    let mut sweep = FakeSweep::new(vec![on_tip("deploy", 100, "aaaa")]);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_000);
+    assert!(firing_names(&store).is_empty());
+    assert!(effects.marks.borrow().is_empty());
+    assert_eq!(effects.tips.borrow().get("deploy").unwrap(), "aaaa");
+
+    // The same tip again fires nothing.
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_060);
+    assert!(firing_names(&store).is_empty());
+
+    // A new tip fires once, with the inputs the sweep resolved, whatever the due time.
+    let mut sweep = FakeSweep::new(vec![on_tip("deploy", 200, "bbbb")]);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_120);
+    assert_eq!(firing_names(&store), ["firing-deploy-200"]);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_180);
+    assert_eq!(firing_names(&store), ["firing-deploy-200"]);
+    assert_eq!(lane_dispatches(&forge).len(), 1);
 }
 
 #[test]
@@ -191,6 +282,7 @@ fn a_dispatcher_action_is_a_no_op_in_the_pass() {
     let mut sweep = FakeSweep::new(vec![DueTrigger {
         name: "wake".to_string(),
         due: 5,
+        tip: None,
         action: TriggerAction::Dispatcher,
     }]);
     let effects = FakeEffects::default();
@@ -429,8 +521,9 @@ fn the_claim_of_a_firing_and_the_mark_are_swaps_with_one_winner() {
 
     // Two passes racing for one due time: the mark has one winner.
     let effects = FakeEffects::default();
-    assert_eq!(effects.claim_mark("nightly", 200), Ok(true));
-    assert_eq!(effects.claim_mark("nightly", 200), Ok(false));
+    let effects = effects.over(&racing.inner);
+    assert_eq!(effects.claim_mark("nightly", 200, Vec::new()), Ok(true));
+    assert_eq!(effects.claim_mark("nightly", 200, Vec::new()), Ok(false));
 }
 
 #[test]
@@ -491,30 +584,57 @@ fn a_dispatched_firing_is_not_dispatched_again_within_the_grace_but_is_after_it(
     assert_eq!(lane_dispatches(&forge).len(), 2);
 }
 
+// Invariant: crash between two writes. The firing record is written in the swap of the mark, so
+// a record that cannot be written moves no mark and loses no firing: the next pass fires it once.
 #[test]
-fn a_crash_between_the_mark_and_the_record_loses_the_firing_and_the_pass_names_it() {
+fn a_firing_record_that_cannot_be_written_leaves_the_mark_unmoved_and_fires_next_pass() {
     let forge = forge();
     let mut store = verified_store(&forge, &["build"]);
     store.fail_swap_containing = Some("firing-".to_string());
     let mut sweep = FakeSweep::new(vec![workflow("nightly", 100)]);
     let effects = FakeEffects::default();
     let first = pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_000);
-    assert_eq!(
-        effects.marks.borrow()["nightly"],
-        100,
-        "the mark came first"
-    );
+    assert!(effects.marks.borrow().is_empty(), "the mark did not move");
     assert!(firing_names(&store).is_empty());
-    assert_eq!(first.record.unwrap().firings_lost, ["nightly-100"]);
-    assert_eq!(store.pass_record().unwrap().firings_lost, ["nightly-100"]);
+    let record = first.record.unwrap();
+    assert!(record.firings_lost.is_empty() && record.firings_written.is_empty());
     assert!(lane_dispatches(&forge).is_empty());
 
-    // Later it is not fired again: the due time stays marked.
     store.fail_swap_containing = None;
     relist(&mut store);
-    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_060);
+    let second = pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_060);
+    assert_eq!(second.record.unwrap().firings_written, ["nightly-100"]);
+    assert_eq!(effects.marks.borrow()["nightly"], 100);
+    assert_eq!(firing_names(&store), ["firing-nightly-100"]);
+    assert_eq!(lane_dispatches(&forge).len(), 1);
+}
+
+// The same for a push trigger's tip: the tip stays unmarked until its firing record is written.
+#[test]
+fn a_tip_whose_firing_record_cannot_be_written_stays_unmarked_and_fires_next_pass() {
+    let forge = forge();
+    let mut store = verified_store(&forge, &["build"]);
+    let effects = FakeEffects::default();
+    let mut sweep = FakeSweep::new(vec![on_tip("deploy", 100, "aaaa")]);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_000);
+
+    store.fail_swap_containing = Some("firing-".to_string());
+    let mut sweep = FakeSweep::new(vec![on_tip("deploy", 200, "bbbb")]);
+    let failed = pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_060);
+    assert_eq!(
+        effects.tips.borrow()["deploy"],
+        "aaaa",
+        "the mark did not move"
+    );
+    assert!(failed.record.unwrap().firings_lost.is_empty());
     assert!(firing_names(&store).is_empty());
-    assert!(lane_dispatches(&forge).is_empty());
+
+    store.fail_swap_containing = None;
+    relist(&mut store);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_120);
+    assert_eq!(effects.tips.borrow()["deploy"], "bbbb");
+    assert_eq!(firing_names(&store), ["firing-deploy-200"]);
+    assert_eq!(lane_dispatches(&forge).len(), 1);
 }
 
 fn run_with_id(id: u64, status: &str) -> RunInfo {

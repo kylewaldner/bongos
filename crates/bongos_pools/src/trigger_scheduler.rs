@@ -38,7 +38,7 @@ pub const WAKE_AT_MOST: Duration = Duration::from_secs(60);
 
 /// The most slots one sweep of a trigger looks at from its `last_slot` on; past them it looks
 /// only at the slots just before the tolerance.
-const MAX_SLOTS: usize = 1000;
+pub(crate) const MAX_SLOTS: usize = 1000;
 
 /// The most missed slots one sweep records one by one in a trigger's history.
 const MISSED_NOTES: usize = 10;
@@ -96,7 +96,7 @@ pub fn slot_label(slot: &DateTime<Utc>, zone: Zone) -> String {
 
 /// The slots of `schedule` in `(after, until]`, the earliest `cap` of them, and whether there
 /// are more.
-fn slots_between(
+pub(crate) fn slots_between(
     schedule: &Schedule,
     after: DateTime<Utc>,
     until: DateTime<Utc>,
@@ -120,7 +120,7 @@ fn slots_between(
 }
 
 /// A span that holds the latest slots of `schedule` before any time.
-fn tail_window(schedule: &Schedule) -> chrono::Duration {
+pub(crate) fn tail_window(schedule: &Schedule) -> chrono::Duration {
     match schedule {
         Schedule::At { .. } => chrono::Duration::days(9),
         Schedule::Every(interval) => chrono::Duration::from_std(*interval)
@@ -198,7 +198,7 @@ impl Triggers {
     /// Sweeps every timer trigger once: fires its due slot and records its missed ones. How
     /// long until the earliest next slot; `None` when no timer has one.
     pub fn sweep(&self, cx: &mut App) -> Option<Duration> {
-        if !self.hosted_role().sweeps_triggers() {
+        if !self.hosted_role().sweeps_timers() {
             return None;
         }
         let now = self.now();
@@ -418,6 +418,9 @@ impl Triggers {
                 };
                 let triggers = Triggers(inner);
                 let wait = async_cx.update(|cx| triggers.sweep(cx));
+                // The push triggers ask their remotes; a task that is ready at once while
+                // `github_lanes.enabled` is off.
+                async_cx.update(|cx| triggers.sweep_pushes(cx)).await;
                 drop(triggers);
                 let wait = wait.map_or(WAKE_AT_MOST, |wait| wait.min(WAKE_AT_MOST));
                 background.timer(wait.max(Duration::from_secs(1))).await;
@@ -548,12 +551,13 @@ impl TriggerBook {
             .any(|booked| booked.triggers.firing_in_progress())
     }
 
-    /// Whether a project whose scheduler runs has a timer trigger.
-    pub fn has_scheduled_timer(&self) -> bool {
+    /// Whether a project whose scheduler runs has a trigger it sweeps (a timer, or a push trigger
+    /// while `github_lanes.enabled` is on).
+    pub fn has_scheduled_timer(&self, cx: &App) -> bool {
         self.0
             .borrow()
             .values()
-            .any(|booked| booked.scheduler.is_some() && booked.triggers.has_timer())
+            .any(|booked| booked.scheduler.is_some() && booked.triggers.has_timer(cx))
     }
 
     /// The projects with triggers.
