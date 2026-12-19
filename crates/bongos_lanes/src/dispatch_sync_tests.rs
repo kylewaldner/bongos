@@ -327,3 +327,68 @@ async fn a_job_ending_with_nothing_to_give_back_still_closes_its_snapshot_gate(
     assert_eq!(repo.snapshot(), None, "no timed snapshot after the end");
     assert_eq!(repo.origin_tip("refs/heads/t1"), None);
 }
+
+/// A remote harness whose job runs in a fresh run worktree the engine made (no lane trees): the
+/// run worktree of `repo`.
+fn fresh_harness(remote: &Arc<FakeRemote>, repo: &Repo) -> Harness {
+    let harness = remote_harness(remote);
+    *harness.engine.run_worktree.borrow_mut() = Some(repo.work());
+    *harness.host.sync_target.borrow_mut() = Some((repo.target(), "t1".to_string()));
+    harness
+}
+
+#[gpui::test]
+async fn a_job_in_a_fresh_run_worktree_pushes_timed_snapshots_and_gives_its_work_back(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    set_sync(true, cx);
+    let repo = Repo::new();
+    let remote = Arc::new(FakeRemote::default());
+    let harness = fresh_harness(&remote, &repo);
+    let started = start(&harness, start_request(), cx).await;
+    let dispatcher = started.dispatcher.as_ref().unwrap();
+    let run = harness.run_of("a");
+    let gate = snapshot_gate(dispatcher, &run).expect("the fresh tree's timed snapshots run");
+    let lane = LaneId::new("build", 1);
+    assert_eq!(
+        cx.update(|cx| crate::job_trees::job_work(&lane, cx)),
+        Some(repo.work()),
+        "the job's work is its fresh run worktree"
+    );
+    std::fs::write(repo.tree.join("c.txt"), "timed\n").unwrap();
+
+    cx.executor().advance_clock(SNAPSHOT_INTERVAL);
+    gate.close().await;
+    let timed = repo.snapshot().expect("the timed snapshot is pushed");
+    assert_eq!(repo.show(&timed, "c.txt"), "timed");
+
+    std::fs::write(repo.tree.join("c.txt"), "last\n").unwrap();
+    harness.set_run("a", RunStatus::Failed, cx);
+    given_back(&harness, 1).await;
+    assert_eq!(*harness.host.given_back.borrow(), [given(1, Ok(()))]);
+    let last = repo.snapshot().expect("a failed job keeps its snapshot");
+    assert_eq!(
+        repo.show(&last, "c.txt"),
+        "last",
+        "the end took a last snapshot"
+    );
+}
+
+#[gpui::test]
+async fn a_job_in_no_tree_takes_no_snapshot(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    set_sync(true, cx);
+    let repo = Repo::new();
+    let remote = Arc::new(FakeRemote::default());
+    let harness = remote_harness(&remote);
+    *harness.host.sync_target.borrow_mut() = Some((repo.target(), "t1".to_string()));
+    let started = start(&harness, start_request(), cx).await;
+    let dispatcher = started.dispatcher.as_ref().unwrap();
+    assert!(
+        dispatcher.0.snapshots.borrow().is_empty(),
+        "no tree, no timer"
+    );
+    let lane = LaneId::new("build", 1);
+    assert_eq!(cx.update(|cx| crate::job_trees::job_work(&lane, cx)), None);
+}

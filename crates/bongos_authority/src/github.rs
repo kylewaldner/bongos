@@ -685,6 +685,10 @@ impl SharedLocks for ConnectedLocks {
     fn list(&self) -> Task<Result<Vec<(String, LockRecord)>, StateError>> {
         self.locks.list()
     }
+
+    fn expired(&self) -> Task<Result<Vec<(String, LockRecord)>, StateError>> {
+        self.locks.expired()
+    }
 }
 
 /// The github side of a handoff: exports every record of this handoff. Importing a handoff

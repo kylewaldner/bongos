@@ -1585,6 +1585,17 @@ async fn synced_cut(
     )
     .await;
     let cut = branch_sync::prepare_start(target, branch, &default, base.as_deref()).await?;
+    // A branch made here from `origin/<branch>` starts at the task's pushed snapshot when it
+    // descends from that tip: the work an earlier job left there is continued.
+    if let Cut::Remote { sha } = &cut
+        && let Some(snapshot) = branch_sync::snapshot_from(target, &request.id, sha).await?
+    {
+        log::info!(
+            "branch sync: {branch} of {} starts at its snapshot {snapshot}, on top of {sha}",
+            request.id
+        );
+        return Ok(Some(Cut::Remote { sha: snapshot }));
+    }
     Ok(Some(cut))
 }
 

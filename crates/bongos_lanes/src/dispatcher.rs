@@ -433,6 +433,12 @@ pub trait JobEngine {
     fn run_project(&self, _run: &str) -> Option<String> {
         None
     }
+    /// The fresh run worktree of the run's current attempt and its run branch, once made; `None`
+    /// for one not made yet (a start that waits on its preflight), a run in no worktree, or one
+    /// the engine does not know. By default the engine knows of none.
+    fn run_worktree(&self, _run: &str) -> Option<bongos_work_engine::branch_sync::RunWork> {
+        None
+    }
     /// Calls `f` with every run status change from now on.
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App);
     /// Ends the dispatcher's own run: cancelled when every lane was stopped on request, succeeded
@@ -521,6 +527,17 @@ impl JobEngine for WorkflowEngine {
 
     fn run_project(&self, run: &str) -> Option<String> {
         self.run_project_id(run)
+    }
+
+    fn run_worktree(&self, run: &str) -> Option<bongos_work_engine::branch_sync::RunWork> {
+        let lifecycle = self.lifecycle();
+        let worktree = lifecycle.worktree(run)?;
+        (!worktree.branch.is_empty() && !worktree.path.as_os_str().is_empty()).then(|| {
+            bongos_work_engine::branch_sync::RunWork {
+                worktree: worktree.path.clone(),
+                run_branch: worktree.branch.clone(),
+            }
+        })
     }
 
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App) {

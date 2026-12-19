@@ -184,6 +184,19 @@ impl SharedLocks for RemoteLocks {
                 .collect())
         })
     }
+
+    fn expired(&self) -> Task<Result<Vec<(String, LockRecord)>, StateError>> {
+        let inner = self.inner.clone();
+        self.spawn(async move {
+            Ok(inner
+                .views()
+                .await?
+                .into_iter()
+                .filter(|view| view.expired)
+                .map(|view| (view.name, view.record))
+                .collect())
+        })
+    }
 }
 
 /// The lock ref `name` stands for; a name that could leave the locks' namespace is refused.
