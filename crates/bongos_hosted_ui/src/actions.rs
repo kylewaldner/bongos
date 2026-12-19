@@ -33,6 +33,9 @@ pub mod github {
             /// Writes the workflow files and the timer environment GitHub-hosted lanes need,
             /// after confirmation.
             SetUp,
+            /// Generates the workflow files again and opens one pull request (or landing) with
+            /// the changes; edited files are kept unless replaced.
+            RegenerateWorkflows,
         ]
     );
 }
@@ -60,6 +63,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<github::Status>(),
         TypeId::of::<github::Sync>(),
         TypeId::of::<github::SetUp>(),
+        TypeId::of::<github::RegenerateWorkflows>(),
     ]
 }
 
@@ -226,8 +230,98 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
     .detach();
 }
 
-/// Registers the handlers of the four actions on a workspace.
+fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    if !enabled(cx) {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return;
+    }
+    let repos = bongos_work::OpenProjectRepos::listed(cx);
+    let [project] = repos.as_slice() else {
+        show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
+        return;
+    };
+    let repo = project.repo().clone();
+    cx.spawn_in(window, async move |workspace, cx| {
+        let for_plan = repo.clone();
+        let planned = cx
+            .background_spawn(async move {
+                let proposal = crate::set_up::proposal_for(&for_plan)?;
+                let plan = crate::regenerate::plan_for(&proposal)?;
+                Ok::<_, String>((proposal, plan))
+            })
+            .await;
+        let open = |title: String, text: String, cx: &mut gpui::AsyncWindowContext| {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    open_text_buffer(title, text, workspace, window, cx)
+                })
+                .ok();
+        };
+        let (proposal, plan) = match planned {
+            Ok(planned) => planned,
+            Err(text) => {
+                let text = if text.ends_with('\n') {
+                    text
+                } else {
+                    format!("{text}\n")
+                };
+                open(crate::regenerate::REGENERATE_TITLE.to_string(), text, cx);
+                return;
+            }
+        };
+        if !plan.has_changes() {
+            open(
+                crate::regenerate::REGENERATE_TITLE.to_string(),
+                crate::regenerate::NOTHING_CHANGED.to_string(),
+                cx,
+            );
+            return;
+        }
+        for file in plan.files.iter().filter(|file| file.shows_diff()) {
+            open(
+                crate::regenerate::diff_title(&file.path),
+                crate::regenerate::diff_text(file),
+                cx,
+            );
+        }
+        let mut choices = bongos_hosted::set_up::Choices::default();
+        for file in plan.questions() {
+            let Some((question, label)) = crate::regenerate::question(file) else {
+                continue;
+            };
+            let answer = workspace.update_in(cx, |_, window, cx| {
+                window.prompt(
+                    gpui::PromptLevel::Info,
+                    &question,
+                    None,
+                    &[label, "Keep"],
+                    cx,
+                )
+            });
+            let Ok(answer) = answer else { return };
+            crate::regenerate::record(&mut choices, file, answer.await == Ok(0));
+        }
+        let text = cx
+            .background_spawn(async move {
+                let report = crate::regenerate::apply_chosen(&proposal, &plan, &choices);
+                crate::regenerate::report_text(&plan, &report)
+            })
+            .await;
+        open(crate::regenerate::REGENERATE_TITLE.to_string(), text, cx);
+    })
+    .detach();
+}
+
+/// Registers the handlers of the actions on a workspace.
 pub fn register(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace,
+         _: &github::RegenerateWorkflows,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            regenerate(workspace, window, cx);
+        },
+    );
     workspace.register_action(
         |workspace, _: &github::SetUp, window: &mut Window, cx: &mut Context<Workspace>| {
             set_up(workspace, window, cx);
