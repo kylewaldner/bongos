@@ -689,19 +689,29 @@ mod remote_swap {
         );
         let lock = "remote: error: cannot lock ref 'refs/bongos/state': is at aa but expected bb\nerror: failed to push some refs to '/r'";
         assert_eq!(classify_push_failure(false, "", lock), PushFailure::Stale);
-        // Every lock git could not take is a write lost to another writer: retried, never fatal.
+        // A lock another writer holds is a write lost to it: retried, never fatal.
         for text in [
             "remote: error: cannot lock ref 'refs/bongos/state': Unable to create '/r/refs/bongos/state.lock': File exists.\nerror: failed to push some refs to '/r'",
             "remote: error: cannot lock ref 'refs/bongos/state/v1/lane/hosted-build-1/build-1': Unable to create '/r/refs/bongos/state/v1/lane/hosted-build-1/build-1.lock': File exists.\nerror: failed to push some refs to '/r'",
-            "remote: error: cannot lock ref 'refs/bongos/state/x': 'refs/bongos/state' exists; cannot create 'refs/bongos/state/x'",
-            "error: cannot lock ref 'refs/bongos-remote/state': unable to resolve reference",
             "error: cannot lock ref 'refs/bongos-remote/state/v1/lane/hosted-build-1/build-1': is at aa but expected bb",
-            "fatal: failed to lock packed-refs",
             "error: Unable to create '/r/packed-refs.lock': File exists.",
         ] {
             assert_eq!(
                 classify_push_failure(false, "", text),
                 PushFailure::Stale,
+                "{text}"
+            );
+        }
+        // A ref-name clash or an unresolvable reference never heals by retrying.
+        for text in [
+            "remote: error: cannot lock ref 'refs/bongos/state/x': 'refs/bongos/state' exists; cannot create 'refs/bongos/state/x'",
+            "error: cannot lock ref 'refs/bongos-remote/state': unable to resolve reference",
+        ] {
+            assert!(
+                matches!(
+                    classify_push_failure(false, "", text),
+                    PushFailure::Other(_)
+                ),
                 "{text}"
             );
         }

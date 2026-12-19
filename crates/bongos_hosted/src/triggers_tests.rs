@@ -337,6 +337,47 @@ fn a_claim_the_remote_refused_says_what_the_remote_answered() {
     );
 }
 
+/// A store whose swap lands and then reports an error, as a push whose answer was lost.
+struct LandedThenFailedStore {
+    inner: FakeStore,
+}
+
+impl PassStore for LandedThenFailedStore {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        self.inner.read_fresh(keys)
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        self.inner.list_hosted()
+    }
+
+    fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        self.inner.swap(writes)?;
+        Err("connection reset after the push".to_string())
+    }
+}
+
+#[test]
+fn a_claim_whose_swap_landed_but_reported_an_error_is_ours() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut sweep = FakeSweep::new(vec![workflow("nightly", 100)]);
+    pass_with(
+        &store,
+        &forge,
+        &mut sweep,
+        &FakeEffects::default(),
+        1_800_000_000,
+    );
+    let landed = LandedThenFailedStore { inner: store };
+    let claimed = claim_firing(&landed, "nightly-100", claimant("77"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.claimed, Some(claimant("77")));
+    let other = claim_firing(&landed, "nightly-100", claimant("78")).unwrap();
+    assert_eq!(other, Err(NotClaimed::ClaimedElsewhere));
+}
+
 #[test]
 fn a_firing_record_with_only_its_trigger_and_due_time_reads() {
     let record = FiringRecord::parse("trigger = \"demo-note\"\ndue = 1\n").unwrap();
@@ -524,6 +565,36 @@ fn a_job_that_claimed_and_died_is_not_fired_again_and_its_record_is_deleted() {
     .unwrap();
     assert_eq!(late, FiringJob::NotClaimed(NotClaimed::Gone));
     assert_eq!(lane_dispatches(&forge).len(), 1);
+}
+
+#[test]
+fn a_failed_deletion_of_a_finished_firing_is_noted_and_not_named_deleted() {
+    let forge = forge();
+    let mut store = verified_store(&forge, &["build"]);
+    let mut sweep = FakeSweep::new(vec![workflow("nightly", 100)]);
+    let effects = FakeEffects::default();
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_000);
+    assert!(
+        claim_firing(&store, "nightly-100", claimant("77"))
+            .unwrap()
+            .is_ok()
+    );
+    relist(&mut store);
+    store.fail_delete = true;
+    forge.default_runs_list(Ok(vec![run_with_id(77, "completed")]));
+    let failed = pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_120);
+    let record = failed.record.unwrap();
+    assert!(record.firings_deleted.is_empty());
+    assert!(store.pass_record().unwrap().firings_deleted.is_empty());
+    assert_eq!(firing_names(&store), ["firing-nightly-100"]);
+    assert!(
+        record
+            .skipped
+            .iter()
+            .any(|note| note.contains("were not deleted")),
+        "{:?}",
+        record.skipped
+    );
 }
 
 #[test]

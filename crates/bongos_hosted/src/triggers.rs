@@ -241,27 +241,23 @@ pub fn claim_firing(
     }]);
     match swapped {
         Ok(()) => Ok(Ok(record)),
-        // A failed swap is a lost claim only when the record now shows another claim; otherwise
-        // the remote failed and the record stays unclaimed.
-        Err(error) => Ok(Err(
-            match store.read_fresh(std::slice::from_ref(&key_again)) {
-                Ok(mut now) => match now.remove(&key_again) {
-                    Some(stored)
-                        if FiringRecord::parse(&stored.body)
-                            .is_some_and(|r| r.claimed.is_some()) =>
-                    {
-                        NotClaimed::ClaimedElsewhere
-                    }
-                    Some(_) => {
-                        NotClaimed::RemoteFailed(format!("the claim's swap failed: {error}"))
-                    }
-                    None => NotClaimed::Gone,
+        // A failed swap whose record now shows our own claim landed; one that shows another
+        // claim is a lost claim; otherwise the remote failed and the record stays unclaimed.
+        Err(error) => match store.read_fresh(std::slice::from_ref(&key_again)) {
+            Ok(mut now) => match now.remove(&key_again) {
+                Some(stored) => match FiringRecord::parse(&stored.body).and_then(|r| r.claimed) {
+                    Some(claim) if Some(&claim) == record.claimed.as_ref() => Ok(Ok(record)),
+                    Some(_) => Ok(Err(NotClaimed::ClaimedElsewhere)),
+                    None => Ok(Err(NotClaimed::RemoteFailed(format!(
+                        "the claim's swap failed: {error}"
+                    )))),
                 },
-                Err(read) => NotClaimed::RemoteFailed(format!(
-                    "the claim's swap failed: {error}; reading the record again failed: {read}"
-                )),
+                None => Ok(Err(NotClaimed::Gone)),
             },
-        )),
+            Err(read) => Ok(Err(NotClaimed::RemoteFailed(format!(
+                "the claim's swap failed: {error}; reading the record again failed: {read}"
+            )))),
+        },
     }
 }
 
