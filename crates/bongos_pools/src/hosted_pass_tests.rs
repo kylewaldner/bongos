@@ -2,6 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use bongos_hosted::checkouts::Repository;
+use bongos_hosted::dispatch::PassWrite;
+use bongos_hosted::triggers::{FiringRecord, firing_key};
 use bongos_hosted::triggers::{DueTrigger, TipClaim, TriggerAction, TriggerEffects, TriggerSweep};
 use bongos_project_repo_model::authority::RetryPolicy;
 use chrono::{DateTime, Utc};
@@ -9,7 +11,7 @@ use chrono::{DateTime, Utc};
 use crate::hosted_pass::{PassEffects, PassSweep, TipAsk, declared_repository_in, push_remote_for};
 use crate::remote_queues::RemoteQueueStore;
 use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
-use crate::remote_triggers::{RemoteTriggerMarks, trigger_key};
+use crate::remote_triggers::{RemoteTriggerMarks, TriggerMark, trigger_key};
 use crate::trigger_push::PushRemote;
 use crate::triggers_tests::{base, entry, file, hours, minutes, nightly, utc_zone};
 
@@ -133,9 +135,12 @@ fn a_timer_is_due_at_its_slot_until_the_mark_is_claimed() {
             },
         }]
     );
-    assert_eq!(bench.effects.claim_mark("nightly", seconds(slot)), Ok(true));
     assert_eq!(
-        bench.effects.claim_mark("nightly", seconds(slot)),
+        bench.effects.claim_mark("nightly", seconds(slot), Vec::new()),
+        Ok(true)
+    );
+    assert_eq!(
+        bench.effects.claim_mark("nightly", seconds(slot), Vec::new()),
         Ok(false),
         "a due time is claimed once"
     );
@@ -200,7 +205,7 @@ fn a_push_trigger_is_due_with_its_tip_and_the_mark_decides_whether_it_fires() {
     let claim = |due: &DueTrigger| {
         bench
             .effects
-            .claim_tip(&due.name, due.tip.as_deref().unwrap())
+            .claim_tip(&due.name, due.tip.as_deref().unwrap(), Vec::new())
             .unwrap()
     };
     assert_eq!(claim(&first[0]), TipClaim::Recorded);
@@ -328,4 +333,73 @@ fn a_declared_repository_gives_its_remote() {
         Some("!'/opt/bongos/headless' --git-credential 'APP_TOKEN'")
     );
     assert!(!format!("{with:?}").contains("s3cret"));
+}
+
+fn firing_write(id: &str) -> PassWrite {
+    PassWrite {
+        key: firing_key(id),
+        expected: None,
+        body: FiringRecord {
+            trigger: "deploy".to_string(),
+            due: 1,
+            inputs: BTreeMap::new(),
+            claimed: None,
+        }
+        .to_toml_string(),
+    }
+}
+
+// Invariant: crash between two writes, in the pass. The mark and the firing record are one swap:
+// a firing record that cannot be written leaves the mark where it was, and a new tip's swap
+// writes both, with no pending claim.
+#[test]
+fn the_pass_writes_the_mark_and_the_firing_record_in_one_swap() {
+    let bench = Bench::new();
+    let (a, b) = ("a".repeat(40), "b".repeat(40));
+    let key = trigger_key("deploy").unwrap();
+    assert_eq!(
+        bench.effects.claim_tip("deploy", &a, vec![firing_write("deploy-1")]),
+        Ok(TipClaim::Recorded)
+    );
+    assert!(
+        bench.remote.body(&firing_key("deploy-1")).is_none(),
+        "the first tip writes no firing"
+    );
+
+    // A record already there (written by another pass) makes the swap fail: neither is written.
+    bench.remote.put(firing_key("deploy-2"), "taken");
+    let mark = bench.remote.body(&key);
+    assert!(
+        bench
+            .effects
+            .claim_tip("deploy", &b, vec![firing_write("deploy-2")])
+            .is_err()
+    );
+    assert_eq!(bench.remote.body(&key), mark, "the mark did not move");
+    assert_eq!(bench.remote.body(&firing_key("deploy-2")).unwrap(), "taken");
+
+    assert_eq!(
+        bench.effects.claim_tip("deploy", &b, vec![firing_write("deploy-3")]),
+        Ok(TipClaim::Moved)
+    );
+    let moved: TriggerMark = toml::from_str(&bench.remote.body(&key).unwrap()).unwrap();
+    assert_eq!(moved.tip, Some(b.clone()));
+    assert_eq!(moved.pending, None);
+    assert!(bench.remote.body(&firing_key("deploy-3")).is_some());
+
+    // A timer's mark is written with its firing record the same way.
+    bench.remote.put(firing_key("nightly-7"), "taken");
+    assert!(
+        bench
+            .effects
+            .claim_mark("nightly", 7, vec![firing_write("nightly-7")])
+            .is_err()
+    );
+    assert!(bench.remote.body(&trigger_key("nightly").unwrap()).is_none());
+    assert_eq!(
+        bench.effects.claim_mark("nightly", 7, vec![firing_write("nightly-8")]),
+        Ok(true)
+    );
+    assert!(bench.remote.body(&trigger_key("nightly").unwrap()).is_some());
+    assert!(bench.remote.body(&firing_key("nightly-8")).is_some());
 }

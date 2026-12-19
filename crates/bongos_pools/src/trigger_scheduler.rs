@@ -551,12 +551,13 @@ impl TriggerBook {
             .any(|booked| booked.triggers.firing_in_progress())
     }
 
-    /// Whether a project whose scheduler runs has a timer trigger.
-    pub fn has_scheduled_timer(&self) -> bool {
+    /// Whether a project whose scheduler runs has a trigger it sweeps (a timer, or a push trigger
+    /// while `github_lanes.enabled` is on).
+    pub fn has_scheduled_timer(&self, cx: &App) -> bool {
         self.0
             .borrow()
             .values()
-            .any(|booked| booked.scheduler.is_some() && booked.triggers.has_timer())
+            .any(|booked| booked.scheduler.is_some() && booked.triggers.has_timer(cx))
     }
 
     /// The projects with triggers.

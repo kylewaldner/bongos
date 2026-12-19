@@ -1112,6 +1112,41 @@ pub struct FiredItem {
 /// The source of a push trigger's firing that reads the branch tip it fired for.
 pub const PUSH_SHA_SOURCE: &str = "push.sha";
 
+/// The overrides a hosted firing's stored inputs (`hosted/firing-<id>`) give: each must be an
+/// input trigger `decl`'s workflow action declares (`push.sha` is stored under the input that
+/// reads it), so a stored record cannot set an input the trigger never sets. Any other name is
+/// refused, naming the inputs the trigger declares.
+pub fn stored_overrides(
+    decl: &TriggerDecl,
+    stored: &BTreeMap<String, String>,
+) -> Result<BTreeMap<String, InputValue>, String> {
+    let Action::Workflow { inputs, .. } = &decl.action else {
+        return Err(format!("trigger {} has no workflow action", decl.name));
+    };
+    let undeclared: Vec<&str> = stored
+        .keys()
+        .filter(|name| !inputs.contains_key(*name))
+        .map(String::as_str)
+        .collect();
+    if !undeclared.is_empty() {
+        let declared: Vec<&str> = inputs.keys().map(String::as_str).collect();
+        return Err(format!(
+            "trigger {}: the stored inputs {} are not inputs the trigger declares ({})",
+            decl.name,
+            undeclared.join(", "),
+            if declared.is_empty() {
+                "it declares none".to_string()
+            } else {
+                format!("it declares {}", declared.join(", "))
+            }
+        ));
+    }
+    Ok(stored
+        .iter()
+        .map(|(name, text)| (name.clone(), InputValue::Text(text.clone())))
+        .collect())
+}
+
 /// The text one source of a trigger's `inputs` or push `fields` gives: `literal:<text>` is the
 /// text, `item.<field>` the field of the item the firing took (`Ok(None)` when the item does
 /// not set that field) and `push.sha` the branch tip a push trigger fired for. Any other source is refused: a trigger cannot set it, and the
@@ -1272,10 +1307,7 @@ pub fn workflow_request(
     };
     request.workflow = Some(workflow.clone());
     request.overrides = match stored {
-        Some(stored) => stored
-            .iter()
-            .map(|(name, text)| (name.clone(), InputValue::Text(text.clone())))
-            .collect(),
+        Some(stored) => stored_overrides(decl, stored)?,
         None => trigger_overrides(&decl.name, inputs, fired.map(|fired| &fired.item), tip)?,
     };
     request.started_by = StartedBy::Trigger;
@@ -1481,7 +1513,12 @@ pub struct SettledMarkers {
 /// How one marker settled.
 enum MarkerEnd {
     Started,
-    HandedBack { what: String, reopened: Vec<u64> },
+    /// `tip` is the branch tip a push trigger's claim recorded, given back here too.
+    HandedBack {
+        what: String,
+        reopened: Vec<u64>,
+        tip: Option<String>,
+    },
 }
 
 /// Gives back, in `record`, what the claim of the firing that reserved `marker.run` wrote: its
@@ -1629,11 +1666,16 @@ impl Triggers {
         !self.starts().is_empty()
     }
 
-    /// Whether a timer trigger is declared.
-    pub fn has_timer(&self) -> bool {
-        self.decls()
-            .iter()
-            .any(|decl| matches!(decl.on, On::Timer(_)))
+    /// Whether a trigger the scheduler sweeps is declared: a timer, or a push trigger while
+    /// `github_lanes.enabled` is on (push triggers are swept only then).
+    pub fn has_timer(&self, cx: &App) -> bool {
+        let pushes = bongos_project_repo::GithubLanesSettings::try_get(cx)
+            .is_some_and(|settings| settings.enabled);
+        self.decls().iter().any(|decl| match decl.on {
+            On::Timer(_) => true,
+            On::Push { .. } => pushes,
+            _ => false,
+        })
     }
 
     pub fn limits(&self) -> TriggerLimits {
@@ -1784,11 +1826,18 @@ impl Triggers {
             }
             match self.settle_marker(&writer, &name, &run, cx) {
                 Ok(Some(MarkerEnd::Started)) => settled.started.push(name),
-                Ok(Some(MarkerEnd::HandedBack { what, reopened })) => {
+                Ok(Some(MarkerEnd::HandedBack {
+                    what,
+                    reopened,
+                    tip,
+                })) => {
                     log::info!(
                         "triggers: {}: {name}: firing of {what} handed back: {HANDED_BACK_WHY}",
                         self.project()
                     );
+                    if let Some(tip) = tip {
+                        self.give_back_remote_tip(&name, tip);
+                    }
                     if !reopened.is_empty() {
                         log::info!(
                             "triggers: {}: {name}: queue items {reopened:?} reopened with no \
@@ -1839,9 +1888,9 @@ impl Triggers {
             let what = hand_back(&mut record, &marker, zone);
             let reopened = crate::queues::reopen_trigger_claims(tx, name, run)?;
             put_record(tx, name, &record)?;
-            Ok(Some((what, reopened)))
+            Ok(Some((what, reopened, marker.tip.clone())))
         })?;
-        let Some((what, reopened)) = handed_back else {
+        let Some((what, reopened, tip)) = handed_back else {
             return Ok(None);
         };
         // Under a remote authority the items reopen there too, for any engine to take.
@@ -1849,7 +1898,32 @@ impl Triggers {
         Ok(Some(MarkerEnd::HandedBack {
             what,
             reopened: reopened.iter().map(|item| item.seq).collect(),
+            tip,
         }))
+    }
+
+    /// Under a remote authority, gives back on the remote the tip a push trigger's handed-back
+    /// claim recorded ([`crate::RemoteTriggerMarks::give_back_tip`]), so the next sweep that sees
+    /// it fires it, here or on another engine. A give-back that fails is logged; the mark then
+    /// keeps the tip.
+    fn give_back_remote_tip(&self, name: &str, tip: String) {
+        let Some(marks) = self.remote_marks() else {
+            return;
+        };
+        let project = self.project().to_string();
+        let name = name.to_string();
+        self.0
+            .parts
+            .background
+            .spawn(async move {
+                if let Err(error) = marks.give_back_tip(&name, &tip).await {
+                    log::warn!(
+                        "triggers: {project}: {name}: giving back tip {tip} on the remote: \
+                         {error:#}"
+                    );
+                }
+            })
+            .detach();
     }
 
     /// The firings' part of a handover drain (D13 "Release"), called once the trigger and timer
