@@ -339,7 +339,11 @@ fn run_started(
         match host.fire_firing(firing) {
             Ok(text) => {
                 host.record("firing", &text);
-                log("github job: firing: done (the trigger)");
+                if text.starts_with("not fired") {
+                    log(&format!("github job: firing: {text}"));
+                } else {
+                    log("github job: firing: done (the trigger)");
+                }
             }
             Err(text) => {
                 // A claim that was taken is never fired again: the lane goes on.

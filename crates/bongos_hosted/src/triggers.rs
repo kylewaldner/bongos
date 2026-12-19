@@ -200,6 +200,9 @@ pub enum NotClaimed {
     Gone,
     /// Another job claimed it, now or before (a job that died after claiming is not replaced).
     ClaimedElsewhere,
+    /// The swap failed for another reason (the remote): the record stays unclaimed, nothing is
+    /// fired, and the next pass starts another job.
+    RemoteFailed,
 }
 
 /// What a job did for its firing.
@@ -230,6 +233,7 @@ pub fn claim_firing(
         return Ok(Err(NotClaimed::ClaimedElsewhere));
     }
     record.claimed = Some(claimant);
+    let key_again = key.clone();
     let swapped = store.swap(vec![PassWrite {
         key,
         expected: Some(stored.version),
@@ -237,9 +241,23 @@ pub fn claim_firing(
     }]);
     match swapped {
         Ok(()) => Ok(Ok(record)),
-        // The record moved under this swap: another job claimed it first (or the remote failed,
-        // in which case the record stays unclaimed and the next pass starts another job).
-        Err(_) => Ok(Err(NotClaimed::ClaimedElsewhere)),
+        // A failed swap is a lost claim only when the record now shows another claim; otherwise
+        // the remote failed and the record stays unclaimed.
+        Err(_) => Ok(Err(
+            match store.read_fresh(std::slice::from_ref(&key_again)) {
+                Ok(mut now) => match now.remove(&key_again) {
+                    Some(stored)
+                        if FiringRecord::parse(&stored.body)
+                            .is_some_and(|r| r.claimed.is_some()) =>
+                    {
+                        NotClaimed::ClaimedElsewhere
+                    }
+                    Some(_) => NotClaimed::RemoteFailed,
+                    None => NotClaimed::Gone,
+                },
+                Err(_) => NotClaimed::RemoteFailed,
+            },
+        )),
     }
 }
 

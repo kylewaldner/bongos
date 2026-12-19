@@ -759,6 +759,12 @@ pub fn run_pass(
                     firings.push(Firing { id: id.clone() });
                 }
             }
+            // A firing a still-pending start carries is already dispatched; its job will claim it.
+            firings.retain(|firing| {
+                !carried
+                    .iter()
+                    .any(|start| start.firing.as_deref() == Some(firing.id.as_str()))
+            });
             firings.sort_by(|a, b| a.id.cmp(&b.id));
             firings
         },
@@ -926,6 +932,7 @@ pub fn run_pass(
             }
         }
     }
+    release_failed_firings(store, &mut report);
     if report.timer == TimerOutcome::Started {
         if limited {
             report.timer = TimerOutcome::Failed("not dispatched: the provider's rate limit".into());
@@ -943,6 +950,50 @@ pub fn run_pass(
         }
     }
     Ok(report)
+}
+
+/// A start whose dispatch failed stays pending (its slot counts until the grace ends), but its
+/// firing was never handed to a job: the record is rewritten without the firing, so the next pass
+/// dispatches it again. A failed rewrite leaves the firing held until the grace ends.
+fn release_failed_firings(store: &dyn PassStore, report: &mut PassReport) {
+    let Some(mut record) = report.record.clone() else {
+        return;
+    };
+    let mut changed = false;
+    for (failed, _) in &report.failed {
+        if failed.firing.is_none() {
+            continue;
+        }
+        for pending in record.pending.iter_mut().filter(|pending| {
+            pending.kind == failed.kind && pending.slot == failed.slot && pending.at == failed.at
+        }) {
+            pending.firing = None;
+            changed = true;
+        }
+    }
+    if !changed {
+        return;
+    }
+    let key = hosted(PASS_RECORD);
+    let version = match store.read_fresh(std::slice::from_ref(&key)) {
+        Ok(mut read) => read.remove(&key).map(|stored| stored.version),
+        Err(_) => None,
+    };
+    let Some(version) = version else {
+        return;
+    };
+    let written = store.swap(vec![PassWrite {
+        key,
+        expected: Some(version),
+        body: record.to_toml_string(),
+    }]);
+    match written {
+        Ok(()) => report.record = Some(record),
+        Err(error) => report
+            .seams
+            .notes
+            .push(format!("a failed start's firing was not released: {error}")),
+    }
 }
 
 impl PassReport {

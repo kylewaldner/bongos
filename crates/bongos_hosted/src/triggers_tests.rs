@@ -347,6 +347,36 @@ fn a_failed_dispatch_leaves_the_firing_unclaimed_and_the_next_pass_dispatches_it
 }
 
 #[test]
+fn a_dispatched_firing_is_not_dispatched_again_within_the_grace_but_is_after_it() {
+    let forge = forge();
+    let mut store = verified_store(&forge, &["build"]);
+    let mut sweep = FakeSweep::new(vec![workflow("nightly", 100)]);
+    let effects = FakeEffects::default();
+    let first = pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_000);
+    assert_eq!(first.started.len(), 1);
+    assert_eq!(lane_dispatches(&forge).len(), 1);
+
+    // Nothing claims the firing: inside the grace the pending start carries it.
+    relist(&mut store);
+    let second = pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_060);
+    assert!(second.started.is_empty());
+    assert_eq!(lane_dispatches(&forge).len(), 1);
+
+    // Past the grace the start is forgotten and the unclaimed firing is dispatched again.
+    relist(&mut store);
+    let third = pass_with(
+        &store,
+        &forge,
+        &mut sweep,
+        &effects,
+        1_800_000_000 + 11 * 60 + 60,
+    );
+    assert_eq!(third.started.len(), 1);
+    assert_eq!(third.started[0].firing.as_deref(), Some("nightly-100"));
+    assert_eq!(lane_dispatches(&forge).len(), 2);
+}
+
+#[test]
 fn a_crash_between_the_mark_and_the_record_loses_the_firing_and_the_pass_names_it() {
     let forge = forge();
     let mut store = verified_store(&forge, &["build"]);
