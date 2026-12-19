@@ -13,6 +13,11 @@
 //!   says why; nothing is marked, so the trigger fires at its next due check.
 //! - A mark without a record means the trigger never fired here; the first swap creates the
 //!   record at sequence 1, and each swap since carries one more.
+//! - A `push` trigger's mark holds the branch tip last fired for ([`RemoteTriggerMarks::fire_tip`]),
+//!   in the same record and the same swap that claims the firing. The first tip seen is only
+//!   recorded (nothing fires), a tip the mark holds fires nothing, and a new tip fires once: the
+//!   engine whose swap wins fires. The mark is never cleared. A record written before tips existed
+//!   has none, and reads as a mark that holds no tip yet.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -40,6 +45,10 @@ pub struct TriggerMark {
     pub engine: EngineId,
     /// When that engine marked it, by its own clock; informational only.
     pub marked_at: u64,
+    /// The branch tip a `push` trigger last fired for; absent for a timer's record and for a
+    /// record written before tips existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip: Option<String>,
 }
 
 impl TriggerMark {
@@ -64,6 +73,28 @@ pub enum RemoteFire<T> {
     Fired(T),
     /// Another swap marked the due time; nothing was fired.
     Skipped { by: EngineId },
+}
+
+/// What a swap of a push trigger's tip came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TipOutcome {
+    /// The mark held no tip: this engine's swap recorded `tip` and nothing fires.
+    Recorded,
+    /// The mark held a tip other than `tip`: this engine's swap moved it, so it fires.
+    Won { previous: String },
+    /// The mark holds `tip` already (set by `by`): nothing fires.
+    Unchanged { by: EngineId },
+}
+
+/// What a sweep of a push trigger came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RemoteTip<T> {
+    /// The first tip seen was recorded; nothing was fired.
+    Recorded,
+    /// This engine moved the tip and its firing ran, answering `T`.
+    Fired(T),
+    /// The tip was marked already, by `by`; nothing was fired.
+    Unchanged { by: EngineId },
 }
 
 /// The record of trigger `name`, or why the name cannot be one.
@@ -156,10 +187,11 @@ impl RemoteTriggerMarks {
                     return Decision::GiveUp;
                 }
                 let next = TriggerMark {
-                    sequence: mark.map_or(0, |mark| mark.sequence) + 1,
+                    sequence: mark.as_ref().map_or(0, |mark| mark.sequence) + 1,
                     last_slot: slot.clone(),
                     engine: self.engine.clone(),
                     marked_at,
+                    tip: mark.and_then(|mark| mark.tip),
                 };
                 match toml::to_string(&next) {
                     Ok(body) => Decision::Writes(vec![RecordWrite {
@@ -185,6 +217,97 @@ impl RemoteTriggerMarks {
         match outcome {
             SwapOutcome::Written(_) => Ok(MarkOutcome::Won),
             SwapOutcome::GaveUp => skipped.context("the mark was never read"),
+        }
+    }
+
+    /// Swaps push trigger `name`'s mark to `tip` unless it holds `tip` already. A swap lost to
+    /// another engine reads again: when that engine marked `tip`, this one does nothing.
+    pub async fn mark_tip(&self, name: &str, tip: &str) -> Result<TipOutcome> {
+        let key = trigger_key(name)?;
+        let keys = [key.clone()];
+        let marked_at = (self.clock)();
+        let marked = DateTime::<Utc>::from_timestamp(marked_at as i64, 0).unwrap_or_default();
+        let mut failed = None;
+        let mut outcome = None;
+        let written = swap_with_retry(
+            self.state.as_ref(),
+            &keys,
+            |fresh| {
+                let mark = match mark_in(fresh, &key) {
+                    Ok(mark) => mark,
+                    Err(error) => {
+                        failed = Some(error);
+                        return Decision::GiveUp;
+                    }
+                };
+                if let Some(mark) = &mark
+                    && mark.tip.as_deref() == Some(tip)
+                {
+                    outcome = Some(TipOutcome::Unchanged {
+                        by: mark.engine.clone(),
+                    });
+                    return Decision::GiveUp;
+                }
+                let previous = mark.as_ref().and_then(|mark| mark.tip.clone());
+                let next = TriggerMark {
+                    sequence: mark.as_ref().map_or(0, |mark| mark.sequence) + 1,
+                    last_slot: mark
+                        .map(|mark| mark.last_slot)
+                        .unwrap_or_else(|| stamp(&marked)),
+                    engine: self.engine.clone(),
+                    marked_at,
+                    tip: Some(tip.to_string()),
+                };
+                outcome = Some(match previous {
+                    Some(previous) => TipOutcome::Won { previous },
+                    None => TipOutcome::Recorded,
+                });
+                match toml::to_string(&next) {
+                    Ok(body) => Decision::Writes(vec![RecordWrite {
+                        key: key.clone(),
+                        expected: fresh.version(&key),
+                        body: Some(body),
+                    }]),
+                    Err(error) => {
+                        failed = Some(anyhow::Error::new(error));
+                        Decision::GiveUp
+                    }
+                }
+            },
+            self.retry,
+            self.waiter.as_ref(),
+        )
+        .await
+        .map_err(anyhow::Error::new)
+        .with_context(|| format!("marking trigger {name} at tip {tip}"))?;
+        if let Some(error) = failed {
+            return Err(error);
+        }
+        let outcome = outcome.context("the mark was never read")?;
+        match (written, &outcome) {
+            (SwapOutcome::Written(_), _) | (SwapOutcome::GaveUp, TipOutcome::Unchanged { .. }) => {
+                Ok(outcome)
+            }
+            (SwapOutcome::GaveUp, _) => Err(anyhow!("the mark of trigger {name} was not written")),
+        }
+    }
+
+    /// The sweep of push trigger `name` that sees `tip`: marks it first, then runs `fire` only
+    /// when this engine's swap moved the mark from another tip. The first tip is only recorded.
+    /// When the mark cannot be swapped `fire` never runs and nothing is marked.
+    pub async fn fire_tip<T, F>(
+        &self,
+        name: &str,
+        tip: &str,
+        fire: impl FnOnce() -> F,
+    ) -> Result<RemoteTip<T>>
+    where
+        F: Future<Output = T>,
+    {
+        match self.mark_tip(name, tip).await? {
+            TipOutcome::Recorded => Ok(RemoteTip::Recorded),
+            TipOutcome::Won { .. } => Ok(RemoteTip::Fired(fire().await)),
+            TipOutcome::Unchanged { by } => Ok(RemoteTip::Unchanged { by }),
         }
     }
 

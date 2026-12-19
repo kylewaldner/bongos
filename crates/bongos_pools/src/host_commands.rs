@@ -375,6 +375,9 @@ fn on_json(on: &On) -> Value {
             "workflow": workflow,
             "result": format!("{result:?}").to_lowercase(),
         }),
+        On::Push { repository, branch } => {
+            json!({ "kind": "push", "repository": repository, "branch": branch })
+        }
     }
 }
 

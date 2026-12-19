@@ -418,6 +418,9 @@ impl Triggers {
                 };
                 let triggers = Triggers(inner);
                 let wait = async_cx.update(|cx| triggers.sweep(cx));
+                // The push triggers ask their remotes; a task that is ready at once while
+                // `github_lanes.enabled` is off.
+                async_cx.update(|cx| triggers.sweep_pushes(cx)).await;
                 drop(triggers);
                 let wait = wait.map_or(WAKE_AT_MOST, |wait| wait.min(WAKE_AT_MOST));
                 background.timer(wait.max(Duration::from_secs(1))).await;

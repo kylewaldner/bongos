@@ -238,6 +238,12 @@ pub struct FiringMarker {
     /// A copying queue trigger's `copied_through` before the claim, given back with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_copied: Option<u64>,
+    /// The branch tip a push trigger's claim recorded as `last_tip`, and the one it replaced
+    /// (`previous_tip`), given back with the claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_tip: Option<String>,
 }
 
 /// The record of one trigger. Times are [`stamp`]s.
@@ -270,6 +276,11 @@ pub struct TriggerRecord {
     /// evaluation, the queue's last item then): it copies only items pushed after it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_through: Option<u64>,
+    /// The branch tip a push trigger last fired for (at its first evaluation, the tip then,
+    /// recorded without firing). Written in the claim's transaction, with the firing record, and
+    /// never cleared: a tip equal to it is a duplicate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_tip: Option<String>,
 }
 
 impl TriggerRecord {
@@ -633,6 +644,13 @@ pub trait TriggerHost {
     /// The primary checkout of the project's repository `name`; with no name, its only one.
     fn project_repository(&self, name: Option<&str>, cx: &App) -> Option<PathBuf>;
 
+    /// Where a push trigger asks for the tip of a branch of the declared code repository
+    /// `repository`: its url and token. `None` (the default) when the repository is not declared
+    /// here or has no url; the trigger is then not swept.
+    fn push_remote(&self, _repository: &str, _cx: &App) -> Option<crate::trigger_push::PushRemote> {
+        None
+    }
+
     /// Whether a run is unattended when its trigger does not say.
     fn project_unattended(&self, _cx: &App) -> bool {
         PROJECT_UNATTENDED.value
@@ -969,6 +987,9 @@ pub(crate) struct FireWith {
     pub(crate) pending: Option<String>,
     /// The item a queue trigger takes in the claim's transaction.
     pub(crate) take: Option<Take>,
+    /// The branch tip a push trigger's firing is for (`push.sha`); the claim records it as the
+    /// record's `last_tip`.
+    pub(crate) tip: Option<String>,
 }
 
 enum Claim {
@@ -1064,18 +1085,30 @@ pub struct FiredItem {
     pub consumed: bool,
 }
 
+/// The source of a push trigger's firing that reads the branch tip it fired for.
+pub const PUSH_SHA_SOURCE: &str = "push.sha";
+
 /// The text one source of a trigger's `inputs` or push `fields` gives: `literal:<text>` is the
-/// text and `item.<field>` the field of the item the firing took (`Ok(None)` when the item does
-/// not set that field). Any other source is refused: a trigger cannot set it, and the
+/// text, `item.<field>` the field of the item the firing took (`Ok(None)` when the item does
+/// not set that field) and `push.sha` the branch tip a push trigger fired for. Any other source is refused: a trigger cannot set it, and the
 /// `pool-references` landing check refuses it too.
 pub fn source_text(
     trigger: &str,
     name: &str,
     source: &str,
     item: Option<&Item>,
+    tip: Option<&str>,
 ) -> Result<Option<String>, String> {
     if let Some(text) = source.strip_prefix("literal:") {
         return Ok(Some(text.to_string()));
+    }
+    if source == PUSH_SHA_SOURCE {
+        return match tip {
+            Some(tip) => Ok(Some(tip.to_string())),
+            None => Err(format!(
+                "trigger {trigger}: `{name}` reads {source}, but the firing is not a push"
+            )),
+        };
     }
     if let Some(field) = source.strip_prefix("item.") {
         return match item {
@@ -1101,10 +1134,11 @@ pub fn trigger_overrides(
     trigger: &str,
     inputs: &BTreeMap<String, String>,
     item: Option<&Item>,
+    tip: Option<&str>,
 ) -> Result<BTreeMap<String, InputValue>, String> {
     let mut overrides = BTreeMap::new();
     for (name, source) in inputs {
-        if let Some(text) = source_text(trigger, name, source, item)? {
+        if let Some(text) = source_text(trigger, name, source, item, tip)? {
             overrides.insert(name.clone(), InputValue::Text(text));
         }
     }
@@ -1117,10 +1151,11 @@ pub fn push_fields(
     trigger: &str,
     fields: &BTreeMap<String, String>,
     item: Option<&Item>,
+    tip: Option<&str>,
 ) -> Result<BTreeMap<String, String>, String> {
     let mut out = BTreeMap::new();
     for (name, source) in fields {
-        if let Some(text) = source_text(trigger, name, source, item)? {
+        if let Some(text) = source_text(trigger, name, source, item, tip)? {
             out.insert(name.clone(), text);
         }
     }
@@ -1163,6 +1198,7 @@ pub fn workflow_request(
     decl: &TriggerDecl,
     run: &str,
     fired: Option<&FiredItem>,
+    tip: Option<&str>,
     host: &dyn TriggerHost,
     cx: &App,
 ) -> Result<StartRequest, String> {
@@ -1210,7 +1246,7 @@ pub fn workflow_request(
         }
     };
     request.workflow = Some(workflow.clone());
-    request.overrides = trigger_overrides(&decl.name, inputs, fired.map(|fired| &fired.item))?;
+    request.overrides = trigger_overrides(&decl.name, inputs, fired.map(|fired| &fired.item), tip)?;
     request.started_by = StartedBy::Trigger;
     request.run_id = Some(run.to_string());
     request.unattended = Some(match fired.filter(|fired| fired.consumed) {
@@ -1473,6 +1509,10 @@ pub(crate) fn hand_back(record: &mut TriggerRecord, marker: &FiringMarker, zone:
     }
     if let Some(previous) = marker.previous_copied {
         record.copied_through = Some(previous);
+    }
+    // A push claim's tip, only while it is still the one recorded.
+    if marker.tip.is_some() && record.last_tip == marker.tip {
+        record.last_tip = marker.previous_tip.clone();
     }
     record.firing = None;
     what
@@ -1899,7 +1939,7 @@ impl Triggers {
                 FireOutcome::Skipped { why }
             }
             Ok(Claim::Claimed { run, item }) => {
-                self.start(decl, run.clone(), item.or(with.item), cx);
+                self.start(decl, run.clone(), item.or(with.item), with.tip, cx);
                 FireOutcome::Claimed { run }
             }
             Ok(Claim::Nothing) => FireOutcome::NothingToTake,
@@ -1945,10 +1985,13 @@ impl Triggers {
             }
             let duplicate = match firing {
                 Firing::Scheduled { slot } => record.last_slot().is_some_and(|last| *slot <= last),
-                Firing::Event { key } => record
-                    .history
-                    .iter()
-                    .any(|entry| entry.key.as_deref() == Some(key.as_str())),
+                Firing::Event { key } => {
+                    record
+                        .history
+                        .iter()
+                        .any(|entry| entry.key.as_deref() == Some(key.as_str()))
+                        || (with.tip.is_some() && record.last_tip == with.tip)
+                }
                 Firing::Manual { .. } => false,
             };
             // A pending condition row whose firing is dealt with (fired already, or skipped
@@ -1998,6 +2041,9 @@ impl Triggers {
                 if let Firing::Scheduled { slot } = firing {
                     record.last_slot = Some(stamp(slot));
                 }
+                if with.tip.is_some() {
+                    record.last_tip = with.tip.clone();
+                }
                 let result = FiringResult::Skipped { why: why.clone() };
                 entry.result = Some(result.clone());
                 record.last_result = Some(result);
@@ -2015,10 +2061,15 @@ impl Triggers {
                 key: entry.key.clone(),
                 pending: with.pending.clone(),
                 previous_copied: None,
+                tip: with.tip.clone(),
+                previous_tip: record.last_tip.clone(),
             });
             if let Firing::Scheduled { slot } = firing {
                 record.last_slot = Some(stamp(slot));
                 record.last_fired = Some(stamp(slot));
+            }
+            if with.tip.is_some() {
+                record.last_tip = with.tip.clone();
             }
             record.last_run = Some(run.clone());
             entry.run = Some(run.clone());
@@ -2135,6 +2186,8 @@ impl Triggers {
             key: None,
             pending: None,
             previous_copied: None,
+            tip: None,
+            previous_tip: None,
         };
         let fired = match take {
             Take::Copy(queue) => {
@@ -2242,7 +2295,14 @@ impl Triggers {
     ///   its writer to an engine host, the handover drain finds no firing in flight. When the
     ///   start fails, the record is rewritten `Failed` by the writer of the moment: here while
     ///   this process still writes the project, else by sending `RecordResult` to the engine host.
-    fn start(&self, decl: TriggerDecl, run: String, fired: Option<FiredItem>, cx: &mut App) {
+    fn start(
+        &self,
+        decl: TriggerDecl,
+        run: String,
+        fired: Option<FiredItem>,
+        tip: Option<String>,
+        cx: &mut App,
+    ) {
         let parts = &self.0.parts;
         let settler = Settler {
             project: parts.project.clone(),
@@ -2339,6 +2399,7 @@ impl Triggers {
                             &decl,
                             &reserved,
                             fired.as_ref(),
+                            tip.as_deref(),
                             host.as_ref(),
                             cx,
                         )
@@ -2370,7 +2431,7 @@ impl Triggers {
                 Action::Push { queue, fields } => {
                     let by = format!("trigger {}", decl.name);
                     let checked = async_cx.update(|cx| {
-                        let fields = push_fields(&decl.name, fields, item)?;
+                        let fields = push_fields(&decl.name, fields, item, tip.as_deref())?;
                         let queues = queues
                             .as_ref()
                             .ok_or_else(|| "this process keeps no queues".to_string())?;

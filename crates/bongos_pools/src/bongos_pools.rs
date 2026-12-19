@@ -62,6 +62,7 @@ pub mod store_test_support;
 pub mod test_support;
 pub mod trigger_conditions;
 pub mod trigger_items;
+pub mod trigger_push;
 pub mod trigger_scheduler;
 pub mod triggers;
 mod triggers_exporter;
@@ -148,7 +149,9 @@ pub use remote_pools::{
 pub use remote_queues::{
     ItemView, QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView, SecondsClock, queue_key,
 };
-pub use remote_triggers::{MarkOutcome, RemoteFire, RemoteTriggerMarks, TriggerMark, trigger_key};
+pub use remote_triggers::{
+    MarkOutcome, RemoteFire, RemoteTip, RemoteTriggerMarks, TipOutcome, TriggerMark, trigger_key,
+};
 pub use run_release::{HoldLevel, ReleaseFilter, ReleasedHold, reacquire_run, release_run};
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
 pub use shows::{
@@ -666,6 +669,8 @@ mod trigger_items_tests;
 mod trigger_preflight_tests;
 #[cfg(test)]
 mod trigger_prop_tests;
+#[cfg(test)]
+mod trigger_push_tests;
 #[cfg(test)]
 mod trigger_scheduler_tests;
 #[cfg(test)]
