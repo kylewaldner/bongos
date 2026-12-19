@@ -1,0 +1,275 @@
+//! Triggers under hosted dispatch: the sweep of the dispatcher pass and the trigger job.
+//!
+//! Only the dispatcher pass sweeps triggers; a lane job does not. In the pass, [`HostedTriggers`]
+//! (the pass's triggers seam) asks a [`TriggerSweep`] which triggers are due and for each:
+//!
+//! 1. A `dispatcher` action is a no-op: it asks lanes to start, which the pass does anyway.
+//! 2. The remote mark (`trigger/<name>`) is claimed by a swap ([`TriggerEffects::claim_mark`]);
+//!    the pass whose swap lost does nothing, so a due time fires once.
+//! 3. A `push` action is written to the remote queue at once.
+//! 4. A `workflow` action cannot run in the pass: the pass writes `hosted/firing-<id>` (the
+//!    trigger's name and inputs) and the plan starts one job of the trigger kind with the input
+//!    `firing=<id>`.
+//!
+//! The mark is claimed before the firing record is written, so a crash between the two loses that
+//! firing (a due time marked is never fired again); the pass record names it. A dispatch call that
+//! fails leaves the record unclaimed, and the next pass dispatches it again.
+//!
+//! The job ([`run_firing`]) claims the record by a swap, so one job wins, and then fires the
+//! trigger once before its lane loop. A job that claimed the record and died is not fired again:
+//! the record stays claimed. The pass deletes a claimed record once the run that claimed it is not
+//! live, and names it in the pass record.
+
+use std::collections::BTreeMap;
+
+use bongos_project_repo_model::authority::RecordKey;
+use serde::{Deserialize, Serialize};
+
+use crate::dispatch::{
+    FIRING_PREFIX, PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport,
+};
+
+/// What a due trigger does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TriggerAction {
+    /// Pushes an item with `text` onto the remote queue `queue`.
+    QueuePush { queue: String, text: String },
+    /// Runs a workflow, in a job of the trigger kind; `inputs` go to the firing record.
+    Workflow { inputs: BTreeMap<String, String> },
+    /// Asks the lanes to start: nothing to do in the pass.
+    Dispatcher,
+}
+
+/// One trigger the sweep found due.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DueTrigger {
+    pub name: String,
+    /// The due time, in unix seconds.
+    pub due: u64,
+    pub action: TriggerAction,
+}
+
+/// The sweep: which triggers are due at `now`, over the project's declarations at the fetched
+/// commit. It holds no state of its own about what fired: the remote mark decides that.
+pub trait TriggerSweep {
+    fn due(&mut self, now: u64) -> Result<Vec<DueTrigger>, String>;
+}
+
+/// The remote writes of a firing.
+pub trait TriggerEffects {
+    /// Swaps the mark of `trigger` to `due`; `true` when this swap won, `false` when the due time
+    /// was marked already.
+    fn claim_mark(&self, trigger: &str, due: u64) -> Result<bool, String>;
+    /// Pushes an item onto the remote queue.
+    fn push_queue(&self, queue: &str, text: &str) -> Result<(), String>;
+}
+
+/// The job that claimed a firing record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FiringClaim {
+    pub engine: String,
+    /// The id of the hosted run of the job (`BONGOS_HOSTED_RUN_ID`).
+    pub run_id: String,
+}
+
+/// The body of `hosted/firing-<id>`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FiringRecord {
+    pub trigger: String,
+    /// The due time the pass fired for, in unix seconds.
+    pub due: u64,
+    #[serde(default)]
+    pub inputs: BTreeMap<String, String>,
+    /// Set by the job that claimed the record; absent while no job has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed: Option<FiringClaim>,
+}
+
+impl FiringRecord {
+    pub fn parse(body: &str) -> Option<FiringRecord> {
+        toml::from_str(body).ok()
+    }
+
+    pub fn to_toml_string(&self) -> String {
+        toml::to_string(self).unwrap_or_default()
+    }
+}
+
+/// The id of the firing of `trigger` for the due time `due`.
+pub fn firing_id(trigger: &str, due: u64) -> String {
+    format!("{trigger}-{due}")
+}
+
+/// The record key of firing `id`.
+pub fn firing_key(id: &str) -> RecordKey {
+    RecordKey::Hosted(format!("{FIRING_PREFIX}{id}"))
+}
+
+/// The pass's triggers seam.
+pub struct HostedTriggers<'a> {
+    pub sweep: &'a mut dyn TriggerSweep,
+    pub effects: &'a dyn TriggerEffects,
+    pub store: &'a dyn PassStore,
+}
+
+impl PassSeams for HostedTriggers<'_> {
+    fn triggers(&mut self, input: &SeamInput) -> SeamReport {
+        let mut report = SeamReport::default();
+        if input.report_only {
+            report
+                .notes
+                .push("triggers: not swept with --report".to_string());
+            return report;
+        }
+        let due = match self.sweep.due(input.now) {
+            Ok(due) => due,
+            Err(error) => {
+                report
+                    .notes
+                    .push(format!("triggers: the sweep failed: {error}"));
+                return report;
+            }
+        };
+        for trigger in due {
+            self.fire(&trigger, &mut report);
+        }
+        report
+    }
+}
+
+impl HostedTriggers<'_> {
+    fn fire(&self, trigger: &DueTrigger, report: &mut SeamReport) {
+        if trigger.action == TriggerAction::Dispatcher {
+            return;
+        }
+        let id = firing_id(&trigger.name, trigger.due);
+        match self.effects.claim_mark(&trigger.name, trigger.due) {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(error) => {
+                report.notes.push(format!(
+                    "trigger {}: its mark could not be claimed: {error}",
+                    trigger.name
+                ));
+                return;
+            }
+        }
+        match &trigger.action {
+            TriggerAction::QueuePush { queue, text } => {
+                if let Err(error) = self.effects.push_queue(queue, text) {
+                    report.firings_lost.push(id);
+                    report.notes.push(format!(
+                        "trigger {}: the push to {queue} failed after its mark was claimed: {error}",
+                        trigger.name
+                    ));
+                }
+            }
+            TriggerAction::Workflow { inputs } => {
+                let record = FiringRecord {
+                    trigger: trigger.name.clone(),
+                    due: trigger.due,
+                    inputs: inputs.clone(),
+                    claimed: None,
+                };
+                let write = PassWrite {
+                    key: firing_key(&id),
+                    expected: None,
+                    body: record.to_toml_string(),
+                };
+                match self.store.swap(vec![write]) {
+                    Ok(()) => report.firings.push(id),
+                    Err(error) => {
+                        report.firings_lost.push(id.clone());
+                        report.notes.push(format!(
+                            "trigger {}: firing {id} was lost: its record could not be written \
+                             after its mark was claimed: {error}",
+                            trigger.name
+                        ));
+                    }
+                }
+            }
+            TriggerAction::Dispatcher => {}
+        }
+    }
+}
+
+/// Why a job did not claim its firing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotClaimed {
+    /// No such record: it was deleted, or never written.
+    Gone,
+    /// Another job claimed it, now or before (a job that died after claiming is not replaced).
+    ClaimedElsewhere,
+}
+
+/// What a job did for its firing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FiringJob {
+    /// The job claimed the record and fired; the text is what firing answered.
+    Fired(String),
+    /// Nothing was fired.
+    NotClaimed(NotClaimed),
+}
+
+/// Claims firing `id` for the job `claimant` by a swap: the record read at its version is written
+/// with the claim. A lost swap is a lost claim: the winner fires.
+pub fn claim_firing(
+    store: &dyn PassStore,
+    id: &str,
+    claimant: FiringClaim,
+) -> Result<Result<FiringRecord, NotClaimed>, String> {
+    let key = firing_key(id);
+    let mut read: Records = store.read_fresh(std::slice::from_ref(&key))?;
+    let Some(stored) = read.remove(&key) else {
+        return Ok(Err(NotClaimed::Gone));
+    };
+    let Some(mut record) = FiringRecord::parse(&stored.body) else {
+        return Err(format!("the firing record {id} cannot be read"));
+    };
+    if record.claimed.is_some() {
+        return Ok(Err(NotClaimed::ClaimedElsewhere));
+    }
+    record.claimed = Some(claimant);
+    let swapped = store.swap(vec![PassWrite {
+        key,
+        expected: Some(stored.version),
+        body: record.to_toml_string(),
+    }]);
+    match swapped {
+        Ok(()) => Ok(Ok(record)),
+        // The record moved under this swap: another job claimed it first (or the remote failed,
+        // in which case the record stays unclaimed and the next pass starts another job).
+        Err(_) => Ok(Err(NotClaimed::ClaimedElsewhere)),
+    }
+}
+
+/// The trigger job's part before its lane loop: claims firing `id` and, when the claim is won,
+/// runs `fire` once with the record.
+pub fn run_firing(
+    store: &dyn PassStore,
+    id: &str,
+    claimant: FiringClaim,
+    fire: &mut dyn FnMut(&FiringRecord) -> Result<String, String>,
+) -> Result<FiringJob, String> {
+    match claim_firing(store, id, claimant)? {
+        Ok(record) => fire(&record).map(FiringJob::Fired),
+        Err(why) => Ok(FiringJob::NotClaimed(why)),
+    }
+}
+
+/// The names of the claimed firing records whose claiming run is not in `live_run_ids`.
+pub fn finished_firings(records: &Records, live_run_ids: &[String]) -> Vec<(String, String)> {
+    let mut finished: Vec<(String, String)> = records
+        .iter()
+        .filter_map(|(key, stored)| {
+            let RecordKey::Hosted(name) = key else {
+                return None;
+            };
+            name.strip_prefix(FIRING_PREFIX)?;
+            let claim = FiringRecord::parse(&stored.body)?.claimed?;
+            (!live_run_ids.contains(&claim.run_id)).then(|| (name.clone(), stored.version.clone()))
+        })
+        .collect();
+    finished.sort();
+    finished
+}

@@ -891,6 +891,38 @@ pub(crate) struct Inner {
     pub(crate) conditions: RefCell<Option<crate::trigger_conditions::ConditionDecls>>,
     /// A drain moves the writer away: no firing claims anything until a take-back.
     drained: Cell<bool>,
+    /// Which part of a hosted project's engines this process is; decides whether the timers are
+    /// swept here.
+    role: Cell<HostedRole>,
+}
+
+/// The environment variable that names the role of an engine under a runner label.
+pub const HOSTED_ROLE_VARIABLE: &str = "BONGOS_HOSTED_ROLE";
+
+/// The role an engine has under hosted dispatch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HostedRole {
+    /// An engine that is not hosted, or the dispatcher pass: sweeps the triggers.
+    #[default]
+    Dispatcher,
+    /// A lane job: no timer is swept here, only the `RunEnded` triggers of its own runs fire.
+    Lane,
+}
+
+impl HostedRole {
+    /// The role named by the value of [`HOSTED_ROLE_VARIABLE`]: `dispatcher` is the dispatcher,
+    /// any other value a lane job; no value means the engine is not hosted.
+    pub fn from_value(value: Option<&str>) -> HostedRole {
+        match value {
+            None | Some("dispatcher") => HostedRole::Dispatcher,
+            Some(_) => HostedRole::Lane,
+        }
+    }
+
+    /// Whether the timers of the triggers are swept by an engine of this role.
+    pub fn sweeps_triggers(self) -> bool {
+        self == HostedRole::Dispatcher
+    }
 }
 
 /// What the triggers read of the project's queues.
@@ -1458,6 +1490,7 @@ impl Triggers {
             remote_queues: RefCell::new(None),
             conditions: RefCell::new(None),
             drained: Cell::new(false),
+            role: Cell::new(HostedRole::default()),
         }))
     }
 
@@ -1494,6 +1527,15 @@ impl Triggers {
     /// host"): a drain sets it, a take-back clears it.
     pub fn set_drained(&self, drained: bool) {
         self.0.drained.set(drained);
+    }
+
+    /// Sets the role of this engine under hosted dispatch; a lane job sweeps no timer.
+    pub fn set_hosted_role(&self, role: HostedRole) {
+        self.0.role.set(role);
+    }
+
+    pub fn hosted_role(&self) -> HostedRole {
+        self.0.role.get()
     }
 
     /// Whether a drain refuses every firing now.

@@ -46,6 +46,30 @@ fn end_runs(bench: &Bench) {
     }
 }
 
+// A lane job of a hosted project (role not dispatcher) never fires a due timer; the dispatcher
+// does, once.
+#[gpui::test]
+fn a_lane_job_does_not_fire_a_due_timer(cx: &mut TestAppContext) {
+    use crate::HostedRole;
+    assert_eq!(HostedRole::from_value(None), HostedRole::Dispatcher);
+    assert_eq!(
+        HostedRole::from_value(Some("dispatcher")),
+        HostedRole::Dispatcher
+    );
+    assert_eq!(HostedRole::from_value(Some("lane")), HostedRole::Lane);
+
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    bench.triggers.set_hosted_role(HostedRole::Lane);
+    bench.at(hours(3));
+    bench.sweep(cx);
+    assert!(bench.engine.requests().is_empty());
+    assert_eq!(bench.record("nightly").last_slot, None);
+
+    bench.triggers.set_hosted_role(HostedRole::Dispatcher);
+    bench.sweep(cx);
+    assert_eq!(bench.engine.requests().len(), 1);
+}
+
 // A slot within the tolerance (30 minutes) is due and fires; an older one is missed, recorded
 // "missed 03:00, not caught up", and `last_slot` moves past it.
 #[gpui::test]

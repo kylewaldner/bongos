@@ -145,6 +145,11 @@ pub trait JobHost {
     fn prepare(&mut self) -> Result<String, String>;
     /// The runner preflight: the profile's install actions, then verify.
     fn preflight(&mut self) -> Result<String, String>;
+    /// The trigger job's firing `firing`: claims the record `hosted/firing-<firing>` by a swap
+    /// and fires its trigger once ([`crate::triggers::run_firing`]). Answers what happened; a
+    /// claim another job won is an answer, not an error. Called once, only for a job started with
+    /// a firing, before its lane starts.
+    fn fire_firing(&mut self, firing: &str) -> Result<String, String>;
     /// `lanes start --only-kind <kind>`.
     fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError>;
     /// `lanes status --json`.
@@ -327,6 +332,21 @@ fn run_started(
                     "github job: {step} failed ({what}); see the detail file in the state directory"
                 ));
                 return EXIT_NOT_READY;
+            }
+        }
+    }
+    if let Some(firing) = &options.firing {
+        match host.fire_firing(firing) {
+            Ok(text) => {
+                host.record("firing", &text);
+                log("github job: firing: done (the trigger)");
+            }
+            Err(text) => {
+                // A claim that was taken is never fired again: the lane goes on.
+                host.record("firing", &text);
+                log(
+                    "github job: firing failed (the trigger); see the detail file in the state directory",
+                );
             }
         }
     }

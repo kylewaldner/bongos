@@ -14,19 +14,22 @@ const NOW: u64 = 1_800_000_000;
 const HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 
 /// A shared state in memory whose swap notes how many dispatch calls the forge had seen.
-struct FakeStore {
-    records: RefCell<Records>,
-    listed: Vec<String>,
-    forge: Arc<FakeForge>,
-    swaps: RefCell<Vec<(Vec<PassWrite>, usize)>>,
-    reads: RefCell<u32>,
-    fail_read: bool,
+pub(crate) struct FakeStore {
+    pub(crate) records: RefCell<Records>,
+    pub(crate) listed: Vec<String>,
+    pub(crate) forge: Arc<FakeForge>,
+    pub(crate) swaps: RefCell<Vec<(Vec<PassWrite>, usize)>>,
+    pub(crate) reads: RefCell<u32>,
+    pub(crate) fail_read: bool,
     /// Bumps the pass record's version just before a swap, as a concurrent caller would.
-    stale_swap: bool,
+    pub(crate) stale_swap: bool,
+    /// A swap that writes a key whose name contains this fails.
+    pub(crate) fail_swap_containing: Option<String>,
+    pub(crate) fail_delete: bool,
 }
 
 impl FakeStore {
-    fn new(forge: &Arc<FakeForge>) -> Self {
+    pub(crate) fn new(forge: &Arc<FakeForge>) -> Self {
         Self {
             records: RefCell::new(Records::new()),
             listed: Vec::new(),
@@ -35,10 +38,12 @@ impl FakeStore {
             reads: RefCell::new(0),
             fail_read: false,
             stale_swap: false,
+            fail_swap_containing: None,
+            fail_delete: false,
         }
     }
 
-    fn put(&self, key: RecordKey, body: &str) {
+    pub(crate) fn put(&self, key: RecordKey, body: &str) {
         let mut records = self.records.borrow_mut();
         let version = format!("v{}", records.len() + 1);
         records.insert(
@@ -50,7 +55,7 @@ impl FakeStore {
         );
     }
 
-    fn pass_record(&self) -> Option<PassRecord> {
+    pub(crate) fn pass_record(&self) -> Option<PassRecord> {
         self.records
             .borrow()
             .get(&RecordKey::Hosted(PASS_RECORD.into()))
@@ -58,7 +63,7 @@ impl FakeStore {
     }
 }
 
-fn dispatch_calls(forge: &FakeForge) -> Vec<Vec<String>> {
+pub(crate) fn dispatch_calls(forge: &FakeForge) -> Vec<Vec<String>> {
     forge
         .calls()
         .into_iter()
@@ -84,7 +89,30 @@ impl PassStore for FakeStore {
         Ok(self.listed.clone())
     }
 
+    fn delete(&self, keys: Vec<(RecordKey, String)>) -> Result<(), String> {
+        if self.fail_delete {
+            return Err("the remote cannot be reached".into());
+        }
+        let mut records = self.records.borrow_mut();
+        for (key, version) in &keys {
+            if records.get(key).map(|stored| &stored.version) != Some(version) {
+                return Err("contention".into());
+            }
+        }
+        for (key, _) in keys {
+            records.remove(&key);
+        }
+        Ok(())
+    }
+
     fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        if let Some(part) = &self.fail_swap_containing
+            && writes
+                .iter()
+                .any(|write| format!("{:?}", write.key).contains(part.as_str()))
+        {
+            return Err("the remote cannot be reached".into());
+        }
         let mut records = self.records.borrow_mut();
         if self.stale_swap
             && let Some(stored) = records.get_mut(&RecordKey::Hosted(PASS_RECORD.into()))
@@ -114,7 +142,7 @@ impl PassStore for FakeStore {
     }
 }
 
-fn settings(kinds: &[(&str, u32)], dispatch: bool) -> HostedSettings {
+pub(crate) fn settings(kinds: &[(&str, u32)], dispatch: bool) -> HostedSettings {
     let mut settings = HostedSettings::default();
     settings.switches.dispatch = dispatch;
     for (kind, cap) in kinds {
@@ -123,7 +151,7 @@ fn settings(kinds: &[(&str, u32)], dispatch: bool) -> HostedSettings {
     settings
 }
 
-fn options(settings: HostedSettings, kinds: &[&str]) -> PassOptions {
+pub(crate) fn options(settings: HostedSettings, kinds: &[&str]) -> PassOptions {
     PassOptions {
         engine: DISPATCHER_ENGINE.into(),
         report_only: false,
@@ -139,7 +167,7 @@ fn options(settings: HostedSettings, kinds: &[&str]) -> PassOptions {
 
 /// A forge whose listings are empty, whose files carry the verified hash and whose dispatches
 /// succeed.
-fn forge() -> Arc<FakeForge> {
+pub(crate) fn forge() -> Arc<FakeForge> {
     let forge = FakeForge::new();
     forge.default_runs_list(Ok(Vec::new()));
     forge.default_workflow_dispatch(Ok(()));
@@ -151,12 +179,12 @@ fn forge() -> Arc<FakeForge> {
 }
 
 /// The text the forge serves for every verified file.
-fn served() -> String {
+pub(crate) fn served() -> String {
     format!("# generated\n{HASH_MARKER}{HASH}\nname: x\n")
 }
 
 /// A store with a passed verify of every file the pass uses.
-fn verified_store(forge: &Arc<FakeForge>, kinds: &[&str]) -> FakeStore {
+pub(crate) fn verified_store(forge: &Arc<FakeForge>, kinds: &[&str]) -> FakeStore {
     let store = FakeStore::new(forge);
     let kinds: Vec<String> = kinds.iter().map(|k| k.to_string()).collect();
     let record = VerifyRecord {
@@ -179,7 +207,9 @@ fn verified_store(forge: &Arc<FakeForge>, kinds: &[&str]) -> FakeStore {
     store
 }
 
-fn ready(per_kind: &[(&str, usize)]) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> {
+pub(crate) fn ready(
+    per_kind: &[(&str, usize)],
+) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> {
     let map: BTreeMap<String, Vec<WorkItem>> = per_kind
         .iter()
         .map(|(kind, n)| (kind.to_string(), vec![WorkItem::default(); *n]))
@@ -187,7 +217,7 @@ fn ready(per_kind: &[(&str, usize)]) -> impl Fn(&Records) -> BTreeMap<String, Ve
     move |_| map.clone()
 }
 
-fn run(name: &str, status: &str) -> RunInfo {
+pub(crate) fn run(name: &str, status: &str) -> RunInfo {
     RunInfo {
         id: 1,
         status: status.into(),
@@ -200,7 +230,7 @@ fn run(name: &str, status: &str) -> RunInfo {
     }
 }
 
-fn pass(
+pub(crate) fn pass(
     store: &FakeStore,
     forge: &FakeForge,
     explain: &Explain,

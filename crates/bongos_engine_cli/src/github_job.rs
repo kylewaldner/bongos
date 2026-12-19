@@ -163,6 +163,25 @@ impl JobHost for CliJobHost<'_> {
         Ok(Self::json(&text)?["cancel"].as_bool().unwrap_or(false))
     }
 
+    fn fire_firing(&mut self, firing: &str) -> Result<String, String> {
+        let text = self.github("firing", json!({ "firing": firing }))?;
+        let answer = Self::json(&text)?;
+        if answer["claimed"].as_bool() != Some(true) {
+            return Ok(format!(
+                "not fired: {}",
+                answer["why"].as_str().unwrap_or("not claimed")
+            ));
+        }
+        let trigger = answer["trigger"]
+            .as_str()
+            .ok_or_else(|| "the claimed firing names no trigger".to_string())?;
+        self.run(extension(
+            "trigger",
+            "fire",
+            json!({ "name": trigger, "scheduled": false }),
+        ))
+    }
+
     fn prepare(&mut self) -> Result<String, String> {
         self.github("prepare", json!({}))
     }

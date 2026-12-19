@@ -10,6 +10,7 @@
 //! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
 //! - [`progress`]: the progress a hosted lane publishes for its live run, and the cancel record.
 //! - [`set_up`]: the logic of `github: set up`, UI-free.
+//! - [`triggers`]: the trigger sweep of the dispatcher pass and the trigger job.
 //! - [`verify_job`]: the verify job of `github verify-job` and the window's wait for its record.
 
 pub mod checkouts;
@@ -20,6 +21,7 @@ pub mod job;
 pub mod progress;
 pub mod requirements;
 pub mod set_up;
+pub mod triggers;
 pub mod verify_job;
 
 #[cfg(test)]
@@ -38,5 +40,7 @@ mod progress_tests;
 mod requirements_tests;
 #[cfg(test)]
 mod set_up_tests;
+#[cfg(test)]
+mod triggers_tests;
 #[cfg(test)]
 mod verify_job_tests;
