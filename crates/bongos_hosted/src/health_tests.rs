@@ -580,6 +580,25 @@ fn a_claim_commit_seen_anew_starts_its_grace_again() {
 }
 
 #[test]
+fn a_needs_you_item_with_an_invalid_id_is_skipped_and_the_others_are_still_written() {
+    let halted = "state = \"halted\"\n[note]\nattempts = 3\nclass = \"runner-lost\"\ntree = \"x\"\ncancels = 0\n";
+    let read = Read::default()
+        .put(task("has space"), halted)
+        .put(task("good"), halted)
+        .0;
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(true);
+    let report = pass.run(&mut fake, &read);
+    assert!(has(&report, "task has space was skipped"), "{report:?}");
+    assert!(!has(&report, "could not be read"), "{report:?}");
+    assert_eq!(fake.created.len(), 1, "{:?}", fake.created);
+    let RecordKey::Inbox(id) = &fake.created[0].0 else {
+        panic!("not an inbox key");
+    };
+    assert!(id.contains("good"), "{id}");
+}
+
+#[test]
 fn the_last_attempt_halts_and_writes_exactly_one_needs_you_item() {
     let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
     let mut fake = Fake::new(&read);
