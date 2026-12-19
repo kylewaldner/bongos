@@ -24,13 +24,16 @@
 //!   claim ([`RemoteTriggerMarks::settle_tip`]); when its claim refused, skipped or failed, or the
 //!   claim is handed back later, it gives the tip back ([`RemoteTriggerMarks::give_back_tip`]): the
 //!   mark holds the tip before it again, so the tip is fired by the next sweep that sees it. A
-//!   pending claim of another engine for the tip swept fires nothing here, while that engine's
-//!   ledger ref still changes; once this reader has seen it unchanged for the lock expiry (an
-//!   engine that stopped between its swap and its settle) the claim is taken over and fired here.
-//!   An engine always takes over its own pending claim (it stopped before settling it): its own
-//!   record then says whether the firing was written. So a tip is never lost; it fires twice only
-//!   when an engine wrote its firing and stopped before settling, and stayed away longer than
-//!   the lock expiry.
+//!   skipped claim (the run before is still active) is final, as it is locally: the tip is
+//!   settled, not given back. A pending claim of another engine for the tip swept fires nothing
+//!   here, while that engine's ledger ref still changes; once a sweeping engine has seen it
+//!   unchanged for the lock expiry (an engine that stopped between its swap and its settle) the
+//!   claim is taken over and fired there. An engine always takes over its own pending claim after
+//!   a restart (it stopped before settling it): its own record then says whether the firing was
+//!   written. So a tip is never lost; it fires twice only when an engine wrote its firing and
+//!   stopped before settling, and stayed away longer than the lock expiry. Only sweeping engines
+//!   and a restarted engine take claims over: the dispatcher pass builds its marks afresh for each
+//!   dispatch, so it never sees a claim as stale and leaves another engine's pending claim alone.
 //! - The dispatcher pass writes its firing record on the remote, in the same swap as the mark
 //!   ([`RemoteTriggerMarks::mark_tip_with`], [`RemoteTriggerMarks::mark_with`]), so it leaves no
 //!   pending claim: both are written or neither is.

@@ -225,11 +225,15 @@ impl Triggers {
         match marks.mark_tip(name, tip).await {
             Ok(TipOutcome::Won { .. }) => {
                 let outcome = async_cx.update(|cx| self.fire_push(name, tip, cx));
-                // A firing written here (now, or before: a duplicate) keeps the tip; any other
-                // outcome wrote no firing, so the tip goes back for the next sweep to fire.
+                // A firing written here (now, or before: a duplicate) keeps the tip, and so does
+                // a skip (the run before is still active): the claim dealt with the tip, here as
+                // on the remote, so it fires on no engine later. Any other outcome wrote no
+                // firing, so the tip goes back for the next sweep to fire.
                 let kept = matches!(
                     outcome,
-                    FireOutcome::Claimed { .. } | FireOutcome::Duplicate
+                    FireOutcome::Claimed { .. }
+                        | FireOutcome::Duplicate
+                        | FireOutcome::Skipped { .. }
                 );
                 let settled = if kept {
                     marks.settle_tip(name, tip).await

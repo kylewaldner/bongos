@@ -571,11 +571,11 @@ async fn an_engine_takes_over_its_own_claim_left_by_a_crash(cx: &mut TestAppCont
     assert_eq!(bench.engine.requests().len(), 1);
 }
 
-// Invariant: a claim here that writes no firing gives the tip back. An engine whose claim is
-// skipped (its last run still active) restores the mark to the tip before, so another engine that
-// is not busy fires the tip; the engine that skipped it does not fire it later.
+// Invariant: a skipped claim is final, on the remote as it is locally. An engine whose claim is
+// skipped (its last run still active) deals with the tip: the mark keeps it, settled, so no engine
+// fires it later, whichever sweeps next and whether or not the run has ended.
 #[gpui::test]
-async fn a_skipped_claim_gives_the_tip_back_on_the_remote(cx: &mut TestAppContext) {
+async fn a_skipped_claim_keeps_the_tip_on_the_remote(cx: &mut TestAppContext) {
     let mut origin = Origin::new();
     origin.push_commit();
     let desk = bench_over(&origin, cx);
@@ -591,7 +591,7 @@ async fn a_skipped_claim_gives_the_tip_back_on_the_remote(cx: &mut TestAppContex
     sweep(&desk, cx).await;
     sweep(&laptop, cx).await;
 
-    let busy = origin.push_commit();
+    origin.push_commit();
     sweep(&desk, cx).await;
     assert_eq!(desk.engine.requests().len(), 1);
 
@@ -602,20 +602,23 @@ async fn a_skipped_claim_gives_the_tip_back_on_the_remote(cx: &mut TestAppContex
         desk.record(TRIGGER).last_result,
         Some(crate::FiringResult::Skipped { .. })
     ));
+    assert_eq!(desk.record(TRIGGER).last_tip, Some(next.clone()));
     let mark = mark_of(&remote);
-    assert_eq!(mark.tip, Some(busy), "the tip went back");
+    assert_eq!(mark.tip, Some(next.clone()), "the tip stays dealt with");
     assert_eq!(mark.pending, None);
 
     sweep(&laptop, cx).await;
-    assert_eq!(laptop.engine.requests().len(), 1);
-    assert_eq!(sha_of(&laptop, 0), next);
+    assert!(
+        laptop.engine.requests().is_empty(),
+        "no engine fires it later"
+    );
     assert_eq!(mark_of(&remote).tip, Some(next));
 
     end_runs(&desk);
     sweep(&desk, cx).await;
     sweep(&laptop, cx).await;
     assert_eq!(desk.engine.requests().len(), 1);
-    assert_eq!(laptop.engine.requests().len(), 1);
+    assert!(laptop.engine.requests().is_empty());
 }
 
 // Invariant: crash between two writes, handed back. A claim whose run never started is handed back
@@ -666,6 +669,70 @@ async fn a_handed_back_claim_gives_the_tip_back_on_the_remote(cx: &mut TestAppCo
     assert_eq!(bench.engine.requests().len(), 1);
     assert_eq!(sha_of(&bench, 0), tip);
     assert_eq!(mark_of(&remote).tip, Some(tip));
+}
+
+// Invariant: a handed-back claim whose give-back did not reach the remote is given back by this
+// engine's next sweep: the mark holds the tip, this engine moved it there, and its own record holds
+// neither the tip nor a firing of it. That sweep only gives the tip back; the one after fires it.
+#[gpui::test]
+async fn a_give_back_that_failed_is_retried_by_the_next_sweep(cx: &mut TestAppContext) {
+    let mut origin = Origin::new();
+    let first = origin.push_commit();
+    let bench = bench_over(&origin, cx);
+    let remote = Arc::new(FakeRemote::default());
+    let marks = marks(&remote, "desk");
+    bench.triggers.set_remote_marks(marks.clone());
+    sweep(&bench, cx).await;
+    let tip = origin.push_commit();
+
+    let outcome = futures::executor::block_on(marks.mark_tip(TRIGGER, &tip)).unwrap();
+    assert!(matches!(outcome, TipOutcome::Won { .. }), "{outcome:?}");
+    let with = FireWith {
+        tip: Some(tip.clone()),
+        ..FireWith::default()
+    };
+    cx.update(|cx| {
+        let key = format!("push {tip}");
+        let outcome = bench
+            .triggers
+            .fire_with(TRIGGER, Firing::Event { key }, with, cx);
+        assert!(
+            matches!(outcome, FireOutcome::Claimed { .. }),
+            "{outcome:?}"
+        );
+        drop(bench.triggers.starts().take_all());
+    });
+    cx.run_until_parked();
+    assert!(futures::executor::block_on(marks.settle_tip(TRIGGER, &tip)).unwrap());
+
+    // The claim is handed back here while the remote cannot be reached: its give-back fails.
+    remote.set_unreachable(true);
+    let settled = cx.update(|cx| bench.triggers.settle_markers(cx));
+    assert_eq!(settled.handed_back, vec![TRIGGER.to_string()]);
+    cx.run_until_parked();
+    remote.set_unreachable(false);
+    assert_eq!(
+        mark_of(&remote).tip,
+        Some(tip.clone()),
+        "the give-back failed"
+    );
+    assert_eq!(bench.record(TRIGGER).last_tip, Some(first.clone()));
+
+    sweep(&bench, cx).await;
+    assert!(
+        bench.engine.requests().is_empty(),
+        "this sweep gives back only"
+    );
+    let mark = mark_of(&remote);
+    assert_eq!(mark.tip, Some(first));
+    assert_eq!(mark.pending, None);
+
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(sha_of(&bench, 0), tip);
+    assert_eq!(mark_of(&remote).tip, Some(tip));
+    sweep(&bench, cx).await;
+    assert_eq!(bench.engine.requests().len(), 1, "the tip fires once");
 }
 
 // `keep_host_alive` counts a push trigger as a swept trigger while `github_lanes.enabled` is on,
