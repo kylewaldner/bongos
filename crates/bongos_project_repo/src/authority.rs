@@ -725,7 +725,8 @@ pub enum SwapOutcome {
 /// Reads `keys` fresh, asks `decide` what to write, and swaps. When the swap is lost to another
 /// engine it waits (`policy`'s delay through `waiter`), reads again and decides again from the
 /// new read, up to `policy.max` retries; then it answers `StateError::Contention` with the
-/// number of tries. Any other error ends it at once.
+/// number of tries. A read that meets contention (a ref git could not lock while another writer
+/// held it) is tried again the same way. Any other error ends it at once.
 pub async fn swap_with_retry(
     state: &dyn SharedState,
     keys: &[RecordKey],
@@ -735,12 +736,15 @@ pub async fn swap_with_retry(
 ) -> Result<SwapOutcome, StateError> {
     let mut retries = 0u32;
     loop {
-        let fresh = state.read_fresh(keys).await.map_err(state_error)?;
-        let writes = match decide(&fresh) {
-            Decision::GiveUp => return Ok(SwapOutcome::GaveUp),
-            Decision::Writes(writes) => writes,
+        let swapped = match state.read_fresh(keys).await.map_err(state_error) {
+            Ok(fresh) => match decide(&fresh) {
+                Decision::GiveUp => return Ok(SwapOutcome::GaveUp),
+                Decision::Writes(writes) => state.swap(writes).await,
+            },
+            Err(error @ StateError::Contention { .. }) => Err(error),
+            Err(error) => return Err(error),
         };
-        match state.swap(writes).await {
+        match swapped {
             Ok(swapped) => return Ok(SwapOutcome::Written(swapped)),
             Err(StateError::Contention { .. }) => {
                 if policy.exhausted(retries) {
