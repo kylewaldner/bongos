@@ -251,6 +251,9 @@ unsandboxed = "allow"
 enabled = true
 fresh_seconds = 5
 refresh_interval_seconds = 5
+# The remote is a local bare repository: GitHub's six pushes a minute would hold each job's ledger
+# rows and its end's give-back behind whole minutes of the write budget.
+max_writes_per_minute = 600
 
 [runner.settings.github_lanes]
 enabled = true
@@ -977,7 +980,7 @@ say "smoke: run 6511 continued the dead job's pushed work; $CONTINUED holds it w
 
 # ---------------------------------------------------------------------------------------------
 # The stages that are not built yet, each with the step that passes it.
-for pending in "trigger job (step 24)" "merged (step 27)" \
+for pending in "trigger job (step 24)" "merged (step 27: waits for results shared with the hosted dispatcher)" \
   "publish, flag, keys and gate not asked (step 39)"; do
   say "stage-pending $pending"
 done
