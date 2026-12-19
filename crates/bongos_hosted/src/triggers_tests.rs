@@ -44,7 +44,8 @@ impl TriggerSweep for FakeSweep {
 #[derive(Default)]
 struct FakeEffects {
     marks: RefCell<BTreeMap<String, u64>>,
-    pushed: RefCell<Vec<(String, String)>>,
+    tips: RefCell<BTreeMap<String, String>>,
+    pushed: RefCell<Vec<(String, BTreeMap<String, String>)>>,
 }
 
 impl TriggerEffects for FakeEffects {
@@ -57,10 +58,24 @@ impl TriggerEffects for FakeEffects {
         Ok(true)
     }
 
-    fn push_queue(&self, queue: &str, text: &str) -> Result<(), String> {
+    fn claim_tip(&self, trigger: &str, tip: &str) -> Result<TipClaim, String> {
+        let mut tips = self.tips.borrow_mut();
+        match tips.insert(trigger.to_string(), tip.to_string()) {
+            None => Ok(TipClaim::Recorded),
+            Some(held) if held == tip => Ok(TipClaim::Unchanged),
+            Some(_) => Ok(TipClaim::Moved),
+        }
+    }
+
+    fn push_queue(
+        &self,
+        _trigger: &str,
+        queue: &str,
+        fields: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
         self.pushed
             .borrow_mut()
-            .push((queue.to_string(), text.to_string()));
+            .push((queue.to_string(), fields.clone()));
         Ok(())
     }
 }
@@ -69,6 +84,7 @@ fn workflow(name: &str, due: u64) -> DueTrigger {
     DueTrigger {
         name: name.to_string(),
         due,
+        tip: None,
         action: TriggerAction::Workflow {
             inputs: BTreeMap::from([("flavor".to_string(), "full".to_string())]),
         },
@@ -169,19 +185,56 @@ fn a_queue_push_action_lands_in_the_remote_queue_at_once() {
     let mut sweep = FakeSweep::new(vec![DueTrigger {
         name: "feed".to_string(),
         due: 5,
+        tip: None,
         action: TriggerAction::QueuePush {
             queue: "inbox".to_string(),
-            text: "look at it".to_string(),
+            fields: BTreeMap::from([("text".to_string(), "look at it".to_string())]),
         },
     }]);
     let effects = FakeEffects::default();
     pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_000);
     assert_eq!(
         *effects.pushed.borrow(),
-        [("inbox".to_string(), "look at it".to_string())]
+        [(
+            "inbox".to_string(),
+            BTreeMap::from([("text".to_string(), "look at it".to_string())])
+        )]
     );
     assert!(firing_names(&store).is_empty());
     assert!(lane_dispatches(&forge).is_empty());
+}
+
+fn on_tip(name: &str, due: u64, tip: &str) -> DueTrigger {
+    DueTrigger {
+        tip: Some(tip.to_string()),
+        ..workflow(name, due)
+    }
+}
+
+#[test]
+fn a_push_trigger_fires_once_for_a_new_tip_and_the_first_tip_only_records() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let effects = FakeEffects::default();
+
+    // The first tip is recorded and fires nothing.
+    let mut sweep = FakeSweep::new(vec![on_tip("deploy", 100, "aaaa")]);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_000);
+    assert!(firing_names(&store).is_empty());
+    assert!(effects.marks.borrow().is_empty());
+    assert_eq!(effects.tips.borrow().get("deploy").unwrap(), "aaaa");
+
+    // The same tip again fires nothing.
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_060);
+    assert!(firing_names(&store).is_empty());
+
+    // A new tip fires once, with the inputs the sweep resolved, whatever the due time.
+    let mut sweep = FakeSweep::new(vec![on_tip("deploy", 200, "bbbb")]);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_120);
+    assert_eq!(firing_names(&store), ["firing-deploy-200"]);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_180);
+    assert_eq!(firing_names(&store), ["firing-deploy-200"]);
+    assert_eq!(lane_dispatches(&forge).len(), 1);
 }
 
 #[test]
@@ -191,6 +244,7 @@ fn a_dispatcher_action_is_a_no_op_in_the_pass() {
     let mut sweep = FakeSweep::new(vec![DueTrigger {
         name: "wake".to_string(),
         due: 5,
+        tip: None,
         action: TriggerAction::Dispatcher,
     }]);
     let effects = FakeEffects::default();

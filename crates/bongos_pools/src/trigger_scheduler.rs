@@ -38,7 +38,7 @@ pub const WAKE_AT_MOST: Duration = Duration::from_secs(60);
 
 /// The most slots one sweep of a trigger looks at from its `last_slot` on; past them it looks
 /// only at the slots just before the tolerance.
-const MAX_SLOTS: usize = 1000;
+pub(crate) const MAX_SLOTS: usize = 1000;
 
 /// The most missed slots one sweep records one by one in a trigger's history.
 const MISSED_NOTES: usize = 10;
@@ -96,7 +96,7 @@ pub fn slot_label(slot: &DateTime<Utc>, zone: Zone) -> String {
 
 /// The slots of `schedule` in `(after, until]`, the earliest `cap` of them, and whether there
 /// are more.
-fn slots_between(
+pub(crate) fn slots_between(
     schedule: &Schedule,
     after: DateTime<Utc>,
     until: DateTime<Utc>,
@@ -120,7 +120,7 @@ fn slots_between(
 }
 
 /// A span that holds the latest slots of `schedule` before any time.
-fn tail_window(schedule: &Schedule) -> chrono::Duration {
+pub(crate) fn tail_window(schedule: &Schedule) -> chrono::Duration {
     match schedule {
         Schedule::At { .. } => chrono::Duration::days(9),
         Schedule::Every(interval) => chrono::Duration::from_std(*interval)
@@ -198,7 +198,7 @@ impl Triggers {
     /// Sweeps every timer trigger once: fires its due slot and records its missed ones. How
     /// long until the earliest next slot; `None` when no timer has one.
     pub fn sweep(&self, cx: &mut App) -> Option<Duration> {
-        if !self.hosted_role().sweeps_triggers() {
+        if !self.hosted_role().sweeps_timers() {
             return None;
         }
         let now = self.now();

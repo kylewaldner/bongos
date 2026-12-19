@@ -621,3 +621,62 @@ async fn a_manual_firing_of_a_push_trigger_has_no_sha(cx: &mut TestAppContext) {
     );
     assert!(bench.engine.requests().is_empty());
 }
+
+// A hosted firing's stored inputs are the texts the workflow starts with, in place of the
+// declaration's sources: a firing job reads no `push.sha`, the pass resolved it.
+#[gpui::test]
+async fn a_firing_with_stored_inputs_starts_the_workflow_with_them(cx: &mut TestAppContext) {
+    let origin = Origin::new();
+    let bench = bench_over(&origin, cx);
+    let tip = "0123456789abcdef0123456789abcdef01234567".to_string();
+    let with = FireWith {
+        inputs: Some(std::collections::BTreeMap::from([(
+            "sha".to_string(),
+            tip.clone(),
+        )])),
+        ..FireWith::default()
+    };
+    let outcome = cx.update(|cx| {
+        bench.triggers.fire_with(
+            TRIGGER,
+            Firing::Manual {
+                by: "kim".to_string(),
+            },
+            with,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert!(
+        matches!(outcome, FireOutcome::Claimed { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(sha_of(&bench, 0), tip);
+}
+
+// The `trigger fire` command carries the stored inputs, and a command without them still parses.
+#[test]
+fn the_fire_command_carries_stored_inputs_when_it_has_them() {
+    let with: crate::TriggersCommand = serde_json::from_value(serde_json::json!({
+        "verb": "fire", "name": "t", "inputs": { "sha": "abc" },
+    }))
+    .unwrap();
+    assert!(matches!(
+        with,
+        crate::TriggersCommand::Fire { inputs: Some(inputs), .. } if inputs["sha"] == "abc"
+    ));
+    let without: crate::TriggersCommand =
+        serde_json::from_value(serde_json::json!({ "verb": "fire", "name": "t" })).unwrap();
+    assert!(matches!(
+        without,
+        crate::TriggersCommand::Fire { inputs: None, .. }
+    ));
+    let null: crate::TriggersCommand =
+        serde_json::from_value(serde_json::json!({ "verb": "fire", "name": "t", "inputs": null }))
+            .unwrap();
+    assert!(matches!(
+        null,
+        crate::TriggersCommand::Fire { inputs: None, .. }
+    ));
+}

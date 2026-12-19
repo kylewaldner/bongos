@@ -178,7 +178,11 @@ impl JobHost for CliJobHost<'_> {
         self.run(extension(
             "trigger",
             "fire",
-            json!({ "name": trigger, "scheduled": false }),
+            json!({
+                "name": trigger,
+                "scheduled": false,
+                "inputs": answer["inputs"].clone(),
+            }),
         ))
     }
 

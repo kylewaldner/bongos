@@ -403,6 +403,7 @@ pub fn trigger_reply(
             name,
             scheduled,
             person,
+            inputs,
         } => {
             let decl = triggers
                 .decl(&name)
@@ -426,7 +427,11 @@ pub fn trigger_reply(
                     by: by_of(person.as_deref(), may_attest),
                 }
             };
-            fired_reply(&name, triggers.fire(&name, firing, cx))
+            let with = crate::triggers::FireWith {
+                inputs,
+                ..Default::default()
+            };
+            fired_reply(&name, triggers.fire_with(&name, firing, with, cx))
         }
         TriggersCommand::List => {
             let writer = triggers

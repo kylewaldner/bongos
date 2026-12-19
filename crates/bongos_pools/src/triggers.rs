@@ -173,6 +173,12 @@ pub enum TriggersCommand {
         /// executable.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
+        /// The inputs a hosted firing stored (`hosted/firing-<id>`), as the texts the workflow
+        /// starts with. When present they replace the sources of the declaration's `inputs`
+        /// (which a push trigger's `push.sha` could not be read from here); absent, the
+        /// declaration's sources are read.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        inputs: Option<BTreeMap<String, String>>,
     },
     /// `trigger list`: the declared triggers and their records.
     List,
@@ -798,6 +804,10 @@ impl TriggerHost for AppTriggerHost {
         bongos_workflow::ProjectUnattended::choice(&self.project, cx).value
     }
 
+    fn push_remote(&self, repository: &str, cx: &App) -> Option<crate::trigger_push::PushRemote> {
+        crate::hosted_pass::declared_push_remote(&self.project, repository, cx)
+    }
+
     fn project_repository(&self, name: Option<&str>, cx: &App) -> Option<PathBuf> {
         let inputs = LocationInputs::from_app(&self.project, cx).ok()?;
         match name {
@@ -920,26 +930,37 @@ pub const HOSTED_ROLE_VARIABLE: &str = "BONGOS_HOSTED_ROLE";
 /// The role an engine has under hosted dispatch.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HostedRole {
-    /// An engine that is not hosted, or the dispatcher pass: sweeps the triggers.
+    /// An engine that is not hosted: sweeps the timers and the push triggers itself.
     #[default]
+    Unhosted,
+    /// The engine of the dispatcher pass: the pass sweeps the timers and the push triggers (once,
+    /// through the remote marks), so this engine's own scheduler does not. It still watches the
+    /// queues, which the pass does not.
     Dispatcher,
     /// A lane job: no timer is swept here, only the `RunEnded` triggers of its own runs fire.
     Lane,
 }
 
 impl HostedRole {
-    /// The role named by the value of [`HOSTED_ROLE_VARIABLE`]: `dispatcher` is the dispatcher,
-    /// any other value a lane job; no value means the engine is not hosted.
+    /// The role named by the value of [`HOSTED_ROLE_VARIABLE`]: `dispatcher` is the dispatcher
+    /// pass's engine, any other value a lane job; no value means the engine is not hosted.
     pub fn from_value(value: Option<&str>) -> HostedRole {
         match value {
-            None | Some("dispatcher") => HostedRole::Dispatcher,
+            None => HostedRole::Unhosted,
+            Some("dispatcher") => HostedRole::Dispatcher,
             Some(_) => HostedRole::Lane,
         }
     }
 
-    /// Whether the timers of the triggers are swept by an engine of this role.
+    /// Whether the timers and the push triggers are swept by an engine of this role: only an
+    /// engine that is not hosted does; under a runner label the dispatcher pass sweeps them.
+    pub fn sweeps_timers(self) -> bool {
+        self == HostedRole::Unhosted
+    }
+
+    /// Whether the queue and condition triggers are watched by an engine of this role.
     pub fn sweeps_triggers(self) -> bool {
-        self == HostedRole::Dispatcher
+        self != HostedRole::Lane
     }
 }
 
@@ -990,6 +1011,9 @@ pub(crate) struct FireWith {
     /// The branch tip a push trigger's firing is for (`push.sha`); the claim records it as the
     /// record's `last_tip`.
     pub(crate) tip: Option<String>,
+    /// The texts the workflow starts with, in place of the declaration's sources (a hosted
+    /// firing's stored inputs).
+    pub(crate) inputs: Option<BTreeMap<String, String>>,
 }
 
 enum Claim {
@@ -1199,6 +1223,7 @@ pub fn workflow_request(
     run: &str,
     fired: Option<&FiredItem>,
     tip: Option<&str>,
+    stored: Option<&BTreeMap<String, String>>,
     host: &dyn TriggerHost,
     cx: &App,
 ) -> Result<StartRequest, String> {
@@ -1246,7 +1271,13 @@ pub fn workflow_request(
         }
     };
     request.workflow = Some(workflow.clone());
-    request.overrides = trigger_overrides(&decl.name, inputs, fired.map(|fired| &fired.item), tip)?;
+    request.overrides = match stored {
+        Some(stored) => stored
+            .iter()
+            .map(|(name, text)| (name.clone(), InputValue::Text(text.clone())))
+            .collect(),
+        None => trigger_overrides(&decl.name, inputs, fired.map(|fired| &fired.item), tip)?,
+    };
     request.started_by = StartedBy::Trigger;
     request.run_id = Some(run.to_string());
     request.unattended = Some(match fired.filter(|fired| fired.consumed) {
@@ -1939,7 +1970,14 @@ impl Triggers {
                 FireOutcome::Skipped { why }
             }
             Ok(Claim::Claimed { run, item }) => {
-                self.start(decl, run.clone(), item.or(with.item), with.tip, cx);
+                self.start(
+                    decl,
+                    run.clone(),
+                    item.or(with.item),
+                    with.tip,
+                    with.inputs,
+                    cx,
+                );
                 FireOutcome::Claimed { run }
             }
             Ok(Claim::Nothing) => FireOutcome::NothingToTake,
@@ -2301,6 +2339,7 @@ impl Triggers {
         run: String,
         fired: Option<FiredItem>,
         tip: Option<String>,
+        stored: Option<BTreeMap<String, String>>,
         cx: &mut App,
     ) {
         let parts = &self.0.parts;
@@ -2400,6 +2439,7 @@ impl Triggers {
                             &reserved,
                             fired.as_ref(),
                             tip.as_deref(),
+                            stored.as_ref(),
                             host.as_ref(),
                             cx,
                         )

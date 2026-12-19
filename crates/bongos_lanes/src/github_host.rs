@@ -40,6 +40,7 @@ use bongos_hosted::progress::{
     cancel_requested,
 };
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
+use bongos_hosted::triggers::{HostedTriggers, TriggerEffects, TriggerSweep};
 use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::WorkItem;
@@ -52,7 +53,9 @@ use bongos_project_repo::{
     DefinitionFolders, GithubLanesSettings, PeerIdentity, ProjectRepo, SharedWrites, StateReader,
 };
 use bongos_project_repo_model::Problem;
-use bongos_project_repo_model::authority::{AuthorityRecord, LOCAL, RecordKey, RecordKind};
+use bongos_project_repo_model::authority::{
+    AuthorityRecord, EngineId, LOCAL, RecordKey, RecordKind, RetryPolicy,
+};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_engine::pr_watch;
 use bongos_work_engine::project_repos::OpenProjectRepos;
@@ -142,7 +145,7 @@ fn local_in_project_file(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{local_in_project_file, validate_hosted_folder};
+    use super::{local_in_project_file, push_branches, validate_hosted_folder};
 
     #[test]
     fn the_hosted_settings_file_is_validated_with_its_lines() {
@@ -154,6 +157,35 @@ mod tests {
         assert!(problems[0].reason.starts_with("line 2: "), "{problems:?}");
         let other = std::path::Path::new("github/notes.md");
         assert!(validate_hosted_folder(other, "anything").is_empty());
+    }
+
+    #[test]
+    fn the_push_branches_are_those_the_push_triggers_watch() {
+        let text = r#"schema = 1
+[[trigger]]
+name = "deploy"
+on = { push = { repository = "app", branch = "main" } }
+action = { workflow = "check" }
+
+[[trigger]]
+name = "again"
+on = { push = { repository = "app", branch = "main" } }
+action = { workflow = "check" }
+
+[[trigger]]
+name = "nightly"
+on = { timer = { at = ["03:00"] } }
+action = { workflow = "check" }
+"#;
+        let branches = push_branches(text);
+        assert_eq!(branches.len(), 2);
+        assert!(
+            branches
+                .iter()
+                .all(|watched| watched.repository == "app" && watched.branch == "main")
+        );
+        assert!(push_branches("").is_empty());
+        assert!(push_branches("= not toml").is_empty());
     }
 
     #[test]
@@ -182,11 +214,36 @@ pub type RunnerPreflight = Rc<dyn Fn(&str, &mut App) -> Task<Result<(), String>>
 /// actions, then `profile verify --deep`. `Ok` says what passed, an error why it failed.
 pub type RunnerVerify = Rc<dyn Fn(&str, &mut App) -> Task<Result<String, String>>>;
 
+/// What the trigger step of the dispatcher pass is built from: the project, its authority's
+/// shared state, the triggers file at the commit the pass reads, and the declared code
+/// repositories.
+pub struct PassTriggersRequest {
+    pub project: String,
+    pub engine: EngineId,
+    pub state: Arc<dyn bongos_project_repo::SharedState>,
+    pub retry: RetryPolicy,
+    /// The text of the triggers file ([`TRIGGERS_DEFINITIONS_FILE`]) at that commit; empty when
+    /// there is none.
+    pub triggers_text: String,
+    pub repositories: Vec<Repository>,
+}
+
+/// The pass's trigger step: which triggers are due, and the remote writes of a firing. Both run
+/// on the pass's own thread.
+pub struct PassTriggers {
+    pub sweep: Box<dyn TriggerSweep + Send>,
+    pub effects: Box<dyn TriggerEffects + Send + Sync>,
+}
+
+/// Builds the trigger step of the dispatcher pass; `None` runs the pass with no trigger step.
+pub type PassTriggersFactory = Rc<dyn Fn(PassTriggersRequest, &mut App) -> Option<PassTriggers>>;
+
 #[derive(Default)]
 struct HostedHooks {
     observers: Vec<HostedSettingsObserver>,
     preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
+    pass_triggers: Option<PassTriggersFactory>,
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
     /// The projects whose hosted settings are re-read on every repository event.
@@ -208,6 +265,12 @@ pub fn set_runner_preflight(preflight: RunnerPreflight, cx: &mut App) {
 /// Sets what the profile check of `github verify-job` runs.
 pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
     cx.default_global::<HostedHooks>().verify = Some(verify);
+}
+
+/// Sets what builds the trigger step of the dispatcher pass (the pools crate, which sits above
+/// this one, sweeps the timers and the push triggers).
+pub fn set_pass_triggers(factory: PassTriggersFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().pass_triggers = Some(factory);
 }
 
 /// Tells the observers `settings` of `project` when they differ from the last told.
@@ -253,6 +316,39 @@ async fn hosted_settings_shown(repo: &ProjectRepo) -> Option<HostedSettings> {
     let path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let text = file_at(repo, &commit, &path).await.ok()??;
     HostedSettings::parse(&text).ok()
+}
+
+/// The file of the triggers, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
+pub const TRIGGERS_DEFINITIONS_FILE: &str = "triggers/triggers.toml";
+
+/// The text of the triggers file at `commit`; empty when there is none or it cannot be read.
+async fn triggers_text_at(repo: &ProjectRepo, commit: &str) -> String {
+    let path = format!("{DEFINITIONS_DIR}/{TRIGGERS_DEFINITIONS_FILE}");
+    file_at(repo, commit, &path)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The branches the `push` triggers of `triggers_text` watch; none when the text does not parse.
+pub fn push_branches(triggers_text: &str) -> Vec<bongos_hosted_model::plan::PushBranch> {
+    let Ok(parsed) = bongos_pools_model::parse_triggers(triggers_text) else {
+        return Vec::new();
+    };
+    parsed
+        .decls
+        .iter()
+        .filter_map(|decl| match &decl.on {
+            bongos_pools_model::On::Push { repository, branch } => {
+                Some(bongos_hosted_model::plan::PushBranch {
+                    repository: repository.clone(),
+                    branch: branch.clone(),
+                })
+            }
+            _ => None,
+        })
+        .collect()
 }
 
 /// `github prepare`: the hosted settings to the observers (the engine-only secrets), the clones
@@ -965,7 +1061,7 @@ fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
 
 /// `github firing`: claims the firing record `hosted/firing-<id>` of the payload's `firing` by a
 /// swap for this job's engine and run. The answer's message is `{"claimed": <bool>, "trigger":
-/// <name or null>, "why": <text or null>}`; a claim another job won (or a record already gone) is
+/// <name or null>, "inputs": <the firing's stored inputs>, "why": <text or null>}`; a claim another job won (or a record already gone) is
 /// an answer, not an error. The caller fires the trigger when it holds the claim.
 fn claim_firing_verb(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     let remote = crate::host::remote_authority(&repo, cx);
@@ -1004,7 +1100,12 @@ fn claim_firing_verb(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
             .map_err(|_| anyhow!("the firing claim ended without an answer"))?
             .map_err(|error| anyhow!(error))?;
         let message = match claimed {
-            Ok(record) => json!({ "claimed": true, "trigger": record.trigger, "why": null }),
+            Ok(record) => json!({
+                "claimed": true,
+                "trigger": record.trigger,
+                "inputs": record.inputs,
+                "why": null,
+            }),
             Err(why) => json!({ "claimed": false, "trigger": null, "why": format!("{why:?}") }),
         };
         Ok(json!({ "message": message.to_string() }))
@@ -1242,11 +1343,15 @@ impl HostMerged {
     }
 }
 
-/// The seams of the dispatcher pass: the health step and the merged pull requests; the others are
-/// not built yet.
+/// The seams of the dispatcher pass: the health step, the merged pull requests and the triggers;
+/// the others are not built yet.
 struct HostSeams {
     health: HostHealth,
     merged: HostMerged,
+    /// The trigger step, when the pools crate gave one.
+    triggers: Option<PassTriggers>,
+    /// The remote records the trigger step writes its firings to.
+    store: PassState,
 }
 
 impl PassSeams for HostSeams {
@@ -1256,6 +1361,18 @@ impl PassSeams for HostSeams {
 
     fn merged(&mut self, input: &SeamInput) -> SeamReport {
         self.merged.read(input)
+    }
+
+    fn triggers(&mut self, input: &SeamInput) -> SeamReport {
+        let Some(triggers) = &mut self.triggers else {
+            return SeamReport::default();
+        };
+        HostedTriggers {
+            sweep: &mut *triggers.sweep,
+            effects: &*triggers.effects,
+            store: &self.store,
+        }
+        .triggers(input)
     }
 }
 
@@ -1400,12 +1517,14 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let Some(remote) = remote? else {
             bail!(AUTHORITY_REFUSAL);
         };
-        // A host that just started writes nothing until its first refresh reached the remote.
+        // A host that just started writes nothing until its first refresh reached the remote and
+        // the adoption of the remote main that refresh started decided, so both are waited for.
         if let Some(system) = repo.opened_authority() {
             system
                 .refresh()
                 .await
                 .context("refreshing the project's shared state")?;
+            system.settled().await;
         }
         let project = repo.location().id.clone();
         let settings = hosted_settings_shown(&repo).await;
@@ -1452,7 +1571,37 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             (enabled, watched)
         });
         let merged_found = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // Only the dispatcher pass sweeps the timers and the push triggers of a hosted project.
+        let triggers_text = match repo.shown_commit().await {
+            Ok(shown) => triggers_text_at(&repo, &shown.0).await,
+            Err(_) => String::new(),
+        };
+        let request = PassTriggersRequest {
+            project: project.clone(),
+            engine: remote.engine.clone(),
+            state: remote.state.clone(),
+            retry: remote.retry,
+            triggers_text,
+            repositories: loaded
+                .plan
+                .repositories
+                .iter()
+                .map(|repository| Repository {
+                    name: repository.name.clone(),
+                    url: repository.url.clone(),
+                    token_variable: repository.token.clone(),
+                })
+                .collect(),
+        };
+        let triggers = cx.update(|cx| {
+            let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
+            factory(request, cx)
+        });
         let mut seams = HostSeams {
+            triggers,
+            store: PassState {
+                state: remote.state.clone(),
+            },
             health: HostHealth {
                 state: remote.state.clone(),
                 locks: repo.opened_authority().and_then(|system| system.locks()),
@@ -1560,11 +1709,13 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
         let Some(remote) = remote? else {
             bail!(AUTHORITY_REFUSAL);
         };
+        // The job's first write waits for the first refresh and the adoption it started.
         if let Some(system) = repo.opened_authority() {
             system
                 .refresh()
                 .await
                 .context("refreshing the project's shared state")?;
+            system.settled().await;
         }
         let project = repo.location().id.clone();
         let loaded = load(&repo, true).await?;
@@ -1929,7 +2080,9 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
     let lanes = bongos_lanes_model::parse(&lanes_text)
         .map_err(|error| anyhow!("{lanes_path}: line {}: {}", error.line, error.message))?;
     let profiles = profiles_at(repo, &commit).await?;
-    let plan = HostedPlan::build(&project, &hosted, &lanes, &profiles).map_err(PlanBuildError)?;
+    let plan = HostedPlan::build(&project, &hosted, &lanes, &profiles)
+        .map_err(PlanBuildError)?
+        .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await));
     // The project repository is the project's own `origin`; its owner is not known to be a person,
     // so a secret missing there stays `unknown`.
     let remote = repo

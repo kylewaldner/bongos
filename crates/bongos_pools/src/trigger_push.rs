@@ -137,7 +137,7 @@ impl Triggers {
     /// no drain.
     fn pushes_on(&self, cx: &App) -> bool {
         GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.enabled)
-            && self.hosted_role().sweeps_triggers()
+            && self.hosted_role().sweeps_timers()
             && !self.is_drained()
     }
 

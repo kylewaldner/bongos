@@ -15,8 +15,8 @@ use bongos_pools_model::{
     Action, AllDone, On, PoolDecl, Problem, QueueDecl, TriggerDecl, lane_fields, parse_need,
     parse_pools, parse_queues, parse_triggers,
 };
-use bongos_project_repo_model::DefinitionTree;
-use bongos_project_repo_model::layout::{TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR};
+use bongos_project_repo_model::layout::{PROJECT_FILE, TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR};
+use bongos_project_repo_model::{DefinitionTree, declared_repositories};
 use bongos_workflow_model::{Definition, LayerDirs, parse as parse_workflow};
 
 pub const POOLS_FOLDER: &str = "pools";
@@ -864,6 +864,20 @@ pub fn read_inputs(definitions: &Path, other_layers: Option<LayerDirs>) -> Refer
         other_workflows,
         check_files,
         task_ids,
-        repositories: None,
+        repositories: declared_repositories_in(definitions),
     }
+}
+
+/// The project's declared code repositories (`[code_repository.<name>]` of its project file in
+/// `definitions`), each with whether it names a `url`. `None` when the project file is missing or
+/// does not parse: then a `push` trigger's repository is not judged.
+pub fn declared_repositories_in(definitions: &Path) -> Option<BTreeMap<String, bool>> {
+    let text = std::fs::read_to_string(definitions.join(PROJECT_FILE)).ok()?;
+    let project: bongos_work_model::ProjectFile = toml::from_str(&text).ok()?;
+    Some(
+        declared_repositories(&project)
+            .into_iter()
+            .map(|repository| (repository.name, !repository.url.trim().is_empty()))
+            .collect(),
+    )
 }

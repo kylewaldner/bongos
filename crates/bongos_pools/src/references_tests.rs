@@ -726,3 +726,28 @@ action = { workflow = "triage report", task = "0193-task", inputs = { goal = "pu
         )]
     );
 }
+
+#[test]
+fn the_declared_repositories_are_read_from_the_project_file() {
+    use crate::references::{declared_repositories_in, read_inputs};
+    let dir = tempfile::tempdir().unwrap();
+    // No project file: the repositories are not known and not judged.
+    assert_eq!(declared_repositories_in(dir.path()), None);
+    assert_eq!(read_inputs(dir.path(), None).repositories, None);
+
+    std::fs::write(dir.path().join("project.toml"), "title = \"p\"\n").unwrap();
+    assert_eq!(declared_repositories_in(dir.path()), Some(BTreeMap::new()));
+
+    std::fs::write(
+        dir.path().join("project.toml"),
+        "title = \"p\"\n[code_repository.app]\nurl = \"https://example.com/o/app.git\"\n\
+         [code_repository.bare]\n",
+    )
+    .unwrap();
+    let expected = BTreeMap::from([("app".to_string(), true), ("bare".to_string(), false)]);
+    assert_eq!(declared_repositories_in(dir.path()), Some(expected.clone()));
+    assert_eq!(read_inputs(dir.path(), None).repositories, Some(expected));
+
+    std::fs::write(dir.path().join("project.toml"), "= not toml").unwrap();
+    assert_eq!(declared_repositories_in(dir.path()), None);
+}

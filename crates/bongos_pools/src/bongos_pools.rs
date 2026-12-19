@@ -36,6 +36,7 @@ mod guards;
 pub mod hooks;
 mod hooks_system;
 pub mod host_commands;
+pub mod hosted_pass;
 pub mod lanes;
 pub mod lanes_sections;
 mod machine_store;
@@ -226,6 +227,7 @@ pub fn init(cx: &mut App) {
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
     wait_graph_source::register(cx);
+    hosted_pass::install(cx);
     // A trigger's lanes start works with no window; the views' half may install its own.
     LanesStarter::install_engine(cx);
 }
@@ -625,6 +627,8 @@ mod handover_tests;
 mod hooks_tests;
 #[cfg(test)]
 mod host_commands_tests;
+#[cfg(test)]
+mod hosted_pass_tests;
 #[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]
