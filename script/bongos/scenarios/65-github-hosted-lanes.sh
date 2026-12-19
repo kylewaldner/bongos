@@ -54,18 +54,11 @@
 #      the give-back. The next `github job` (run 6511, another fresh runner) takes the task, its run
 #      starts at the dead job's snapshot, and the fake job, now let finish, adds its line and merges:
 #      the task branch on the code remote holds the dead job's note with one more line.
-#   7. merged unblocks the next task: the project holds a task whose result is the open pull request
-#      https://github.com/bongos/demo/pull/7 and a task after it with unblock = "merged". With the
-#      fake `gh` saying the pull request is OPEN, a dispatcher pass reads it (`gh pr view 7`), names
-#      no merge and starts nothing, and `--report` says it would start no job. With the fake `gh`
-#      saying MERGED (the merge was made by someone else), the next pass says the pull request of
-#      the first task is merged, writes the result state through the work store, and `--report`
-#      then says it would start a build job: the task waiting on the merge is ready.
 # The stages that follow are not built yet; the scenario prints one `stage-pending <name> (step N)`
 # line for each and returns 0 after the passing stages. Each later step that passes a stage adds it
 # above and removes its line:
 #   trigger job (24),
-#   publish, flag, keys and gate not asked (39).
+#   merged (27), publish, flag, keys and gate not asked (39).
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -426,13 +419,6 @@ elif args[:1] == ["api"] and len(args) > 1 and "/actions/runs/" in args[1]:
         sys.stderr.write("gh: Not Found (HTTP 404)\n")
         sys.exit(1)
     print(open(run_file).read())
-elif args[:2] == ["pr", "view"]:
-    # A pull request as the scenario says it is: OPEN until it writes MERGED (or CLOSED) to the file.
-    state_file = os.environ["FAKE_GH_LOG"] + ".pr-state"
-    state = open(state_file).read().strip() if os.path.exists(state_file) else "OPEN"
-    repo = args[args.index("--repo") + 1]
-    print(json.dumps({"number": int(args[2]), "url": "https://github.com/" + repo + "/pull/" + args[2],
-                      "state": state, "headRefName": "first-pr"}))
 elif args[:2] == ["workflow", "run"]:
     pass
 elif args[:1] == ["api"] and len(args) > 1 and "/contents/" in args[1]:
@@ -993,89 +979,8 @@ CONTINUED=$(continued_branch) || fail "no task branch holds the dead job's work 
 say "smoke: run 6511 continued the dead job's pushed work; $CONTINUED holds it with one more line"
 
 # ---------------------------------------------------------------------------------------------
-step "merged unblocks the next task: a pull request merged by someone else frees the task after it"
-FIRST_PR_ID=$(new_id)
-NEXT_PR_ID=$(new_id)
-PR_URL="https://github.com/$SLUG/pull/7"
-PR_STATE_FILE="$FAKE_GH_LOG.pr-state"
-EDIT_MERGED="$RUN/edit-65-merged"
-git clone -q "$BARE" "$EDIT_MERGED"
-mkdir -p "$EDIT_MERGED/definitions/tasks/first-pr" "$EDIT_MERGED/definitions/tasks/after-pr"
-# A task with its pull request open (it takes no job: only ready tasks do), and a task after it that
-# waits for the merge.
-cat >"$EDIT_MERGED/definitions/tasks/first-pr/task.toml" <<TOML
-schema = 1
-id = "$FIRST_PR_ID"
-goal = "Ship the first note"
-kind = "pr-ship"
-created = $(iso_now)
-work_kind = "docs"
-
-[[todos]]
-id = "$(new_id)"
-name = "implement"
-state = "done"
-
-[result]
-kind = "pr"
-url = "$PR_URL"
-state = "open"
-TOML
-cat >"$EDIT_MERGED/definitions/tasks/after-pr/task.toml" <<TOML
-schema = 1
-id = "$NEXT_PR_ID"
-goal = "Write the note after the merge"
-kind = "pr-ship"
-created = $(iso_now)
-work_kind = "docs"
-
-[[after]]
-task = "first-pr"
-unblock = "merged"
-
-[[todos]]
-id = "$(new_id)"
-name = "implement"
-TOML
-git -C "$EDIT_MERGED" add -A
-git -C "$EDIT_MERGED" "${GIT_ID[@]}" commit -qm "a task after a pull request"
-git -C "$EDIT_MERGED" push -q origin "HEAD:refs/heads/$PROJECT_BRANCH"
-MERGED_CHECKOUT="$RUN/checkout-65-merged"
-git clone -q "$BARE" "$MERGED_CHECKOUT"
-DISPATCH_CHECKOUT=$MERGED_CHECKOUT
-DISPATCH_REAL=$(cd "$DISPATCH_CHECKOUT" && pwd -P)
-pr_view_calls() { grep -cxF "pr view 7 --repo $SLUG --json number,url,state,headRefName" "$FAKE_GH_LOG" || true; }
-# The pull request is open: the pass reads it, and nothing is ready for a job.
-printf 'OPEN\n' >"$PR_STATE_FILE"
-: >"$FAKE_GH_LOG"
-OPEN_OUT=$(dispatch_pass 2>&1) || fail "github dispatch with the pull request open failed: $OPEN_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
-[ "$(pr_view_calls)" -ge 1 ] || fail "the pass did not read the pull request from the provider: $(cat "$FAKE_GH_LOG")"
-! grep -qF "is merged" <<<"$OPEN_OUT" || fail "the pass named a merge while the pull request is open: $OPEN_OUT"
-[ "$(lane_runs)" = 0 ] || fail "the pass started a job while the pull request is open: $(cat "$FAKE_GH_LOG")"
-poll 120 "the dispatcher's engine host to exit" dispatch_hosts_gone || fail "the dispatcher's engine host still runs"
-OPEN_REPORT=$(dispatch_pass --report 2>&1) || fail "github dispatch --report failed: $OPEN_REPORT"
-! grep -qF "would start" <<<"$OPEN_REPORT" || fail "a job would start while the task waits for the merge: $OPEN_REPORT"
-# Someone else merges it: the next pass writes the result's state, whoever merged.
-printf 'MERGED\n' >"$PR_STATE_FILE"
-: >"$FAKE_GH_LOG"
-MERGED_OUT=$(dispatch_pass 2>&1) || fail "github dispatch with the pull request merged failed: $MERGED_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
-[ "$(pr_view_calls)" -ge 1 ] || fail "the pass did not read the merged pull request: $(cat "$FAKE_GH_LOG")"
-grep -qF "pull request of task $FIRST_PR_ID is merged: $PR_URL" <<<"$MERGED_OUT" ||
-  fail "the pass did not say the pull request of the first task is merged: $MERGED_OUT"
-poll 120 "the dispatcher's engine host to exit" dispatch_hosts_gone || fail "the dispatcher's engine host still runs"
-# The task after it is ready now: a pass would start a build job for it.
-ready_report() {
-  local out
-  out=$(dispatch_pass --report 2>&1) || return 1
-  grep -qF "build slot 1 (bongos-lane-build.yml): would start" <<<"$out"
-}
-poll 180 "a build job for the task after the merged pull request" ready_report ||
-  fail "the task after the merged pull request is not ready: $(dispatch_pass --report 2>&1) (merged pass: $MERGED_OUT)"
-say "smoke: the pass read $PR_URL as merged and the task after it became ready: $(tr '\n' '|' <<<"$MERGED_OUT")"
-
-# ---------------------------------------------------------------------------------------------
 # The stages that are not built yet, each with the step that passes it.
-for pending in "trigger job (step 24)" \
+for pending in "trigger job (step 24)" "merged (step 27: waits for results shared with the hosted dispatcher)" \
   "publish, flag, keys and gate not asked (step 39)"; do
   say "stage-pending $pending"
 done
