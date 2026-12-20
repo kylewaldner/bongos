@@ -2,29 +2,51 @@
 //!
 //! [`Driver::place`] pushes the fan's head commit to its `head` ref first and only then writes
 //! the request record (or adopts the same one a restarted driver wrote), so a request never
-//! names a head that is not on the code repository. [`Driver::poll`] reads the requests and the
-//! results of their dispatched indexes, at most once per `fan.poll_seconds`, and reports each
+//! names a head that is not on the code repository. [`Driver::poll`] reads the requests, lists
+//! the runs of the fan workflow (each round's run is named [`round_run_name`]) and then reads
+//! the results of the dispatched indexes, at most once per `fan.poll_seconds`, and reports each
 //! result once, in branch order, after its branch was fetched into the local fan-out branch.
-//! [`Driver::cleanup`] deletes a fan's refs, then its results, then its request.
+//!
+//! A poll also finds the lost branches. An index of a round whose run completed with no result
+//! of that round, or of a round with no run listed `timing.start_grace_minutes` after its
+//! dispatch, is lost: `RunnerLost`, `JobTimeLimit` when the run timed out, or `Cancelled` when a
+//! cancel record names the run. A lost index is retried (`retry`) until it was in
+//! `fan.retries + 1` rounds, and then taken local (`take_local`) before its
+//! [`News::Returned`] is emitted, so a driver that dies in between finds a `local` index and
+//! returns it. A `Cancelled` index is not retried: it finishes with the failure `Cancelled`.
+//! The runs are listed before the results are read, so a result written just before its run
+//! completed is never missed. A run listing that fails decides no loss. Waiting indexes (and the
+//! indexes of a round whose run is still queued) go local after `fan.wait_minutes`, each with
+//! [`News::Waited`]; the queued run is canceled.
+//!
+//! [`Driver::cancel`] and [`Driver::cleanup`] swap the request to `canceled` first, then (for a
+//! cancel) cancel each round's run that has not completed, then delete the refs, the results and
+//! the request.
 //!
 //! A restarted driver that adopts a request starts with an empty reported set, so its caller
 //! deduplicates the news by key.
 //!
-//! Every record changes by a swap at the version read; nothing here panics on a failed call: a
-//! failure is reported and the next call tries again.
+//! Every record changes by a swap at the version read; a swap that loses to another writer (the
+//! dispatcher's `mark_dispatched`, another driver) is decided again once from a fresh read.
+//! Nothing here panics on a failed call: a failure is reported and the next call tries again.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bongos_hosted_model::FanSettings;
+use bongos_forge::{CallOptions, Forge, JobInfo, RepoRef, RunInfo};
 use bongos_hosted_model::fan::{
-    self, Failure, FanRequest, FanResult, IndexState, Requested, branch_ref, head_ref, ref_prefix,
-    request_record, result_record,
+    self, FAN_FILE, Failure, FanRequest, FanResult, IndexState, Requested, branch_job_name,
+    branch_ref, head_ref, ref_prefix, request_record, result_record, round_run_name,
 };
-use bongos_hosted_model::note::HostedRun;
+use bongos_hosted_model::note::{EndClass, HostedRun};
+use bongos_hosted_model::{FanSettings, HostedSettings};
 use bongos_project_repo_model::authority::RecordKey;
 use serde_json::Value;
 
-use crate::dispatch::{PassWrite, Records};
+use crate::dispatch::{PassWrite, RUNS_LIMIT, Records};
+use crate::progress::cancel_name;
+
+/// The failure reason of a branch whose run a cancel record named.
+pub const CANCELLED: &str = "Cancelled";
 
 /// The shared state as the driver uses it. Every method blocks.
 pub trait FanStore {
@@ -53,6 +75,14 @@ pub trait FanGit {
 pub trait FanClock {
     /// The time now, in unix seconds.
     fn now(&self) -> u64;
+}
+
+/// The host the branch jobs run on, as the driver uses it.
+pub struct FanHost<'a> {
+    pub forge: &'a dyn Forge,
+    /// The repository the fan workflow runs in.
+    pub repo: RepoRef,
+    pub call: CallOptions,
 }
 
 /// One fan to place: what its request records, and where its branches land locally.
@@ -95,7 +125,8 @@ pub struct BranchKey {
 /// What a poll learned about one branch.
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
-    /// The branch finished; its work is fetched into its local fan-out branch.
+    /// The branch finished; its work is fetched into its local fan-out branch. A branch whose
+    /// run a cancel record named finishes with the failure [`CANCELLED`] and no work.
     Finished {
         key: BranchKey,
         result: Option<Value>,
@@ -103,12 +134,26 @@ pub enum News {
         cost_usd: f64,
         elapsed_ms: u64,
     },
-    /// The branch job could not run it; the starting job runs it itself.
+    /// The branch job could not run it, or it was lost past its retries, or a driver before
+    /// this one took it local; the starting job runs it itself.
     Returned {
         key: BranchKey,
         reason: String,
         lost: bool,
+        /// How its last job was lost, when it was.
+        class: Option<EndClass>,
     },
+    /// No hosted job took the branch within `fan.wait_minutes`; it is local now and the
+    /// starting job runs it itself.
+    Waited { key: BranchKey },
+}
+
+impl News {
+    pub fn key(&self) -> &BranchKey {
+        match self {
+            News::Finished { key, .. } | News::Returned { key, .. } | News::Waited { key } => key,
+        }
+    }
 }
 
 /// What one [`Driver::poll`] found.
@@ -119,14 +164,53 @@ pub struct PollReport {
     pub problems: Vec<String>,
 }
 
+/// Where the job of one index stands, as the host last showed it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchProgress {
+    /// The job's conclusion once it completed, else its status; the run's status while the
+    /// run lists no job of the index.
+    pub status: String,
+    /// The provider's timestamp text of the job's start.
+    pub started_at: Option<String>,
+    /// The job's link, or the round's run link while the run lists no job of the index.
+    pub url: String,
+}
+
 /// A placed fan as the driver keeps it.
 struct Fan {
     head: String,
     branch_list: String,
     definition_commit: String,
+    count: u32,
     local_branch: Box<dyn Fn(u32) -> String>,
     /// The indexes whose news was emitted.
     reported: BTreeSet<u32>,
+    /// The last run seen of each round.
+    runs: BTreeMap<u32, RunInfo>,
+    progress: BTreeMap<u32, BranchProgress>,
+    /// When this driver first saw each `retry` index waiting, in unix seconds.
+    retry_seen: BTreeMap<u32, u64>,
+}
+
+/// What a poll knows of a round's run.
+#[derive(Clone, Debug)]
+enum RunSeen {
+    /// The host could not be asked: nothing is decided from it.
+    Unknown,
+    /// No run of the round is listed.
+    Missing,
+    Listed(RunInfo),
+}
+
+/// The changes one poll decided for one request.
+#[derive(Default)]
+struct Decided {
+    /// The request to swap in; `None` when nothing changes.
+    next: Option<FanRequest>,
+    /// The news that stand only once `next` landed.
+    after: Vec<News>,
+    /// The queued runs to cancel once `next` landed.
+    cancel_runs: BTreeSet<u64>,
 }
 
 /// The fan-out driver of one run.
@@ -134,8 +218,12 @@ pub struct Driver<'a> {
     store: &'a dyn FanStore,
     git: &'a dyn FanGit,
     clock: &'a dyn FanClock,
+    host: FanHost<'a>,
     settings: FanSettings,
+    start_grace_minutes: u32,
     fans: BTreeMap<String, Fan>,
+    /// The index counts of fans being canceled or cleaned up, for a call that must try again.
+    ended: BTreeMap<String, u32>,
     last_poll: Option<u64>,
 }
 
@@ -147,19 +235,55 @@ fn parse_stored<T>(
     records.get(key).map(|stored| parse(&stored.body))
 }
 
+fn cancel_key(run_id: u64) -> RecordKey {
+    RecordKey::Hosted(cancel_name(&run_id.to_string()))
+}
+
+/// Whether a run's status means no job of it started yet.
+fn queued(status: &str) -> bool {
+    matches!(status, "queued" | "requested" | "pending" | "waiting")
+}
+
+fn class_text(class: EndClass) -> &'static str {
+    match class {
+        EndClass::JobTimeLimit => "job time limit reached",
+        EndClass::Cancelled => "cancelled",
+        EndClass::RunnerLost => "runner lost",
+        EndClass::UsageLimit => "usage limit",
+    }
+}
+
+/// How many rounds `index` was given to.
+fn rounds_of(request: &FanRequest, index: u32) -> u32 {
+    request
+        .rounds
+        .iter()
+        .filter(|round| round.indexes.contains(&index))
+        .count() as u32
+}
+
+fn minutes(count: u32) -> u64 {
+    u64::from(count) * 60
+}
+
 impl<'a> Driver<'a> {
+    /// A driver with the `fan` settings and `timing.start_grace_minutes` of `settings`.
     pub fn new(
         store: &'a dyn FanStore,
         git: &'a dyn FanGit,
         clock: &'a dyn FanClock,
-        settings: FanSettings,
+        host: FanHost<'a>,
+        settings: &HostedSettings,
     ) -> Self {
         Self {
             store,
             git,
             clock,
-            settings,
+            host,
+            settings: settings.fan.clone(),
+            start_grace_minutes: settings.timing.start_grace_minutes,
             fans: BTreeMap::new(),
+            ended: BTreeMap::new(),
             last_poll: None,
         }
     }
@@ -195,27 +319,40 @@ impl<'a> Driver<'a> {
         }
         if let Err(reason) = self.write_request(&id, new.clone()) {
             // The swap may have landed: read once more and adopt it, or else give the head up
-            // unless a request already owns it.
+            // when no request owns it. A head whose owner cannot be read is kept (a cleanup of
+            // the id deletes it).
             if self.write_request(&id, new.clone()).is_err() {
-                let key = request_record(&id);
-                let owned = self
-                    .store
-                    .read_fresh(std::slice::from_ref(&key))
-                    .is_ok_and(|records| records.contains_key(&key));
-                if !owned {
-                    let _ = self.git.delete_ref(&head_ref(&id));
-                }
-                return Placed::Kept(reason);
+                return Placed::Kept(self.give_up_head(&id, reason));
             }
         }
         self.fans.entry(id.clone()).or_insert(Fan {
             head: new.head,
             branch_list: new.branch_list,
             definition_commit: new.definition_commit,
+            count: new.indexes.len() as u32,
             local_branch: spec.local_branch,
             reported: BTreeSet::new(),
+            runs: BTreeMap::new(),
+            progress: BTreeMap::new(),
+            retry_seen: BTreeMap::new(),
         });
         Placed::Request(id)
+    }
+
+    /// Deletes the head ref of `id` when no request owns it; the reason, with what happened to
+    /// the head when it did not go.
+    fn give_up_head(&self, id: &str, reason: String) -> String {
+        let key = request_record(id);
+        match self.store.read_fresh(std::slice::from_ref(&key)) {
+            Ok(records) if records.contains_key(&key) => reason,
+            Ok(_) => match self.git.delete_ref(&head_ref(id)) {
+                Ok(()) => reason,
+                Err(error) => format!("{reason}; the head ref was not deleted: {error}"),
+            },
+            Err(error) => {
+                format!("{reason}; the head ref is kept, as the request could not be read: {error}")
+            }
+        }
     }
 
     fn write_request(&self, id: &str, new: FanRequest) -> Result<(), String> {
@@ -240,8 +377,16 @@ impl<'a> Driver<'a> {
         }
     }
 
-    /// Reads the placed requests and their dispatched results, at most once per
-    /// `fan.poll_seconds`; an earlier call reads nothing and finds nothing.
+    /// Where the job of each index of the request `id` stands, as last seen.
+    pub fn progress(&self, id: &str) -> BTreeMap<u32, BranchProgress> {
+        self.fans
+            .get(id)
+            .map(|fan| fan.progress.clone())
+            .unwrap_or_default()
+    }
+
+    /// Reads the placed requests, the fan workflow's runs and the dispatched results, at most
+    /// once per `fan.poll_seconds`; an earlier call reads nothing and finds nothing.
     pub fn poll(&mut self) -> PollReport {
         let now = self.clock.now();
         let period = u64::from(self.settings.poll_seconds);
@@ -258,76 +403,358 @@ impl<'a> Driver<'a> {
                 return report;
             }
         };
-        let mut wanted: Vec<(BranchKey, u32)> = Vec::new();
-        for (id, fan) in &self.fans {
-            let request = match parse_stored(&requests, &request_record(id), FanRequest::parse) {
-                Some(Ok(request)) => request,
-                Some(Err(error)) => {
+        let mut live: Vec<(String, FanRequest, String)> = Vec::new();
+        for id in self.fans.keys() {
+            match self.checked_request(id, &requests) {
+                Ok((request, version)) => live.push((id.clone(), request, version)),
+                Err(problem) => report.problems.push(problem),
+            }
+        }
+        let any_dispatched = live.iter().any(|(_, request, _)| {
+            request
+                .indexes
+                .iter()
+                .any(|state| matches!(state, IndexState::Dispatched(_)))
+        });
+        // The runs are listed before any result is read: a job writes its result before its run
+        // completes, so a completed run with no result read after it is a lost job.
+        let listing = if any_dispatched {
+            match self
+                .host
+                .forge
+                .runs_list(&self.host.call, &self.host.repo, FAN_FILE, RUNS_LIMIT)
+            {
+                Ok(runs) => Some(runs),
+                Err(error) => {
                     report
                         .problems
-                        .push(format!("request {id}: unreadable: {error}"));
-                    continue;
+                        .push(format!("runs of {FAN_FILE} not listed: {error}"));
+                    None
                 }
-                None => {
-                    report.problems.push(format!("request {id}: missing"));
-                    continue;
-                }
-            };
-            if let Some(text) = fan::mismatch(
-                &request,
-                &fan.head,
-                &fan.branch_list,
-                &fan.definition_commit,
-            ) {
-                report.problems.push(text);
+            }
+        } else {
+            Some(Vec::new())
+        };
+        for (id, request, version) in live {
+            let runs = self.see_runs(&id, &request, listing.as_deref(), &mut report);
+            self.poll_request(&id, request, version, &runs, now, &mut report);
+        }
+        report.news.sort_by(|a, b| a.key().cmp(b.key()));
+        report
+    }
+
+    /// The request `id` from `records`, with its version, when it is there and is this fan's.
+    fn checked_request(&self, id: &str, records: &Records) -> Result<(FanRequest, String), String> {
+        let key = request_record(id);
+        let stored = records
+            .get(&key)
+            .ok_or_else(|| format!("request {id}: missing"))?;
+        let request = FanRequest::parse(&stored.body)
+            .map_err(|error| format!("request {id}: unreadable: {error}"))?;
+        let fan = self
+            .fans
+            .get(id)
+            .ok_or_else(|| format!("request {id}: not placed"))?;
+        if let Some(text) = fan::mismatch(
+            &request,
+            &fan.head,
+            &fan.branch_list,
+            &fan.definition_commit,
+        ) {
+            return Err(text);
+        }
+        Ok((request, stored.version.clone()))
+    }
+
+    /// The run of each live round of `request` (a round with an index still dispatched to it),
+    /// and the progress of its indexes' jobs.
+    fn see_runs(
+        &mut self,
+        id: &str,
+        request: &FanRequest,
+        listing: Option<&[RunInfo]>,
+        report: &mut PollReport,
+    ) -> BTreeMap<u32, RunSeen> {
+        let mut seen = BTreeMap::new();
+        let Some(fan) = self.fans.get_mut(id) else {
+            return seen;
+        };
+        for round in &request.rounds {
+            let live: Vec<u32> = round
+                .indexes
+                .iter()
+                .copied()
+                .filter(|&index| {
+                    request.indexes.get(index as usize)
+                        == Some(&IndexState::Dispatched(round.round))
+                        && !fan.reported.contains(&index)
+                })
+                .collect();
+            if live.is_empty() {
                 continue;
             }
+            let name = round_run_name(id, round.round);
+            let run = match listing {
+                None => RunSeen::Unknown,
+                Some(runs) => match runs.iter().find(|run| run.name == name) {
+                    Some(run) => RunSeen::Listed(run.clone()),
+                    // A run seen before may have left the listing: ask for it by id.
+                    None => match fan.runs.get(&round.round) {
+                        None => RunSeen::Missing,
+                        Some(known) => match self.host.forge.run_view(
+                            &self.host.call,
+                            &self.host.repo,
+                            known.id,
+                        ) {
+                            Ok(run) => RunSeen::Listed(RunInfo {
+                                name: name.clone(),
+                                ..run
+                            }),
+                            Err(error) => {
+                                report.problems.push(format!(
+                                    "request {id} round {}: run {} not read: {error}",
+                                    round.round, known.id
+                                ));
+                                RunSeen::Unknown
+                            }
+                        },
+                    },
+                },
+            };
+            if let RunSeen::Listed(run) = &run {
+                fan.runs.insert(round.round, run.clone());
+                let jobs: Option<Vec<JobInfo>> = if run.status == "completed" {
+                    None
+                } else {
+                    match self
+                        .host
+                        .forge
+                        .run_jobs(&self.host.call, &self.host.repo, run.id)
+                    {
+                        Ok(jobs) => Some(jobs),
+                        Err(error) => {
+                            report.problems.push(format!(
+                                "request {id} round {}: jobs of run {} not read: {error}",
+                                round.round, run.id
+                            ));
+                            None
+                        }
+                    }
+                };
+                for &index in &live {
+                    let job_name = branch_job_name(index);
+                    let job = jobs
+                        .as_ref()
+                        .and_then(|jobs| jobs.iter().find(|job| job.name == job_name));
+                    match job {
+                        Some(job) => {
+                            fan.progress.insert(
+                                index,
+                                BranchProgress {
+                                    status: job.conclusion.clone().unwrap_or(job.status.clone()),
+                                    started_at: job.started_at.clone(),
+                                    url: job.url.clone(),
+                                },
+                            );
+                        }
+                        // A job not listed yet shows its run; when the jobs were not read (an
+                        // error, or a completed run) an index keeps its last answer.
+                        None => {
+                            if jobs.is_some() || !fan.progress.contains_key(&index) {
+                                fan.progress.insert(
+                                    index,
+                                    BranchProgress {
+                                        status: run
+                                            .conclusion
+                                            .clone()
+                                            .unwrap_or(run.status.clone()),
+                                        started_at: None,
+                                        url: run.url.clone(),
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            seen.insert(round.round, run);
+        }
+        seen
+    }
+
+    /// One request's results, losses and waits; a swap lost to another writer is decided once
+    /// more from a fresh read.
+    fn poll_request(
+        &mut self,
+        id: &str,
+        mut request: FanRequest,
+        mut version: String,
+        runs: &BTreeMap<u32, RunSeen>,
+        now: u64,
+        report: &mut PollReport,
+    ) {
+        for attempt in 0..2 {
+            let mut keys: Vec<RecordKey> = Vec::new();
             for (index, state) in request.indexes.iter().enumerate() {
-                let index = index as u32;
-                if let IndexState::Dispatched(round) = state
-                    && !fan.reported.contains(&index)
+                if matches!(state, IndexState::Dispatched(_)) && !self.is_reported(id, index as u32)
                 {
-                    let key = BranchKey {
-                        request: id.clone(),
-                        index,
-                    };
-                    wanted.push((key, *round));
+                    keys.push(result_record(id, index as u32));
+                }
+            }
+            keys.extend(runs.values().filter_map(|run| match run {
+                RunSeen::Listed(run) if run.status == "completed" => Some(cancel_key(run.id)),
+                _ => None,
+            }));
+            let records = if keys.is_empty() {
+                Records::new()
+            } else {
+                match self.store.read_fresh(&keys) {
+                    Ok(records) => records,
+                    Err(error) => {
+                        report
+                            .problems
+                            .push(format!("request {id}: results not read: {error}"));
+                        return;
+                    }
+                }
+            };
+            let answered = self.report_results(id, &request, &records, report);
+            let decided = self.decide(id, &request, runs, &records, &answered, now, report);
+            let Some(next) = decided.next else {
+                self.emit(id, decided.after, report);
+                return;
+            };
+            let swapped = self.store.swap(vec![PassWrite {
+                key: request_record(id),
+                expected: Some(version.clone()),
+                body: next.to_toml_string(),
+            }]);
+            match swapped {
+                Ok(()) => {
+                    self.emit(id, decided.after, report);
+                    for run_id in decided.cancel_runs {
+                        if let Err(error) =
+                            self.host
+                                .forge
+                                .run_cancel(&self.host.call, &self.host.repo, run_id)
+                        {
+                            report.problems.push(format!(
+                                "request {id}: queued run {run_id} not canceled: {error}"
+                            ));
+                        }
+                    }
+                    return;
+                }
+                Err(error) if attempt == 0 => {
+                    // Another writer was first: read the request again and decide again.
+                    let key = request_record(id);
+                    let fresh = self
+                        .store
+                        .read_fresh(std::slice::from_ref(&key))
+                        .map_err(|read| format!("request {id}: not read again: {read}"))
+                        .and_then(|records| self.checked_request(id, &records));
+                    match fresh {
+                        Ok((fresh, fresh_version)) => {
+                            request = fresh;
+                            version = fresh_version;
+                        }
+                        Err(problem) => {
+                            report
+                                .problems
+                                .push(format!("request {id}: not written: {error}"));
+                            report.problems.push(problem);
+                            return;
+                        }
+                    }
+                }
+                Err(error) => {
+                    report
+                        .problems
+                        .push(format!("request {id}: not written: {error}"));
+                    return;
                 }
             }
         }
-        if wanted.is_empty() {
-            return report;
-        }
-        let keys: Vec<RecordKey> = wanted
-            .iter()
-            .map(|(key, _)| result_record(&key.request, key.index))
-            .collect();
-        let results = match self.store.read_fresh(&keys) {
-            Ok(records) => records,
-            Err(error) => {
-                report.problems.push(format!("results not read: {error}"));
-                return report;
+    }
+
+    fn is_reported(&self, id: &str, index: u32) -> bool {
+        self.fans
+            .get(id)
+            .is_some_and(|fan| fan.reported.contains(&index))
+    }
+
+    fn emit(&mut self, id: &str, news: Vec<News>, report: &mut PollReport) {
+        for news in news {
+            if let Some(fan) = self.fans.get_mut(id) {
+                fan.reported.insert(news.key().index);
             }
-        };
-        for ((key, round), record) in wanted.into_iter().zip(&keys) {
-            match parse_stored(&results, record, FanResult::parse) {
+            report.news.push(news);
+        }
+    }
+
+    /// Emits the results of the dispatched indexes and returns the indexes that have a result
+    /// for their round (fetched or not), which are not lost; returns a `local` index a driver
+    /// before this one took local.
+    fn report_results(
+        &mut self,
+        id: &str,
+        request: &FanRequest,
+        records: &Records,
+        report: &mut PollReport,
+    ) -> BTreeSet<u32> {
+        let mut answered = BTreeSet::new();
+        let mut news = Vec::new();
+        for (index, state) in request.indexes.iter().enumerate() {
+            let index = index as u32;
+            if self.is_reported(id, index) {
+                continue;
+            }
+            let key = BranchKey {
+                request: id.to_string(),
+                index,
+            };
+            let round = match state {
+                IndexState::Local => {
+                    news.push(News::Returned {
+                        key,
+                        reason: "the request has it local".to_string(),
+                        lost: false,
+                        class: None,
+                    });
+                    continue;
+                }
+                IndexState::Dispatched(round) => *round,
+                _ => continue,
+            };
+            match parse_stored(records, &result_record(id, index), FanResult::parse) {
                 None => {}
-                Some(Err(error)) => report.problems.push(format!(
-                    "request {} index {}: result unreadable: {error}",
-                    key.request, key.index
-                )),
-                Some(Ok(result)) => match self.act_on(&key, round, result) {
-                    Ok(news) => {
-                        if let Some(fan) = self.fans.get_mut(&key.request) {
-                            fan.reported.insert(key.index);
+                Some(Err(error)) => {
+                    // Not judged lost on an unreadable result.
+                    answered.insert(index);
+                    report.problems.push(format!(
+                        "request {id} index {index}: result unreadable: {error}"
+                    ));
+                }
+                Some(Ok(result)) => {
+                    let of_round = result.round == round;
+                    match self.act_on(&key, round, result) {
+                        Ok(item) => {
+                            answered.insert(index);
+                            news.push(item);
                         }
-                        report.news.push(news);
+                        Err(problem) => {
+                            // A result of an earlier round does not answer this one.
+                            if of_round {
+                                answered.insert(index);
+                            }
+                            report.problems.push(problem);
+                        }
                     }
-                    Err(problem) => report.problems.push(problem),
-                },
+                }
             }
         }
-        report
+        self.emit(id, news, report);
+        answered
     }
 
     /// The news of one result; a branch with work is fetched first.
@@ -338,15 +765,22 @@ impl<'a> Driver<'a> {
                 key.request, key.index
             ));
         }
+        if result.round != round {
+            return Err(format!(
+                "request {} index {}: the result is of round {}, not its round {round}",
+                key.request, key.index, result.round
+            ));
+        }
         if let Some(reason) = result.unavailable {
             return Ok(News::Returned {
                 key: key.clone(),
                 reason,
                 lost: false,
+                class: None,
             });
         }
         if let Some(ref_name) = &result.branch_ref {
-            if result.round != round || *ref_name != branch_ref(&key.request, key.index, round) {
+            if *ref_name != branch_ref(&key.request, key.index, round) {
                 return Err(format!(
                     "request {} index {}: the result names {ref_name}, not its round {round} branch",
                     key.request, key.index
@@ -373,51 +807,301 @@ impl<'a> Driver<'a> {
         })
     }
 
-    /// Deletes the refs, then the results, then the request of `id`, after its join or at the
-    /// run's end. Each step runs only when the one before it succeeded; what failed is returned,
-    /// and calling again picks up where it stopped. An empty answer means all is gone.
+    /// The losses and waits of `request`: what to swap in, and the news that stand once it is.
+    /// A `Cancelled` branch's news is emitted at once (nothing changes for it).
+    #[allow(clippy::too_many_arguments)]
+    fn decide(
+        &mut self,
+        id: &str,
+        request: &FanRequest,
+        runs: &BTreeMap<u32, RunSeen>,
+        records: &Records,
+        answered: &BTreeSet<u32>,
+        now: u64,
+        report: &mut PollReport,
+    ) -> Decided {
+        let wait = minutes(self.settings.wait_minutes);
+        let grace = minutes(self.start_grace_minutes);
+        let mut decided = Decided::default();
+        let mut next = request.clone();
+        let mut cancelled = Vec::new();
+        for (index, state) in request.indexes.iter().enumerate() {
+            let index = index as u32;
+            if *state != IndexState::Retry
+                && let Some(fan) = self.fans.get_mut(id)
+            {
+                fan.retry_seen.remove(&index);
+            }
+            if self.is_reported(id, index) || answered.contains(&index) {
+                continue;
+            }
+            let key = BranchKey {
+                request: id.to_string(),
+                index,
+            };
+            let loss = match state {
+                IndexState::Requested | IndexState::Retry => {
+                    // A requested index waits from the request's writing; a retried one from
+                    // when this driver first saw it waiting for its next round (the record
+                    // keeps no time for it).
+                    let since = match (state, self.fans.get_mut(id)) {
+                        (IndexState::Retry, Some(fan)) => {
+                            *fan.retry_seen.entry(index).or_insert(now)
+                        }
+                        _ => request.created_at,
+                    };
+                    if now >= since + wait {
+                        match fan::take_local(&next, index) {
+                            Ok(taken) => {
+                                next = taken;
+                                decided.after.push(News::Waited { key });
+                            }
+                            Err(refused) => report.problems.push(refused.0),
+                        }
+                    }
+                    continue;
+                }
+                IndexState::Dispatched(round) => {
+                    let dispatched_at = request
+                        .rounds
+                        .iter()
+                        .find(|r| r.round == *round)
+                        .map_or(request.created_at, |r| r.dispatched_at);
+                    match runs.get(round) {
+                        Some(RunSeen::Listed(run)) if run.status == "completed" => {
+                            Some(if records.contains_key(&cancel_key(run.id)) {
+                                EndClass::Cancelled
+                            } else if run.conclusion.as_deref() == Some("timed_out") {
+                                EndClass::JobTimeLimit
+                            } else {
+                                EndClass::RunnerLost
+                            })
+                        }
+                        Some(RunSeen::Listed(run))
+                            if queued(&run.status) && now >= dispatched_at + wait =>
+                        {
+                            match fan::take_local(&next, index) {
+                                Ok(taken) => {
+                                    next = taken;
+                                    decided.after.push(News::Waited { key });
+                                    decided.cancel_runs.insert(run.id);
+                                }
+                                Err(refused) => report.problems.push(refused.0),
+                            }
+                            continue;
+                        }
+                        Some(RunSeen::Missing) if now >= dispatched_at + grace => {
+                            Some(EndClass::RunnerLost)
+                        }
+                        _ => None,
+                    }
+                }
+                IndexState::Local | IndexState::Canceled => None,
+            };
+            let Some(class) = loss else {
+                continue;
+            };
+            if class == EndClass::Cancelled {
+                cancelled.push(News::Finished {
+                    key,
+                    result: None,
+                    failure: Some(Failure {
+                        reason: CANCELLED.to_string(),
+                        detail: "a cancel record named the branch's run".to_string(),
+                    }),
+                    cost_usd: 0.0,
+                    elapsed_ms: 0,
+                });
+            } else if rounds_of(request, index) <= self.settings.retries {
+                match fan::retry(&next, index) {
+                    Ok(retried) => next = retried,
+                    Err(refused) => report.problems.push(refused.0),
+                }
+            } else {
+                match fan::take_local(&next, index) {
+                    Ok(taken) => {
+                        next = taken;
+                        decided.after.push(News::Returned {
+                            key,
+                            reason: format!("the branch job was lost: {}", class_text(class)),
+                            lost: true,
+                            class: Some(class),
+                        });
+                    }
+                    Err(refused) => report.problems.push(refused.0),
+                }
+            }
+        }
+        self.emit(id, cancelled, report);
+        if next != *request {
+            decided.next = Some(next);
+        }
+        decided
+    }
+
+    /// Ends the fan `id` early: swaps its request to `canceled`, cancels each round's run that
+    /// has not completed, then deletes its refs, results and request. What failed is returned;
+    /// calling again picks up where it stopped. An empty answer means all is gone.
+    pub fn cancel(&mut self, id: &str) -> Vec<String> {
+        self.end(id, true)
+    }
+
+    /// Ends the fan `id` after its join or at the run's end: swaps its request to `canceled`,
+    /// then deletes its refs, then its results, then its request. Each step runs only when the
+    /// one before it succeeded; what failed is returned, and calling again picks up where it
+    /// stopped. An empty answer means all is gone.
     pub fn cleanup(&mut self, id: &str) -> Vec<String> {
-        self.fans.remove(id);
+        self.end(id, false)
+    }
+
+    fn end(&mut self, id: &str, cancel_runs: bool) -> Vec<String> {
+        let mut known_runs = BTreeMap::new();
+        if let Some(fan) = self.fans.remove(id) {
+            self.ended.insert(id.to_string(), fan.count);
+            known_runs = fan.runs;
+        }
+        let request = match self.cancel_request(id) {
+            Ok(request) => request,
+            Err(problem) => return vec![problem],
+        };
+        if let Some(request) = &request {
+            self.ended
+                .insert(id.to_string(), request.indexes.len() as u32);
+        }
+        let mut problems = Vec::new();
+        if cancel_runs && let Some(request) = &request {
+            problems.extend(self.cancel_round_runs(id, request, &known_runs));
+        }
         let refs = match self.git.list_refs(&ref_prefix(id)) {
             Ok(refs) => refs,
-            Err(error) => return vec![format!("request {id}: refs not listed: {error}")],
+            Err(error) => {
+                problems.push(format!("request {id}: refs not listed: {error}"));
+                return problems;
+            }
         };
-        let problems: Vec<String> = refs
+        let not_deleted: Vec<String> = refs
             .iter()
             .filter_map(|ref_name| {
                 let error = self.git.delete_ref(ref_name).err()?;
                 Some(format!("request {id}: {ref_name} not deleted: {error}"))
             })
             .collect();
-        if !problems.is_empty() {
+        if !not_deleted.is_empty() {
+            problems.extend(not_deleted);
             return problems;
         }
-        self.delete_records(id).err().into_iter().collect()
+        let count = self.ended.get(id).copied().unwrap_or(0);
+        match self.delete_records(id, count) {
+            Ok(()) => {
+                if problems.is_empty() {
+                    self.ended.remove(id);
+                }
+            }
+            Err(problem) => problems.push(problem),
+        }
+        problems
     }
 
-    fn delete_records(&self, id: &str) -> Result<(), String> {
+    /// Swaps the request `id` to `canceled` (every index not `local`); the request as it now
+    /// stands, `None` when there is none. A swap lost to another writer is tried once more.
+    fn cancel_request(&self, id: &str) -> Result<Option<FanRequest>, String> {
         let key = request_record(id);
+        let mut last = String::new();
+        for _ in 0..2 {
+            let records = self
+                .store
+                .read_fresh(std::slice::from_ref(&key))
+                .map_err(|error| format!("request {id}: not read: {error}"))?;
+            let Some(stored) = records.get(&key) else {
+                return Ok(None);
+            };
+            let request = FanRequest::parse(&stored.body)
+                .map_err(|error| format!("request {id}: unreadable: {error}"))?;
+            let next = fan::cancel_all(&request);
+            if next == request {
+                return Ok(Some(request));
+            }
+            match self.store.swap(vec![PassWrite {
+                key: key.clone(),
+                expected: Some(stored.version.clone()),
+                body: next.to_toml_string(),
+            }]) {
+                Ok(()) => return Ok(Some(next)),
+                Err(error) => last = error,
+            }
+        }
+        Err(format!("request {id}: not canceled: {last}"))
+    }
+
+    /// Cancels the run of each round of `request` that has not completed.
+    fn cancel_round_runs(
+        &self,
+        id: &str,
+        request: &FanRequest,
+        known: &BTreeMap<u32, RunInfo>,
+    ) -> Vec<String> {
+        if request.rounds.is_empty() {
+            return Vec::new();
+        }
+        let listing =
+            match self
+                .host
+                .forge
+                .runs_list(&self.host.call, &self.host.repo, FAN_FILE, RUNS_LIMIT)
+            {
+                Ok(runs) => runs,
+                Err(error) => {
+                    return vec![format!(
+                        "request {id}: runs of {FAN_FILE} not listed, none canceled: {error}"
+                    )];
+                }
+            };
+        let mut problems = Vec::new();
+        for round in &request.rounds {
+            let name = round_run_name(id, round.round);
+            let run = listing
+                .iter()
+                .find(|run| run.name == name)
+                .or_else(|| known.get(&round.round));
+            let Some(run) = run else {
+                continue;
+            };
+            if listing
+                .iter()
+                .any(|listed| listed.id == run.id && listed.status == "completed")
+            {
+                continue;
+            }
+            if let Err(error) = self
+                .host
+                .forge
+                .run_cancel(&self.host.call, &self.host.repo, run.id)
+            {
+                problems.push(format!(
+                    "request {id} round {}: run {} not canceled: {error}",
+                    round.round, run.id
+                ));
+            }
+        }
+        problems
+    }
+
+    /// Deletes the results of the `count` indexes of `id`, then its request; results are
+    /// deleted whether or not the request is still there.
+    fn delete_records(&self, id: &str, count: u32) -> Result<(), String> {
+        let key = request_record(id);
+        let mut keys: Vec<RecordKey> = (0..count).map(|index| result_record(id, index)).collect();
+        keys.push(key.clone());
         let records = self
             .store
-            .read_fresh(std::slice::from_ref(&key))
+            .read_fresh(&keys)
             .map_err(|error| format!("request {id}: not read: {error}"))?;
-        let Some(stored) = records.get(&key) else {
-            return Ok(());
-        };
-        let request = FanRequest::parse(&stored.body)
-            .map_err(|error| format!("request {id}: unreadable: {error}"))?;
-        let result_keys: Vec<RecordKey> = (0..request.indexes.len() as u32)
-            .map(|index| result_record(id, index))
-            .collect();
-        let results = self
-            .store
-            .read_fresh(&result_keys)
-            .map_err(|error| format!("request {id}: results not read: {error}"))?;
-        let present: Vec<(RecordKey, String)> = result_keys
-            .into_iter()
-            .filter_map(|key| {
-                let version = results.get(&key)?.version.clone();
-                Some((key, version))
+        let present: Vec<(RecordKey, String)> = keys
+            .iter()
+            .filter(|candidate| **candidate != key)
+            .filter_map(|candidate| {
+                let version = records.get(candidate)?.version.clone();
+                Some((candidate.clone(), version))
             })
             .collect();
         if !present.is_empty() {
@@ -425,6 +1109,9 @@ impl<'a> Driver<'a> {
                 .delete(present)
                 .map_err(|error| format!("request {id}: results not deleted: {error}"))?;
         }
+        let Some(stored) = records.get(&key) else {
+            return Ok(());
+        };
         self.store
             .delete(vec![(key, stored.version.clone())])
             .map_err(|error| format!("request {id}: not deleted: {error}"))

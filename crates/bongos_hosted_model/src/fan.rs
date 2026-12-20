@@ -98,6 +98,16 @@ pub fn branch_ref(id: &str, index: u32, round: u32) -> String {
     format!("{}branch-{index}-r{round}", ref_prefix(id))
 }
 
+/// The run name the fan workflow gives the run of `round` of the request `id`.
+pub fn round_run_name(id: &str, round: u32) -> String {
+    format!("bongos fan {id} r{round}")
+}
+
+/// The name of the job that runs `index` in a round's run.
+pub fn branch_job_name(index: u32) -> String {
+    format!("branch {index}")
+}
+
 /// The record of the request `id`: `hosted/fan-<id>`.
 pub fn request_record(id: &str) -> RecordKey {
     RecordKey::Hosted(format!("{FAN_RECORD_PREFIX}{id}"))
