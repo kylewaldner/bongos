@@ -12,7 +12,9 @@ use bongos_forge::{
     WorkflowState,
 };
 use bongos_hosted_model::plan::{HostedPlan, SecretHome, WorkflowHost};
-use bongos_hosted_model::requirements::{Kind, Presence, Requirement, requirements};
+use bongos_hosted_model::requirements::{
+    Kind, Presence, Requirement, WAKE_WORKFLOW_FILE, requirements,
+};
 
 /// What the checks need beyond the plan.
 #[derive(Debug, Clone, Default)]
@@ -233,7 +235,7 @@ impl<'a> Checker<'a> {
     }
 
     fn workflow_file(&mut self, requirement: &mut Requirement) {
-        let separate_wake = requirement.name.contains("wake");
+        let separate_wake = requirement.name == WAKE_WORKFLOW_FILE;
         let slug = if separate_wake {
             self.options.project_repository.clone()
         } else {

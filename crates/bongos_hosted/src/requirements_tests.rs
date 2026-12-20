@@ -35,7 +35,7 @@ fn healthy(visibility: &str, secrets: &[&str]) -> Arc<FakeForge> {
     }));
     forge.default_workflow_view(Ok(WorkflowInfo {
         id: 1,
-        path: ".github/workflows/bongos-lane.yml".into(),
+        path: ".github/workflows/bongos-lane-implement.yml".into(),
         state: WorkflowState::Enabled,
     }));
     forge
@@ -173,12 +173,12 @@ fn each_failing_call_gives_unknown_with_its_text() {
         (
             "workflow_view",
             Kind::WorkflowFile,
-            ".github/workflows/bongos-lane.yml",
+            ".github/workflows/bongos-lane-implement.yml",
         ),
         (
             "file_view",
             Kind::WorkflowFile,
-            ".github/workflows/bongos-lane.yml",
+            ".github/workflows/bongos-lane-implement.yml",
         ),
     ] {
         let text = format!("{call} exploded");
@@ -197,7 +197,7 @@ fn a_file_missing_from_the_default_branch_and_a_disabled_workflow_are_missing() 
     let file = find(
         &list,
         Kind::WorkflowFile,
-        ".github/workflows/bongos-lane.yml",
+        ".github/workflows/bongos-lane-implement.yml",
     );
     assert_eq!(file.presence, Presence::Missing);
 
@@ -211,7 +211,7 @@ fn a_file_missing_from_the_default_branch_and_a_disabled_workflow_are_missing() 
     let file = find(
         &list,
         Kind::WorkflowFile,
-        ".github/workflows/bongos-lane.yml",
+        ".github/workflows/bongos-lane-implement.yml",
     );
     assert_eq!(file.presence, Presence::Missing);
     assert_eq!(file.notes, ["enable it in owner/actions-host"]);
@@ -261,19 +261,34 @@ fn an_empty_plan_asks_the_forge_nothing() {
 fn no_secret_value_reaches_the_list() {
     let plan = private_plan();
     let forge = healthy("public", ALL_SECRETS);
-    let call = CallOptions::with_token(Token::new(SENTINEL));
-    let repo = RepoRef::parse("owner/actions-host").unwrap();
-    use bongos_forge::Forge as _;
-    forge
-        .environment_put(&call, &repo, "env", "APP_TOKEN", SENTINEL)
-        .unwrap_err();
-    let list = with_presence_options(&plan, forge.as_ref(), &options());
+    // The sentinel is both the token every call reads with and the text of every file the forge
+    // returns, so the checks handle it; none of it may reach the list.
+    forge.default_file_view(Ok(FileContent {
+        text: format!("name: lane\n# {SENTINEL}\n"),
+        sha: SENTINEL.into(),
+    }));
+    let mut opts = options();
+    opts.call = CallOptions::with_token(Token::new(SENTINEL));
+    let list = with_presence_options(&plan, forge.as_ref(), &opts);
+    let calls = forge.calls();
+    assert!(
+        calls
+            .iter()
+            .any(|call| call.method == "file_view" && call.had_token),
+        "the checks must read a file with the token: {calls:?}"
+    );
+    let file = find(
+        &list,
+        Kind::WorkflowFile,
+        ".github/workflows/bongos-lane-implement.yml",
+    );
+    assert_eq!(file.presence, Presence::Present);
     let rendered = format!(
         "{}{}{:?}{:?}",
         render_text(&list),
         render_json(&list),
         list,
-        forge.calls()
+        calls
     );
     assert!(!rendered.contains(SENTINEL));
 }

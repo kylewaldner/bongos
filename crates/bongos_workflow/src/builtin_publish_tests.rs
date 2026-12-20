@@ -799,3 +799,20 @@ fn ship_pr_on_a_pc_adopts_the_open_pull_request_and_ends_as_before() {
     };
     assert_eq!(url, existing);
 }
+
+#[test]
+fn the_branch_is_pushed_and_its_pull_request_looked_for_before_one_is_opened() {
+    let case = case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    case.try_publish(WITH, vec![goal("Add widgets")]).unwrap();
+    assert!(case.world.pushed());
+    let methods = case.methods();
+    let find = methods.iter().position(|method| *method == "pr_find");
+    let open = methods.iter().position(|method| *method == "pr_open");
+    assert!(
+        matches!((find, open), (Some(find), Some(open)) if find < open),
+        "{methods:?}"
+    );
+    assert_eq!(case.opened(), 1);
+}

@@ -224,6 +224,20 @@ pub trait LanesSource {
     fn hosted_caps(&self, _cx: &App) -> Vec<bongos_lanes::CapUsage> {
         Vec::new()
     }
+    /// The tasks' remote records as last read and where they were read, for the hosted rows' run
+    /// links and age.
+    fn hosted_held(
+        &self,
+        _cx: &App,
+    ) -> (
+        Vec<(String, bongos_lanes::remote_claims::TaskClaim)>,
+        bongos_project_repo_model::authority::Provenance,
+    ) {
+        (
+            Vec::new(),
+            bongos_project_repo_model::authority::Provenance::Live,
+        )
+    }
     /// The lanes' status, from the run state and records.
     fn status(&self, cx: &App) -> Result<LanesStatus>;
     /// A dry run of the same moment, for the ready and waiting counts and the reason of an idle
@@ -281,6 +295,20 @@ impl LanesSource for StoreLanes {
 
     fn hosted_caps(&self, cx: &App) -> Vec<bongos_lanes::CapUsage> {
         bongos_lanes::HostedCapUsage::get(cx)
+    }
+
+    fn hosted_held(
+        &self,
+        cx: &App,
+    ) -> (
+        Vec<(String, bongos_lanes::remote_claims::TaskClaim)>,
+        bongos_project_repo_model::authority::Provenance,
+    ) {
+        let held = cx
+            .try_global::<bongos_lanes::remote_claims::HeldTasks>()
+            .map(|held| held.0.clone())
+            .unwrap_or_default();
+        (held, bongos_lanes::HostedReadProvenance::get(cx))
     }
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
@@ -387,6 +415,10 @@ impl LanesView {
         });
         cx.observe_global::<SectionsChanged>(|this, cx| this.refresh(cx))
             .detach();
+        // A remote read of the hosted lanes (a pass, `github: status` or `github: sync`) sets the
+        // caps and the held tasks together; the rows are built again from them.
+        cx.observe_global::<bongos_lanes::remote_claims::HeldTasks>(|this, cx| this.rebuild(cx))
+            .detach();
         view._changes_task = view.source.changes().map(|mut changes| {
             cx.spawn(async move |this: WeakEntity<Self>, cx| {
                 while changes.next().await.is_some() {
@@ -473,8 +505,14 @@ impl LanesView {
                     .as_deref()
                     .and_then(|started| time_in_job(started, now));
             }
-            rows.hosted =
-                bongos_lanes::hosted_rows_of_status(status, now, now.timestamp().max(0) as u64);
+            let (held, provenance) = source.hosted_held(cx);
+            rows.hosted = bongos_lanes::hosted_rows_of_status(
+                status,
+                &held,
+                &provenance,
+                now,
+                now.timestamp().max(0) as u64,
+            );
             rows.caps_line = bongos_lanes::caps_line(&source.hosted_caps(cx));
             self.rows = Some(rows);
         }

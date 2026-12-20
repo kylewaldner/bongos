@@ -40,8 +40,8 @@ fn list_of_a_project_whose_host_is_the_project_repository() {
         k(Kind::Switch, "cancel"),
         k(Kind::GateRule, "ship PR / merge"),
         k(Kind::MergeMethod, "app"),
-        k(Kind::PinnedAction, "actions/checkout"),
-        k(Kind::PinnedAction, CACHE_ACTION),
+        k(Kind::PinnedAction, "actions/cache/restore"),
+        k(Kind::PinnedAction, "actions/cache/save"),
     ];
     let host = "the project repository";
     expected.extend([
@@ -49,7 +49,13 @@ fn list_of_a_project_whose_host_is_the_project_repository() {
         k(Kind::Repository, &format!("{host} visibility")),
         k(Kind::WorkflowHost, &format!("{host} billing")),
         k(Kind::WorkflowHost, &format!("{host} wait timer")),
-        k(Kind::WorkflowFile, LANE_WORKFLOW_FILE),
+        k(Kind::WorkflowFile, ".github/workflows/bongos-dispatch.yml"),
+        k(Kind::WorkflowFile, ".github/workflows/bongos-timer.yml"),
+        k(Kind::WorkflowFile, ".github/workflows/bongos-verify.yml"),
+        k(
+            Kind::WorkflowFile,
+            ".github/workflows/bongos-lane-implement.yml",
+        ),
         k(Kind::External, "required status checks"),
         k(Kind::External, "rulesets"),
         k(Kind::External, "allowed-actions policy"),
@@ -102,13 +108,22 @@ fn list_of_a_private_project_with_a_declared_host() {
         k(Kind::GateRule, "ship PR / merge"),
         k(Kind::MergeMethod, "actions-host"),
         k(Kind::MergeMethod, "app"),
-        k(Kind::PinnedAction, "actions/checkout"),
-        k(Kind::PinnedAction, CACHE_ACTION),
+        k(Kind::PinnedAction, "actions/cache/restore"),
         k(Kind::WorkflowHost, host),
         k(Kind::Repository, &format!("{host} visibility")),
         k(Kind::WorkflowHost, &format!("{host} billing")),
         k(Kind::WorkflowHost, &format!("{host} wait timer")),
-        k(Kind::WorkflowFile, LANE_WORKFLOW_FILE),
+        k(Kind::WorkflowFile, ".github/workflows/bongos-dispatch.yml"),
+        k(Kind::WorkflowFile, ".github/workflows/bongos-timer.yml"),
+        k(Kind::WorkflowFile, ".github/workflows/bongos-verify.yml"),
+        k(
+            Kind::WorkflowFile,
+            ".github/workflows/bongos-lane-implement.yml",
+        ),
+        k(
+            Kind::WorkflowFile,
+            ".github/workflows/bongos-lane-finish.yml",
+        ),
         k(Kind::WorkflowFile, WAKE_WORKFLOW_FILE),
         k(Kind::External, "required status checks"),
         k(Kind::External, "rulesets"),
@@ -279,4 +294,61 @@ fn renders_carry_no_value_and_json_has_where() {
     let text = render_text(&list);
     assert!(text.contains("[not checked] token APP_TOKEN"));
     assert!(text.contains("    where: Actions secrets of actions-host"));
+}
+
+#[test]
+fn the_workflow_files_and_actions_listed_are_the_ones_the_generator_writes() {
+    use crate::generate::{FileTarget, GenerateOptions, generate_checked};
+    for plan in [
+        host_is_project().build().unwrap(),
+        private_with_host().build().unwrap(),
+    ] {
+        let generated = generate_checked(
+            &plan,
+            &GenerateOptions {
+                definitions_commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            },
+        )
+        .unwrap();
+        let list = requirements(&plan);
+        let listed: Vec<&Requirement> = list
+            .iter()
+            .filter(|r| r.kind == Kind::WorkflowFile)
+            .collect();
+        let mut generated_paths: Vec<&str> = generated.iter().map(|f| f.path.as_str()).collect();
+        let mut listed_paths: Vec<&str> = listed.iter().map(|r| r.name.as_str()).collect();
+        generated_paths.sort();
+        listed_paths.sort();
+        assert_eq!(listed_paths, generated_paths);
+        for file in &generated {
+            let requirement = listed.iter().find(|r| r.name == file.path).unwrap();
+            let in_project = matches!(file.target, FileTarget::ProjectRepository);
+            assert_eq!(
+                requirement.location == "the project repository" && plan.host.is_separate(),
+                in_project,
+                "{requirement:?}"
+            );
+        }
+        // Every action a generated file uses is listed, and nothing else.
+        let mut used: Vec<String> = Vec::new();
+        for file in &generated {
+            for line in file.content.lines() {
+                if let Some(uses) = line.trim().trim_start_matches("- ").strip_prefix("uses:") {
+                    let action = uses.trim().split('@').next().unwrap().to_string();
+                    if !used.contains(&action) {
+                        used.push(action);
+                    }
+                }
+            }
+        }
+        used.sort();
+        let mut pinned: Vec<String> = list
+            .iter()
+            .filter(|r| r.kind == Kind::PinnedAction)
+            .map(|r| r.name.clone())
+            .collect();
+        pinned.sort();
+        assert_eq!(pinned, used);
+        assert!(!pinned.iter().any(|a| a == "actions/checkout"));
+    }
 }

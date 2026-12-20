@@ -1064,3 +1064,48 @@ fn the_pass_record_names_what_health_gave_back_and_keeps_first_sightings() {
         assert!(record.canceled.is_empty());
     }
 }
+
+#[test]
+fn a_cancel_record_of_a_run_that_is_not_live_and_not_held_is_deleted() {
+    // No claim names either run: one completed, one the provider no longer knows.
+    let read = Read::default()
+        .put(hosted("cancel-6502"), "at = 1\n")
+        .put(hosted("cancel-6503"), "at = 1\n")
+        .put(hosted("cancel-6504"), "at = 1\n")
+        .0;
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(true);
+    // In the order the records are read (by name).
+    pass.forge
+        .push_run_view(Ok(run(6502, "completed", Some("cancelled"))));
+    pass.forge.push_run_view(Err(ForgeError::NotFound));
+    pass.forge.push_run_view(Ok(run(6504, "in_progress", None)));
+
+    let report = pass.run(&mut fake, &read);
+
+    assert_eq!(
+        fake.writes(),
+        vec![
+            "delete refs/bongos/state/v1/hosted/cancel-6502",
+            "delete refs/bongos/state/v1/hosted/cancel-6503",
+        ],
+        "{report:?}"
+    );
+    assert!(
+        fake.records.contains_key(&hosted("cancel-6504")),
+        "a live run's record is kept"
+    );
+    assert!(has(&report, "deleted hosted/cancel-6503"));
+
+    // With the actions off the same records are only reported.
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(false);
+    pass.forge
+        .push_run_view(Ok(run(6502, "completed", Some("cancelled"))));
+    pass.forge.push_run_view(Err(ForgeError::NotFound));
+    pass.forge.push_run_view(Ok(run(6504, "in_progress", None)));
+    let report = pass.run(&mut fake, &read);
+    assert!(fake.writes().is_empty(), "{:?}", fake.log);
+    assert!(has(&report, "would delete hosted/cancel-6502"));
+    assert!(has(&report, "would delete hosted/cancel-6503"));
+}

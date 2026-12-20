@@ -327,9 +327,14 @@ pub fn hosted_rows(
 }
 
 /// The hosted rows of the lanes `status` lists as running on [`HOSTED_PLACE`]; a lane holding no
-/// task has no row. The status carries no run or progress, so those parts are left out.
+/// task has no row. `held` is the tasks' remote records as last read (the
+/// [`crate::remote_claims::HeldTasks`] a pass or a desktop read sets): the record of a lane's task
+/// gives the hosted run that holds it, and `provenance` says where those records were read. The
+/// status carries no progress, so the phase is left out.
 pub fn hosted_rows_of_status(
     status: &LanesStatus,
+    held: &[(String, crate::remote_claims::TaskClaim)],
+    provenance: &Provenance,
     now: chrono::DateTime<chrono::Utc>,
     now_secs: UnixSeconds,
 ) -> Vec<HostedRow> {
@@ -349,19 +354,43 @@ pub fn hosted_rows_of_status(
             ))
         })
         .collect();
-    let provenance = Provenance::Live;
+    // The run of the record whose owner is this lane; a record owned by another lane names
+    // another run, so it is never shown on this row.
+    let run_of = |lane: &LaneId, task: &TaskId| {
+        held.iter()
+            .find(|(id, claim)| *id == task.0 && claim.lane.as_ref() == Some(lane))
+            .and_then(|(_, claim)| claim.run.as_ref())
+    };
     let facts: Vec<HostedLaneFacts> = claims
         .iter()
         .map(|(lane, claim)| HostedLaneFacts {
             lane: &lane.id,
             state: lane.state,
             claim,
-            run: None,
+            run: run_of(&lane.id, &claim.task),
             started: lane.job.as_ref().map(|job| job.started.as_str()),
-            provenance: &provenance,
+            provenance,
         })
         .collect();
     hosted_rows(&facts, now, now_secs)
+}
+
+/// Where the hosted records the views show were last read, set with them
+/// ([`crate::github_host::publish_hosted_view`]); live when nothing set it.
+#[derive(Clone)]
+pub struct HostedReadProvenance(pub Provenance);
+
+impl gpui::Global for HostedReadProvenance {}
+
+impl HostedReadProvenance {
+    pub fn set(provenance: Provenance, cx: &mut gpui::App) {
+        cx.set_global(Self(provenance));
+    }
+
+    pub fn get(cx: &gpui::App) -> Provenance {
+        cx.try_global::<Self>()
+            .map_or(Provenance::Live, |read| read.0)
+    }
 }
 
 /// The live hosted jobs per cap, set by whatever counts them; the Lanes view shows

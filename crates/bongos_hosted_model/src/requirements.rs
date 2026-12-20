@@ -14,14 +14,8 @@ use crate::plan::{HostedPlan, PlanSecret, SecretHome, SecretReceiver, SecretRole
 
 /// The environment of the timer job (its wait timer is the pause between lanes' timer ticks).
 pub const TIMER_ENVIRONMENT: &str = "bongos-timer";
-/// The workflow file that runs a lane, on the workflow host.
-pub const LANE_WORKFLOW_FILE: &str = ".github/workflows/bongos-lane.yml";
 /// The workflow file that wakes the dispatcher, in the project repository when it is not the host.
 pub const WAKE_WORKFLOW_FILE: &str = ".github/workflows/bongos-wake.yml";
-/// Actions every generated workflow uses; each is pinned to a full commit SHA.
-pub const PINNED_ACTIONS: &[&str] = &["actions/checkout"];
-/// The action the generated workflows use for caches.
-pub const CACHE_ACTION: &str = "actions/cache";
 
 /// The first key to add to a project with no hosted declaration.
 pub const FIRST_KEY: &str = "runner = \"<runner label>\"";
@@ -426,19 +420,18 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
         ));
     }
 
-    let mut actions: Vec<&str> = PINNED_ACTIONS.to_vec();
-    if !plan.caches.is_empty() {
-        actions.push(CACHE_ACTION);
-    }
-    for action in actions {
+    for action in crate::actions::pinned_actions(plan) {
         out.push(
             Requirement::new(
                 Kind::PinnedAction,
-                action,
-                "used by the generated workflows",
+                action.action,
+                action.purpose,
                 "workflow files",
             )
-            .note("pinned to a full commit SHA, never a tag"),
+            .note(format!(
+                "pinned to commit {} (release {}), never a tag",
+                action.sha, action.release
+            )),
         );
     }
 
@@ -472,20 +465,17 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
         )
         .note("check by hand: wait timers need a public host or a paid plan"),
     );
-    let mut files = vec![LANE_WORKFLOW_FILE];
-    if plan.host.is_separate() {
-        files.push(WAKE_WORKFLOW_FILE);
-    }
-    for file in files {
+    for file in workflow_files(plan) {
+        let location = if file == WAKE_WORKFLOW_FILE {
+            "the project repository".to_string()
+        } else {
+            host.clone()
+        };
         out.push(Requirement::new(
             Kind::WorkflowFile,
             file,
             "a generated workflow file, on the default branch and enabled",
-            if file == WAKE_WORKFLOW_FILE {
-                "the project repository".to_string()
-            } else {
-                host.clone()
-            },
+            location,
         ));
     }
 
@@ -542,6 +532,23 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
             .unwrap_or_else(|| "release source not set".into()),
     ));
     out
+}
+
+/// The paths of the workflow files the generator writes for `plan`: the dispatcher, timer and
+/// verify files, one lane file per hosted kind, and the wake file when another repository hosts
+/// the workflows. The same paths `generate` writes.
+pub fn workflow_files(plan: &HostedPlan) -> Vec<String> {
+    use crate::generate::{DISPATCH_FILE, TIMER_FILE, VERIFY_FILE, lane_file};
+    let mut files = vec![
+        DISPATCH_FILE.to_string(),
+        TIMER_FILE.to_string(),
+        VERIFY_FILE.to_string(),
+    ];
+    files.extend(plan.kinds.iter().map(|kind| lane_file(&kind.name)));
+    if !plan.is_empty() && plan.host.is_separate() {
+        files.push(WAKE_WORKFLOW_FILE.to_string());
+    }
+    files
 }
 
 /// Marks each gate rule whose stored hash differs from the current hash of its workflow as

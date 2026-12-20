@@ -300,15 +300,29 @@ fn start_wait_with_env(
     Vec<String>,
     Repo,
 ) {
+    start_wait_with_env_on(name, |node| node)
+}
+
+/// [`start_wait_with_env`] on a node `configure` changed.
+fn start_wait_with_env_on(
+    name: &str,
+    configure: impl FnOnce(WaitNode) -> WaitNode,
+) -> (
+    Result<(), bongos_workflow_model::Failure>,
+    Vec<String>,
+    Repo,
+) {
     let repo = repo();
     let marker = repo.dir.join("ready");
     fs::write(&marker, "").unwrap();
     let looked_up = Arc::new(Mutex::new(Vec::new()));
     let seen = looked_up.clone();
-    let node = WaitNode::new(FakeClock::new(|_| {}), "gh").with_vars(Arc::new(move |name| {
-        seen.lock().unwrap().push(name.to_string());
-        Some("secret-value".to_string())
-    }));
+    let node = configure(
+        WaitNode::new(FakeClock::new(|_| {}), "gh").with_vars(Arc::new(move |name| {
+            seen.lock().unwrap().push(name.to_string());
+            Some("secret-value".to_string())
+        })),
+    );
     let binding = binding(&repo.dir);
     let result = start(
         &node,
@@ -325,7 +339,11 @@ fn start_wait_with_env(
 }
 
 fn assert_refused(name: &str) {
-    let (result, looked_up, _repo) = start_wait_with_env(name);
+    assert_refused_on(name, |node| node);
+}
+
+fn assert_refused_on(name: &str, configure: impl FnOnce(WaitNode) -> WaitNode) {
+    let (result, looked_up, _repo) = start_wait_with_env_on(name, configure);
     let failure = result.unwrap_err();
     assert!(failure.detail.contains(name), "{}", failure.detail);
     assert!(
@@ -343,8 +361,18 @@ fn wait_env_refuses_engine_only_secrets() {
 
 #[test]
 fn wait_env_refuses_a_project_declared_token_name() {
-    crate::builtin_run::set_engine_only_secrets(["MY_PAT".to_string()]);
-    assert_refused("MY_PAT");
+    // The node's own set, never the process's, so no other test sees it.
+    assert_refused_on("MY_PAT", |node| {
+        node.with_engine_only_secrets(["MY_PAT".to_string()])
+    });
+    // The fixed names stay refused with a declared set.
+    assert_refused_on("PROJECT_TOKEN", |node| {
+        node.with_engine_only_secrets(["MY_PAT".to_string()])
+    });
+    // Without it, the name is an ordinary one.
+    let (result, looked_up, _repo) = start_wait_with_env("MY_PAT");
+    result.unwrap();
+    assert!(looked_up.iter().any(|n| n == "MY_PAT"), "{looked_up:?}");
 }
 
 #[test]

@@ -80,6 +80,9 @@ pub(crate) struct TestHost {
     pub(crate) given_back: RefCell<Vec<(LaneId, TaskId, Result<(), String>)>>,
     /// Told at each give-back.
     pub(crate) given_back_waiters: RefCell<Vec<oneshot::Sender<()>>>,
+    /// Runs at each give-back, before the dispatcher goes on: what a process that died right
+    /// after the push answered would leave.
+    pub(crate) on_given_back: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 /// A policy that answers every job with one commit decision.
@@ -224,6 +227,9 @@ impl LanesHost for TestHost {
         pushed: Result<(), String>,
         _cx: &mut App,
     ) {
+        if let Some(hook) = self.on_given_back.borrow().as_ref() {
+            hook();
+        }
         self.given_back
             .borrow_mut()
             .push((lane.clone(), task.clone(), pushed));
@@ -536,6 +542,7 @@ fn harness_of(
         sync_target: RefCell::new(None),
         given_back: RefCell::new(Vec::new()),
         given_back_waiters: RefCell::new(Vec::new()),
+        on_given_back: RefCell::new(None),
     });
     let engine = fake_engine(&writer, limits);
     let lanes = Lanes::new(LanesParts {

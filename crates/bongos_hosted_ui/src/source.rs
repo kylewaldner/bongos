@@ -3,6 +3,7 @@
 
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted_model::requirements::Requirement;
+use bongos_lanes::github_host::HostedView;
 use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
 
 use crate::render::{
@@ -32,6 +33,11 @@ pub trait HostedSource {
     fn requirements(&self) -> Result<RequirementsData, String>;
     fn status(&self) -> Result<StatusData, String>;
     fn sync(&self) -> Result<SyncData, String>;
+    /// A fresh remote read of what the Lanes view, the dry run, the worked-on marks and the Runs
+    /// panel show of the hosted lanes.
+    fn hosted_view(&self) -> Result<HostedView, String> {
+        Err("this source reads no hosted view".to_string())
+    }
 }
 
 /// A buffer to open.
@@ -44,7 +50,30 @@ pub struct Buffer {
 /// The buffer of `command`: the refusal first under local authority, else what the command reads
 /// as of `now`; a read that fails shows its error.
 pub fn produce(command: Command, source: &dyn HostedSource, now: UnixSeconds) -> Buffer {
-    if source.local_authority() {
+    produce_buffer(command, source, now, source.local_authority())
+}
+
+/// [`produce`], and for `status` and `sync` under a remote authority the hosted view read fresh
+/// after the command's own read (a sync refreshes the shared state first), for the caller to
+/// publish: the desktop has no dispatcher pass to fill it. A view that cannot be read is `Err`.
+pub fn produce_with_view(
+    command: Command,
+    source: &dyn HostedSource,
+    now: UnixSeconds,
+) -> (Buffer, Option<Result<HostedView, String>>) {
+    let local = source.local_authority();
+    let buffer = produce_buffer(command, source, now, local);
+    let reads_view = !local && matches!(command, Command::Status | Command::Sync);
+    (buffer, reads_view.then(|| source.hosted_view()))
+}
+
+fn produce_buffer(
+    command: Command,
+    source: &dyn HostedSource,
+    now: UnixSeconds,
+    local: bool,
+) -> Buffer {
+    if local {
         return Buffer {
             title: REFUSAL_TITLE.to_string(),
             text: format!("{AUTHORITY_REFUSAL}\n"),

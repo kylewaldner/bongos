@@ -688,6 +688,9 @@ pub struct WaitNode {
     /// How a sandboxed pass sets up its sandbox, [`builtin_wait::wrap_in_sandbox`] unless a test
     /// says otherwise.
     sandbox_wrap: SandboxWrap,
+    /// The declared engine-only secrets `with.env` refuses besides the fixed ones; `None` reads
+    /// the process's set ([`set_engine_only_secrets`]).
+    engine_only: Option<BTreeSet<String>>,
 }
 
 impl WaitNode {
@@ -700,6 +703,20 @@ impl WaitNode {
             git: Git::new("git"),
             vars: Arc::new(|name| std::env::var(name).ok()),
             sandbox_wrap: builtin_wait::wrap_in_sandbox,
+            engine_only: None,
+        }
+    }
+
+    /// Refuses `names` in `with.env` (besides the fixed names) instead of the process's set.
+    pub fn with_engine_only_secrets(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.engine_only = Some(names.into_iter().filter(|name| !name.is_empty()).collect());
+        self
+    }
+
+    fn refuses_in_env(&self, name: &str) -> bool {
+        match &self.engine_only {
+            Some(declared) => ENGINE_ONLY_FALLBACK.contains(&name) || declared.contains(name),
+            None => is_engine_only_secret(name),
         }
     }
 
@@ -795,7 +812,7 @@ impl WaitNode {
                 })
                 .ok_or_else(|| invalid(key, "`with.env` must be a list of variable names"))?,
         };
-        if let Some(name) = names.iter().find(|name| is_engine_only_secret(name)) {
+        if let Some(name) = names.iter().find(|name| self.refuses_in_env(name)) {
             return Err(invalid(
                 key,
                 format!("`with.env` cannot pass the engine-only secret {name}"),

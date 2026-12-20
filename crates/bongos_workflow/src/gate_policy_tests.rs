@@ -590,3 +590,127 @@ fn with_the_setting_off_a_rule_in_the_verified_definitions_asks_and_on_it_closes
         }
     }
 }
+
+/// A shared state on a remote that holds nothing and takes no write: the gate decision never
+/// reads or writes it.
+struct EmptyRemote;
+
+impl bongos_project_repo::SharedState for EmptyRemote {
+    fn read_fresh(
+        &self,
+        _keys: &[bongos_project_repo_model::authority::RecordKey],
+    ) -> gpui::Task<anyhow::Result<bongos_project_repo::Fresh>> {
+        gpui::Task::ready(Ok(bongos_project_repo::Fresh::default()))
+    }
+
+    fn swap(
+        &self,
+        _writes: Vec<bongos_project_repo::RecordWrite>,
+    ) -> gpui::Task<Result<bongos_project_repo::Swapped, bongos_project_repo::StateError>> {
+        gpui::Task::ready(Err(bongos_project_repo::StateError::Contention {
+            attempts: 1,
+        }))
+    }
+
+    fn append(
+        &self,
+        _append: bongos_project_repo::LedgerAppend,
+    ) -> gpui::Task<Result<(), bongos_project_repo::StateError>> {
+        gpui::Task::ready(Err(bongos_project_repo::StateError::Contention {
+            attempts: 1,
+        }))
+    }
+}
+
+/// A remote authority: the shared writes go to [`EmptyRemote`], the rest is the local system's.
+struct RemoteAuthority {
+    local: bongos_project_repo::LocalAuthority,
+}
+
+impl bongos_project_repo::AuthoritySystem for RemoteAuthority {
+    fn engine_id(&self) -> &bongos_project_repo_model::authority::EngineId {
+        self.local.engine_id()
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        self.local.record()
+    }
+
+    fn sentence(&self) -> String {
+        "kept on a remote".to_string()
+    }
+
+    fn shared(&self) -> bongos_project_repo::SharedWrites {
+        bongos_project_repo::SharedWrites::Remote(Arc::new(EmptyRemote))
+    }
+
+    fn landing(&self) -> bongos_project_repo::LandingRoute {
+        self.local.landing()
+    }
+
+    fn locks(&self) -> Option<Arc<dyn bongos_project_repo::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> bongos_project_repo_model::authority::Provenance {
+        self.local.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        false
+    }
+
+    fn readiness(
+        &self,
+        env: &bongos_project_repo::EngineEnvironment,
+    ) -> gpui::Task<Vec<bongos_project_repo::Missing>> {
+        self.local.readiness(env)
+    }
+
+    fn refresh(&self) -> gpui::Task<anyhow::Result<bongos_project_repo::RefreshReport>> {
+        self.local.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn bongos_project_repo::HandoffSide> {
+        self.local.handoff()
+    }
+}
+
+#[test]
+fn under_a_remote_authority_a_matching_rule_closes_the_gate_and_another_asks() {
+    for (node, closes) in [("first", true), ("second-of-another", false)] {
+        let temp = TempDir::new().unwrap();
+        let (projects, _writer) = verified_project(temp.path(), &project_with_rule(node));
+        let repo = projects.lock().unwrap().get(RUN).cloned().unwrap();
+        repo.use_authority(Arc::new(RemoteAuthority {
+            local: bongos_project_repo::LocalAuthority::new(
+                bongos_project_repo_model::authority::EngineId::new("laptop").unwrap(),
+                Default::default(),
+            ),
+        }));
+        assert!(matches!(
+            repo.opened_authority().unwrap().shared(),
+            bongos_project_repo::SharedWrites::Remote(_)
+        ));
+        let source = VerifiedGateRules::new(projects);
+        source.enabled().store(true, Ordering::SeqCst);
+        let mut runtime = runtime_with(
+            temp.path(),
+            GATED,
+            Box::new(source),
+            Some(facts("gated")),
+            true,
+        );
+        runtime.tick();
+        let open = open_nodes(&runtime.state(RUN).unwrap());
+        if closes {
+            assert_eq!(policy_closes(&runtime).len(), 1, "{node}");
+            assert!(open.is_empty(), "{open:?}");
+            assert_eq!(started(&runtime), ["first"]);
+        } else {
+            assert!(policy_closes(&runtime).is_empty(), "{node}");
+            assert_eq!(open, ["first"]);
+            assert!(started(&runtime).is_empty());
+        }
+    }
+}

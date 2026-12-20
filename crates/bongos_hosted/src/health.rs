@@ -105,6 +105,8 @@ enum RunAnswer {
         attempt: u32,
         timed_out: bool,
     },
+    /// The provider has no such run (deleted, or never was): it is not live.
+    NotFound(String),
     Unknown(String),
 }
 
@@ -115,6 +117,7 @@ fn answer_of(result: &Result<RunInfo, ForgeError>) -> RunAnswer {
             timed_out: info.conclusion.as_deref() == Some("timed_out"),
         },
         Ok(_) => RunAnswer::Live,
+        Err(error @ ForgeError::NotFound) => RunAnswer::NotFound(error.to_string()),
         Err(error) => RunAnswer::Unknown(error.to_string()),
     }
 }
@@ -311,7 +314,8 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
                 dead.push((claim, run, timed_out));
                 continue;
             }
-            RunAnswer::Unknown(error) => Some(error),
+            // A claim whose run the provider does not know is left for a person, as an error is.
+            RunAnswer::NotFound(error) | RunAnswer::Unknown(error) => Some(error),
         };
         if let Some(error) = unknown {
             held_runs.insert(run.run_id.clone());
@@ -533,7 +537,8 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         return report;
     }
 
-    // The cancel records of runs that completed and no held claim names.
+    // The cancel records of runs that are not live (completed, or unknown to the provider) and
+    // that no held claim names.
     let mut cancels: Vec<(&String, &str)> = input
         .records
         .iter()
@@ -552,7 +557,10 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         let Ok(id) = run_id.parse::<u64>() else {
             continue;
         };
-        if !matches!(view(id, &mut rate_limited), RunAnswer::Completed { .. }) {
+        if !matches!(
+            view(id, &mut rate_limited),
+            RunAnswer::Completed { .. } | RunAnswer::NotFound(_)
+        ) {
             continue;
         }
         if !acting {
