@@ -1533,17 +1533,48 @@ pub fn workflow_repository(loaded: &Loaded) -> Option<RepoRef> {
     loaded.options.project_repository.clone()
 }
 
+/// The task graph of `tree` with the pull request `verdicts` laid on: `None` when they change no
+/// result (the graph loaded from the tree is the one to pick over).
+pub(crate) fn graph_with_verdicts(
+    tree: &bongos_work_model::store::WorkTree,
+    verdicts: &[pr_watch::Verdict],
+) -> Option<bongos_lanes_model::PickGraph> {
+    if verdicts.is_empty() {
+        return None;
+    }
+    let mut tree = tree.clone();
+    if pr_watch::with_verdicts(&mut tree, verdicts) == 0 {
+        return None;
+    }
+    let slug = tree.projects.first()?.slug.clone();
+    let live = crate::host::live_facts_on_disk(&tree);
+    bongos_lanes_model::from_work_tree(&tree, &slug, &live)
+}
+
 /// What `explain` assigns to each hosted kind over the records of one pass: every remote claim
 /// and every released record kept halted or done is claimed elsewhere, and the pick prefers as
 /// a job of the kind would.
-fn hosted_explain(
+///
+/// The graph is the one of `tree` (the work tree at the commit the pass reads); the pull requests
+/// the pass's merged step found merged or closed (`merged`, filled before the plan asks) are laid
+/// on it, so a task that waits for a merge is picked in the pass that sees the merge, before the
+/// result is written.
+pub(crate) fn hosted_explain(
     lanes: crate::read_modes::Loaded,
+    tree: bongos_work_model::store::WorkTree,
+    merged: Arc<std::sync::Mutex<Vec<pr_watch::Verdict>>>,
     state: bongos_lanes_model::LanesState,
     kinds: Vec<String>,
     switches: bongos_hosted_model::Switches,
 ) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> + Send + 'static {
     use bongos_lanes_model::{HostedPick, OwnerState, PickOutcome, TaskId, WaitReason, explain};
     move |records| {
+        let verdicts = merged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let rebuilt = graph_with_verdicts(&tree, &verdicts);
+        let graph = rebuilt.as_ref().unwrap_or(&lanes.graph);
         let mut claimed = BTreeMap::new();
         let mut holders = BTreeMap::new();
         for (key, stored) in records {
@@ -1569,9 +1600,7 @@ fn hosted_explain(
                 );
             } else if claim.state == Some(OwnerState::Halted) {
                 claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
-            } else if claim
-                .released_done(crate::remote_claims::leaves_now(&lanes.graph, &task).as_ref())
-            {
+            } else if claim.released_done(crate::remote_claims::leaves_now(graph, &task).as_ref()) {
                 claimed.insert(
                     task,
                     WaitReason::Other(format!("{id} is {}", crate::remote_claims::DONE_TEXT)),
@@ -1579,7 +1608,7 @@ fn hosted_explain(
             }
         }
         // Enough lanes of the kind that every task it would take is counted.
-        let lanes_of_kind = u32::try_from(lanes.graph.walk().count())
+        let lanes_of_kind = u32::try_from(graph.walk().count())
             .unwrap_or(u32::MAX)
             .max(1);
         kinds
@@ -1601,7 +1630,7 @@ fn hosted_explain(
                 let mut options = crate::dispatcher::pick_options_with(
                     None,
                     &state,
-                    &lanes.graph,
+                    graph,
                     &lanes.table,
                     counts,
                     None,
@@ -1613,7 +1642,7 @@ fn hosted_explain(
                     stacking: switches.stacking,
                     holders: holders.clone(),
                 });
-                let dry = explain(&lanes.graph, &state, &lanes.table, &options);
+                let dry = explain(graph, &state, &lanes.table, &options);
                 let items = dry
                     .per_lane
                     .iter()
@@ -1659,7 +1688,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             watch_hosted_settings(&repo, cx);
         });
         let loaded = load(&repo, true).await?;
-        let lanes = crate::read_modes::load(repo.location(), usize::MAX).await?;
+        let (lanes, tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
         let read = read?;
         let forge = GhForge::new();
         let call = actions_call();
@@ -1682,20 +1711,16 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 })
                 .collect::<BTreeMap<_, _>>()
         });
-        // The pull requests of the tasks' results, as the work store shows them now.
-        let (merged_enabled, watched) = cx.update(|cx| {
-            let enabled =
-                pr_watch::PollSettings::current(cx).is_some_and(|settings| settings.enabled);
-            let watched = if enabled {
-                bongos_work_engine::WorkStore::global(cx)
-                    .and_then(|store| store.read(cx).snapshot())
-                    .map(|tree| pr_watch::watched(&tree))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            (enabled, watched)
+        // The pull requests of the tasks' results, as the work tree at the commit the pass reads
+        // shows them: a dispatcher on a fresh runner has no work store of its own to ask.
+        let merged_enabled = cx.update(|cx| {
+            pr_watch::PollSettings::current(cx).is_some_and(|settings| settings.enabled)
         });
+        let watched = if merged_enabled {
+            pr_watch::watched(&tree)
+        } else {
+            Vec::new()
+        };
         let merged_found = Arc::new(std::sync::Mutex::new(Vec::new()));
         // Only the dispatcher pass sweeps the timers and the push triggers of a hosted project.
         let shown = repo.shown_commit().await.map(|shown| shown.0);
@@ -1754,7 +1779,14 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 found: merged_found.clone(),
             },
         };
-        let explain = hosted_explain(lanes, read.state, kinds.clone(), loaded.hosted.switches);
+        let explain = hosted_explain(
+            lanes,
+            tree,
+            merged_found.clone(),
+            read.state,
+            kinds.clone(),
+            loaded.hosted.switches,
+        );
         let options = PassOptions {
             engine: remote.engine.as_str().to_string(),
             report_only,

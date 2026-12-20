@@ -14,7 +14,7 @@ use gpui::TestAppContext;
 
 use crate::pr_watch::{
     Authority, PollSettings, Skip, Trigger, Verdict, Watch, WatchedPr, parse_pr_url, poll, record,
-    run, watched,
+    run, watched, with_verdicts,
 };
 
 const PR_ONE: &str = "https://github.com/acme/widgets/pull/1";
@@ -98,6 +98,33 @@ fn a_merged_pull_request_becomes_merged_and_frees_the_waiting_task() {
     assert_eq!(forge.calls().len(), 1);
     assert_eq!(forge.calls()[0].method, "pr_view");
     assert_eq!(forge.calls()[0].args, ["acme/widgets", "1"]);
+}
+
+// The verdicts laid over a tree in memory free the waiting task as the written result does; a
+// result that changed since the poll is left as it is.
+#[test]
+fn verdicts_laid_over_a_tree_free_the_waiting_task() {
+    let mut tree = waiting_tree(PR_ONE, ResultState::Open);
+    let merged = Verdict {
+        task: id_of(&tree, "a"),
+        url: PR_ONE.to_string(),
+        state: ResultState::Merged,
+    };
+    let other = Verdict {
+        url: PR_TWO.to_string(),
+        ..merged.clone()
+    };
+
+    assert_eq!(with_verdicts(&mut tree, std::slice::from_ref(&other)), 0);
+    assert!(blocked(find(&tree, "b"), &tree));
+
+    assert_eq!(with_verdicts(&mut tree, std::slice::from_ref(&merged)), 1);
+    assert_eq!(state_of(&tree, "a"), Some(ResultState::Merged));
+    assert!(
+        !blocked(find(&tree, "b"), &tree),
+        "b is ready once a merged"
+    );
+    assert_eq!(with_verdicts(&mut tree, &[merged]), 0, "merged already");
 }
 
 #[test]

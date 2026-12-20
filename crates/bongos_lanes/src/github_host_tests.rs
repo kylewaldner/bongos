@@ -10,19 +10,26 @@ use bongos_hosted::dispatch::{
 };
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted_model::HostedSettings;
-use bongos_lanes_model::{NodeProgress, Progress, ProgressLifecycle};
+use bongos_lanes_model::{
+    LanesState, NodeProgress, Progress, ProgressLifecycle, TaskId, TaskState,
+};
 use bongos_project_repo::{
     Git, Identity, Location, MAIN_BRANCH, ProjectRepo, SharedState as _, StateApplyHooks,
     StateHandle, StateStore,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
+use bongos_work_engine::pr_watch::Verdict;
+use bongos_work_model::fixtures::{after, done, file_mut, id_of, pr_ship, tree};
+use bongos_work_model::store::WorkTree;
+use bongos_work_model::{Extra, ResultKind, ResultState, TaskResult, UnblockPoint};
 use futures::executor::block_on;
 use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    HostWatch, PassWatchRules, RunnerPreflight, preflight, prepare, profiles_at,
-    project_workflow_hashes, set_runner_preflight, watcher_files_at, watchers_step,
+    HostWatch, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain, preflight,
+    prepare, profiles_at, project_workflow_hashes, set_runner_preflight, watcher_files_at,
+    watchers_step,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -317,6 +324,87 @@ fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
             .any(|note| note.contains("could not be read (git failed)")),
         "{failed:?}"
     );
+}
+
+const PR_A: &str = "https://github.com/acme/widgets/pull/1";
+
+/// A project whose task `a` is implemented and reviewed with its pull request open (its ship
+/// todo has no workflow, so no lane takes it), and whose task `b` waits for that pull request to
+/// merge; with its graph and lane table loaded as the pass loads them.
+fn merge_waiting_project() -> (crate::read_modes::Loaded, WorkTree) {
+    let mut a = done(pr_ship("a"), &[0, 1]);
+    file_mut(&mut a).result = Some(TaskResult {
+        kind: ResultKind::Pr,
+        url: Some(PR_A.to_string()),
+        state: Some(ResultState::Open),
+        urls: Vec::new(),
+        extra: Extra::new(),
+    });
+    let mut b = after(pr_ship("b"), "a", UnblockPoint::Merged);
+    file_mut(&mut b).todos[0].workflow = Some("implement".to_string());
+    let tree = tree(vec![a, b]);
+    let live = crate::host::live_facts_on_disk(&tree);
+    let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+    let table =
+        bongos_lanes_model::parse("schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n").unwrap();
+    let loaded = crate::read_modes::Loaded {
+        graph,
+        table,
+        options: Default::default(),
+    };
+    (loaded, tree)
+}
+
+// A hosted pass sequence: while a's pull request is open no job of the kind is planned for b;
+// once the merged step of a pass found it merged, that same pass's plan starts a job for b,
+// though the tree at the commit still says open. A closed pull request frees nothing.
+#[test]
+fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
+    let (loaded, tree) = merge_waiting_project();
+    let b = TaskId::new(id_of(&tree, "b"));
+    let a = id_of(&tree, "a");
+    let merged = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let explain = hosted_explain(
+        loaded,
+        tree.clone(),
+        merged.clone(),
+        LanesState::default(),
+        vec!["build".to_string()],
+        Default::default(),
+    );
+    let records = Records::new();
+
+    assert!(
+        explain(&records)["build"].is_empty(),
+        "b waits for a's merge"
+    );
+
+    *merged.lock().unwrap() = vec![Verdict {
+        task: a.clone(),
+        url: PR_A.to_string(),
+        state: ResultState::Closed,
+    }];
+    assert!(
+        explain(&records)["build"].is_empty(),
+        "a closed PR is no merge"
+    );
+
+    *merged.lock().unwrap() = vec![Verdict {
+        task: a.clone(),
+        url: PR_A.to_string(),
+        state: ResultState::Merged,
+    }];
+    assert_eq!(explain(&records)["build"].len(), 1, "b is started");
+    let graph = graph_with_verdicts(&tree, &merged.lock().unwrap()).unwrap();
+    assert_eq!(graph.task(&b).unwrap().state, TaskState::Ready);
+
+    // A verdict about another pull request changes nothing.
+    let other = Verdict {
+        task: a,
+        url: "https://github.com/acme/widgets/pull/9".to_string(),
+        state: ResultState::Merged,
+    };
+    assert!(graph_with_verdicts(&tree, &[other]).is_none());
 }
 
 #[gpui::test]
