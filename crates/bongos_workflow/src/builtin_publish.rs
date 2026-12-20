@@ -133,11 +133,17 @@ impl PublishNode {
                 .filter(|text| !text.is_empty())
                 .map(str::to_string)
         };
-        // Only an open result counts as the task's pull request; a closed or merged one does not.
+        // Only an open or approved result counts as the task's pull request (the same live states
+        // the work model derives from); a closed or merged one does not.
         let result_pr = task
             .as_ref()
             .and_then(|task| task.result.as_ref())
-            .filter(|result| result.state == Some(ResultState::Open))
+            .filter(|result| {
+                matches!(
+                    result.state,
+                    Some(ResultState::Open | ResultState::Approved)
+                )
+            })
             .and_then(|result| task_text(result.url.as_deref()));
         let (Some(worktree), Some(branch)) = (
             binding.checkout.worktree.clone(),

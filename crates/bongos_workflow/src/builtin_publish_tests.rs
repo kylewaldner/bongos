@@ -306,6 +306,21 @@ fn a_result_that_is_already_a_pull_request_of_the_repository_opens_nothing() {
 }
 
 #[test]
+fn an_approved_result_is_still_the_tasks_pull_request_and_opens_nothing() {
+    let case = case();
+    let result = case
+        .try_publish_task(
+            WITH,
+            vec![goal("g")],
+            Some(task_with_result(PR_URL, ResultState::Approved)),
+        )
+        .unwrap();
+    assert_eq!(result, json!({ "pr": PR_URL }));
+    assert_eq!(case.opened(), 0);
+    assert!(case.methods().is_empty(), "{:?}", case.methods());
+}
+
+#[test]
 fn a_pull_request_of_another_repository_is_not_the_tasks() {
     let case = case();
     case.forge.push_pr_find(Ok(None));
