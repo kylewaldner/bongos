@@ -82,13 +82,13 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
-| `github::CancelRun` (`f shift-g k`) | `ctrl-c f shift-g k` / `ctrl-c f shift-g k` | `ctrl-k b f shift-g k`, `space f shift-g k` / `cmd-k b f shift-g k`, `space f shift-g k` | `ctrl-k b f shift-g k` / `cmd-k b f shift-g k` |
+| `github::CancelRun` (`f shift-g c`) | `ctrl-c f shift-g c` / `ctrl-c f shift-g c` | `ctrl-k b f shift-g c`, `space f shift-g c` / `cmd-k b f shift-g c`, `space f shift-g c` | `ctrl-k b f shift-g c` / `cmd-k b f shift-g c` |
 | `github::RegenerateWorkflows` (`f shift-g w`) | `ctrl-c f shift-g w` / `ctrl-c f shift-g w` | `ctrl-k b f shift-g w`, `space f shift-g w` / `cmd-k b f shift-g w`, `space f shift-g w` | `ctrl-k b f shift-g w` / `cmd-k b f shift-g w` |
 | `github::Requirements` (`f shift-g r`) | `ctrl-c f shift-g r` / `ctrl-c f shift-g r` | `ctrl-k b f shift-g r`, `space f shift-g r` / `cmd-k b f shift-g r`, `space f shift-g r` | `ctrl-k b f shift-g r` / `cmd-k b f shift-g r` |
 | `github::SetUp` (`f shift-g u`) | `ctrl-c f shift-g u` / `ctrl-c f shift-g u` | `ctrl-k b f shift-g u`, `space f shift-g u` / `cmd-k b f shift-g u`, `space f shift-g u` | `ctrl-k b f shift-g u` / `cmd-k b f shift-g u` |
 | `github::Status` (`f shift-g s`) | `ctrl-c f shift-g s` / `ctrl-c f shift-g s` | `ctrl-k b f shift-g s`, `space f shift-g s` / `cmd-k b f shift-g s`, `space f shift-g s` | `ctrl-k b f shift-g s` / `cmd-k b f shift-g s` |
-| `github::Switch` (`f shift-g t`) | `ctrl-c f shift-g t` / `ctrl-c f shift-g t` | `ctrl-k b f shift-g t`, `space f shift-g t` / `cmd-k b f shift-g t`, `space f shift-g t` | `ctrl-k b f shift-g t` / `cmd-k b f shift-g t` |
-| `github::Sync` (`f shift-g y`) | `ctrl-c f shift-g y` / `ctrl-c f shift-g y` | `ctrl-k b f shift-g y`, `space f shift-g y` / `cmd-k b f shift-g y`, `space f shift-g y` | `ctrl-k b f shift-g y` / `cmd-k b f shift-g y` |
+| `github::Switch` (`f shift-g x`) | `ctrl-c f shift-g x` / `ctrl-c f shift-g x` | `ctrl-k b f shift-g x`, `space f shift-g x` / `cmd-k b f shift-g x`, `space f shift-g x` | `ctrl-k b f shift-g x` / `cmd-k b f shift-g x` |
+| `github::Sync` (`f shift-g f`) | `ctrl-c f shift-g f` / `ctrl-c f shift-g f` | `ctrl-k b f shift-g f`, `space f shift-g f` / `cmd-k b f shift-g f`, `space f shift-g f` | `ctrl-k b f shift-g f` / `cmd-k b f shift-g f` |
 
 ## graph
 

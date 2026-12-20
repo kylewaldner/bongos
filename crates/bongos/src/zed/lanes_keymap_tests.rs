@@ -222,11 +222,11 @@ async fn default_base_has_no_pools_binding(cx: &mut TestAppContext) {
 const GITHUB_KEYS: &[(&str, &str)] = &[
     ("ctrl-c f G r", "github::Requirements"),
     ("ctrl-c f G s", "github::Status"),
-    ("ctrl-c f G y", "github::Sync"),
+    ("ctrl-c f G f", "github::Sync"),
     ("ctrl-c f G u", "github::SetUp"),
     ("ctrl-c f G w", "github::RegenerateWorkflows"),
-    ("ctrl-c f G t", "github::Switch"),
-    ("ctrl-c f G k", "github::CancelRun"),
+    ("ctrl-c f G x", "github::Switch"),
+    ("ctrl-c f G c", "github::CancelRun"),
 ];
 
 // The seven github actions have their keys under `C-c f G`, nothing is bound on the prefix, and no
