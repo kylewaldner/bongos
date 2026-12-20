@@ -13,7 +13,10 @@
 //! - Fan-out: `to = [a, b]` starts one branch per listed node; `fan_out = { over, to, width }` one
 //!   branch of `to` per entry of the list field. A list longer than `width` (default
 //!   [`Limits::fan_out_width`]) fails the fan-out node `branch limit exceeded`. Branch `i` of fan
-//!   node `f` adds `(f, i)` to the key's branch.
+//!   node `f` adds `(f, i)` to the key's branch. With [`Limits::place_spread`], a fan-out whose
+//!   route sets `spread` is first offered whole for placement ([`Command::Spread`]); its keys
+//!   start here only once the log keeps it (`FanKept`), and a placed key (`FanPlaced`) counts as
+//!   running but holds no session or branch slot.
 //! - Joins: a branch that routes to a node with `join` arrives there. `all` waits until every
 //!   branch has arrived or ended, merges the arrived ones in branch order and runs the join once;
 //!   `any` takes the first arrival in log order, cancels the branches still going and merges only
@@ -87,6 +90,10 @@ pub struct Limits {
     pub loop_bound: u32,
     /// `workflows.run_max_cost_usd`: the cost cap of one run; `None` is no cap.
     pub run_max_cost_usd: Option<f64>,
+    /// Whether a spreading fan-out (`fan_out.spread`) is offered for placement elsewhere
+    /// ([`Command::Spread`]) before its branches start here. Off: a spreading fan-out runs as a
+    /// plain one.
+    pub place_spread: bool,
 }
 
 impl Default for Limits {
@@ -99,6 +106,7 @@ impl Default for Limits {
             retries: 2,
             loop_bound: 5,
             run_max_cost_usd: None,
+            place_spread: false,
         }
     }
 }
@@ -206,6 +214,11 @@ pub enum Command {
     /// Stop every running key of the branch: a join `any` took another branch. Whatever the
     /// stopped tries record is ignored, since the branch no longer counts.
     CancelBranch { join: String, branch: Branch },
+    /// Offer the branches of the spreading fan-out instance `fan` for placement elsewhere: `keys`
+    /// are its branch keys in branch order, none started. The engine records `FanPlaced` (the
+    /// keys run elsewhere and count as running) or `FanKept` (they start here as plain keys);
+    /// until one of them is in the log the command is given again and the keys do not start.
+    Spread { fan: NodeKey, keys: Vec<NodeKey> },
     /// Hold the run on `key` (`Held`): a checks node gave no verdict and nothing routes it. The
     /// run then waits for a resume, which reruns the key.
     Hold { key: NodeKey, failure: Failure },
@@ -301,6 +314,10 @@ pub struct Plan {
     pub delivered: Vec<Outcome>,
     /// Nodes the walk reached, cancelled branches included.
     pub visited: BTreeSet<String>,
+    /// Spreading fan-out instances to offer for placement, as `(fan key, branch keys in branch
+    /// order)`: only with [`Limits::place_spread`], every branch key ready and none started, and
+    /// no `FanPlaced` or `FanKept` of the fan in the log. Their keys are also in `ready`.
+    pub spreads: Vec<(NodeKey, Vec<NodeKey>)>,
 }
 
 impl Plan {
@@ -411,7 +428,14 @@ pub fn step(
                 }),
         );
         commands.extend(plan.gates_to_open.iter().cloned().map(Command::OpenGate));
-        commands.extend(starts(definition, &plan, limits, free));
+        // A spread's keys wait for its placement or its keep: they get no start in this step.
+        let spreading: BTreeSet<&NodeKey> =
+            plan.spreads.iter().flat_map(|(_, keys)| keys).collect();
+        commands.extend(plan.spreads.iter().map(|(fan, keys)| Command::Spread {
+            fan: fan.clone(),
+            keys: keys.clone(),
+        }));
+        commands.extend(starts(definition, state, &plan, limits, free, &spreading));
     }
     if commands.is_empty() && plan.is_idle() && nothing_runs {
         commands.push(finish(&plan));
@@ -420,18 +444,29 @@ pub fn step(
 }
 
 /// The keys to start now, within `free` and the per-run branch limit. A checks node's key takes
-/// no session slot (pools govern checks), so it starts whatever `free` is.
-fn starts(definition: &Definition, plan: &Plan, limits: &Limits, free: usize) -> Vec<Command> {
+/// no session slot (pools govern checks), so it starts whatever `free` is. A key placed elsewhere
+/// (`FanPlaced`) holds no branch slot either, and the keys of `spreading` do not start.
+fn starts(
+    definition: &Definition,
+    state: &RunState,
+    plan: &Plan,
+    limits: &Limits,
+    free: usize,
+    spreading: &BTreeSet<&NodeKey>,
+) -> Vec<Command> {
     let mut executing: BTreeSet<&Branch> = plan
         .running
         .iter()
         .chain(&plan.cancelling)
-        .filter(|key| !key.branch.is_empty())
+        .filter(|key| !key.branch.is_empty() && !state.placed.contains_key(*key))
         .map(|key| &key.branch)
         .collect();
     let mut commands = Vec::new();
     let mut sessions = 0;
     for key in &plan.ready {
+        if spreading.contains(key) {
+            continue;
+        }
         let takes_session = !definition
             .node(&key.node)
             .is_some_and(crate::definition::Node::is_checks);
@@ -700,6 +735,10 @@ struct Fan {
     seed: Option<String>,
     branches: Vec<BranchEnd>,
     resolved: bool,
+    /// A per-item fan-out whose route sets `spread`.
+    spread: bool,
+    /// The first key of each branch (`None` when the branch went straight to an end or join).
+    entries: Vec<Option<NodeKey>>,
 }
 
 /// What one chain stopped at.
@@ -1073,7 +1112,7 @@ impl<'a> Walk<'a> {
                 self.enter(chain.scope.clone(), branch, Some(&chain.key), &target, time)
             }
             Some(Target::Many(targets)) => {
-                self.spawn_fan(chain, targets.clone(), None, time);
+                self.spawn_fan(chain, targets.clone(), None, time, false);
                 None
             }
             None => {
@@ -1197,7 +1236,13 @@ impl<'a> Walk<'a> {
             return;
         }
         let targets = vec![fan_out.to.clone(); count];
-        self.spawn_fan(chain, targets, Some(fan_out.to.clone()), time);
+        self.spawn_fan(
+            chain,
+            targets,
+            Some(fan_out.to.clone()),
+            time,
+            fan_out.spread,
+        );
     }
 
     fn spawn_fan(
@@ -1206,6 +1251,7 @@ impl<'a> Walk<'a> {
         targets: Vec<String>,
         seed: Option<String>,
         time: usize,
+        spread: bool,
     ) {
         let id = self.fans.len();
         self.fans.push(Fan {
@@ -1215,15 +1261,50 @@ impl<'a> Walk<'a> {
             seed,
             branches: vec![BranchEnd::Open; targets.len()],
             resolved: false,
+            spread,
+            entries: vec![None; targets.len()],
         });
         for (index, target) in targets.iter().enumerate() {
             let mut scope = chain.scope.clone();
             scope.push((id, index));
             let branch = self.branch_of(id, index);
             if let Some(next) = self.enter(scope, branch, Some(&chain.key), target, time) {
+                self.fans[id].entries[index] = Some(next.key.clone());
                 self.queue.push_back(next);
             }
         }
+    }
+
+    /// The spreading fan-out instances to offer for placement ([`Plan::spreads`]), from the
+    /// log alone: a fan already placed or kept is never offered again.
+    fn spreads(&self, ready: &[NodeKey]) -> Vec<(NodeKey, Vec<NodeKey>)> {
+        if !self.limits.place_spread {
+            return Vec::new();
+        }
+        let mut spreads = Vec::new();
+        for fan in &self.fans {
+            if !fan.spread || fan.entries.is_empty() || self.state.fans_handled.contains(&fan.key) {
+                continue;
+            }
+            let Some(keys) = fan
+                .entries
+                .iter()
+                .cloned()
+                .collect::<Option<Vec<NodeKey>>>()
+            else {
+                continue;
+            };
+            let untouched = keys.iter().all(|key| {
+                ready.contains(key)
+                    && !self.finishes.contains_key(key)
+                    && !self.state.running.contains_key(key)
+                    && !self.state.interrupted.contains_key(key)
+            });
+            if untouched {
+                spreads.push((fan.key.clone(), keys));
+            }
+        }
+        spreads
     }
 
     /// The branch of a fan's branch `index`.
@@ -1390,14 +1471,14 @@ impl<'a> Walk<'a> {
             })
     }
 
-    fn finish(self) -> Plan {
+    fn finish(mut self) -> Plan {
         let cancelled: Vec<(usize, usize)> = self.cancelled.iter().map(|(pair, _)| *pair).collect();
         let mut plan = Plan {
-            visited: self.visited,
+            visited: std::mem::take(&mut self.visited),
             ..Plan::default()
         };
         let mut failed = Vec::new();
-        for (scope, item) in self.items {
+        for (scope, item) in std::mem::take(&mut self.items) {
             if scope.iter().any(|pair| cancelled.contains(pair)) {
                 if let Item::Running(key) = item {
                     plan.cancelling.push(key);
@@ -1438,6 +1519,7 @@ impl<'a> Walk<'a> {
                 plan.cancels.push((join.clone(), branch));
             }
         }
+        plan.spreads = self.spreads(&plan.ready);
         plan
     }
 }
