@@ -122,7 +122,21 @@ if [ -z "$base" ] || [ ! -d "$base" ]; then
   base=${XDG_CACHE_HOME:-$HOME/.cache}
   mkdir -p "$base"
 fi
-scratch=$(mktemp -d -p "$base" headless-verify.XXXXXX)
+
+# The MCP host binds a unix socket under the fixture, and the OS refuses a path over 100 bytes (MAX_SOCKET_PATH_BYTES
+# in crates/bongos_mcp_model/src/socket.rs); the engine then starts agent nodes without --mcp-config. So the scratch
+# names are short: `hv.XXXXXX/<h|a>/fixture/...`. The worst case is a seven-digit pid.
+socket_limit=${HEADLESS_VERIFY_SOCKET_LIMIT:-100}
+worst_socket="$base/hv.XXXXXX/h/fixture/xdg/data/bongos/run/mcp-host-9999999.sock"
+if [ -n "${HEADLESS_VERIFY_PRINT_SOCKET_PATH:-}" ]; then
+  echo "$worst_socket"
+  exit 0
+fi
+if [ "${#worst_socket}" -gt "$socket_limit" ]; then
+  say_failure "socket path too long (${#worst_socket} bytes, the limit is $socket_limit): $worst_socket; set TMPDIR to a shorter directory"
+  exit 1
+fi
+scratch=$(mktemp -d -p "$base" hv.XXXXXX)
 
 # --- One run -----------------------------------------------------------------------------------------------
 
@@ -182,7 +196,7 @@ sys.exit(0 if halted or (done >= 1 and not busy) else 1)'
 # to $scratch/<label>.result. Returns 1 after saying why when a step fails.
 run_one() {
   local label=$1 binary=$2 version_line last_status=''
-  local base="$scratch/$label"
+  local base="$scratch/${label:0:1}" # one letter: h or a, to keep socket paths short
   local fixture="$base/fixture" run_home="$base/home" run_tmp="$base/tmp"
   local checkout result="$scratch/$label.result"
   mkdir -p "$run_home" "$run_tmp"
