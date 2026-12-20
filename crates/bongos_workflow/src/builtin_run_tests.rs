@@ -293,6 +293,31 @@ fn wait_reports_waiting_then_satisfied_when_the_clock_advances() {
 }
 
 #[test]
+fn wait_env_refuses_engine_only_secrets() {
+    let repo = repo();
+    let marker = repo.dir.join("ready");
+    let looked_up = Arc::new(Mutex::new(Vec::new()));
+    let seen = looked_up.clone();
+    let node = WaitNode::new(FakeClock::new(|_| {}), "gh").with_vars(Arc::new(move |name| {
+        seen.lock().unwrap().push(name.to_string());
+        Some("secret-value".to_string())
+    }));
+    let binding = binding(&repo.dir);
+    let result = start(
+        &node,
+        "wait",
+        &wait_with(&marker, ", env = [\"PROJECT_TOKEN\"]"),
+        Some(&binding),
+    );
+    let failure = result.unwrap_err();
+    assert!(failure.detail.contains("PROJECT_TOKEN"), "{}", failure.detail);
+    assert!(
+        !looked_up.lock().unwrap().iter().any(|n| n == "PROJECT_TOKEN"),
+        "the value was never read"
+    );
+}
+
+#[test]
 fn wait_times_out_at_give_up() {
     let repo = repo();
     let marker = repo.dir.join("never");

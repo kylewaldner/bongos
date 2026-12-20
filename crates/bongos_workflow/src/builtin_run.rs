@@ -64,6 +64,24 @@ const GH_VARS: &[&str] = &[
     "GITHUB_ENTERPRISE_TOKEN",
 ];
 
+/// Variables only the engine may hold: the project and wake tokens and the Actions credentials.
+/// A node never receives them through `with.env`.
+const ENGINE_ONLY_SECRETS: &[&str] = &[
+    "PROJECT_TOKEN",
+    "WAKE_TOKEN",
+    "BONGOS_WAKE_TOKEN",
+    "ACTIONS_RUNTIME_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_CACHE_URL",
+    "ACTIONS_RESULTS_URL",
+];
+
+/// Whether `name` is a variable only the engine may hold.
+fn is_engine_only_secret(name: &str) -> bool {
+    ENGINE_ONLY_SECRETS.contains(&name)
+}
+
 /// The refusal when a `gh` condition has no host to reach.
 pub const NO_GH_HOST: &str =
     "cannot tell which host gh needs; declare permissions.network on the wait node";
@@ -761,6 +779,12 @@ impl WaitNode {
                 })
                 .ok_or_else(|| invalid(key, "`with.env` must be a list of variable names"))?,
         };
+        if let Some(name) = names.iter().find(|name| is_engine_only_secret(name)) {
+            return Err(invalid(
+                key,
+                format!("`with.env` cannot pass the engine-only secret {name}"),
+            ));
+        }
         let mut env = BTreeMap::new();
         let gh_vars = if condition.uses_gh() { GH_VARS } else { &[] };
         for name in BASE_VARS
