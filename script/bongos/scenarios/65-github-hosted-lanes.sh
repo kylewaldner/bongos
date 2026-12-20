@@ -1409,8 +1409,22 @@ done
 for home in "$HOME_TWO" "$HOME_DEAD" "$HOME_NEXT" "$HOME_SHIP"; do
   while IFS= read -r file; do LEAK_FILES+=("$file"); done < <(find "$(cd "$home" && pwd -P)" -name 'hosted-job-*.log')
 done
+# The workflow files themselves: the real generator's output for this private project repository
+# (the fake gh serves stand-ins, which prove nothing). No file means no pass.
+GENERATED_DIR="$RUN/generated-65"
+rm -rf "$GENERATED_DIR"
+mkdir -p "$GENERATED_DIR"
+cargo run -q -p bongos_hosted --example generate_host_files -- "bongos-smoke/$PROJECT_NAME" "$GENERATED_DIR" >"$LEAK_TEXTS/generated.list" ||
+  fail "the real workflow generator failed for the private project repository"
+GENERATED_COUNT=0
+while IFS= read -r file; do
+  [ -s "$file" ] || fail "a generated workflow file is missing or empty: $file"
+  LEAK_FILES+=("$file")
+  GENERATED_COUNT=$((GENERATED_COUNT + 1))
+done <"$LEAK_TEXTS/generated.list"
+[ "$GENERATED_COUNT" -gt 0 ] || fail "the real generator produced no workflow files to search"
 [ "${#LEAK_FILES[@]}" -gt 10 ] || fail "too few outputs to search: ${LEAK_FILES[*]}"
-LEAKS=$(grep -rliF -- "$PROJECT_NAME" "${LEAK_FILES[@]}" 2>/dev/null || true)
+LEAKS=$(grep -rliF -e "$PROJECT_NAME" -e "bongos-smoke/$PROJECT_NAME" "${LEAK_FILES[@]}" 2>/dev/null || true)
 [ -z "$LEAKS" ] || fail "the project repository's name is in what reached the host: $LEAKS: $(grep -rhiF -m3 -- "$PROJECT_NAME" $LEAKS </dev/null | cut -c1-300)"
 say "smoke: the project repository's name is in none of ${#LEAK_FILES[@]} outputs, detail files and gh calls"
 
