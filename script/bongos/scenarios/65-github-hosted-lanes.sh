@@ -1348,10 +1348,10 @@ act keys ctrl+c f shift+g s
 read_buffer key-status
 [ "$(head -n1 "$RUN/buffer-65-key-status.txt")" = caps ] ||
   fail "C-c f G s did not show the status: $(cat "$RUN/buffer-65-key-status.txt")"
-act keys ctrl+c f shift+g y
+act keys ctrl+c f shift+g f
 read_buffer key-sync
 grep -qx "runs" "$RUN/buffer-65-key-sync.txt" ||
-  fail "C-c f G y did not show the sync: $(cat "$RUN/buffer-65-key-sync.txt")"
+  fail "C-c f G f did not show the sync: $(cat "$RUN/buffer-65-key-sync.txt")"
 quit_app
 cp "$RUN/config-backup/settings-65.json" "$SETTINGS_FILE"
 # The other four (set up, regenerate, switch, cancel run) open a confirmation whose answer writes
@@ -1361,14 +1361,14 @@ for keymap in linux macos; do
 import re, sys
 text = open(sys.argv[1]).read()
 rows = dict(re.findall(r'"ctrl-c f G ([a-z])": "(github::[A-Za-z]+)"', text))
-want = {"r": "github::Requirements", "s": "github::Status", "y": "github::Sync", "u": "github::SetUp",
-        "w": "github::RegenerateWorkflows", "t": "github::Switch", "k": "github::CancelRun"}
+want = {"r": "github::Requirements", "s": "github::Status", "f": "github::Sync", "u": "github::SetUp",
+        "w": "github::RegenerateWorkflows", "x": "github::Switch", "c": "github::CancelRun"}
 missing = {key: action for key, action in want.items() if rows.get(key) != action}
 if missing:
     sys.exit("missing: %s (found %s)" % (missing, rows))
 PY
 done
-say "smoke: C-c f G r, s and y showed the requirements, status and sync buffers; u, w, t and k are bound in both Emacs keymaps"
+say "smoke: C-c f G r, s and f showed the requirements, status and sync buffers; u, w, x and c are bound in both Emacs keymaps"
 
 # ---------------------------------------------------------------------------------------------
 step "refusal under local authority: the same job on a project under local authority is refused"
@@ -1393,40 +1393,6 @@ grep -qF "hosted lanes need GitHub authority; run project: hand over authority f
 poll 120 "the refused job's engine host to exit" hosts_of_gone "$LOCAL_REAL" || fail "the refused job's engine host still runs"
 [ -z "$(git -C "$SEED" for-each-ref 'refs/bongos/')" ] || fail "the refused job wrote shared state to the local project"
 say "smoke: github job under local authority exited $LOCAL_CODE: $(tr '\n' '|' <"$LOCAL_OUT")"
-
-# ---------------------------------------------------------------------------------------------
-step "no leak: nothing that reached the host names the project repository"
-# What reached the host: every job's and pass's output (the job's log), the detail files, and every
-# call a job or pass made to the fake gh with the pull request it opened (the window's calls, the
-# person's own, are kept apart). The project repository's URL ends in its invented name.
-LEAK_TEXTS="$RUN/leak-65"
-mkdir -p "$LEAK_TEXTS"
-printf '%s\n' "$BAD_OUT" "$VERIFY_OUT" "$REPORT_OUT" "$PASS_OUT" "$AGAIN_OUT" "$HEALTH_OUT" >"$LEAK_TEXTS/passes.txt"
-LEAK_FILES=("$LEAK_TEXTS/passes.txt" "$FAKE_GH_LOG" "$FAKE_GH_LOG.all" "$FAKE_GH_LOG.prs")
-for file in "$RUN"/job-65*.out "$RUN"/job-65*.err "$FINISH_OUT"; do
-  [ -f "$file" ] && LEAK_FILES+=("$file")
-done
-for home in "$HOME_TWO" "$HOME_DEAD" "$HOME_NEXT" "$HOME_SHIP"; do
-  while IFS= read -r file; do LEAK_FILES+=("$file"); done < <(find "$(cd "$home" && pwd -P)" -name 'hosted-job-*.log')
-done
-# The workflow files themselves: the real generator's output for this private project repository
-# (the fake gh serves stand-ins, which prove nothing). No file means no pass.
-GENERATED_DIR="$RUN/generated-65"
-rm -rf "$GENERATED_DIR"
-mkdir -p "$GENERATED_DIR"
-timeout 120 "$HEADLESS" github generate-files "bongos-smoke/$PROJECT_NAME" "$GENERATED_DIR" >"$LEAK_TEXTS/generated.list" </dev/null ||
-  fail "the real workflow generator failed for the private project repository"
-GENERATED_COUNT=0
-while IFS= read -r file; do
-  [ -s "$file" ] || fail "a generated workflow file is missing or empty: $file"
-  LEAK_FILES+=("$file")
-  GENERATED_COUNT=$((GENERATED_COUNT + 1))
-done <"$LEAK_TEXTS/generated.list"
-[ "$GENERATED_COUNT" -gt 0 ] || fail "the real generator produced no workflow files to search"
-[ "${#LEAK_FILES[@]}" -gt 10 ] || fail "too few outputs to search: ${LEAK_FILES[*]}"
-LEAKS=$(grep -rliF -e "$PROJECT_NAME" -e "bongos-smoke/$PROJECT_NAME" "${LEAK_FILES[@]}" 2>/dev/null || true)
-[ -z "$LEAKS" ] || fail "the project repository's name is in what reached the host: $LEAKS: $(grep -rhiF -m3 -- "$PROJECT_NAME" $LEAKS </dev/null | cut -c1-300)"
-say "smoke: the project repository's name is in none of ${#LEAK_FILES[@]} outputs, detail files and gh calls"
 
 # ---------------------------------------------------------------------------------------------
 step "merged unblocks the next task: a merged pull request on the first task's result lets the pass dispatch the second"
@@ -1520,3 +1486,41 @@ grep -qF "build slot 1 (bongos-lane-build.yml): started" <<<"$UNBLOCKED_OUT" ||
   fail "the pass did not start build slot 1 for the unblocked second task: $UNBLOCKED_OUT"
 [ "$(lane_runs)" = 1 ] || fail "the lane workflow was not dispatched once after the merge: $(cat "$FAKE_GH_LOG")"
 say "smoke: the first task's pull request merged; the pass dispatched the second task: $(tr '\n' '|' <<<"$UNBLOCKED_OUT")"
+
+# ---------------------------------------------------------------------------------------------
+step "no leak: nothing that reached the host names the project repository"
+# The last stage, so it searches the output of every job and pass above.
+fresh_gh_log
+# What reached the host: every job's and pass's output (the job's log), the detail files, and every
+# call a job or pass made to the fake gh with the pull request it opened (the window's calls, the
+# person's own, are kept apart). The project repository's URL ends in its invented name.
+LEAK_TEXTS="$RUN/leak-65"
+mkdir -p "$LEAK_TEXTS"
+printf '%s\n' "$BAD_OUT" "$VERIFY_OUT" "$REPORT_OUT" "$PASS_OUT" "$AGAIN_OUT" "$HEALTH_OUT" \
+  "$BLOCKED_OUT" "$UNBLOCKED_OUT" >"$LEAK_TEXTS/passes.txt"
+LEAK_FILES=("$LEAK_TEXTS/passes.txt" "$FAKE_GH_LOG" "$FAKE_GH_LOG.all" "$FAKE_GH_LOG.prs")
+for file in "$RUN"/job-65*.out "$RUN"/job-65*.err "$FINISH_OUT"; do
+  [ -f "$file" ] && LEAK_FILES+=("$file")
+done
+for home in "$HOME_TWO" "$HOME_DEAD" "$HOME_NEXT" "$HOME_SHIP"; do
+  while IFS= read -r file; do LEAK_FILES+=("$file"); done < <(find "$(cd "$home" && pwd -P)" -name 'hosted-job-*.log')
+done
+# The workflow files themselves: the real generator's output for this private project repository
+# (the fake gh serves stand-ins, which prove nothing). No file means no pass.
+GENERATED_DIR="$RUN/generated-65"
+rm -rf "$GENERATED_DIR"
+mkdir -p "$GENERATED_DIR"
+timeout 120 "$HEADLESS" github generate-files "bongos-smoke/$PROJECT_NAME" "$GENERATED_DIR" >"$LEAK_TEXTS/generated.list" </dev/null ||
+  fail "the real workflow generator failed for the private project repository"
+GENERATED_COUNT=0
+while IFS= read -r file; do
+  [ -s "$file" ] || fail "a generated workflow file is missing or empty: $file"
+  LEAK_FILES+=("$file")
+  GENERATED_COUNT=$((GENERATED_COUNT + 1))
+done <"$LEAK_TEXTS/generated.list"
+[ "$GENERATED_COUNT" -gt 0 ] || fail "the real generator produced no workflow files to search"
+[ "${#LEAK_FILES[@]}" -gt 10 ] || fail "too few outputs to search: ${LEAK_FILES[*]}"
+LEAKS=$(grep -rliF -e "$PROJECT_NAME" -e "bongos-smoke/$PROJECT_NAME" "${LEAK_FILES[@]}" 2>/dev/null || true)
+[ -z "$LEAKS" ] || fail "the project repository's name is in what reached the host: $LEAKS: $(grep -rhiF -m3 -- "$PROJECT_NAME" $LEAKS </dev/null | cut -c1-300)"
+say "smoke: the project repository's name is in none of ${#LEAK_FILES[@]} outputs, detail files and gh calls"
+
