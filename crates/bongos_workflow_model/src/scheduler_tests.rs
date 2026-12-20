@@ -1432,3 +1432,14 @@ fn an_empty_spread_continues_at_its_join_without_a_spread() {
     assert_eq!(spreads(&run.commands), 0);
     assert_eq!(run.started, vec![key("plan", 1), key("gather", 1)]);
 }
+
+#[test]
+fn a_resume_never_reruns_a_placed_key() {
+    let keys = work_keys(2);
+    let mut events = spread_log(2);
+    events.push(placed(keys));
+    events.push(Event::Halted);
+    let state = replay(&events);
+    assert_eq!(state.placed.len(), 2);
+    assert_eq!(resume_set(&state), Vec::<NodeKey>::new());
+}
