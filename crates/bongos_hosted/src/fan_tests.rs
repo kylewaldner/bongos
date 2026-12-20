@@ -343,7 +343,7 @@ fn fan_eight_results_finish_in_branch_order_each_after_its_fetch() {
         report.news[3],
         News::Finished {
             key: BranchKey {
-                request: id.clone(),
+                request: id,
                 index: 3,
             },
             result: Some(json!({ "passed": 3 })),
