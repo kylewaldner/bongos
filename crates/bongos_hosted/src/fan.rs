@@ -7,6 +7,9 @@
 //! result once, in branch order, after its branch was fetched into the local fan-out branch.
 //! [`Driver::cleanup`] deletes a fan's refs, then its results, then its request.
 //!
+//! A restarted driver that adopts a request starts with an empty reported set, so its caller
+//! deduplicates the news by key.
+//!
 //! Every record changes by a swap at the version read; nothing here panics on a failed call: a
 //! failure is reported and the next call tries again.
 
@@ -14,7 +17,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_hosted_model::FanSettings;
 use bongos_hosted_model::fan::{
-    self, Failure, FanRequest, FanResult, IndexState, Requested, head_ref, ref_prefix,
+    self, Failure, FanRequest, FanResult, IndexState, Requested, branch_ref, head_ref, ref_prefix,
     request_record, result_record,
 };
 use bongos_hosted_model::note::HostedRun;
@@ -191,7 +194,19 @@ impl<'a> Driver<'a> {
             return Placed::Kept(format!("request {id}: the head was not pushed: {error}"));
         }
         if let Err(reason) = self.write_request(&id, new.clone()) {
-            return Placed::Kept(reason);
+            // The swap may have landed: read once more and adopt it, or else give the head up
+            // unless a request already owns it.
+            if self.write_request(&id, new.clone()).is_err() {
+                let key = request_record(&id);
+                let owned = self
+                    .store
+                    .read_fresh(std::slice::from_ref(&key))
+                    .is_ok_and(|records| records.contains_key(&key));
+                if !owned {
+                    let _ = self.git.delete_ref(&head_ref(&id));
+                }
+                return Placed::Kept(reason);
+            }
         }
         self.fans.entry(id.clone()).or_insert(Fan {
             head: new.head,
@@ -243,7 +258,7 @@ impl<'a> Driver<'a> {
                 return report;
             }
         };
-        let mut wanted: Vec<BranchKey> = Vec::new();
+        let mut wanted: Vec<(BranchKey, u32)> = Vec::new();
         for (id, fan) in &self.fans {
             let request = match parse_stored(&requests, &request_record(id), FanRequest::parse) {
                 Some(Ok(request)) => request,
@@ -267,24 +282,25 @@ impl<'a> Driver<'a> {
                 report.problems.push(text);
                 continue;
             }
-            wanted.extend(
-                (0..request.indexes.len() as u32)
-                    .filter(|index| {
-                        matches!(request.indexes[*index as usize], IndexState::Dispatched(_))
-                            && !fan.reported.contains(index)
-                    })
-                    .map(|index| BranchKey {
+            for (index, state) in request.indexes.iter().enumerate() {
+                let index = index as u32;
+                if let IndexState::Dispatched(round) = state
+                    && !fan.reported.contains(&index)
+                {
+                    let key = BranchKey {
                         request: id.clone(),
                         index,
-                    }),
-            );
+                    };
+                    wanted.push((key, *round));
+                }
+            }
         }
         if wanted.is_empty() {
             return report;
         }
         let keys: Vec<RecordKey> = wanted
             .iter()
-            .map(|key| result_record(&key.request, key.index))
+            .map(|(key, _)| result_record(&key.request, key.index))
             .collect();
         let results = match self.store.read_fresh(&keys) {
             Ok(records) => records,
@@ -293,14 +309,14 @@ impl<'a> Driver<'a> {
                 return report;
             }
         };
-        for (key, record) in wanted.into_iter().zip(&keys) {
+        for ((key, round), record) in wanted.into_iter().zip(&keys) {
             match parse_stored(&results, record, FanResult::parse) {
                 None => {}
                 Some(Err(error)) => report.problems.push(format!(
                     "request {} index {}: result unreadable: {error}",
                     key.request, key.index
                 )),
-                Some(Ok(result)) => match self.act_on(&key, result) {
+                Some(Ok(result)) => match self.act_on(&key, round, result) {
                     Ok(news) => {
                         if let Some(fan) = self.fans.get_mut(&key.request) {
                             fan.reported.insert(key.index);
@@ -315,7 +331,7 @@ impl<'a> Driver<'a> {
     }
 
     /// The news of one result; a branch with work is fetched first.
-    fn act_on(&self, key: &BranchKey, result: FanResult) -> Result<News, String> {
+    fn act_on(&self, key: &BranchKey, round: u32, result: FanResult) -> Result<News, String> {
         if result.request != key.request || result.index != key.index {
             return Err(format!(
                 "request {} index {}: the result names another branch",
@@ -330,6 +346,12 @@ impl<'a> Driver<'a> {
             });
         }
         if let Some(ref_name) = &result.branch_ref {
+            if result.round != round || *ref_name != branch_ref(&key.request, key.index, round) {
+                return Err(format!(
+                    "request {} index {}: the result names {ref_name}, not its round {round} branch",
+                    key.request, key.index
+                ));
+            }
             let branch = self
                 .fans
                 .get(&key.request)

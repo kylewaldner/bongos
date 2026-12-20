@@ -27,6 +27,8 @@ struct Fake {
     fail_push: bool,
     fail_fetch: RefCell<BTreeSet<String>>,
     fail_delete: Cell<bool>,
+    fail_swap: Cell<bool>,
+    fail_read: Cell<bool>,
 }
 
 fn name(key: &RecordKey) -> String {
@@ -81,6 +83,9 @@ impl Fake {
 
 impl FanStore for Fake {
     fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        if self.fail_read.get() {
+            return Err("the remote cannot be reached".into());
+        }
         let names: Vec<String> = keys.iter().map(name).collect();
         self.note(format!("read {}", names.join(" ")));
         let records = self.records.borrow();
@@ -91,6 +96,9 @@ impl FanStore for Fake {
     }
 
     fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        if self.fail_swap.get() {
+            return Err("the remote cannot be reached".into());
+        }
         for write in &writes {
             let current = self
                 .records
@@ -520,4 +528,60 @@ fn fan_failed_cleanup_is_reported_and_the_next_one_finishes() {
     assert!(driver.cleanup(&id).is_empty());
     assert!(fake.records.borrow().is_empty());
     assert!(fake.refs.borrow().is_empty());
+}
+
+#[test]
+fn fan_place_with_a_failed_request_write_deletes_the_head_ref() {
+    let fake = Fake::new();
+    fake.fail_swap.set(true);
+    let placed = driver(&fake).place(spec(items(2)));
+    assert!(
+        matches!(&placed, Placed::Kept(reason) if reason.contains("not written")),
+        "{placed:?}"
+    );
+    assert!(fake.refs.borrow().is_empty());
+    assert!(fake.records.borrow().is_empty());
+}
+
+#[test]
+fn fan_place_with_a_failed_read_deletes_the_head_ref() {
+    let fake = Fake::new();
+    fake.fail_read.set(true);
+    let placed = driver(&fake).place(spec(items(2)));
+    assert!(matches!(placed, Placed::Kept(_)), "{placed:?}");
+    assert!(fake.refs.borrow().is_empty());
+}
+
+#[test]
+fn fan_failed_read_in_poll_emits_nothing_and_the_next_poll_retries() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.put_result(&finished(&id, 0));
+    fake.fail_read.set(true);
+    let first = driver.poll();
+    assert!(first.news.is_empty());
+    assert_eq!(first.problems.len(), 1, "{:?}", first.problems);
+    fake.fail_read.set(false);
+    fake.now.set(NOW + 60);
+    let second = driver.poll();
+    assert_eq!(indexes_of(&second.news), vec![0]);
+    assert!(second.problems.is_empty());
+}
+
+#[test]
+fn fan_result_naming_a_foreign_ref_is_not_fetched() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.put_result(&FanResult {
+        branch_ref: Some("refs/heads/main".to_string()),
+        ..finished(&id, 0)
+    });
+    let report = driver.poll();
+    assert!(report.news.is_empty());
+    assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+    assert!(fake.log().iter().all(|line| !line.starts_with("fetch")));
 }
