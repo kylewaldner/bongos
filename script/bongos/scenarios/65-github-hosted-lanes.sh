@@ -1430,9 +1430,10 @@ say "smoke: the project repository's name is in none of ${#LEAK_FILES[@]} output
 
 # ---------------------------------------------------------------------------------------------
 step "merged unblocks the next task: a merged pull request on the first task's result lets the pass dispatch the second"
-# Two tasks land as a person's commit: the first (of a work kind no rule takes) holds a pull request
-# as its result, open; the second depends on it merging. The dispatcher reads the pull request from
-# the work tree it fetched and asks the provider (the fake gh) for its state.
+# Two tasks land as a person's commit: the first is of a work kind no rule takes; the second depends
+# on it merging. The first task's result, an open pull request, is on its remote task record, as an
+# engine that set it publishes it there. The dispatcher reads it from that record and asks the
+# provider (the fake gh) for the pull request's state.
 MERGED_FIRST_ID=$(new_id)
 MERGED_SECOND_ID=$(new_id)
 MERGED_PR_NUMBER=90
@@ -1447,11 +1448,6 @@ goal = "The first task, in review"
 kind = "pr-ship"
 created = $(iso_now)
 work_kind = "review-wait"
-
-[result]
-kind = "pr"
-url = "$MERGED_PR_URL"
-state = "open"
 
 [[todos]]
 id = "$(new_id)"
@@ -1476,6 +1472,20 @@ TOML
 git -C "$EDIT" add definitions/tasks/merged-first/task.toml definitions/tasks/merged-second/task.toml
 git -C "$EDIT" "${GIT_ID[@]}" commit -qm "two tasks, the second after the first's merge"
 git -C "$EDIT" push -q origin "HEAD:refs/heads/$PROJECT_BRANCH"
+# The first task's remote record, holding its result alone, written by hand.
+MERGED_REF="refs/bongos/state/v1/task/$MERGED_FIRST_ID"
+HANDOFF=$(git -C "$BARE" show main:definitions/project.toml | sed -n 's/^handoff = \([0-9]*\)$/\1/p')
+[ -n "$HANDOFF" ] || fail "no handoff number in the remote's project.toml"
+MERGED_BODY=$(printf '[result]\nkind = "pr"\nurl = "%s"\nstate = "open"\n' "$MERGED_PR_URL")
+MERGED_RECORD_TEXT=$(python3 -I -c 'import json, sys; print("schema = 1\nhandoff = %s\nbody = %s" % (sys.argv[1], json.dumps(sys.argv[2])))' \
+  "$HANDOFF" "$MERGED_BODY")
+MERGED_BLOB=$(printf '%s\n' "$MERGED_RECORD_TEXT" | git -C "$BARE" hash-object -w --stdin)
+MERGED_TREE=$(printf '100644 blob %s\tFORMAT\n100644 blob %s\trecord.toml\n' "$FORMAT_BLOB" "$MERGED_BLOB" | git -C "$BARE" mktree)
+MERGED_COMMIT=$(git -C "$BARE" "${GIT_ID[@]}" commit-tree "$MERGED_TREE" -m "task/$MERGED_FIRST_ID")
+git -C "$BARE" update-ref "$MERGED_REF" "$MERGED_COMMIT"
+# The fake gh lists no runs, so the build start of the dispatcher stage is still pending within its
+# grace and holds slot 1: the pass record that carries it goes, as if that run had been listed.
+git -C "$BARE" update-ref -d refs/bongos/state/v1/hosted/pass
 # The pull request, open at the provider.
 mkdir -p "$FAKE_GH_LOG.prs"
 merged_pr_state() {
