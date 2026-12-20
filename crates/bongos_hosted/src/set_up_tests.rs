@@ -495,7 +495,9 @@ fn the_separate_host_gets_a_pull_request_and_the_project_a_landing() {
     assert!(paths.contains(&(DISPATCH_FILE, FileTarget::WorkflowHost)));
     assert!(paths.contains(&(TIMER_FILE, FileTarget::WorkflowHost)));
     assert!(paths.contains(&(WAKE_FILE, FileTarget::ProjectRepository)));
-    assert_eq!(proposal.files.len(), 6, "{paths:?}");
+    // The default `caps.fan_out` is above 0: the fan file is proposed with the others.
+    assert!(paths.contains(&(".github/workflows/bongos-fan.yml", FileTarget::WorkflowHost)));
+    assert_eq!(proposal.files.len(), 7, "{paths:?}");
     let lines = proposal.lines();
     assert!(
         lines.contains(&format!(
