@@ -81,6 +81,7 @@ use bongos_project_repo::{
 use bongos_project_repo_model::authority::{
     EngineId, RecordKey, RetryPolicy, UnixSeconds, age_ago,
 };
+use bongos_work_model::{ResultKind, ResultState, TaskResult};
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
 
@@ -162,6 +163,59 @@ pub struct TaskClaim {
     /// missing here (a record written before this field) is not checked.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub finished_todos: BTreeMap<String, Vec<String>>,
+    /// The task's result as last published ([`publish_result`]), so an engine with no work store
+    /// of its own (a hosted dispatcher on a fresh runner) sees the pull request a task waits on.
+    /// Kept through every take-over and release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<ClaimResult>,
+}
+
+/// A task's result on its remote record: its kind, address and state.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ClaimResult {
+    pub kind: ResultKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<ResultState>,
+}
+
+impl ClaimResult {
+    /// The part of `result` a remote record carries.
+    pub fn of(result: &TaskResult) -> Self {
+        Self {
+            kind: result.kind,
+            url: result.url.clone(),
+            state: result.state,
+        }
+    }
+
+    /// The task result this record stands for.
+    pub fn task_result(&self) -> TaskResult {
+        TaskResult {
+            kind: self.kind,
+            url: self.url.clone(),
+            state: self.state,
+            urls: Vec::new(),
+            extra: Default::default(),
+        }
+    }
+}
+
+/// The results the task records of `records` carry, by task id.
+pub fn record_results<'a>(
+    records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
+) -> BTreeMap<String, TaskResult> {
+    records
+        .into_iter()
+        .filter_map(|(key, body)| {
+            let RecordKey::Task(id) = key else {
+                return None;
+            };
+            let claim = toml::from_str::<TaskClaim>(body).ok()?;
+            Some((id.clone(), claim.result?.task_result()))
+        })
+        .collect()
 }
 
 /// The held tasks the task-graph section of the Lanes view marks: each task's name and the owner
@@ -216,6 +270,18 @@ impl TaskClaim {
         Some(Self {
             note: note.cloned(),
             ..kept.map(Self::released).unwrap_or_default()
+        })
+    }
+
+    /// `released` (`None`: the record is deleted) with the `result` of the record it replaces, so
+    /// a release never drops a published result: a record with nothing but the result stays.
+    pub fn keeping_result(released: Option<Self>, result: Option<&ClaimResult>) -> Option<Self> {
+        let Some(result) = result else {
+            return released;
+        };
+        Some(Self {
+            result: Some(result.clone()),
+            ..released.unwrap_or_default()
         })
     }
 
@@ -1042,7 +1108,8 @@ fn claim_writes(
         // A note the previous task holds stays on it, released, for a hosted lane, and so does
         // the record of work this engine has done there; otherwise the ref is deleted.
         let kept = request.previous_kept.get(&previous);
-        let body = TaskClaim::released_with(kept, request.kept_note(&claim).as_ref())
+        let released = TaskClaim::released_with(kept, request.kept_note(&claim).as_ref());
+        let body = TaskClaim::keeping_result(released, claim.result.as_ref())
             .map(|released| toml::to_string(&released))
             .transpose()
             .map_err(|error| format!("its previous task's record cannot be written: {error}"))?;
@@ -1074,6 +1141,7 @@ fn take_writes(
         .as_ref()
         .map(|claim| request.kept_finished(task, claim))
         .unwrap_or_default();
+    let result = previous.as_ref().and_then(|claim| claim.result.clone());
     let prepared_commit = previous.and_then(|claim| claim.prepared_commit);
     let task_body = TaskClaim {
         runs_on: request.runs_on.clone(),
@@ -1083,6 +1151,7 @@ fn take_writes(
         finished_todos,
         run: request.run.clone(),
         note,
+        result,
         ..TaskClaim::owned(&request.engine, &request.lane)
     };
     let lane_body = LaneClaim {
@@ -1447,6 +1516,61 @@ pub async fn write_progress(
     Ok(ProgressWrite::Written)
 }
 
+/// Writes `result` (`None` clears it) onto the task's remote record, keeping everything else the
+/// record holds; a task with no record gets one that holds the result alone, and a record left
+/// with nothing is deleted. One swap at the version read ([`swap_with_retry`]). Answers whether
+/// the record changed: an unchanged result, or a record that cannot be read, writes nothing.
+pub async fn publish_result(
+    state: &dyn SharedState,
+    task: &TaskId,
+    result: Option<&ClaimResult>,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<bool, StateError> {
+    let key = task_key(task).map_err(StateError::Denied)?;
+    let outcome = swap_with_retry(
+        state,
+        std::slice::from_ref(&key),
+        |fresh| {
+            let record = fresh.get(&key);
+            let current = match record {
+                Some(record) => match toml::from_str::<TaskClaim>(&record.body) {
+                    Ok(claim) => claim,
+                    Err(_) => return Decision::GiveUp,
+                },
+                None => TaskClaim::default(),
+            };
+            if current.result.as_ref() == result {
+                return Decision::GiveUp;
+            }
+            let next = TaskClaim {
+                result: result.cloned(),
+                ..current
+            };
+            let body = if next == TaskClaim::default() {
+                None
+            } else {
+                match toml::to_string(&next) {
+                    Ok(body) => Some(body),
+                    Err(_) => return Decision::GiveUp,
+                }
+            };
+            if body.is_none() && record.is_none() {
+                return Decision::GiveUp;
+            }
+            Decision::Writes(vec![RecordWrite {
+                key: key.clone(),
+                expected: record.map(|record| record.version.clone()),
+                body,
+            }])
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    Ok(matches!(outcome, SwapOutcome::Written(_)))
+}
+
 /// Whether `task` ended by `graph`: the graph has it and every leaf under it finished (as the
 /// picker decides a task is done). A task the graph lacks, or one with no leaves, has not.
 pub fn task_ended(graph: &PickGraph, task: &TaskId) -> bool {
@@ -1556,7 +1680,9 @@ pub async fn release(
             }),
             kept => kept.cloned(),
         };
-        TaskClaim::released_with(kept.as_ref(), written.as_ref()).and_then(|released| {
+        let released = TaskClaim::released_with(kept.as_ref(), written.as_ref());
+        let result = record.and_then(|record| record.result.as_ref());
+        TaskClaim::keeping_result(released, result).and_then(|released| {
             toml::to_string(&released)
                 .inspect_err(|error| {
                     log::error!(
@@ -1621,6 +1747,85 @@ pub async fn release(
         ClaimNotes::clear_class(engine, task);
     }
     Ok(matches!(outcome, SwapOutcome::Written(_)))
+}
+
+/// The results of `tree`'s tasks as their remote records carry them, by task id.
+pub fn tree_results(tree: &bongos_work_model::store::WorkTree) -> BTreeMap<String, ClaimResult> {
+    tree.tasks()
+        .into_iter()
+        .filter_map(|task| {
+            let file = task.file.as_ref()?;
+            Some((file.id.clone(), ClaimResult::of(file.result.as_ref()?)))
+        })
+        .collect()
+}
+
+/// The results that changed from `before` to `after`, each with its new value (`None`: cleared).
+pub fn result_changes(
+    before: &BTreeMap<String, ClaimResult>,
+    after: &BTreeMap<String, ClaimResult>,
+) -> Vec<(String, Option<ClaimResult>)> {
+    let set = after
+        .iter()
+        .filter(|(task, result)| before.get(*task) != Some(*result))
+        .map(|(task, result)| (task.clone(), Some(result.clone())));
+    let cleared = before
+        .keys()
+        .filter(|task| !after.contains_key(*task))
+        .map(|task| (task.clone(), None));
+    set.chain(cleared).collect()
+}
+
+/// Follows the work store and publishes each task result set or cleared in it from now on onto
+/// the task's remote record ([`publish_result`]), so a result set by any engine reaches the
+/// others. A write that fails is logged; the next change of that result writes it again.
+pub fn follow_results(remote: RemoteAuthority, cx: &mut gpui::App) {
+    let Some(store) = bongos_work_engine::WorkStore::global(cx) else {
+        return;
+    };
+    let published = Arc::new(Mutex::new(
+        store
+            .read(cx)
+            .snapshot()
+            .map(|tree| tree_results(&tree))
+            .unwrap_or_default(),
+    ));
+    cx.observe(&store, move |store, cx| {
+        let Some(tree) = store.read(cx).snapshot() else {
+            return;
+        };
+        let now = tree_results(&tree);
+        let changes = {
+            let mut published = published.lock().unwrap_or_else(|e| e.into_inner());
+            let changes = result_changes(&published, &now);
+            *published = now;
+            changes
+        };
+        if changes.is_empty() {
+            return;
+        }
+        let remote = remote.clone();
+        let waiter = ExecutorWaiter::new(cx.background_executor().clone());
+        cx.background_executor()
+            .spawn(async move {
+                for (task, result) in changes {
+                    let id = TaskId::new(task.clone());
+                    let written = publish_result(
+                        remote.state.as_ref(),
+                        &id,
+                        result.as_ref(),
+                        remote.retry,
+                        &waiter,
+                    )
+                    .await;
+                    if let Err(error) = written {
+                        log::warn!("lanes: publishing the result of {task}: {error}");
+                    }
+                }
+            })
+            .detach();
+    })
+    .detach();
 }
 
 /// A read error as a [`StateError`]; any error that is not one is an unreachable remote.

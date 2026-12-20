@@ -588,6 +588,13 @@ pub fn window_lanes(cx: &mut App) -> Result<Rc<Lanes>> {
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
     }
+    if let Some(remote) = project_host
+        .authority
+        .as_ref()
+        .and_then(LanesAuthority::remote)
+    {
+        crate::remote_claims::follow_results(remote, cx);
+    }
     let host: Rc<dyn LanesHost> = Rc::new(project_host);
     let engine: Rc<dyn JobEngine> = Rc::new(engine);
     let lanes = Rc::new(Lanes::new(LanesParts {

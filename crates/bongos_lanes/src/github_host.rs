@@ -1601,6 +1601,46 @@ pub(crate) fn graph_with_verdicts(
     bongos_lanes_model::from_work_tree(&tree, &slug, &live)
 }
 
+/// Lays `results` (the results the tasks' remote records carry, by task id) over `tree`, each
+/// replacing the result the tree holds, and loads `lanes`' graph again when any changed. Returns
+/// how many changed.
+pub(crate) fn with_record_results(
+    lanes: &mut crate::read_modes::Loaded,
+    tree: &mut bongos_work_model::store::WorkTree,
+    results: &BTreeMap<String, bongos_work_model::TaskResult>,
+) -> usize {
+    let mut changed = 0;
+    let mut visit = |task: &mut bongos_work_model::store::Task| {
+        let Some(file) = task.file.as_mut() else {
+            return;
+        };
+        let Some(result) = results.get(&file.id) else {
+            return;
+        };
+        if file.result.as_ref() != Some(result) {
+            file.result = Some(result.clone());
+            changed += 1;
+        }
+    };
+    for project in &mut tree.projects {
+        project.task.walk_mut(&mut visit);
+    }
+    for activity in &mut tree.activities {
+        for oneoff in &mut activity.oneoffs {
+            oneoff.walk_mut(&mut visit);
+        }
+    }
+    if changed > 0
+        && let Some(project) = tree.projects.first()
+    {
+        let live = crate::host::live_facts_on_disk(tree);
+        if let Some(graph) = bongos_lanes_model::from_work_tree(tree, &project.slug, &live) {
+            lanes.graph = graph;
+        }
+    }
+    changed
+}
+
 /// What `explain` assigns to each hosted kind over the records of one pass: every remote claim
 /// and every released record kept halted or done is claimed elsewhere, and the pick prefers as
 /// a job of the kind would.
@@ -1738,7 +1778,26 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             watch_hosted_settings(&repo, cx);
         });
         let loaded = load(&repo, true).await?;
-        let (lanes, tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
+        let (mut lanes, mut tree) =
+            crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
+        // The results live in the engines' work stores, not in the definitions: the tasks' remote
+        // records carry them to this pass.
+        let task_keys: Vec<RecordKey> = lanes
+            .graph
+            .walk()
+            .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
+            .collect();
+        match remote.state.read_fresh(&task_keys).await {
+            Ok(fresh) => {
+                let results = crate::remote_claims::record_results(
+                    task_keys
+                        .iter()
+                        .filter_map(|key| Some((key, fresh.get(key)?.body.as_str()))),
+                );
+                with_record_results(&mut lanes, &mut tree, &results);
+            }
+            Err(error) => log::warn!("github dispatch: reading the tasks' results: {error:#}"),
+        }
         let read = read?;
         let forge = GhForge::new();
         let call = actions_call();
@@ -1887,6 +1946,28 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         if !merged.is_empty() {
+            // On the tasks' remote records too, which the next pass reads them from.
+            let waiter =
+                crate::remote_claims::ExecutorWaiter::new(cx.background_executor().clone());
+            for verdict in &merged {
+                let result = crate::remote_claims::ClaimResult {
+                    kind: bongos_work_model::ResultKind::Pr,
+                    url: Some(verdict.url.clone()),
+                    state: Some(verdict.state),
+                };
+                let task = bongos_lanes_model::TaskId::new(verdict.task.clone());
+                if let Err(error) = crate::remote_claims::publish_result(
+                    remote.state.as_ref(),
+                    &task,
+                    Some(&result),
+                    remote.retry,
+                    &waiter,
+                )
+                .await
+                {
+                    log::warn!("github dispatch: publishing the result of {task}: {error}");
+                }
+            }
             let written = cx.update(|cx| pr_watch::apply(merged, cx)).await;
             log::info!("github dispatch: {written} pull request result(s) written");
         }

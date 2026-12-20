@@ -29,7 +29,7 @@ use tempfile::TempDir;
 use crate::github_host::{
     HostWatch, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain, hosted_view,
     preflight, prepare, profiles_at, project_workflow_hashes, publish_hosted_view,
-    set_runner_preflight, task_facts, watcher_files_at, watchers_step,
+    set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -405,6 +405,88 @@ fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
         state: ResultState::Merged,
     };
     assert!(graph_with_verdicts(&tree, &[other]).is_none());
+}
+
+// A dispatcher on a fresh runner has no work store: the tree at the commit holds no result. The
+// pull request a's remote record carries is watched, and once the provider says it merged, the
+// pass starts a job for b.
+#[test]
+fn a_result_on_the_remote_record_is_watched_and_its_merge_unblocks_the_waiting_task() {
+    let (mut loaded, mut tree) = merge_waiting_project();
+    for project in &mut tree.projects {
+        project
+            .task
+            .walk_mut(&mut |task: &mut bongos_work_model::store::Task| {
+                if let Some(file) = task.file.as_mut() {
+                    file.result = None;
+                }
+            });
+    }
+    let live = crate::host::live_facts_on_disk(&tree);
+    loaded.graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+    assert!(bongos_work_engine::pr_watch::watched(&tree).is_empty());
+    let a = id_of(&tree, "a");
+    let b = TaskId::new(id_of(&tree, "b"));
+
+    let record = crate::remote_claims::TaskClaim {
+        result: Some(crate::remote_claims::ClaimResult {
+            kind: ResultKind::Pr,
+            url: Some(PR_A.to_string()),
+            state: Some(ResultState::Open),
+        }),
+        ..Default::default()
+    };
+    let body = toml::to_string(&record).unwrap();
+    let key = RecordKey::Task(a.clone());
+    let results = crate::remote_claims::record_results([(&key, body.as_str())]);
+    assert_eq!(
+        with_record_results(&mut loaded, &mut tree, &results),
+        1,
+        "a gets its result"
+    );
+    assert_eq!(
+        with_record_results(&mut loaded, &mut tree, &results),
+        0,
+        "laid on once"
+    );
+    assert_eq!(
+        bongos_work_engine::pr_watch::watched(&tree),
+        vec![bongos_work_engine::pr_watch::WatchedPr {
+            task: a.clone(),
+            url: PR_A.to_string(),
+        }]
+    );
+
+    let merged = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let explain = hosted_explain(
+        loaded,
+        tree.clone(),
+        merged.clone(),
+        LanesState::default(),
+        vec!["build".to_string()],
+        Default::default(),
+    );
+    let mut records = Records::new();
+    records.insert(
+        key,
+        Stored {
+            version: "v".into(),
+            body,
+        },
+    );
+    assert!(
+        explain(&records)["build"].is_empty(),
+        "b waits for a's merge"
+    );
+
+    *merged.lock().unwrap() = vec![Verdict {
+        task: a,
+        url: PR_A.to_string(),
+        state: ResultState::Merged,
+    }];
+    assert_eq!(explain(&records)["build"].len(), 1, "b is started");
+    let graph = graph_with_verdicts(&tree, &merged.lock().unwrap()).unwrap();
+    assert_eq!(graph.task(&b).unwrap().state, TaskState::Ready);
 }
 
 // The conditions of the hosted triggers read each task of the graph with its ancestors and

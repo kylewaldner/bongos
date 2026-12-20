@@ -35,9 +35,11 @@ use crate::remote_claims::{
     claim, decide, give_back_earlier, held_claims, lane_holding, lane_key, recover, release,
     task_ended, task_key, write_progress,
 };
+use crate::remote_claims::{ClaimResult, publish_result, result_changes};
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
 use crate::test_support::InstantWaiter;
+use bongos_work_model::{ResultKind, ResultState};
 
 type Hook = Box<dyn FnOnce(&FakeRemote) + Send>;
 
@@ -4257,4 +4259,84 @@ fn a_failed_progress_write_is_not_tried_again_and_leaves_the_record() {
     );
     assert_eq!(remote.swap_count(), swaps_before + 1, "no second try");
     assert_eq!(remote.body(&lane_key(&engine(), &build(1))), before);
+}
+
+fn open_pr(url: &str) -> ClaimResult {
+    ClaimResult {
+        kind: ResultKind::Pr,
+        url: Some(url.to_string()),
+        state: Some(ResultState::Open),
+    }
+}
+
+#[test]
+fn a_task_claim_round_trips_with_a_result_and_one_written_before_it_reads() {
+    let claim = TaskClaim {
+        result: Some(open_pr("https://github.com/acme/widgets/pull/1")),
+        ..TaskClaim::owned(&engine(), &build(1))
+    };
+    let text = toml::to_string(&claim).unwrap();
+    assert!(text.contains("[result]"), "{text}");
+    assert!(text.contains("state = \"open\""), "{text}");
+    assert_eq!(toml::from_str::<TaskClaim>(&text).unwrap(), claim);
+
+    let old = "engine = \"engine-1\"\nlane = \"build-1\"\nstate = \"active\"\n";
+    let read = toml::from_str::<TaskClaim>(old).unwrap();
+    assert_eq!(read.result, None);
+    assert!(!toml::to_string(&read).unwrap().contains("result"));
+}
+
+#[gpui::test]
+async fn a_published_result_lands_on_the_record_and_outlives_the_release(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let waiter = InstantWaiter::default();
+    let pr = open_pr("https://github.com/acme/widgets/pull/2");
+
+    // A task with no record gets one holding the result alone.
+    let published = publish_result(&*remote, &task("t1"), Some(&pr), policy(), &waiter).await;
+    assert_eq!(published, Ok(true));
+    assert_eq!(task_claim(&remote, "t1").unwrap().result, Some(pr.clone()));
+    // The same result again writes nothing.
+    let swaps = remote.swap_count();
+    let again = publish_result(&*remote, &task("t1"), Some(&pr), policy(), &waiter).await;
+    assert_eq!(again, Ok(false));
+    assert_eq!(remote.swap_count(), swaps);
+
+    // A lane takes the task and releases it: the result stays through both.
+    claim_on(&remote, &request(1, &["t1"])).await;
+    let held = task_claim(&remote, "t1").unwrap();
+    assert!(held.owned_by(&engine(), &build(1)));
+    assert_eq!(held.result, Some(pr.clone()));
+    assert_eq!(release_on(&remote, 1, "t1").await, Ok(true));
+    let left = task_claim(&remote, "t1").unwrap();
+    assert_eq!(left.lane, None);
+    assert_eq!(left.result, Some(pr));
+
+    // Clearing the result deletes a record left with nothing.
+    let cleared = publish_result(&*remote, &task("t1"), None, policy(), &waiter).await;
+    assert_eq!(cleared, Ok(true));
+    assert_eq!(task_claim(&remote, "t1"), None);
+}
+
+#[test]
+fn result_changes_name_each_result_set_changed_or_cleared() {
+    let a = open_pr("https://github.com/acme/widgets/pull/1");
+    let merged = ClaimResult {
+        state: Some(ResultState::Merged),
+        ..a.clone()
+    };
+    let before = BTreeMap::from([("a".to_string(), a.clone()), ("b".to_string(), a.clone())]);
+    let after = BTreeMap::from([
+        ("a".to_string(), merged.clone()),
+        ("c".to_string(), a.clone()),
+    ]);
+    assert_eq!(
+        result_changes(&before, &after),
+        vec![
+            ("a".to_string(), Some(merged)),
+            ("c".to_string(), Some(a)),
+            ("b".to_string(), None),
+        ]
+    );
+    assert!(result_changes(&after, &after).is_empty());
 }
