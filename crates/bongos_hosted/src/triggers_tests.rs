@@ -275,6 +275,70 @@ fn a_push_trigger_fires_once_for_a_new_tip_and_the_first_tip_only_records() {
     assert_eq!(lane_dispatches(&forge).len(), 1);
 }
 
+// A condition that is false only moves its mark: when it turns true again its tip moves and it
+// fires once; while it stays true it fires no more.
+#[test]
+fn a_recorded_condition_moves_its_mark_and_fires_only_when_it_turns_true() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let effects = FakeEffects::default();
+    let record = |due: u64| DueTrigger {
+        tip: Some("false".to_string()),
+        action: TriggerAction::Record,
+        ..workflow("shipped", due)
+    };
+
+    // First seen true: only recorded (a newly declared condition fires nothing).
+    let mut sweep = FakeSweep::new(vec![on_tip("shipped", 100, "true")]);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_000);
+    // It turns false: the mark moves, and nothing is written or started.
+    let mut sweep = FakeSweep::new(vec![record(200)]);
+    let report = pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_060);
+    assert!(report.record.unwrap().firings_written.is_empty());
+    assert_eq!(effects.tips.borrow().get("shipped").unwrap(), "false");
+    assert!(firing_names(&store).is_empty());
+    // True again: it fires once.
+    let mut sweep = FakeSweep::new(vec![on_tip("shipped", 300, "true")]);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_120);
+    pass_with(&store, &forge, &mut sweep, &effects, 1_800_000_180);
+    assert_eq!(firing_names(&store), ["firing-shipped-300"]);
+    assert_eq!(lane_dispatches(&forge).len(), 1);
+}
+
+/// A sweep that says how many listed runs the pass showed it.
+struct RunsSweep {
+    seen: Vec<Option<usize>>,
+}
+
+impl TriggerSweep for RunsSweep {
+    fn due(&mut self, _now: u64) -> Result<Vec<DueTrigger>, String> {
+        unreachable!("the pass asks with its runs")
+    }
+
+    fn due_in(&mut self, input: &SweepInput) -> Result<Vec<DueTrigger>, String> {
+        self.seen.push(input.runs.map(<[RunInfo]>::len));
+        Ok(Vec::new())
+    }
+}
+
+// The sweep is shown the lane runs the pass listed, for the triggers on a run's end.
+#[test]
+fn the_sweep_is_shown_the_runs_the_pass_listed() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let effects = FakeEffects::default();
+    let effects = effects.over(&store);
+    let mut sweep = RunsSweep { seen: Vec::new() };
+    let mut seams = HostedTriggers {
+        sweep: &mut sweep,
+        effects: &effects,
+    };
+    let mut opts = options(trigger_settings(), &["build"]);
+    opts.now = 1_800_000_000;
+    run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert_eq!(sweep.seen, [Some(0)]);
+}
+
 #[test]
 fn a_dispatcher_action_is_a_no_op_in_the_pass() {
     let forge = forge();

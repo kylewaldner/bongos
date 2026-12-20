@@ -228,7 +228,48 @@ pub struct PassTriggersRequest {
     /// The text of the triggers file ([`TRIGGERS_DEFINITIONS_FILE`]) at that commit; empty when
     /// there is none.
     pub triggers_text: String,
+    /// The text of the queues file ([`QUEUES_DEFINITIONS_FILE`]) at that commit; empty when there
+    /// is none.
+    pub queues_text: String,
+    /// The tasks of the graph at that commit, for the `task_done` and `all_done` conditions.
+    pub tasks: Vec<bongos_pools_model::TaskFacts>,
     pub repositories: Vec<Repository>,
+}
+
+/// What the conditions of the triggers read of each task of `graph`: its work kind, its
+/// ancestors and whether it is Done. The remote keeps no checks rows, so none is held by owed
+/// checks.
+pub fn task_facts(graph: &bongos_lanes_model::PickGraph) -> Vec<bongos_pools_model::TaskFacts> {
+    let mut facts = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<(bongos_lanes_model::TaskId, Vec<String>)> = graph
+        .top()
+        .iter()
+        .rev()
+        .map(|id| (id.clone(), Vec::new()))
+        .collect();
+    while let Some((id, ancestors)) = stack.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(task) = graph.task(&id) else {
+            continue;
+        };
+        let mut below = ancestors.clone();
+        below.push(id.0.clone());
+        for child in task.children.iter().rev() {
+            stack.push((child.clone(), below.clone()));
+        }
+        facts.push(bongos_pools_model::TaskFacts {
+            id: id.0.clone(),
+            work_kind: task.work_kind.clone(),
+            ancestors,
+            state_done: task.state == bongos_lanes_model::TaskState::Done,
+            checks_owed: false,
+            checks_done: false,
+        });
+    }
+    facts
 }
 
 /// The pass's trigger step: which triggers are due, and the remote writes of a firing. Both run
@@ -344,9 +385,18 @@ async fn hosted_settings_shown(repo: &ProjectRepo) -> Option<HostedSettings> {
 /// The file of the triggers, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
 pub const TRIGGERS_DEFINITIONS_FILE: &str = "triggers/triggers.toml";
 
+/// The file of the queues, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
+pub const QUEUES_DEFINITIONS_FILE: &str = "queues/queues.toml";
+
 /// The text of the triggers file at `commit`; empty when there is none or it cannot be read.
 async fn triggers_text_at(repo: &ProjectRepo, commit: &str) -> String {
-    let path = format!("{DEFINITIONS_DIR}/{TRIGGERS_DEFINITIONS_FILE}");
+    definitions_text_at(repo, commit, TRIGGERS_DEFINITIONS_FILE).await
+}
+
+/// The text of the definitions file `file` (relative to [`DEFINITIONS_DIR`]) at `commit`; empty
+/// when there is none or it cannot be read.
+async fn definitions_text_at(repo: &ProjectRepo, commit: &str, file: &str) -> String {
+    let path = format!("{DEFINITIONS_DIR}/{file}");
     file_at(repo, commit, &path)
         .await
         .ok()
@@ -1722,11 +1772,14 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             Vec::new()
         };
         let merged_found = Arc::new(std::sync::Mutex::new(Vec::new()));
-        // Only the dispatcher pass sweeps the timers and the push triggers of a hosted project.
+        // Only the dispatcher pass sweeps the triggers of a hosted project.
         let shown = repo.shown_commit().await.map(|shown| shown.0);
-        let triggers_text = match &shown {
-            Ok(commit) => triggers_text_at(&repo, commit).await,
-            Err(_) => String::new(),
+        let (triggers_text, queues_text) = match &shown {
+            Ok(commit) => (
+                triggers_text_at(&repo, commit).await,
+                definitions_text_at(&repo, commit, QUEUES_DEFINITIONS_FILE).await,
+            ),
+            Err(_) => (String::new(), String::new()),
         };
         // The watcher declarations in force at that commit.
         let watcher_files = match &shown {
@@ -1749,6 +1802,8 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             state: remote.state.clone(),
             retry: remote.retry,
             triggers_text,
+            queues_text,
+            tasks: task_facts(&lanes.graph),
             repositories: loaded
                 .plan
                 .repositories

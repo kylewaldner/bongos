@@ -19,7 +19,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use bongos_work_engine::pr_watch::Verdict;
-use bongos_work_model::fixtures::{after, done, file_mut, id_of, pr_ship, tree};
+use bongos_work_model::fixtures::{after, done, file_mut, group, id_of, pr_ship, tree};
 use bongos_work_model::store::WorkTree;
 use bongos_work_model::{Extra, ResultKind, ResultState, TaskResult, UnblockPoint};
 use futures::executor::block_on;
@@ -28,8 +28,8 @@ use tempfile::TempDir;
 
 use crate::github_host::{
     HostWatch, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain, preflight,
-    prepare, profiles_at, project_workflow_hashes, set_runner_preflight, watcher_files_at,
-    watchers_step,
+    prepare, profiles_at, project_workflow_hashes, set_runner_preflight, task_facts,
+    watcher_files_at, watchers_step,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -405,6 +405,31 @@ fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
         state: ResultState::Merged,
     };
     assert!(graph_with_verdicts(&tree, &[other]).is_none());
+}
+
+// The conditions of the hosted triggers read each task of the graph with its ancestors and
+// whether it is Done.
+#[test]
+fn the_task_facts_carry_each_tasks_ancestors_and_doneness() {
+    let feature = group(
+        "feature",
+        vec![done(pr_ship("x"), &[0, 1, 2]), pr_ship("y")],
+    );
+    let tree = tree(vec![feature, pr_ship("z")]);
+    let live = crate::host::live_facts_on_disk(&tree);
+    let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+
+    let facts = task_facts(&graph);
+
+    let of = |slug: &str| {
+        let id = id_of(&tree, slug);
+        facts.iter().find(|fact| fact.id == id).unwrap().clone()
+    };
+    assert_eq!(facts.len(), 4);
+    assert_eq!(of("x").ancestors, [id_of(&tree, "feature")]);
+    assert!(of("feature").ancestors.is_empty() && of("z").ancestors.is_empty());
+    assert!(of("x").state_done && !of("y").state_done && !of("feature").state_done);
+    assert!(facts.iter().all(|fact| !fact.checks_owed));
 }
 
 #[gpui::test]

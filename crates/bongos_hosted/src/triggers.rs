@@ -13,6 +13,11 @@
 //! 4. A `workflow` action cannot run in the pass: the pass writes `hosted/firing-<id>` (the
 //!    trigger's name and inputs) and the plan starts one job of the trigger kind with the input
 //!    `firing=<id>`.
+//! 5. A `record` action (a condition that is false now) only moves the mark to its tip, so the
+//!    condition fires once it is true again.
+//!
+//! The sweep is shown the pass's time and the lane runs it listed ([`SweepInput`]), for the
+//! triggers on a run's end.
 //!
 //! The firing record is written in the same swap that claims the mark, so a crash or a failed
 //! write leaves both or neither: a swap that fails moves no mark, and the next pass fires the due
@@ -46,6 +51,9 @@ pub enum TriggerAction {
     Workflow { inputs: BTreeMap<String, String> },
     /// Asks the lanes to start: nothing to do in the pass.
     Dispatcher,
+    /// Only moves the mark to the due trigger's tip and fires nothing: a condition that is false
+    /// now is recorded so it fires when it turns true again.
+    Record,
 }
 
 /// One trigger the sweep found due.
@@ -60,10 +68,24 @@ pub struct DueTrigger {
     pub action: TriggerAction,
 }
 
+/// What a sweep is shown of the pass.
+#[derive(Clone, Copy, Debug)]
+pub struct SweepInput<'a> {
+    /// The time of the pass, in unix seconds.
+    pub now: u64,
+    /// The runs of the lane workflows the pass listed; `None` when a listing was cut short.
+    pub runs: Option<&'a [bongos_forge::RunInfo]>,
+}
+
 /// The sweep: which triggers are due at `now`, over the project's declarations at the fetched
 /// commit. It holds no state of its own about what fired: the remote mark decides that.
 pub trait TriggerSweep {
     fn due(&mut self, now: u64) -> Result<Vec<DueTrigger>, String>;
+    /// Which triggers are due in the pass `input` shows; a sweep that reads nothing but the time
+    /// answers as [`TriggerSweep::due`].
+    fn due_in(&mut self, input: &SweepInput) -> Result<Vec<DueTrigger>, String> {
+        self.due(input.now)
+    }
 }
 
 /// The remote writes of a firing. A claim writes `firing` (the firing's record, when it has one)
@@ -156,7 +178,10 @@ impl PassSeams for HostedTriggers<'_> {
                 .push("triggers: not swept with --report".to_string());
             return report;
         }
-        let due = match self.sweep.due(input.now) {
+        let due = match self.sweep.due_in(&SweepInput {
+            now: input.now,
+            runs: input.runs,
+        }) {
             Ok(due) => due,
             Err(error) => {
                 report
@@ -191,7 +216,9 @@ impl HostedTriggers<'_> {
                 }
                 .to_toml_string(),
             }],
-            TriggerAction::QueuePush { .. } | TriggerAction::Dispatcher => Vec::new(),
+            TriggerAction::QueuePush { .. } | TriggerAction::Dispatcher | TriggerAction::Record => {
+                Vec::new()
+            }
         };
         let claimed = match &trigger.tip {
             Some(tip) => self
@@ -223,7 +250,7 @@ impl HostedTriggers<'_> {
                 }
             }
             TriggerAction::Workflow { .. } => report.firings.push(id),
-            TriggerAction::Dispatcher => {}
+            TriggerAction::Dispatcher | TriggerAction::Record => {}
         }
     }
 }

@@ -1,12 +1,13 @@
 //! The trigger step of the hosted dispatcher pass.
 //!
-//! Under a runner label only the dispatcher pass sweeps the timers and the push triggers (the
-//! engine of the pass, [`crate::HostedRole::Dispatcher`], does not); this module is what the pass
-//! sweeps with. [`PassSweep`] says which triggers are due at a time over the declarations at the
-//! commit the pass reads, and [`PassEffects`] makes the remote writes of a firing, both over the
-//! triggers' remote marks ([`RemoteTriggerMarks`]), so two passes never fire one due time or one
-//! tip. The pass itself ([`bongos_hosted::triggers::HostedTriggers`]) claims the mark and writes
-//! the firing record in that same swap; a job fires it ([`crate::TriggersCommand`]'s `inputs`).
+//! Under a runner label only the dispatcher pass sweeps the triggers (the engine of the pass,
+//! [`crate::HostedRole::Dispatcher`], does not); this module is what the pass sweeps with.
+//! [`PassSweep`] says which triggers are due in a pass over the declarations at the commit the
+//! pass reads, and [`PassEffects`] makes the remote writes of a firing, both over the triggers'
+//! remote marks ([`RemoteTriggerMarks`]), so two passes never fire one due time, one tip or one
+//! item twice. The pass itself ([`bongos_hosted::triggers::HostedTriggers`]) claims the mark and
+//! writes the firing record in that same swap; a job fires it ([`crate::TriggersCommand`]'s
+//! `inputs`).
 //!
 //! - A timer is due at the latest slot of its schedule after its mark's `last_slot`, not later than
 //!   now and not older than the tolerance (the same decision as the engine's scheduler,
@@ -16,28 +17,52 @@
 //! - A push trigger asks the declared repository's remote for the branch tip (as
 //!   [`crate::trigger_push::ls_remote_tip`] does, with the repository's token in the environment
 //!   of that one command) and is due with that tip; the swap of the mark decides whether it
-//!   fires.
+//!   fires. The tips of every push trigger of a pass are asked at once.
+//! - A condition (`task_done`, `all_done`) is evaluated over the tasks of the graph at the commit
+//!   the pass reads ([`bongos_pools_model::evaluate`]). Its mark holds the value last seen as its
+//!   tip: a newly declared condition only records its value, a condition that turns true fires
+//!   once, and one that turns false only moves the mark ([`TriggerAction::Record`]), so it fires
+//!   again when it next turns true.
+//! - A queue trigger's mark holds the `seq` of the last item it fired for as its due time. A
+//!   copying trigger (`consume = false`) fires once for each item pushed after its first
+//!   evaluation, which records the newest item without firing. A consumer (`consume = true`)
+//!   fires for the oldest open item after its mark, one per pass, with the item's fields as the
+//!   sources `item.<field>` read. The pass does not take the item: its job works on a copy.
+//! - A `run_ended` trigger fires once for each lane run of the pass's listing that ended with its
+//!   result (`success` is succeeded; `failure` and `timed_out` are failed). The runs are taken in
+//!   id order up to the first one still live, and the mark holds the id of the last one judged as
+//!   its due time, so a run that ends after a later one still fires. Its first evaluation records
+//!   the runs ended so far without firing. A trigger that names a workflow is not swept: a hosted
+//!   lane run does not say which workflows it ran.
 //! - An action's `inputs` and push `fields` are resolved here, to the texts the firing stores: a
 //!   trigger that reads a source it cannot (`item.<field>` with no item, `push.sha` on a timer) is
 //!   not due, and the reason is logged.
-//!
-//! Queue, condition and `run_ended` triggers are not swept here.
+//! - A `push` action's item is checked as a push from the app is ([`PushChecks`]): the queue is
+//!   declared at that commit, the fields follow its declaration and none matches a secret pattern.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bongos_forge::RunInfo;
 use bongos_hosted::checkouts::{Repository, credential_helper};
 use bongos_hosted::dispatch::PassWrite;
-use bongos_hosted::triggers::{DueTrigger, TipClaim, TriggerAction, TriggerEffects, TriggerSweep};
-use bongos_pools_model::{Action, On, TriggerDecl, decide_slots, effective_schedule};
-use bongos_project_repo::RecordWrite;
+use bongos_hosted::triggers::{
+    DueTrigger, SweepInput, TipClaim, TriggerAction, TriggerEffects, TriggerSweep,
+};
+use bongos_pools_model::{
+    Action, Item, On, QueueDecl, RunResult, TaskFacts, TriggerDecl, check_fields, decide_slots,
+    effective_schedule, evaluate, secret_field,
+};
+use bongos_project_repo::{ProjectRepositorySettings, RecordWrite};
+use bongos_project_repo_model::checks::compile_secret_patterns;
 use bongos_project_repo_model::declared_repositories;
-use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
+use bongos_work_model::ProjectFile;
 use chrono::{DateTime, Utc};
 use gpui::App;
 use settings::Settings as _;
 
+use crate::queues::PushRefused;
 use crate::remote_queues::RemoteQueueStore;
 use crate::remote_triggers::{MarkOutcome, RemoteTriggerMarks, TipOutcome};
 use crate::trigger_push::{LS_REMOTE_LIMIT, PushRemote, PushToken, ls_remote_tip};
@@ -49,37 +74,69 @@ use bongos_lanes::github_host::{PassTriggers, PassTriggersRequest};
 /// job root, and not a repository.
 const SWEEP_DIR: &str = "trigger-sweep";
 
+/// The tip a condition's mark holds while it is true.
+pub const CONDITION_TRUE: &str = "true";
+/// The tip a condition's mark holds while it is false.
+pub const CONDITION_FALSE: &str = "false";
+
 /// How a push trigger's repository is asked for a branch tip: the real way runs `git ls-remote`.
 pub trait TipAsk: Send {
     /// The tip of `branch` on `remote`: `Ok(None)` when the remote has no such branch.
     fn tip(&mut self, remote: &PushRemote, branch: &str) -> Result<Option<String>, String>;
+
+    /// The tips of every `(remote, branch)` of `asks`, in order. One after the other unless the
+    /// way of asking can ask them at once.
+    fn tips(&mut self, asks: &[(PushRemote, String)]) -> Vec<Result<Option<String>, String>> {
+        asks.iter()
+            .map(|(remote, branch)| self.tip(remote, branch))
+            .collect()
+    }
 }
 
-/// `git ls-remote`, run on the thread that calls it, given up on after [`LS_REMOTE_LIMIT`] by
-/// `executor`'s timer.
+/// `git ls-remote`, run on the thread that calls it, each given up on after [`LS_REMOTE_LIMIT`]
+/// by `executor`'s timer. The asks of one sweep run at once.
 pub struct LsRemote {
     pub executor: gpui::BackgroundExecutor,
 }
 
+/// `git ls-remote` of `branch` on `remote`, given up on after [`LS_REMOTE_LIMIT`].
+async fn ls_remote_limited(
+    executor: gpui::BackgroundExecutor,
+    remote: PushRemote,
+    branch: String,
+) -> Result<Option<String>, String> {
+    let asking = async move {
+        ls_remote_tip(&remote, &branch)
+            .await
+            .map_err(|e| format!("{e:#}"))
+    };
+    let limit = async move {
+        executor.timer(LS_REMOTE_LIMIT).await;
+        Err(format!(
+            "git ls-remote did not answer in {} seconds",
+            LS_REMOTE_LIMIT.as_secs()
+        ))
+    };
+    futures::future::select(Box::pin(asking), Box::pin(limit))
+        .await
+        .factor_first()
+        .0
+}
+
 impl TipAsk for LsRemote {
     fn tip(&mut self, remote: &PushRemote, branch: &str) -> Result<Option<String>, String> {
-        let remote = remote.clone();
-        let branch = branch.to_string();
-        let asking = async move {
-            ls_remote_tip(&remote, &branch)
-                .await
-                .map_err(|e| format!("{e:#}"))
-        };
-        let limit = async {
-            self.executor.timer(LS_REMOTE_LIMIT).await;
-            Err(format!(
-                "git ls-remote did not answer in {} seconds",
-                LS_REMOTE_LIMIT.as_secs()
-            ))
-        };
-        smol::block_on(futures::future::select(Box::pin(asking), Box::pin(limit)))
-            .factor_first()
-            .0
+        smol::block_on(ls_remote_limited(
+            self.executor.clone(),
+            remote.clone(),
+            branch.to_string(),
+        ))
+    }
+
+    fn tips(&mut self, asks: &[(PushRemote, String)]) -> Vec<Result<Option<String>, String>> {
+        let asking = asks.iter().map(|(remote, branch)| {
+            ls_remote_limited(self.executor.clone(), remote.clone(), branch.clone())
+        });
+        smol::block_on(futures::future::join_all(asking))
     }
 }
 
@@ -121,21 +178,17 @@ pub fn sweep_dir() -> Option<PathBuf> {
     Some(dir)
 }
 
-/// The remote of the declared code repository `repository` of `project`, from its project file
-/// as the checkout shows it, for the push triggers of an engine that sweeps them itself. `None`
-/// when the project is not open here, the repository is not declared or has no url.
+/// The remote of the declared code repository `repository` of `project`, from its project file at
+/// the verified commit (the definitions the writer holds, never the checkout's working files), for
+/// the push triggers of an engine that sweeps them itself. `None` when the project is not open
+/// here with its writer, or the repository is not declared or has no url.
 pub fn declared_push_remote(project: &str, repository: &str, cx: &App) -> Option<PushRemote> {
     let repo = bongos_work_engine::project_repos::OpenProjectRepos::listed(cx)
         .into_iter()
         .map(|loaded| loaded.repo().clone())
         .find(|repo| repo.location().id == project)?;
-    let file = repo
-        .location()
-        .repository
-        .join(DEFINITIONS_DIR)
-        .join(PROJECT_FILE);
-    let text = std::fs::read_to_string(file).ok()?;
-    let declared = declared_repository_in(&text, repository)?;
+    let definitions = repo.state()?.writer()?.definitions();
+    let declared = declared_repository_of(definitions.project.as_ref()?, repository)?;
     Some(push_remote_for(
         &declared,
         &std::env::current_exe().ok()?,
@@ -146,9 +199,15 @@ pub fn declared_push_remote(project: &str, repository: &str, cx: &App) -> Option
 
 /// The declared code repository `repository` of a project file's text, when it names a url. Its
 /// token variable is empty when it names no token.
+#[cfg(test)]
 pub(crate) fn declared_repository_in(project_file: &str, repository: &str) -> Option<Repository> {
-    let file: bongos_work_model::ProjectFile = toml::from_str(project_file).ok()?;
-    let declared = declared_repositories(&file)
+    let file: ProjectFile = toml::from_str(project_file).ok()?;
+    declared_repository_of(&file, repository)
+}
+
+/// The declared code repository `repository` of `file`, when it names a url.
+pub(crate) fn declared_repository_of(file: &ProjectFile, repository: &str) -> Option<Repository> {
+    let declared = declared_repositories(file)
         .into_iter()
         .find(|declared| declared.name == repository)?;
     if declared.url.trim().is_empty() {
@@ -161,37 +220,118 @@ pub(crate) fn declared_repository_in(project_file: &str, repository: &str) -> Op
     })
 }
 
-/// Which triggers are due at a time, over the declarations of one commit.
+/// The time `seconds` stands for in a mark: a queue item's `seq` and a run's id are kept as due
+/// times, so a mark at or after them never fires them again.
+fn as_time(seconds: u64) -> Option<DateTime<Utc>> {
+    DateTime::<Utc>::from_timestamp(i64::try_from(seconds).ok()?, 0)
+}
+
+/// The result a run's conclusion gives: `None` for one that neither succeeded nor failed (a
+/// cancel, a skip).
+fn run_result(run: &RunInfo) -> Option<RunResult> {
+    match run.conclusion.as_deref()? {
+        "success" => Some(RunResult::Succeeded),
+        "failure" | "timed_out" => Some(RunResult::Failed),
+        _ => None,
+    }
+}
+
+/// Which triggers are due in a pass, over the declarations of one commit.
 pub struct PassSweep {
     pub project: String,
     pub decls: Arc<Vec<TriggerDecl>>,
     pub marks: Arc<RemoteTriggerMarks>,
+    /// The remote queues, read for the queue triggers.
+    pub queues: Arc<RemoteQueueStore>,
     /// The remote of each declared repository that has a url, by name.
     pub remotes: BTreeMap<String, PushRemote>,
     pub tips: Box<dyn TipAsk>,
+    /// The tasks of the graph at the commit, for the conditions.
+    pub tasks: Arc<Vec<TaskFacts>>,
     pub tolerance_minutes: u32,
     pub zone: Zone,
 }
 
 impl PassSweep {
-    /// The action of `decl` with its sources read: the texts a firing stores. `Err` says which
-    /// source cannot be read, and the trigger is not due.
-    fn action(decl: &TriggerDecl, tip: Option<&str>) -> Result<TriggerAction, String> {
+    /// The action of `decl` with its sources read (`item` for `item.<field>`, `sha` for
+    /// `push.sha`): the texts a firing stores. `Err` says which source cannot be read, and the
+    /// trigger is not due.
+    fn action(
+        decl: &TriggerDecl,
+        item: Option<&Item>,
+        sha: Option<&str>,
+    ) -> Result<TriggerAction, String> {
         match &decl.action {
             Action::Dispatcher => Ok(TriggerAction::Dispatcher),
             Action::Push { queue, fields } => Ok(TriggerAction::QueuePush {
                 queue: queue.clone(),
-                fields: push_fields(&decl.name, fields, None, tip)?,
+                fields: push_fields(&decl.name, fields, item, sha)?,
             }),
             Action::Workflow { inputs, .. } => {
                 let mut texts = BTreeMap::new();
                 for (name, source) in inputs {
-                    if let Some(text) = source_text(&decl.name, name, source, None, tip)? {
+                    if let Some(text) = source_text(&decl.name, name, source, item, sha)? {
                         texts.insert(name.clone(), text);
                     }
                 }
                 Ok(TriggerAction::Workflow { inputs: texts })
             }
+        }
+    }
+
+    /// `decl` due at `due` with the mark tip `tip`, its sources read; `None` (logged) when a
+    /// source cannot be read.
+    fn entry(
+        &self,
+        decl: &TriggerDecl,
+        due: u64,
+        tip: Option<String>,
+        item: Option<&Item>,
+        sha: Option<&str>,
+    ) -> Option<DueTrigger> {
+        match Self::action(decl, item, sha) {
+            Ok(action) => Some(DueTrigger {
+                name: decl.name.clone(),
+                due,
+                tip,
+                action,
+            }),
+            Err(error) => {
+                log::warn!("triggers: {}: {error}", self.project);
+                None
+            }
+        }
+    }
+
+    /// The mark of `decl`'s due time, in unix seconds: `Ok(None)` with no mark; `Err` (logged)
+    /// when it cannot be read.
+    fn marked_seconds(&self, decl: &TriggerDecl) -> Result<Option<u64>, ()> {
+        match smol::block_on(self.marks.read(&decl.name)) {
+            Ok(mark) => Ok(mark
+                .and_then(|mark| mark.last_slot())
+                .map(|slot| u64::try_from(slot.timestamp()).unwrap_or(0))),
+            Err(error) => {
+                log::warn!(
+                    "triggers: {}: reading the mark of {}: {error:#}",
+                    self.project,
+                    decl.name
+                );
+                Err(())
+            }
+        }
+    }
+
+    /// Records `seconds` as `decl`'s mark without firing: a first evaluation.
+    fn record_first(&self, decl: &TriggerDecl, seconds: u64) {
+        let Some(at) = as_time(seconds) else {
+            return;
+        };
+        if let Err(error) = smol::block_on(self.marks.mark(&decl.name, at)) {
+            log::warn!(
+                "triggers: {}: recording the first evaluation of {}: {error:#}",
+                self.project,
+                decl.name
+            );
         }
     }
 
@@ -252,59 +392,210 @@ impl PassSweep {
         )
         .fire
     }
+
+    /// A condition's entry: due with its value as the tip, firing its action while it is true
+    /// and only recording it while it is false.
+    fn due_condition(&self, decl: &TriggerDecl, now: u64) -> Option<DueTrigger> {
+        if evaluate(&decl.on, &*self.tasks) {
+            self.entry(decl, now, Some(CONDITION_TRUE.to_string()), None, None)
+        } else {
+            Some(DueTrigger {
+                name: decl.name.clone(),
+                due: now,
+                tip: Some(CONDITION_FALSE.to_string()),
+                action: TriggerAction::Record,
+            })
+        }
+    }
+
+    /// A queue trigger's entries: one per item after its mark (a consumer: the oldest open one).
+    fn due_items(&self, decl: &TriggerDecl, queue: &str, consume: bool) -> Vec<DueTrigger> {
+        let view = match smol::block_on(self.queues.view(queue)) {
+            Ok(view) => view,
+            Err(error) => {
+                log::warn!(
+                    "triggers: {}: {}: reading queue {queue}: {error:#}",
+                    self.project,
+                    decl.name
+                );
+                return Vec::new();
+            }
+        };
+        let Ok(marked) = self.marked_seconds(decl) else {
+            return Vec::new();
+        };
+        let last = match marked {
+            Some(last) => last,
+            // A copying trigger copies the items pushed after its first evaluation; a consumer
+            // takes any open item.
+            None if !consume => {
+                let newest = view.items.iter().map(|item| item.item.seq).max();
+                self.record_first(decl, newest.unwrap_or(0));
+                return Vec::new();
+            }
+            None => 0,
+        };
+        let mut after: Vec<&Item> = view
+            .items
+            .iter()
+            .filter(|item| item.item.seq > last)
+            .filter(|item| !consume || (item.holder.is_none() && item.item.is_takeable()))
+            .map(|item| &item.item)
+            .collect();
+        after.sort_by_key(|item| item.seq);
+        if consume {
+            after.truncate(1);
+        }
+        after
+            .into_iter()
+            .filter_map(|item| self.entry(decl, item.seq, None, Some(item), None))
+            .collect()
+    }
+
+    /// A `run_ended` trigger's entries: one per lane run that ended with `result` after its mark.
+    fn due_runs(
+        &self,
+        decl: &TriggerDecl,
+        workflow: Option<&str>,
+        result: RunResult,
+        runs: Option<&[RunInfo]>,
+    ) -> Vec<DueTrigger> {
+        if let Some(workflow) = workflow {
+            log::info!(
+                "triggers: {}: {} waits for runs of {workflow}; a hosted lane run does not say \
+                 which workflows it ran, so it is not swept",
+                self.project,
+                decl.name
+            );
+            return Vec::new();
+        }
+        // A listing cut short judges nothing.
+        let Some(runs) = runs else {
+            return Vec::new();
+        };
+        let mut runs: Vec<&RunInfo> = runs.iter().collect();
+        runs.sort_by_key(|run| run.id);
+        runs.dedup_by_key(|run| run.id);
+        // The runs ended in order: each before the first that is still live.
+        let ended: Vec<&RunInfo> = runs
+            .into_iter()
+            .take_while(|run| run.status == "completed")
+            .collect();
+        let Ok(marked) = self.marked_seconds(decl) else {
+            return Vec::new();
+        };
+        let Some(last) = marked else {
+            let newest = ended.iter().map(|run| run.id).max().unwrap_or(0);
+            self.record_first(decl, newest);
+            return Vec::new();
+        };
+        ended
+            .into_iter()
+            .filter(|run| run.id > last && run_result(run) == Some(result))
+            .filter_map(|run| self.entry(decl, run.id, None, None, None))
+            .collect()
+    }
 }
 
 impl TriggerSweep for PassSweep {
     fn due(&mut self, now: u64) -> Result<Vec<DueTrigger>, String> {
+        self.due_in(&SweepInput { now, runs: None })
+    }
+
+    fn due_in(&mut self, input: &SweepInput) -> Result<Vec<DueTrigger>, String> {
+        let now = input.now;
         let at = i64::try_from(now)
             .ok()
             .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
             .ok_or_else(|| format!("{now} is not a time"))?;
-        let mut due = Vec::new();
         let decls = self.decls.clone();
-        for decl in decls.iter() {
-            let (when, tip) = match &decl.on {
-                On::Timer(default) => match self.due_timer(decl, default, at) {
-                    Some(slot) => (u64::try_from(slot.timestamp()).unwrap_or(0), None),
-                    None => continue,
-                },
-                On::Push { repository, branch } => {
-                    let Some(remote) = self.remotes.get(repository) else {
-                        log::warn!(
-                            "triggers: {}: {}: repository {repository} has no url here; not swept",
-                            self.project,
-                            decl.name
-                        );
-                        continue;
-                    };
-                    match self.tips.tip(remote, branch) {
-                        Ok(Some(tip)) => (now, Some(tip)),
-                        Ok(None) => continue,
-                        Err(error) => {
-                            log::warn!(
-                                "triggers: {}: {}: asking for the branch tip failed: {error}",
-                                self.project,
-                                decl.name
-                            );
-                            continue;
-                        }
+        // Every push trigger's tip is asked at once.
+        let mut pushes = Vec::new();
+        for (index, decl) in decls.iter().enumerate() {
+            let On::Push { repository, branch } = &decl.on else {
+                continue;
+            };
+            match self.remotes.get(repository) {
+                Some(remote) => pushes.push((index, (remote.clone(), branch.clone()))),
+                None => log::warn!(
+                    "triggers: {}: {}: repository {repository} has no url here; not swept",
+                    self.project,
+                    decl.name
+                ),
+            }
+        }
+        let asks: Vec<(PushRemote, String)> = pushes.iter().map(|(_, ask)| ask.clone()).collect();
+        let answers = if asks.is_empty() {
+            Vec::new()
+        } else {
+            self.tips.tips(&asks)
+        };
+        let mut tips: BTreeMap<usize, Result<Option<String>, String>> = pushes
+            .iter()
+            .map(|(index, _)| *index)
+            .zip(answers)
+            .collect();
+        let mut due = Vec::new();
+        for (index, decl) in decls.iter().enumerate() {
+            match &decl.on {
+                On::Timer(default) => {
+                    if let Some(slot) = self.due_timer(decl, default, at) {
+                        let when = u64::try_from(slot.timestamp()).unwrap_or(0);
+                        due.extend(self.entry(decl, when, None, None, None));
                     }
                 }
-                On::Queue { .. } | On::TaskDone(_) | On::AllDone(_) | On::RunEnded { .. } => {
-                    continue;
+                On::Push { .. } => match tips.remove(&index) {
+                    Some(Ok(Some(tip))) => {
+                        due.extend(self.entry(decl, now, Some(tip.clone()), None, Some(&tip)));
+                    }
+                    Some(Ok(None)) | None => {}
+                    Some(Err(error)) => log::warn!(
+                        "triggers: {}: {}: asking for the branch tip failed: {error}",
+                        self.project,
+                        decl.name
+                    ),
+                },
+                On::TaskDone(_) | On::AllDone(_) => due.extend(self.due_condition(decl, now)),
+                On::Queue { queue, consume } => due.extend(self.due_items(decl, queue, *consume)),
+                On::RunEnded { workflow, result } => {
+                    due.extend(self.due_runs(decl, workflow.as_deref(), *result, input.runs));
                 }
-            };
-            match Self::action(decl, tip.as_deref()) {
-                Ok(action) => due.push(DueTrigger {
-                    name: decl.name.clone(),
-                    due: when,
-                    tip,
-                    action,
-                }),
-                Err(error) => log::warn!("triggers: {}: {error}", self.project),
             }
         }
         Ok(due)
+    }
+}
+
+/// What a `push` action's item is checked against, as a push from the app is: the queues declared
+/// at the commit the pass reads, the tasks of its graph and the secret patterns.
+#[derive(Clone, Debug, Default)]
+pub struct PushChecks {
+    pub queues: Vec<QueueDecl>,
+    pub tasks: BTreeSet<String>,
+    pub secret_patterns: Vec<String>,
+}
+
+impl PushChecks {
+    /// Whether `fields` may be pushed onto `queue`: the queue is declared, the fields follow its
+    /// declaration and none holds a secret.
+    pub fn check(&self, queue: &str, fields: &BTreeMap<String, String>) -> Result<(), PushRefused> {
+        let decl = self
+            .queues
+            .iter()
+            .find(|decl| decl.name == queue)
+            .ok_or_else(|| PushRefused::NoQueue(queue.to_string()))?;
+        check_fields(decl, fields, |task| self.tasks.contains(task))
+            .map_err(PushRefused::Fields)?;
+        let patterns =
+            compile_secret_patterns(&self.secret_patterns).map_err(PushRefused::Patterns)?;
+        if let Some(field) = secret_field(fields, |text| {
+            patterns.iter().any(|pattern| pattern.is_match(text))
+        }) {
+            return Err(PushRefused::Secret {
+                field: field.to_string(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -312,6 +603,8 @@ impl TriggerSweep for PassSweep {
 pub struct PassEffects {
     pub marks: Arc<RemoteTriggerMarks>,
     pub queues: Arc<RemoteQueueStore>,
+    /// What a pushed item is checked against before it is written.
+    pub checks: PushChecks,
 }
 
 /// The pass's writes of a firing as writes of the shared state.
@@ -328,10 +621,7 @@ fn record_writes(firing: Vec<PassWrite>) -> Vec<RecordWrite> {
 
 impl TriggerEffects for PassEffects {
     fn claim_mark(&self, trigger: &str, due: u64, firing: Vec<PassWrite>) -> Result<bool, String> {
-        let due = i64::try_from(due)
-            .ok()
-            .and_then(|seconds| DateTime::<Utc>::from_timestamp(seconds, 0))
-            .ok_or_else(|| format!("{due} is not a time"))?;
+        let due = as_time(due).ok_or_else(|| format!("{due} is not a time"))?;
         smol::block_on(self.marks.mark_with(trigger, due, record_writes(firing)))
             .map(|outcome| outcome == MarkOutcome::Won)
             .map_err(|error| format!("{error:#}"))
@@ -361,6 +651,9 @@ impl TriggerEffects for PassEffects {
         queue: &str,
         fields: &BTreeMap<String, String>,
     ) -> Result<(), String> {
+        self.checks
+            .check(queue, fields)
+            .map_err(|refused| refused.to_string())?;
         let id = bongos_work_model::new_id();
         let by = format!("trigger {trigger}");
         smol::block_on(
@@ -373,14 +666,19 @@ impl TriggerEffects for PassEffects {
 }
 
 /// What the pass sweeps over: the declarations in `request`, the remote marks and queues over its
-/// authority, and the remotes of its declared repositories.
+/// authority, the remotes of its declared repositories and the secret patterns a pushed item must
+/// not match.
 pub fn pass_triggers(
     request: PassTriggersRequest,
     limits: TriggerLimits,
     remotes: BTreeMap<String, PushRemote>,
+    secret_patterns: Vec<String>,
     background: &gpui::BackgroundExecutor,
 ) -> PassTriggers {
     let decls = bongos_pools_model::parse_triggers(&request.triggers_text)
+        .map(|parsed| parsed.decls)
+        .unwrap_or_default();
+    let queue_decls = bongos_pools_model::parse_queues(&request.queues_text)
         .map(|parsed| parsed.decls)
         .unwrap_or_default();
     let clock: crate::remote_queues::SecondsClock = Arc::new(|| {
@@ -404,19 +702,30 @@ pub fn pass_triggers(
         waiter,
         crate::DEFAULT_LOCK_EXPIRY_SECONDS,
     ));
+    let checks = PushChecks {
+        queues: queue_decls,
+        tasks: request.tasks.iter().map(|task| task.id.clone()).collect(),
+        secret_patterns,
+    };
     PassTriggers {
         sweep: Box::new(PassSweep {
             project: request.project,
             decls: Arc::new(decls),
             marks: marks.clone(),
+            queues: queues.clone(),
             remotes,
             tips: Box::new(LsRemote {
                 executor: background.clone(),
             }),
+            tasks: Arc::new(request.tasks),
             tolerance_minutes: limits.tolerance_minutes,
             zone: Zone::Local,
         }),
-        effects: Box::new(PassEffects { marks, queues }),
+        effects: Box::new(PassEffects {
+            marks,
+            queues,
+            checks,
+        }),
     }
 }
 
@@ -429,6 +738,9 @@ pub fn install(cx: &mut App) {
             }
             let limits = crate::TriggersSettings::try_get(cx)
                 .map(TriggerLimits::from_settings)
+                .unwrap_or_default();
+            let secret_patterns = ProjectRepositorySettings::try_get(cx)
+                .map(|settings| settings.secret_patterns.clone())
                 .unwrap_or_default();
             let headless = std::env::current_exe().ok()?;
             let git_dir = sweep_dir()?;
@@ -448,6 +760,7 @@ pub fn install(cx: &mut App) {
                 request,
                 limits,
                 remotes,
+                secret_patterns,
                 cx.background_executor(),
             ))
         }),

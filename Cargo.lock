@@ -3607,6 +3607,7 @@ dependencies = [
  "bongos_checks_model",
  "bongos_confine",
  "bongos_engine_host",
+ "bongos_forge",
  "bongos_hosted",
  "bongos_lanes",
  "bongos_lanes_model",
