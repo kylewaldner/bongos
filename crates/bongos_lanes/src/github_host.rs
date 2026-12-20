@@ -42,6 +42,7 @@ use bongos_hosted::progress::{
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
 use bongos_hosted::triggers::{HostedTriggers, TriggerEffects, TriggerSweep};
 use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
+use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::WorkItem;
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
@@ -57,6 +58,8 @@ use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, LOCAL, RecordKey, RecordKind, RetryPolicy,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
+use bongos_supervision_model::pass::Thresholds;
+use bongos_supervision_model::watchers::Declaration;
 use bongos_work_engine::pr_watch;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::ProjectFile;
@@ -238,12 +241,26 @@ pub struct PassTriggers {
 /// Builds the trigger step of the dispatcher pass; `None` runs the pass with no trigger step.
 pub type PassTriggersFactory = Rc<dyn Fn(PassTriggersRequest, &mut App) -> Option<PassTriggers>>;
 
+/// What the watchers step of the dispatcher pass judges with: the watcher declarations in force at
+/// the commit the pass reads (or why they could not be read) and the thresholds they override.
+pub struct PassWatchRules {
+    pub declarations: Result<Vec<Declaration>, String>,
+    pub thresholds: Thresholds,
+}
+
+/// Builds the watchers step's rules from the files under `watchers/` at the commit the pass reads
+/// (text by path relative to `definitions/`), or why they could not be read; `None` runs the pass
+/// with no watchers step.
+pub type PassWatchFactory =
+    Rc<dyn Fn(Result<BTreeMap<String, String>, String>, &mut App) -> Option<PassWatchRules>>;
+
 #[derive(Default)]
 struct HostedHooks {
     observers: Vec<HostedSettingsObserver>,
     preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
     pass_triggers: Option<PassTriggersFactory>,
+    pass_watch: Option<PassWatchFactory>,
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
     /// The projects whose hosted settings are re-read on every repository event.
@@ -271,6 +288,12 @@ pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
 /// this one, sweeps the timers and the push triggers).
 pub fn set_pass_triggers(factory: PassTriggersFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().pass_triggers = Some(factory);
+}
+
+/// Sets what builds the watchers step of the dispatcher pass (the supervision crate, which sits
+/// above this one, knows the shipped declarations and the watch settings).
+pub fn set_pass_watch(factory: PassWatchFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().pass_watch = Some(factory);
 }
 
 /// Tells the observers `settings` of `project` when they differ from the last told.
@@ -329,6 +352,50 @@ async fn triggers_text_at(repo: &ProjectRepo, commit: &str) -> String {
         .ok()
         .flatten()
         .unwrap_or_default()
+}
+
+/// The folder of the watcher declarations and scripts, inside [`DEFINITIONS_DIR`].
+const WATCHERS_FOLDER: &str = "watchers";
+
+/// Every file under `watchers/` at `commit`, text by path relative to [`DEFINITIONS_DIR`] (as the
+/// watcher host reads them at its verified commit).
+pub(crate) async fn watcher_files_at(
+    repo: &ProjectRepo,
+    commit: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let repository = &repo.location().repository;
+    let folder = format!("{DEFINITIONS_DIR}/{WATCHERS_FOLDER}");
+    let listed = repo
+        .git()
+        .run_raw(
+            repository,
+            &["ls-tree", "-r", "-z", "--name-only", commit, "--", &folder],
+        )
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    let mut files = BTreeMap::new();
+    for path in listed
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+    {
+        let path = String::from_utf8_lossy(path).into_owned();
+        let Some(relative) = path
+            .strip_prefix(DEFINITIONS_DIR)
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            continue;
+        };
+        let text = repo
+            .git()
+            .run_raw(repository, &["show", &format!("{commit}:{path}")])
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        files.insert(
+            relative.to_string(),
+            String::from_utf8_lossy(&text).into_owned(),
+        );
+    }
+    Ok(files)
 }
 
 /// The branches the `push` triggers of `triggers_text` watch; none when the text does not parse.
@@ -1230,11 +1297,66 @@ struct HostHealth {
     project: String,
 }
 
+/// Reads `keys` from the remote itself, blocking the calling thread.
+fn read_fresh_blocking(
+    state: &dyn bongos_project_repo::SharedState,
+    keys: &[RecordKey],
+) -> Result<Records, String> {
+    smol::block_on(state.read_fresh(keys))
+        .map(records_of)
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// Writes `key` expecting it absent, blocking the calling thread; `Ok(false)` when it is there.
+fn create_blocking(
+    state: &dyn bongos_project_repo::SharedState,
+    key: &RecordKey,
+    body: &str,
+) -> Result<bool, String> {
+    match smol::block_on(state.swap(vec![bongos_project_repo::RecordWrite {
+        key: key.clone(),
+        expected: None,
+        body: Some(body.to_string()),
+    }])) {
+        Ok(_) => Ok(true),
+        Err(bongos_project_repo::StateError::Contention { .. }) => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The watchers step's seams over the remote authority: the shared state, and the declarations
+/// and thresholds read at the commit the pass reads.
+pub(crate) struct HostWatch {
+    pub(crate) state: Arc<dyn bongos_project_repo::SharedState>,
+    pub(crate) project: String,
+    pub(crate) rules: PassWatchRules,
+}
+
+impl WatchSeams for HostWatch {
+    fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
+        read_fresh_blocking(&*self.state, keys)
+    }
+
+    fn create(&mut self, key: &RecordKey, body: &str) -> Result<bool, String> {
+        create_blocking(&*self.state, key, body)
+    }
+
+    fn project(&self) -> String {
+        self.project.clone()
+    }
+
+    fn declarations(&mut self) -> Result<Vec<Declaration>, String> {
+        self.rules.declarations.clone()
+    }
+
+    fn thresholds(&self) -> Thresholds {
+        self.rules.thresholds.clone()
+    }
+}
+
 impl HealthSeams for HostHealth {
     fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
-        smol::block_on(self.state.read_fresh(keys))
-            .map(records_of)
-            .map_err(|error| format!("{error:#}"))
+        read_fresh_blocking(&*self.state, keys)
     }
 
     fn cede(&mut self, writes: Vec<CedeWrite>) -> Result<(), WriteError> {
@@ -1262,15 +1384,7 @@ impl HealthSeams for HostHealth {
     }
 
     fn create(&mut self, key: &RecordKey, body: &str) -> Result<bool, String> {
-        match smol::block_on(self.state.swap(vec![bongos_project_repo::RecordWrite {
-            key: key.clone(),
-            expected: None,
-            body: Some(body.to_string()),
-        }])) {
-            Ok(_) => Ok(true),
-            Err(bongos_project_repo::StateError::Contention { .. }) => Ok(false),
-            Err(error) => Err(error.to_string()),
-        }
+        create_blocking(&*self.state, key, body)
     }
 
     fn expired_locks(
@@ -1343,10 +1457,12 @@ impl HostMerged {
     }
 }
 
-/// The seams of the dispatcher pass: the health step, the merged pull requests and the triggers;
-/// the others are not built yet.
+/// The seams of the dispatcher pass: the health step, the watchers, the merged pull requests and
+/// the triggers.
 struct HostSeams {
     health: HostHealth,
+    /// The watchers step, when the supervision crate gave its rules.
+    watch: Option<HostWatch>,
     merged: HostMerged,
     /// The trigger step, when the pools crate gave one.
     triggers: Option<PassTriggers>,
@@ -1355,6 +1471,10 @@ struct HostSeams {
 impl PassSeams for HostSeams {
     fn health(&mut self, input: &SeamInput) -> SeamReport {
         bongos_hosted::health::give_back(&mut self.health, input)
+    }
+
+    fn watchers(&mut self, input: &SeamInput) -> SeamReport {
+        watchers_step(self.watch.as_mut(), input)
     }
 
     fn merged(&mut self, input: &SeamInput) -> SeamReport {
@@ -1370,6 +1490,15 @@ impl PassSeams for HostSeams {
             effects: &*triggers.effects,
         }
         .triggers(input)
+    }
+}
+
+/// The watchers step of a pass: the stall and overrun watchers over the hosted lanes' progress
+/// ([`bongos_hosted::watch::watch`]); with no rules (supervision not installed or off) nothing.
+pub(crate) fn watchers_step(watch: Option<&mut HostWatch>, input: &SeamInput) -> SeamReport {
+    match watch {
+        Some(watch) => bongos_hosted::watch::watch(watch, input),
+        None => SeamReport::default(),
     }
 }
 
@@ -1569,10 +1698,26 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         });
         let merged_found = Arc::new(std::sync::Mutex::new(Vec::new()));
         // Only the dispatcher pass sweeps the timers and the push triggers of a hosted project.
-        let triggers_text = match repo.shown_commit().await {
-            Ok(shown) => triggers_text_at(&repo, &shown.0).await,
+        let shown = repo.shown_commit().await.map(|shown| shown.0);
+        let triggers_text = match &shown {
+            Ok(commit) => triggers_text_at(&repo, commit).await,
             Err(_) => String::new(),
         };
+        // The watcher declarations in force at that commit.
+        let watcher_files = match &shown {
+            Ok(commit) => watcher_files_at(&repo, commit).await,
+            Err(error) => Err(format!("{error:#}")),
+        };
+        let watch = cx
+            .update(|cx| {
+                let factory = cx.try_global::<HostedHooks>()?.pass_watch.clone()?;
+                factory(watcher_files, cx)
+            })
+            .map(|rules| HostWatch {
+                state: remote.state.clone(),
+                project: project.clone(),
+                rules,
+            });
         let request = PassTriggersRequest {
             project: project.clone(),
             engine: remote.engine.clone(),
@@ -1596,6 +1741,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         });
         let mut seams = HostSeams {
             triggers,
+            watch,
             health: HostHealth {
                 state: remote.state.clone(),
                 locks: repo.opened_authority().and_then(|system| system.locks()),

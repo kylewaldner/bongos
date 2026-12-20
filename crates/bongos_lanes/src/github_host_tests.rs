@@ -4,17 +4,27 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_hosted::github_words::AUTHORITY_REFUSAL;
-use bongos_project_repo::{
-    Git, Identity, Location, MAIN_BRANCH, ProjectRepo, StateApplyHooks, StateHandle, StateStore,
+use bongos_forge::{CallOptions, FakeForge, RepoRef};
+use bongos_hosted::dispatch::{
+    DISPATCHER_ENGINE, LaneSeen, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport, Stored,
 };
+use bongos_hosted::github_words::AUTHORITY_REFUSAL;
+use bongos_hosted_model::HostedSettings;
+use bongos_lanes_model::{NodeProgress, Progress, ProgressLifecycle};
+use bongos_project_repo::{
+    Git, Identity, Location, MAIN_BRANCH, ProjectRepo, SharedState as _, StateApplyHooks,
+    StateHandle, StateStore,
+};
+use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use futures::executor::block_on;
 use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    RunnerPreflight, preflight, prepare, profiles_at, project_workflow_hashes, set_runner_preflight,
+    HostWatch, PassWatchRules, RunnerPreflight, preflight, prepare, profiles_at,
+    project_workflow_hashes, set_runner_preflight, watcher_files_at, watchers_step,
 };
+use crate::remote_claims_tests::FakeRemote;
 
 const GITHUB_AUTHORITY: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n[authority]\nsystem = \"github\"\nhandoff = 1\n";
 const LOCAL_AUTHORITY: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n";
@@ -153,6 +163,160 @@ fn a_commit_with_no_workflows_has_no_hashes() {
     let commit = main_commit(&repo);
     assert!(block_on(project_workflow_hashes(&repo, &commit)).is_empty());
     assert!(block_on(project_workflow_hashes(&repo, "not-a-commit")).is_empty());
+}
+
+#[test]
+fn the_watcher_files_at_a_commit_are_those_under_watchers() {
+    let root = TempDir::new().unwrap();
+    let repo = project(
+        &root,
+        &[
+            ("project.toml", GITHUB_AUTHORITY),
+            ("watchers/stall.toml", "use = \"stall\"\nenabled = false\n"),
+            ("watchers/scripts/look.sh", "echo hi\n"),
+            ("triggers/triggers.toml", "schema = 1\n"),
+        ],
+    );
+    let commit = main_commit(&repo);
+
+    let files = block_on(watcher_files_at(&repo, &commit)).unwrap();
+
+    let paths: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(paths, ["watchers/scripts/look.sh", "watchers/stall.toml"]);
+    assert_eq!(
+        files["watchers/stall.toml"],
+        "use = \"stall\"\nenabled = false\n"
+    );
+    assert!(block_on(watcher_files_at(&repo, "not-a-commit")).is_err());
+}
+
+/// The records of hosted lane `hosted-build-1/build-1` working task `t1` in provider run 6501,
+/// silent since its record was first seen an hour before `now`.
+fn silent_lane(now: u64) -> Records {
+    let runner = 7_000_000_000_000_i64;
+    let minute = 60_000;
+    let progress = Progress {
+        lifecycle: ProgressLifecycle::Running,
+        started_at: Some(runner),
+        progress_at: Some(runner + minute),
+        last_event_at: Some(runner + minute),
+        checked: true,
+        nodes: vec![NodeProgress {
+            key: "build".into(),
+            attempt: Some(1),
+            try_started_at: Some(runner),
+            last_output_at: Some(runner + minute),
+            ..NodeProgress::default()
+        }],
+        ..Progress::default()
+    };
+    let engine = EngineId::new("hosted-build-1").unwrap();
+    let stored = |version: &str, body: String| Stored {
+        version: version.into(),
+        body,
+    };
+    let mut records = Records::new();
+    let mut lane = toml::Table::new();
+    lane.insert("task".into(), "t1".into());
+    lane.insert("progress".into(), toml::Value::try_from(&progress).unwrap());
+    records.insert(
+        RecordKey::Lane {
+            engine,
+            lane: "build-1".into(),
+        },
+        stored("lane-v", toml::to_string(&lane).unwrap()),
+    );
+    let claim = "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
+         [run]\nrun_id = \"6501\"\nattempt = 1\nurl = \"https://example.invalid/runs/6501\"\n";
+    records.insert(
+        RecordKey::Task("t1".into()),
+        stored("task-v", claim.to_string()),
+    );
+    let pass = PassRecord {
+        at: now - 3600,
+        lanes_seen: vec![LaneSeen {
+            lane: "hosted-build-1/build-1".into(),
+            version: "lane-v".into(),
+            at: now - 3600,
+            ..LaneSeen::default()
+        }],
+        ..PassRecord::default()
+    };
+    records.insert(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        stored("pass-v", pass.to_toml_string()),
+    );
+    records
+}
+
+// The pass's watchers step judges the hosted lanes with the declarations it was given: a lane
+// silent past the bound raises the overrun watcher's line, delivered once as an inbox item on the
+// remote, and the first sightings are handed back for the pass record.
+#[test]
+fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
+    let now = 1_800_000_000;
+    let remote = Arc::new(FakeRemote::default());
+    let overrun =
+        bongos_supervision_model::watchers::parse("watchers/overrun.toml", "use = \"overrun\"\n")
+            .unwrap();
+    let mut watch = HostWatch {
+        state: remote.clone(),
+        project: "project-1".into(),
+        rules: PassWatchRules {
+            declarations: Ok(vec![overrun]),
+            thresholds: Default::default(),
+        },
+    };
+    let records = silent_lane(now);
+    let mut settings = HostedSettings::default();
+    settings.switches.health_actions = true;
+    let forge = FakeForge::new();
+    let repo = RepoRef::parse("owner/project").unwrap();
+    let call = CallOptions::default();
+    let input = SeamInput {
+        records: &records,
+        settings: &settings,
+        report_only: false,
+        now,
+        engine: DISPATCHER_ENGINE,
+        forge: &*forge,
+        repo: &repo,
+        call: &call,
+        runs: None,
+    };
+
+    let report = watchers_step(Some(&mut watch), &input);
+
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("overran by silence")),
+        "{report:?}"
+    );
+    let item = RecordKey::Inbox("hosted-watch-overrun-6501-build".into());
+    let read = block_on(remote.read_fresh(std::slice::from_ref(&item))).unwrap();
+    assert!(
+        read.get(&item).is_some(),
+        "the line is an item on the remote"
+    );
+    let seen = report.lanes_seen.expect("the sightings are kept");
+    assert_eq!(seen[0].at, now - 3600);
+
+    // No rules (supervision is off): nothing is judged and the sightings are left as they were.
+    let none = watchers_step(None, &input);
+    assert_eq!(none, SeamReport::default());
+
+    // Declarations that cannot be read are said, and nothing is judged.
+    watch.rules.declarations = Err("git failed".into());
+    let failed = watchers_step(Some(&mut watch), &input);
+    assert!(
+        failed
+            .notes
+            .iter()
+            .any(|note| note.contains("could not be read (git failed)")),
+        "{failed:?}"
+    );
 }
 
 #[gpui::test]
