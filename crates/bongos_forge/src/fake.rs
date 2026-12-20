@@ -1,13 +1,13 @@
 //! [`FakeForge`]: an in-memory [`Forge`] with scripted answers and a call log.
 
 use std::{
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     sync::{Arc, Mutex},
 };
 
 use crate::{
-    CallOptions, FileContent, Forge, ForgeError, PrInfo, PrRequest, RepoInfo, RepoRef, RunInfo,
-    SecretScope, WorkflowInfo,
+    CallOptions, FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, RepoInfo, RepoRef,
+    RunInfo, SecretScope, WorkflowInfo,
 };
 
 /// One recorded call. Tokens and secret values are never recorded: only `had_token` and the
@@ -55,6 +55,9 @@ struct Inner {
     runs_list: Script<Vec<RunInfo>>,
     run_view: Script<RunInfo>,
     run_cancel: Script<()>,
+    run_jobs: Script<Vec<JobInfo>>,
+    /// The jobs of each run, answered before the `run_jobs` script.
+    jobs_by_run: BTreeMap<u64, Result<Vec<JobInfo>, ForgeError>>,
     secret_names: Script<Vec<String>>,
     environment_put: Script<()>,
     repo_view: Script<RepoInfo>,
@@ -117,6 +120,7 @@ scripting!(
     (runs_list, push_runs_list, default_runs_list, Vec<RunInfo>),
     (run_view, push_run_view, default_run_view, RunInfo),
     (run_cancel, push_run_cancel, default_run_cancel, ()),
+    (run_jobs, push_run_jobs, default_run_jobs, Vec<JobInfo>),
     (
         secret_names,
         push_secret_names,
@@ -146,6 +150,12 @@ impl FakeForge {
 
     pub fn calls(&self) -> Vec<ForgeCall> {
         self.lock().calls.clone()
+    }
+
+    /// Sets the answer of `run_jobs` for the run `run_id`, until it is set again; runs with no
+    /// answer set are answered from the `run_jobs` script.
+    pub fn set_run_jobs(&self, run_id: u64, answer: Result<Vec<JobInfo>, ForgeError>) {
+        self.lock().jobs_by_run.insert(run_id, answer);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -328,6 +338,25 @@ impl Forge for FakeForge {
             "run_cancel",
             v([repo.to_string(), run_id.to_string()])
         )
+    }
+
+    fn run_jobs(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        run_id: u64,
+    ) -> Result<Vec<JobInfo>, ForgeError> {
+        let mut inner = self.lock();
+        Self::record(
+            &mut inner,
+            "run_jobs",
+            opts,
+            v([repo.to_string(), run_id.to_string()]),
+        );
+        match inner.jobs_by_run.get(&run_id) {
+            Some(answer) => answer.clone(),
+            None => inner.run_jobs.next("run_jobs"),
+        }
     }
 
     fn secret_names(
