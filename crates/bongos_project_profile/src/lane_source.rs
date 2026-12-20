@@ -101,7 +101,12 @@ fn hosted_hooks(source: &ProfileLaneSource, cx: &mut App) {
     let engine_only = source.clone();
     bongos_lanes::github_host::on_hosted_settings(
         std::rc::Rc::new(move |settings, _cx| {
-            engine_only.set_engine_only(EngineOnlySecrets::from_hosted(settings));
+            let registry = EngineOnlySecrets::from_hosted(settings);
+            // A `wait` node's `with.env` is refused the same names.
+            bongos_workflow::builtin_run::set_engine_only_secrets(
+                registry.names().map(str::to_string),
+            );
+            engine_only.set_engine_only(registry);
         }),
         cx,
     );
