@@ -3718,14 +3718,7 @@ impl AppChecks {
                 agents.insert(kind, verdict);
             }
         }
-        let repositories = {
-            use ::settings::Settings as _;
-            if bongos_work::WorkSettings::try_get(cx).is_some() {
-                bongos_work::repositories_engine::RepositorySource::all(cx)
-            } else {
-                Vec::new()
-            }
-        };
+        let repositories = known_repositories(cx);
         let settings = WorkflowsSettings::get_global(cx);
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         Self {
@@ -3771,9 +3764,33 @@ impl StartChecks for AppChecks {
     }
 
     fn merge_method(&self, tree: &WorkTree, task_id: &str) -> Option<String> {
-        bongos_work::repositories_engine::resolve_repository(tree, task_id, &self.repositories)
-            .and_then(|repository| repository.merge_method.clone())
+        repository_merge_method(tree, task_id, &self.repositories)
     }
+}
+
+/// `work.repositories` and the open projects' declarations; none before the work settings load.
+fn known_repositories(cx: &App) -> Vec<bongos_work::settings::Repository> {
+    use ::settings::Settings as _;
+    if bongos_work::WorkSettings::try_get(cx).is_some() {
+        bongos_work::repositories_engine::RepositorySource::all(cx)
+    } else {
+        Vec::new()
+    }
+}
+
+fn repository_merge_method(
+    tree: &WorkTree,
+    task_id: &str,
+    repositories: &[bongos_work::settings::Repository],
+) -> Option<String> {
+    bongos_work::repositories_engine::resolve_repository(tree, task_id, repositories)
+        .and_then(|repository| repository.merge_method.clone())
+}
+
+/// The merge method the repository of task `task_id` declares, which a run's `task.merge_method`
+/// reads; `None` when it declares none (the input is then `squash`).
+pub fn declared_merge_method(tree: &WorkTree, task_id: &str, cx: &App) -> Option<String> {
+    repository_merge_method(tree, task_id, &known_repositories(cx))
 }
 
 /// The project layer of an old-format `task`: `<root>/projects/<project>/workflows`, where the

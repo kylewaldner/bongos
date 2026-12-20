@@ -218,3 +218,41 @@ async fn default_base_has_no_pools_binding(cx: &mut TestAppContext) {
         }
     }
 }
+
+const GITHUB_KEYS: &[(&str, &str)] = &[
+    ("ctrl-c f G r", "github::Requirements"),
+    ("ctrl-c f G s", "github::Status"),
+    ("ctrl-c f G y", "github::Sync"),
+    ("ctrl-c f G u", "github::SetUp"),
+    ("ctrl-c f G w", "github::RegenerateWorkflows"),
+    ("ctrl-c f G t", "github::Switch"),
+    ("ctrl-c f G k", "github::CancelRun"),
+];
+
+// The seven github actions have their keys under `C-c f G`, nothing is bound on the prefix, and no
+// other profile base binds them.
+#[gpui::test]
+async fn emacs_binds_every_github_key_without_a_clash(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for (default, emacs) in [LINUX, MACOS] {
+        let (keymap, bindings) = load(&[default, emacs], cx);
+        for (input, action) in GITHUB_KEYS {
+            let (names, pending) = resolve(&keymap, input, &["Workspace", "Pane"]);
+            assert_eq!(names, [*action], "{emacs}: {input}");
+            assert!(!pending, "{emacs}: {input}");
+            let (names, pending) = resolve(&keymap, "ctrl-c f G", &["Workspace", "Pane"]);
+            assert!(names.is_empty() && pending, "{emacs}: ctrl-c f G");
+        }
+        let github_bindings = bindings
+            .iter()
+            .filter(|binding| binding.action().name().starts_with("github::"))
+            .count();
+        assert_eq!(github_bindings, GITHUB_KEYS.len(), "{emacs}");
+        let (_, base) = load(&[default], cx);
+        assert!(
+            base.iter()
+                .all(|binding| !binding.action().name().starts_with("github::")),
+            "{default}: a github action is bound"
+        );
+    }
+}

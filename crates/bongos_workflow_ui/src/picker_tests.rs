@@ -54,6 +54,7 @@ fn review_summary(world: &World, review: &Review, sandbox: &SandboxState) -> Sum
             sandbox,
             &AgentDefaults::default(),
             &ProgramSettings::default(),
+            None,
         )
         .unwrap()
 }

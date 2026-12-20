@@ -1,4 +1,4 @@
-//! Tests of the actions: hidden while `github_lanes.enabled` is false, shown while it is true,
+//! Tests of the actions: shown by default, hidden while `github_lanes.enabled` is false,
 //! and a toast instead of an action while it is false.
 
 use command_palette_hooks::CommandPaletteFilter;
@@ -61,7 +61,12 @@ async fn the_actions_are_hidden_while_the_setting_is_off_and_shown_while_it_is_o
 
     assert_eq!(NAMES.len(), action_types().len(), "every action is listed");
     for name in NAMES {
-        assert!(palette_hidden(name, cx), "{name} is hidden by default");
+        assert!(!palette_hidden(name, cx), "{name} shows by default");
+    }
+
+    set_enabled(cx, false);
+    for name in NAMES {
+        assert!(palette_hidden(name, cx), "{name} is hidden while off");
     }
 
     set_enabled(cx, true);
@@ -99,6 +104,13 @@ async fn dispatching_an_action_while_the_setting_is_off_shows_the_off_toast(
     cx: &mut TestAppContext,
 ) {
     let (workspace, cx) = workspace_with_actions(cx).await;
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.github_lanes.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
     for name in NAMES {
         workspace.update(cx, |workspace, cx| {
             workspace.dismiss_notification(&NotificationId::unique::<HostedToast>(), cx)

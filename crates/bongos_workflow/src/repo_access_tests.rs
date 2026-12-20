@@ -318,3 +318,36 @@ fn has_main(bare: &Path) -> bool {
         .status
         .success()
 }
+
+#[test]
+fn a_projects_declaration_wins_over_the_settings_and_the_rest_are_kept() {
+    let mut declared_url = access("demo", "DEMO_TOKEN");
+    declared_url.url = "https://github.com/acme/demo.git".to_string();
+    let merged = crate::repo_access::merge_declared(
+        vec![declared_url.clone()],
+        vec![access("demo", "OLD_TOKEN"), access("other", "OTHER_TOKEN")],
+    );
+    assert_eq!(merged, vec![declared_url, access("other", "OTHER_TOKEN")]);
+    // With no project open the settings' entries are what is declared.
+    assert_eq!(
+        crate::repo_access::merge_declared(Vec::new(), vec![access("other", "T")]),
+        vec![access("other", "T")]
+    );
+}
+
+#[test]
+fn merge_is_ship_is_the_tasks_own_then_its_repositorys_then_on() {
+    use crate::repo_access::ships_on_merge;
+    let known = vec![("demo".to_string(), false), ("site".to_string(), true)];
+    let named = |name: &str| vec![name.to_string()];
+    assert!(!ships_on_merge(&known, &named("demo"), None));
+    assert!(ships_on_merge(&known, &named("site"), None));
+    // The task's own value wins over its repository's.
+    assert!(ships_on_merge(&known, &named("demo"), Some(true)));
+    assert!(!ships_on_merge(&known, &named("site"), Some(false)));
+    // A repository that is not known ships on merge, the default.
+    assert!(ships_on_merge(&known, &named("other"), None));
+    // A task that names none is in the only repository known, else ships on merge.
+    assert!(!ships_on_merge(&known[..1], &[], None));
+    assert!(ships_on_merge(&known, &[], None));
+}

@@ -306,6 +306,21 @@ fn a_result_that_is_already_a_pull_request_of_the_repository_opens_nothing() {
 }
 
 #[test]
+fn an_approved_result_is_still_the_tasks_pull_request_and_opens_nothing() {
+    let case = case();
+    let result = case
+        .try_publish_task(
+            WITH,
+            vec![goal("g")],
+            Some(task_with_result(PR_URL, ResultState::Approved)),
+        )
+        .unwrap();
+    assert_eq!(result, json!({ "pr": PR_URL }));
+    assert_eq!(case.opened(), 0);
+    assert!(case.methods().is_empty(), "{:?}", case.methods());
+}
+
+#[test]
 fn a_pull_request_of_another_repository_is_not_the_tasks() {
     let case = case();
     case.forge.push_pr_find(Ok(None));
@@ -636,4 +651,151 @@ fn under_github_authority_the_push_and_the_forge_calls_carry_the_repositorys_tok
     plain.forge.push_pr_open(Ok(info(7, PrState::Open)));
     plain.try_publish(WITH, vec![goal("g")]).unwrap();
     assert!(plain.forge.calls().iter().all(|call| !call.had_token));
+}
+
+#[test]
+fn under_github_authority_the_pull_request_is_opened_in_the_declared_repository() {
+    // `origin` is the bare repository, as git's `insteadOf` gives it for the declared GitHub URL
+    // (a runner that reaches the URL elsewhere): the slug comes from the declared URL, where the
+    // branch is pushed, with no `with.repo`.
+    let case = case();
+    let declared_url = "https://github.com/acme/widgets.git";
+    let bare = case.world.remote.to_string_lossy().into_owned();
+    case.world.git(
+        &case.world.dir,
+        &["config", &format!("url.{bare}.insteadOf"), declared_url],
+    );
+    let access = RepoAccess {
+        name: "widgets".to_string(),
+        url: declared_url.to_string(),
+        token: "WIDGETS_TOKEN".to_string(),
+    };
+    let node = PublishNode::new(case.forge.clone())
+        .with_git(test_git(&case.world.home))
+        .with_declared(vec![access])
+        .with_vars(Arc::new(|_| None));
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    let result = case
+        .try_publish_with(&node, "{}", vec![goal("g")], None)
+        .unwrap();
+    assert_eq!(result["pr"], PR_URL);
+    assert!(case.world.pushed());
+    let calls = case.forge.calls();
+    let find = calls.iter().find(|call| call.method == "pr_find").unwrap();
+    assert_eq!(find.args[0], REPO);
+    // Without the declaration a local `origin` names no GitHub repository.
+    let plain = self::case();
+    let failure = plain.try_publish("{}", vec![goal("g")]).unwrap_err();
+    assert!(
+        failure.detail.contains("cannot tell which repository"),
+        "{failure:?}"
+    );
+}
+
+/// The shipped `ship PR` definition.
+fn ship_pr() -> bongos_workflow_model::Definition {
+    let file = crate::shipped::FILES
+        .iter()
+        .find(|file| file.path == "ship-pr/workflow.toml")
+        .unwrap();
+    parse(file.contents).unwrap()
+}
+
+/// On a PC (local authority: no declared repository, no token, no hosted lanes), `ship PR` on a
+/// task whose branch already has an open pull request: `publish` pushes the branch, adopts that
+/// pull request and opens nothing, every later node reads it from `nodes.publish.pr`, a person
+/// approves the merge, and the run ends as it did before `publish` led it.
+#[test]
+fn ship_pr_on_a_pc_adopts_the_open_pull_request_and_ends_as_before() {
+    let case = case();
+    let existing = "https://github.com/acme/widgets/pull/3";
+    case.forge.push_pr_find(Ok(Some(info(3, PrState::Open))));
+    // The task repository names its GitHub origin; the worktree pushes to a local bare remote
+    // standing in for it.
+    let primary = case.world._temp.path().join("primary");
+    fs::create_dir_all(&primary).unwrap();
+    case.world.git(&primary, &["init", "-q", "-b", "main"]);
+    case.world.git(
+        &primary,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/widgets.git",
+        ],
+    );
+    let node = PublishNode::new(case.forge.clone())
+        .with_git(test_git(&case.world.home))
+        .with_declared(Vec::new())
+        .with_vars(Arc::new(|_| None));
+    let inputs = vec![input("merge_method", "task.merge_method", "rebase")];
+    let mut binding = binding(&case.world.dir, inputs.clone(), None);
+    binding.worktree.git_dir = primary.join(".git");
+    let definition = ship_pr();
+    assert_eq!(definition.start_node(), "publish");
+    let key = NodeKey::new("publish", 1);
+    node.start(BuiltinStart {
+        run: RUN,
+        definition: &definition,
+        state: &RunState::default(),
+        key: &key,
+        try_number: 1,
+        binding: Some(&binding),
+        facts: crate::runtime::RunFacts::default(),
+        permit: Default::default(),
+        mode: Default::default(),
+    })
+    .unwrap();
+    let published = node.wait_finished(1).remove(0).outcome.unwrap();
+    assert_eq!(published, json!({ "pr": existing }));
+    assert!(case.world.pushed());
+    assert_eq!(case.methods(), ["pr_find"], "nothing is opened");
+    assert!(case.forge.calls().iter().all(|call| !call.had_token));
+
+    // The rest of the run, with the merge gate closed by a person.
+    let mut run = bongos_workflow_model::fake::FakeRunner::new(
+        definition.clone(),
+        bongos_workflow_model::Limits::default(),
+    );
+    let ok = bongos_workflow_model::fake::Scripted::ok;
+    run.script("publish", [ok(published)])
+        .script("rebase", [ok(json!({ "result": "unchanged" }))])
+        .script("ci", [ok(json!({ "result": "green" }))])
+        .script("merge", [ok(json!({ "result": "merged" }))])
+        .script("deploy", [ok(json!({ "result": "satisfied" }))]);
+    let state = run.run();
+    assert_eq!(
+        state.ended,
+        Some((bongos_workflow_model::record::EndState::Succeeded, None)),
+        "{state:#?}"
+    );
+    let order: Vec<_> = run.started.iter().map(|key| key.node.as_str()).collect();
+    assert_eq!(order, ["publish", "rebase", "ci", "merge", "deploy"]);
+    assert!(
+        run.events.iter().any(|event| matches!(
+            event,
+            Event::GateClosed { key, by, .. } if key.node == "merge" && by == "person"
+        )),
+        "a person approved the merge"
+    );
+
+    // Every script and the deploy wait read the adopted pull request, and the merge reads the
+    // repository's declared method.
+    for name in ["rebase", "ci", "merge", "deploy"] {
+        let with = &definition.node(name).unwrap().with;
+        let settings = crate::dispatch_program::program_settings(with, &inputs, &state);
+        assert_eq!(settings["pr"].as_str(), Some(existing), "{name}");
+    }
+    let merge = &definition.node("merge").unwrap().with;
+    let settings = crate::dispatch_program::program_settings(merge, &inputs, &state);
+    assert_eq!(settings["method"].as_str(), Some("rebase"));
+
+    // The task's result is the adopted pull request, open, as when the run settles.
+    let reported = outcomes::collect(&definition, &state);
+    assert_eq!(reported.len(), 1, "{reported:?}");
+    let outcomes::RunOutcome::Pr { url, .. } = &reported[0].outcome else {
+        panic!("not a pr outcome: {reported:?}");
+    };
+    assert_eq!(url, existing);
 }

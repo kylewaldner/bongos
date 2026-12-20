@@ -13,7 +13,7 @@ use bongos_work::WorkStore;
 use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::store::WorkTree;
-use bongos_workflow_model::inputs::resolve;
+use bongos_workflow_model::inputs::resolve_declared;
 use bongos_workflow_model::layers::{self, DEFINITION_FILE, Resolved};
 use bongos_workflow_model::{Definition, InputValue, LayerDirs, ValidationContext, parse};
 use gpui::{AppContext as _, Context, Window};
@@ -178,6 +178,8 @@ impl Review {
     }
 
     /// The summary of a run of the workflow on the task, with the overrides applied.
+    /// `merge_method` is the merge method the task's repository declares, which
+    /// `task.merge_method` shows (`squash` when it declares none), as the run would read it.
     pub fn summary(
         &self,
         dirs: &LayerDirs,
@@ -185,6 +187,7 @@ impl Review {
         sandbox: &SandboxState,
         agents: &AgentDefaults,
         programs: &ProgramSettings,
+        merge_method: Option<&str>,
     ) -> Result<Summary, String> {
         let task = tree
             .task_by_id(&self.task_id)
@@ -193,8 +196,15 @@ impl Review {
             .map(|(index, _)| index)
             .ok_or("This task has no open todo for a workflow to complete.")?;
         let (resolved, definition) = self.definition(dirs)?;
-        let inputs = resolve(&definition, Some(task), tree, Some(todo), &self.overrides)
-            .map_err(|error| error.to_string())?;
+        let inputs = resolve_declared(
+            &definition,
+            Some(task),
+            tree,
+            Some(todo),
+            &self.overrides,
+            merge_method,
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Summary::build(
             &definition,
             resolved.layer,
@@ -463,12 +473,15 @@ fn review_step(
             return;
         }
     };
+    // The merge method the task's repository declares, as the run's `task.merge_method` reads it.
+    let merge_method = bongos_workflow::engine::declared_merge_method(&tree, &review.task_id, cx);
     let mut summary = match review.summary(
         &task_dirs.dirs,
         &tree,
         &sandbox,
         &AgentDefaults::default(),
         &programs,
+        merge_method.as_deref(),
     ) {
         Ok(summary) => summary,
         Err(message) => {

@@ -14,7 +14,8 @@
 //! passes again, until the condition is satisfied, fails, or `with.give_up_minutes` (default 7
 //! days) pass, which ends the try with "wait timed out". Its other `with` keys are `condition`,
 //! `pr`, `command` (an argv list), `merge_is_ship` and `env`: the names of the writer's variables
-//! the wait's process gets besides its own (a name that is not set is skipped).
+//! the wait's process gets besides its own (a name that is not set is skipped). Text values are
+//! expanded first (`{{inputs.x}}`, `{{nodes.n.f}}`), a name with no value left as written.
 //!
 //! How the passes start is decided once, in `start` before the poll thread (a wait that runs no
 //! process needs no decision): the wait's sandbox policy (see [`builtin_wait`]) and the sandbox
@@ -114,10 +115,16 @@ fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
     }
     if cx.has_global::<::settings::SettingsStore>() {
         *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
+        let open = bongos_work::OpenProjectRepos::global(cx);
+        let open_ships = open.clone();
+        crate::repo_access::set_open_declared(move || open_declared_access(&open));
+        crate::repo_access::set_open_ships(move || open_declared_ships(&open_ships));
         crate::repo_access::set_declared(declared_access(cx));
+        crate::repo_access::set_ships(repository_ships(cx));
         cx.observe_global::<::settings::SettingsStore>(move |cx| {
             *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
             crate::repo_access::set_declared(declared_access(cx));
+            crate::repo_access::set_ships(repository_ships(cx));
         })
         .detach();
     }
@@ -139,6 +146,62 @@ fn declared_access(cx: &gpui::App) -> Vec<crate::repo_access::RepoAccess> {
             })
         })
         .collect()
+}
+
+/// Each repository's `merge_is_ship`, as the settings and the open projects had them.
+fn repository_ships(cx: &gpui::App) -> Vec<(String, bool)> {
+    use ::settings::Settings as _;
+    if bongos_work::WorkSettings::try_get(cx).is_none() {
+        return Vec::new();
+    }
+    bongos_work::repositories_engine::RepositorySource::all(cx)
+        .into_iter()
+        .map(|repository| (repository.name, repository.merge_is_ship))
+        .collect()
+}
+
+/// Each repository's `merge_is_ship` as the projects open in `open` declare it now, the first
+/// declaration of a name winning.
+fn open_declared_ships(open: &bongos_work::OpenProjectRepos) -> Vec<(String, bool)> {
+    let mut found: Vec<(String, bool)> = Vec::new();
+    for loaded in open.list() {
+        let Some(project) = loaded.definitions().project.clone() else {
+            continue;
+        };
+        for declared in bongos_project_repo_model::declared_repositories(&project) {
+            if !found.iter().any(|(name, _)| *name == declared.name) {
+                found.push((declared.name, declared.merge_is_ship));
+            }
+        }
+    }
+    found
+}
+
+/// The repositories with a URL and a token that the projects open in `open` declare now, the first
+/// declaration of a name winning.
+pub(crate) fn open_declared_access(
+    open: &bongos_work::OpenProjectRepos,
+) -> Vec<crate::repo_access::RepoAccess> {
+    let mut found: Vec<crate::repo_access::RepoAccess> = Vec::new();
+    for loaded in open.list() {
+        let Some(project) = loaded.definitions().project.clone() else {
+            continue;
+        };
+        for declared in bongos_project_repo_model::declared_repositories(&project) {
+            let Some(token) = declared.token.filter(|token| !token.is_empty()) else {
+                continue;
+            };
+            if declared.url.is_empty() || found.iter().any(|known| known.name == declared.name) {
+                continue;
+            }
+            found.push(crate::repo_access::RepoAccess {
+                name: declared.name,
+                url: declared.url,
+                token,
+            });
+        }
+    }
+    found
 }
 
 /// The primary checkout of each repository by name.
@@ -642,7 +705,13 @@ impl WaitNode {
     /// The first pass's request, and the poll interval.
     fn request(&self, start: &BuiltinStart<'_>) -> Result<(WaitRequest, Duration), Failure> {
         let binding = binding(start)?;
-        let with = node_with(start)?;
+        // `{{inputs.x}}` and `{{nodes.n.f}}` in `with` read the run's inputs and the results of
+        // the nodes that finished, so `pr = "{{nodes.publish.pr}}"` is the published pull request.
+        let with = &crate::dispatch_program::program_settings(
+            node_with(start)?,
+            &binding.inputs,
+            start.state,
+        );
         let key = start.key;
         let condition = with
             .get("condition")
@@ -736,10 +805,16 @@ impl WaitNode {
                     .unwrap_or_default()
                     .to_string(),
                 command,
-                merge_is_ship: with
-                    .get("merge_is_ship")
-                    .and_then(toml::Value::as_bool)
-                    .unwrap_or(false),
+                // `with.merge_is_ship` when given, else the task's own (as a `deploy` wait of
+                // `ship PR`, which names none, needs it).
+                merge_is_ship: match with.get("merge_is_ship") {
+                    Some(value) => value.as_bool().unwrap_or(false),
+                    None => crate::repo_access::merge_is_ship(
+                        &binding.setup.repositories,
+                        crate::builtin_publish::task_file(binding)
+                            .and_then(|task| task.merge_is_ship),
+                    ),
+                },
                 scratch: scratch_dir(binding, key, start.try_number),
                 worktree,
                 gh: self.gh.clone(),

@@ -133,11 +133,17 @@ impl PublishNode {
                 .filter(|text| !text.is_empty())
                 .map(str::to_string)
         };
-        // Only an open result counts as the task's pull request; a closed or merged one does not.
+        // Only an open or approved result counts as the task's pull request (the same live states
+        // the work model derives from); a closed or merged one does not.
         let result_pr = task
             .as_ref()
             .and_then(|task| task.result.as_ref())
-            .filter(|result| result.state == Some(ResultState::Open))
+            .filter(|result| {
+                matches!(
+                    result.state,
+                    Some(ResultState::Open | ResultState::Approved)
+                )
+            })
             .and_then(|result| task_text(result.url.as_deref()));
         let (Some(worktree), Some(branch)) = (
             binding.checkout.worktree.clone(),
@@ -150,7 +156,18 @@ impl PublishNode {
             ));
         };
         let remote = task_remote_url(&self.git, binding);
+        let declared = self
+            .declared
+            .clone()
+            .unwrap_or_else(crate::repo_access::declared);
+        let access =
+            crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
+                remote.clone()
+            });
+        // The declared URL first: under GitHub authority the branch is pushed there, so the pull
+        // request is opened there too, whatever `origin` (rewritten by git's `insteadOf`, say) says.
         let slug = option("repo")?
+            .or_else(|| access.as_ref().and_then(|access| github_repo(&access.url)))
             .or_else(|| remote.as_deref().and_then(github_repo))
             .ok_or_else(|| {
                 invalid(
@@ -168,14 +185,6 @@ impl PublishNode {
                 .or_else(|| value.as_str().map(|text| text == "true"))
                 .ok_or_else(|| invalid(key, "`with.draft` must be true or false"))?,
         };
-        let declared = self
-            .declared
-            .clone()
-            .unwrap_or_else(crate::repo_access::declared);
-        let access =
-            crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
-                remote.clone()
-            });
         let (target, options) = match &access {
             // Under GitHub authority: the repository's token reaches git's credential helper and
             // the forge call, nothing else.
@@ -238,7 +247,7 @@ pub(crate) fn title_and_body(text: &str, goal: &str, branch: &str) -> (String, S
 
 /// The task's own file: the one the work tree joined for a task of a new-format project, else its
 /// `task.toml`. `None` when it cannot be read.
-fn task_file(binding: &RunBinding) -> Option<TaskFile> {
+pub(crate) fn task_file(binding: &RunBinding) -> Option<TaskFile> {
     match &binding.setup.task_source {
         Some(source) => Some(source.file.clone()),
         None => bongos_work_model::io::read_task(&bongos_work_model::layout::task_file(
