@@ -676,6 +676,27 @@ fn a_hosted_file_that_does_not_parse_is_unreadable_and_no_file_is_none() {
     ));
 }
 
+static SPREAD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn reading_the_hosted_file_sets_and_clears_the_spread_limit() {
+    use crate::github_host::settings_of_file_placed;
+    use bongos_workflow::fan_placement::spread_limit;
+    let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let parsed = HostedSettings::parse("schema = 1\n").unwrap();
+    let (max_branches, setting) = parsed.spread_limit();
+    assert!(settings_of_file_placed(Some("schema = 1\n")).is_some());
+    let limit = spread_limit().expect("a file sets the limit");
+    assert_eq!(limit.max_branches, max_branches);
+    assert_eq!(limit.setting, setting);
+    assert_eq!(settings_of_file_placed(None), Some(None));
+    assert_eq!(spread_limit(), None);
+    settings_of_file_placed(Some("schema = 1\n"));
+    assert!(spread_limit().is_some());
+    assert_eq!(settings_of_file_placed(Some("schema = [[[")), None);
+    assert_eq!(spread_limit(), None);
+}
+
 #[gpui::test]
 fn an_unreadable_hosted_file_keeps_the_last_good_settings(cx: &mut TestAppContext) {
     use crate::github_host::{hosted_settings_read_kept, on_hosted_settings};

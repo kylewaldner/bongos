@@ -129,6 +129,25 @@ fn the_validation_context_carries_the_ceilings_and_allow_network(cx: &mut TestAp
     assert!(default.allow_network);
 }
 
+#[test]
+fn the_validation_context_with_carries_the_spread_limit_and_nothing_else() {
+    use bongos_workflow_model::{SpreadLimit, ValidationContext};
+    let settings = WorkflowsSettings::default();
+    let limit = SpreadLimit {
+        max_branches: 4,
+        setting: "caps.fan_out".to_string(),
+    };
+    let with = settings.validation_context_with(Some(limit.clone()));
+    assert_eq!(with.spread_limit, Some(limit));
+    let without = settings.validation_context_with(None);
+    assert_eq!(without.spread_limit, None);
+    assert_eq!(without.ceilings, settings.ceilings);
+    assert_eq!(without.fan_out_width, settings.limits.fan_out_width);
+    assert_eq!(without.loop_bound, Some(settings.limits.loop_bound));
+    assert_eq!(without.allow_network, settings.programs.allow_network);
+    assert_eq!(without.programs, ValidationContext::default().programs);
+}
+
 #[gpui::test]
 fn an_unknown_unsandboxed_value_reads_as_ask_and_the_rest_still_loads(cx: &mut TestAppContext) {
     let user = workflows(

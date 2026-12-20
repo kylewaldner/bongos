@@ -23,6 +23,7 @@ mod dispatch_agent;
 mod dispatch_program;
 pub mod engine;
 pub mod env_waits;
+pub mod fan_placement;
 pub mod gate_policy;
 pub mod gates;
 pub mod graph_edits;

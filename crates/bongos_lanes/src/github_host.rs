@@ -386,7 +386,22 @@ async fn hosted_settings_readable(repo: &ProjectRepo) -> Option<Option<HostedSet
     let commit = repo.shown_commit().await.ok()?.0;
     let path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let text = file_at(repo, &commit, &path).await.ok()?;
-    settings_of_file(text.as_deref())
+    settings_of_file_placed(text.as_deref())
+}
+
+/// [`settings_of_file`], and the spread limit the workflow validator checks is set from the
+/// result: cleared when there is no file or it does not parse.
+pub(crate) fn settings_of_file_placed(text: Option<&str>) -> Option<Option<HostedSettings>> {
+    let read = settings_of_file(text);
+    let limit = read.as_ref().and_then(Option::as_ref).map(|settings| {
+        let (max_branches, setting) = settings.spread_limit();
+        bongos_workflow::fan_placement::SpreadLimit {
+            max_branches,
+            setting: setting.to_string(),
+        }
+    });
+    bongos_workflow::fan_placement::set_spread_limit(limit);
+    read
 }
 
 /// The settings of the hosted file's text (`None` when there is no file): `Some(None)` for no
