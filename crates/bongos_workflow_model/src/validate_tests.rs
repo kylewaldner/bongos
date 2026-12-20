@@ -2,7 +2,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::definition::{AgentKind, parse};
 use crate::validate::{
-    Ceilings, Diagnostic, Severity, ValidationContext, has_errors, strongly_connected, validate,
+    Ceilings, Diagnostic, Severity, SpreadLimit, ValidationContext, has_errors, strongly_connected,
+    validate,
 };
 
 const VALID: &str = include_str!("../test-fixtures/valid.toml");
@@ -1563,4 +1564,143 @@ fn zero_heal_bounds_are_errors_with_lines() {
             ),
         ]
     );
+}
+
+const SPREAD_BRANCH: &str = "kind = \"agent\"\nprompt = \"implement_item.md\"\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"test\" }]";
+
+/// The valid fixture with the fan-out of `plan` carrying `keys` and `implement_item` replaced by
+/// `branch` (its lines after the `[nodes.implement_item]` header).
+fn spread_text(keys: &str, branch: &str) -> String {
+    let text = mutate("width = 8", &format!("width = 8, {keys}"));
+    assert_eq!(text.matches(SPREAD_BRANCH).count(), 1);
+    text.replacen(SPREAD_BRANCH, branch, 1)
+}
+
+fn spread_context(max_branches: u32) -> ValidationContext {
+    ValidationContext {
+        spread_limit: Some(SpreadLimit {
+            max_branches,
+            setting: "workflows.spread_max_branches".to_string(),
+        }),
+        ..context()
+    }
+}
+
+#[test]
+fn spread_of_one_node_routed_to_the_join_validates() {
+    let text = spread_text("spread = true", SPREAD_BRANCH);
+    assert_no_errors(&text);
+    let text = spread_text("spread = true, over_limit = \"inside\"", SPREAD_BRANCH);
+    assert_no_errors(&text);
+}
+
+#[test]
+fn spread_refusals() {
+    let two_routes = "kind = \"agent\"\nprompt = \"implement_item.md\"\noutput = { again = { type = \"choice\", values = [\"yes\", \"no\"] } }\nroutes = [\n  { when = { again = \"yes\" }, to = \"test\" },\n  { when = { again = \"no\" }, to = \"test\" },\n]";
+    let two_nodes = "kind = \"agent\"\nprompt = \"implement_item.md\"\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"fix\" }]";
+    let nested = "kind = \"agent\"\nprompt = \"implement_item.md\"\noutput = { parts = { type = \"list\", of = \"text\" } }\nroutes = [{ fan_out = { over = \"parts\", to = \"fix\" } }]";
+    let gate = "kind = \"agent\"\nprompt = \"implement_item.md\"\ngate = { when = \"after\", question = \"Ok?\" }\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"test\" }]";
+    let checks = "kind = \"program\"\nuse = \"checks\"\nroutes = [{ to = \"test\" }]";
+    let builtin = "kind = \"program\"\nuse = \"merge\"\nwith = { style = \"ff-or-merge\" }\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"test\" }]";
+    let bounded = "kind = \"agent\"\nprompt = \"implement_item.md\"\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"test\", max_passes = 2 }]";
+    let rows: [(&str, &str, &str); 8] = [
+        (
+            "spread = true",
+            two_nodes,
+            "spread: branch 'implement_item' has more than one node",
+        ),
+        (
+            "spread = true",
+            two_routes,
+            "spread: branch 'implement_item' has more than one route out",
+        ),
+        (
+            "spread = true",
+            nested,
+            "spread: branch 'implement_item' has a fan-out of its own",
+        ),
+        (
+            "spread = true",
+            gate,
+            "spread: branch 'implement_item' is a gate",
+        ),
+        (
+            "spread = true",
+            checks,
+            "spread: branch 'implement_item' is a checks node",
+        ),
+        (
+            "spread = true",
+            builtin,
+            "spread: branch 'implement_item' is a builtin node",
+        ),
+        (
+            "spread = true",
+            bounded,
+            "spread: branch 'implement_item' has a route with max_passes",
+        ),
+        (
+            "over_limit = \"inside\"",
+            SPREAD_BRANCH,
+            "over_limit needs spread = true",
+        ),
+    ];
+    for (keys, branch, message) in rows {
+        let text = spread_text(keys, branch);
+        let found = diagnostics(&text);
+        assert!(
+            found
+                .iter()
+                .any(|diagnostic| diagnostic.severity == Severity::Error
+                    && diagnostic.node.as_deref() == Some("plan")
+                    && diagnostic.line == line_of(&text, "fan_out = { over = \"items\"")
+                    && diagnostic.line != 0
+                    && diagnostic.message.contains(message)),
+            "expected `{message}` on the fan-out route, got:\n{}",
+            render(&found)
+        );
+    }
+}
+
+#[test]
+fn spread_width_above_the_limit() {
+    let text = spread_text("spread = true", SPREAD_BRANCH);
+    let found = diagnostics_with(&text, &spread_context(4));
+    assert_found(
+        &found,
+        &text,
+        Severity::Error,
+        Some("plan"),
+        "fan_out = { over = \"items\"",
+        "spread: width 8 is above the limit 4 (workflows.spread_max_branches)",
+    );
+    // At the limit it validates.
+    let found = diagnostics_with(&text, &spread_context(8));
+    assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn spread_width_above_the_limit_with_over_limit_inside() {
+    let text = spread_text("spread = true, over_limit = \"inside\"", SPREAD_BRANCH);
+    let found = diagnostics_with(&text, &spread_context(4));
+    assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn spread_without_a_limit_takes_any_width() {
+    let text = spread_text("spread = true", SPREAD_BRANCH);
+    let context = ValidationContext {
+        fan_out_width: 100,
+        ..context()
+    };
+    let text = text.replacen("width = 8", "width = 50", 1);
+    let found = diagnostics_with(&text, &context);
+    assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn a_fan_out_without_spread_keys_validates_as_before() {
+    assert_no_errors(VALID);
+    let found = diagnostics_with(VALID, &spread_context(1));
+    assert!(!has_errors(&found), "{}", render(&found));
 }
