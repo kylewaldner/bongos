@@ -120,6 +120,20 @@ pub struct RunInfo {
     pub name: String,
 }
 
+/// One job of a workflow run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobInfo {
+    /// The job's name as the run shows it.
+    pub name: String,
+    /// `queued`, `in_progress`, `completed`, ...
+    pub status: String,
+    /// `success`, `failure`, `cancelled`, `timed_out`, ... once completed.
+    pub conclusion: Option<String>,
+    pub url: String,
+    /// The provider's timestamp text of the job's start; `None` before it started.
+    pub started_at: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RepoInfo {
     pub default_branch: String,

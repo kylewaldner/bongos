@@ -1,12 +1,14 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
-use bongos_hosted_model::FanSettings;
+use bongos_forge::{CallOptions, FakeForge, ForgeError, JobInfo, RepoRef, RunInfo};
+use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::fan::{
-    FanRequest, FanResult, IndexState, branch_ref, head_ref, mark_dispatched, ref_prefix,
-    request_record, result_record,
+    FAN_FILE, Failure, FanRequest, FanResult, IndexState, branch_ref, head_ref, mark_dispatched,
+    ref_prefix, request_record, result_record, round_run_name,
 };
-use bongos_hosted_model::note::HostedRun;
+use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_project_repo_model::authority::RecordKey;
 use serde_json::{Value, json};
 
@@ -29,6 +31,11 @@ struct Fake {
     fail_delete: Cell<bool>,
     fail_swap: Cell<bool>,
     fail_read: Cell<bool>,
+    /// The next swap lands and then reports an error, as a lost answer would.
+    swap_lands_then_fails: Cell<bool>,
+    /// Written over the request just before the next swap, as another writer would.
+    before_swap: RefCell<Option<FanRequest>>,
+    forge: Arc<FakeForge>,
 }
 
 fn name(key: &RecordKey) -> String {
@@ -42,7 +49,33 @@ impl Fake {
     fn new() -> Self {
         let fake = Self::default();
         fake.now.set(NOW);
+        fake.forge.default_runs_list(Ok(Vec::new()));
+        fake.forge.default_run_jobs(Ok(Vec::new()));
+        fake.forge.default_run_cancel(Ok(()));
+        fake.forge.default_run_view(Err(ForgeError::NotFound));
         fake
+    }
+
+    /// Lists `runs` as the fan workflow's runs from now on.
+    fn runs(&self, runs: Vec<RunInfo>) {
+        self.forge.default_runs_list(Ok(runs));
+    }
+
+    /// The run ids the driver canceled through the forge.
+    fn canceled_runs(&self) -> Vec<String> {
+        self.forge
+            .calls()
+            .into_iter()
+            .filter(|call| call.method == "run_cancel")
+            .map(|call| call.args[1].clone())
+            .collect()
+    }
+
+    /// Gives `indexes` of the request `id` to `round`, dispatched at `at`.
+    fn dispatch(&self, id: &str, indexes: &[u32], round: u32, at: u64) {
+        let request = self.request(id);
+        let next = mark_dispatched(&request, indexes, round, at).unwrap();
+        self.put(request_record(id), next.to_toml_string());
     }
 
     fn note(&self, line: String) {
@@ -99,6 +132,9 @@ impl FanStore for Fake {
         if self.fail_swap.get() {
             return Err("the remote cannot be reached".into());
         }
+        if let Some(other) = self.before_swap.borrow_mut().take() {
+            self.put(request_record(&other.id()), other.to_toml_string());
+        }
         for write in &writes {
             let current = self
                 .records
@@ -112,6 +148,9 @@ impl FanStore for Fake {
         for write in writes {
             self.note(format!("swap {}", name(&write.key)));
             self.put(write.key, write.body);
+        }
+        if self.swap_lands_then_fails.replace(false) {
+            return Err("the answer was lost".into());
         }
         Ok(())
     }
@@ -183,15 +222,32 @@ impl FanClock for Fake {
     }
 }
 
-fn settings() -> FanSettings {
-    FanSettings {
-        poll_seconds: 60,
-        ..FanSettings::default()
-    }
+/// The defaults: `poll_seconds` 60, `wait_minutes` 30, `retries` 1, `start_grace_minutes` 10.
+fn settings() -> HostedSettings {
+    HostedSettings::default()
 }
 
 fn driver(fake: &Fake) -> Driver<'_> {
-    Driver::new(fake, fake, fake, settings())
+    let host = FanHost {
+        forge: &*fake.forge,
+        repo: RepoRef::parse("acme/widgets").unwrap(),
+        call: CallOptions::default(),
+    };
+    Driver::new(fake, fake, fake, host, &settings())
+}
+
+/// The run of `round` of the request `id`, as the fan workflow's listing shows it.
+fn run(id: &str, round: u32, run_id: u64, status: &str, conclusion: Option<&str>) -> RunInfo {
+    RunInfo {
+        id: run_id,
+        status: status.to_string(),
+        conclusion: conclusion.map(str::to_string),
+        attempt: 1,
+        workflow: FAN_FILE.to_string(),
+        url: format!("https://example.invalid/runs/{run_id}"),
+        created_at: String::new(),
+        name: round_run_name(id, round),
+    }
 }
 
 fn spec(items: Vec<Value>) -> FanSpec {
@@ -247,7 +303,9 @@ fn finished(id: &str, index: u32) -> FanResult {
 fn indexes_of(news: &[News]) -> Vec<u32> {
     news.iter()
         .map(|news| match news {
-            News::Finished { key, .. } | News::Returned { key, .. } => key.index,
+            News::Finished { key, .. } | News::Returned { key, .. } | News::Waited { key } => {
+                key.index
+            }
         })
         .collect()
 }
@@ -412,6 +470,7 @@ fn fan_unavailable_returns_the_index_unlost_and_fetches_nothing() {
             },
             reason: "no runner".to_string(),
             lost: false,
+            class: None,
         }]
     );
     assert!(fake.log().iter().all(|line| !line.starts_with("fetch")));
@@ -470,7 +529,12 @@ fn fan_results_of_indexes_not_dispatched_are_ignored() {
         fake.put_result(&finished(&id, index));
     }
     let report = driver.poll();
-    assert_eq!(indexes_of(&report.news), vec![2]);
+    // The local index is returned (its result ignored); the others wait or are done.
+    assert_eq!(indexes_of(&report.news), vec![0, 2]);
+    assert!(matches!(
+        &report.news[0],
+        News::Returned { lost: false, .. }
+    ));
     let fetches: Vec<String> = fake
         .log()
         .into_iter()
@@ -544,12 +608,15 @@ fn fan_place_with_a_failed_request_write_deletes_the_head_ref() {
 }
 
 #[test]
-fn fan_place_with_a_failed_read_deletes_the_head_ref() {
+fn fan_place_with_a_failed_read_keeps_the_head_ref() {
     let fake = Fake::new();
     fake.fail_read.set(true);
     let placed = driver(&fake).place(spec(items(2)));
-    assert!(matches!(placed, Placed::Kept(_)), "{placed:?}");
-    assert!(fake.refs.borrow().is_empty());
+    assert!(
+        matches!(&placed, Placed::Kept(reason) if reason.contains("the head ref is kept")),
+        "{placed:?}"
+    );
+    assert_eq!(fake.refs.borrow().len(), 1);
 }
 
 #[test]
@@ -584,4 +651,487 @@ fn fan_result_naming_a_foreign_ref_is_not_fetched() {
     assert!(report.news.is_empty());
     assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
     assert!(fake.log().iter().all(|line| !line.starts_with("fetch")));
+}
+
+const WAIT: u64 = 30 * 60;
+const GRACE: u64 = 10 * 60;
+
+fn cancel_record(run_id: u64) -> RecordKey {
+    RecordKey::Hosted(crate::progress::cancel_name(&run_id.to_string()))
+}
+
+fn fetches(fake: &Fake) -> Vec<String> {
+    fake.log()
+        .into_iter()
+        .filter(|line| line.starts_with("fetch"))
+        .collect()
+}
+
+/// Places five branches, gives them all to round 1 and lets its run complete with every
+/// result but index 3's; returns the id after the poll that saw it.
+fn lose_index_3_in_round_1<'a>(fake: &'a Fake, driver: &mut Driver<'a>) -> (String, PollReport) {
+    let id = placed(driver, 5);
+    fake.dispatch_all(&id);
+    for index in [0, 1, 2, 4] {
+        fake.put_result(&finished(&id, index));
+    }
+    fake.runs(vec![run(&id, 1, 501, "completed", Some("success"))]);
+    let report = driver.poll();
+    (id, report)
+}
+
+#[test]
+fn fan_completed_round_missing_index_3_retries_3_alone() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let (id, report) = lose_index_3_in_round_1(&fake, &mut driver);
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(indexes_of(&report.news), vec![0, 1, 2, 4]);
+    let request = fake.request(&id);
+    assert_eq!(
+        request.indexes,
+        vec![
+            IndexState::Dispatched(1),
+            IndexState::Dispatched(1),
+            IndexState::Dispatched(1),
+            IndexState::Retry,
+            IndexState::Dispatched(1),
+        ]
+    );
+    // The next round can take index 3 alone.
+    assert!(mark_dispatched(&request, &[3], 2, NOW + 120).is_ok());
+}
+
+#[test]
+fn fan_lost_twice_returns_locally_after_the_swap() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let (id, _) = lose_index_3_in_round_1(&fake, &mut driver);
+    fake.dispatch(&id, &[3], 2, NOW + 120);
+    fake.runs(vec![
+        run(&id, 2, 502, "completed", Some("timed_out")),
+        run(&id, 1, 501, "completed", Some("success")),
+    ]);
+    fake.now.set(NOW + 600);
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(
+        report.news,
+        vec![News::Returned {
+            key: BranchKey {
+                request: id.clone(),
+                index: 3,
+            },
+            reason: "the branch job was lost: job time limit reached".to_string(),
+            lost: true,
+            class: Some(EndClass::JobTimeLimit),
+        }]
+    );
+    assert_eq!(fake.request(&id).indexes[3], IndexState::Local);
+}
+
+#[test]
+fn fan_result_arriving_after_take_local_is_ignored() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let (id, _) = lose_index_3_in_round_1(&fake, &mut driver);
+    fake.dispatch(&id, &[3], 2, NOW + 120);
+    fake.runs(vec![run(&id, 2, 502, "completed", Some("failure"))]);
+    fake.now.set(NOW + 600);
+    assert_eq!(indexes_of(&driver.poll().news), vec![3]);
+    fake.put_result(&FanResult {
+        round: 2,
+        branch_ref: Some(branch_ref(&id, 3, 2)),
+        ..finished(&id, 3)
+    });
+    let before = fetches(&fake);
+    fake.now.set(NOW + 660);
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "{:?}", report.news);
+    assert_eq!(fetches(&fake), before);
+}
+
+#[test]
+fn fan_request_never_dispatched_goes_local_and_reports_waited() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 2);
+    fake.now.set(NOW + WAIT - 1);
+    assert!(driver.poll().news.is_empty());
+    fake.now.set(NOW + WAIT + 59);
+    let report = driver.poll();
+    let key = |index| BranchKey {
+        request: id.clone(),
+        index,
+    };
+    assert_eq!(
+        report.news,
+        vec![News::Waited { key: key(0) }, News::Waited { key: key(1) }]
+    );
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Local; 2]);
+    assert!(fake.canceled_runs().is_empty());
+}
+
+#[test]
+fn fan_queued_round_past_the_wait_goes_local_and_its_run_is_canceled() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 2);
+    fake.dispatch_all(&id);
+    fake.runs(vec![run(&id, 1, 601, "queued", None)]);
+    fake.now.set(NOW + WAIT - 60);
+    assert!(driver.poll().news.is_empty());
+    fake.now.set(NOW + WAIT);
+    let report = driver.poll();
+    assert_eq!(indexes_of(&report.news), vec![0, 1]);
+    assert!(
+        report
+            .news
+            .iter()
+            .all(|news| matches!(news, News::Waited { .. }))
+    );
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Local; 2]);
+    assert_eq!(fake.canceled_runs(), vec!["601".to_string()]);
+}
+
+#[test]
+fn fan_failed_result_is_finished_not_lost() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    let failure = Failure {
+        reason: "TestsFailed".to_string(),
+        detail: "3 failed".to_string(),
+    };
+    fake.put_result(&FanResult {
+        result: None,
+        failure: Some(failure.clone()),
+        ..finished(&id, 0)
+    });
+    fake.runs(vec![run(&id, 1, 701, "completed", Some("failure"))]);
+    let report = driver.poll();
+    assert!(
+        matches!(&report.news[..], [News::Finished { failure: Some(f), .. }] if *f == failure),
+        "{:?}",
+        report.news
+    );
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Dispatched(1)]);
+}
+
+#[test]
+fn fan_cancel_cancels_live_rounds_and_retries_nothing() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 3);
+    fake.dispatch(&id, &[0, 1], 1, NOW);
+    fake.dispatch(&id, &[2], 2, NOW);
+    fake.refs
+        .borrow_mut()
+        .insert(branch_ref(&id, 0, 1), "b".repeat(40));
+    fake.put_result(&finished(&id, 0));
+    fake.runs(vec![
+        run(&id, 2, 802, "in_progress", None),
+        run(&id, 1, 801, "completed", Some("cancelled")),
+    ]);
+    let start = fake.log().len();
+    assert_eq!(driver.cancel(&id), Vec::<String>::new());
+    assert_eq!(fake.canceled_runs(), vec!["802".to_string()]);
+    let writes: Vec<String> = fake.log()[start..]
+        .iter()
+        .filter(|line| !line.starts_with("read"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        writes,
+        vec![
+            format!("swap fan-{id}"),
+            format!("delete-ref {}", branch_ref(&id, 0, 1)),
+            format!("delete-ref {}", head_ref(&id)),
+            format!("delete fan-{id}-0"),
+            format!("delete fan-{id}"),
+        ]
+    );
+    assert!(fake.records.borrow().is_empty());
+    fake.now.set(NOW + GRACE * 10);
+    assert_eq!(driver.poll(), PollReport::default());
+}
+
+#[test]
+fn fan_run_named_by_a_cancel_record_is_cancelled_not_retried() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.runs(vec![run(&id, 1, 77, "completed", Some("cancelled"))]);
+    fake.put(cancel_record(77), "reason = \"person\"\n".to_string());
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert!(
+        matches!(
+            &report.news[..],
+            [News::Finished { result: None, failure: Some(f), .. }] if f.reason == CANCELLED
+        ),
+        "{:?}",
+        report.news
+    );
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Dispatched(1)]);
+    // Not retried on the next poll either, and the news is not repeated.
+    fake.now.set(NOW + 60);
+    assert!(driver.poll().news.is_empty());
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Dispatched(1)]);
+}
+
+#[test]
+fn fan_completed_run_without_a_cancel_record_is_runner_lost_and_retried() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.runs(vec![run(&id, 1, 78, "completed", Some("cancelled"))]);
+    assert!(driver.poll().news.is_empty());
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Retry]);
+}
+
+#[test]
+fn fan_each_index_carries_its_job_url_once_listed() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 2);
+    fake.dispatch_all(&id);
+    fake.runs(vec![run(&id, 1, 9, "in_progress", None)]);
+    fake.forge.set_run_jobs(
+        9,
+        Ok(vec![JobInfo {
+            name: "branch 1".to_string(),
+            status: "in_progress".to_string(),
+            conclusion: None,
+            url: "https://example.invalid/jobs/91".to_string(),
+            started_at: Some("2027-01-15T08:00:00Z".to_string()),
+        }]),
+    );
+    driver.poll();
+    let progress = driver.progress(&id);
+    assert_eq!(
+        progress[&1],
+        BranchProgress {
+            status: "in_progress".to_string(),
+            started_at: Some("2027-01-15T08:00:00Z".to_string()),
+            url: "https://example.invalid/jobs/91".to_string(),
+        }
+    );
+    assert_eq!(
+        progress[&0],
+        BranchProgress {
+            status: "in_progress".to_string(),
+            started_at: None,
+            url: "https://example.invalid/runs/9".to_string(),
+        }
+    );
+    // A failed jobs read keeps the last answer.
+    fake.forge.set_run_jobs(9, Err(ForgeError::Offline));
+    fake.now.set(NOW + 60);
+    let report = driver.poll();
+    assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+    assert_eq!(driver.progress(&id), progress);
+    let jobs_calls = fake
+        .forge
+        .calls()
+        .iter()
+        .filter(|call| call.method == "run_jobs")
+        .count();
+    assert_eq!(jobs_calls, 2);
+}
+
+#[test]
+fn fan_forge_error_listing_runs_decides_no_loss() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.forge.default_runs_list(Err(ForgeError::Offline));
+    fake.now.set(NOW + GRACE * 3);
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "{:?}", report.news);
+    assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Dispatched(1)]);
+}
+
+#[test]
+fn fan_round_with_no_run_past_the_start_grace_is_lost() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.now.set(NOW + GRACE - 1);
+    driver.poll();
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Dispatched(1)]);
+    fake.now.set(NOW + GRACE + 59);
+    driver.poll();
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Retry]);
+}
+
+#[test]
+fn fan_run_seen_before_and_gone_from_the_listing_is_read_by_id() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.runs(vec![run(&id, 1, 33, "in_progress", None)]);
+    driver.poll();
+    fake.runs(Vec::new());
+    fake.forge
+        .default_run_view(Ok(run(&id, 1, 33, "in_progress", None)));
+    fake.now.set(NOW + GRACE * 2);
+    driver.poll();
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Dispatched(1)]);
+}
+
+#[test]
+fn fan_reloaded_driver_returns_a_local_index_left_by_a_crash() {
+    let fake = Fake::new();
+    let id = placed(&mut driver(&fake), 2);
+    fake.dispatch_all(&id);
+    let mut request = fake.request(&id);
+    request.indexes[1] = IndexState::Local;
+    fake.put(request_record(&id), request.to_toml_string());
+    let mut reloaded = driver(&fake);
+    assert_eq!(placed(&mut reloaded, 2), id);
+    let report = reloaded.poll();
+    assert_eq!(
+        report.news,
+        vec![News::Returned {
+            key: BranchKey {
+                request: id,
+                index: 1,
+            },
+            reason: "the request has it local".to_string(),
+            lost: false,
+            class: None,
+        }]
+    );
+    fake.now.set(NOW + 60);
+    assert!(reloaded.poll().news.is_empty());
+}
+
+#[test]
+fn fan_swap_lost_to_a_dispatch_is_decided_again_from_a_fresh_read() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 2);
+    let dispatched = mark_dispatched(&fake.request(&id), &[0, 1], 1, NOW + WAIT).unwrap();
+    *fake.before_swap.borrow_mut() = Some(dispatched);
+    fake.now.set(NOW + WAIT);
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "{:?}", report.news);
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(
+        fake.request(&id).indexes,
+        vec![IndexState::Dispatched(1); 2]
+    );
+}
+
+#[test]
+fn fan_retried_index_waits_from_when_it_was_seen_waiting() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    // The run took longer than the wait and was lost.
+    fake.runs(vec![run(&id, 1, 40, "completed", Some("failure"))]);
+    fake.now.set(NOW + WAIT * 2);
+    driver.poll();
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Retry]);
+    fake.now.set(NOW + WAIT * 2 + 60);
+    assert!(driver.poll().news.is_empty());
+    fake.now.set(NOW + WAIT * 3 + 60);
+    let report = driver.poll();
+    assert!(
+        matches!(&report.news[..], [News::Waited { .. }]),
+        "{:?}",
+        report.news
+    );
+}
+
+#[test]
+fn fan_place_adopts_a_request_whose_swap_answer_was_lost() {
+    let fake = Fake::new();
+    fake.swap_lands_then_fails.set(true);
+    let mut driver = driver(&fake);
+    let placed = driver.place(spec(items(2)));
+    let Placed::Request(id) = placed else {
+        panic!("not adopted: {placed:?}");
+    };
+    assert_eq!(fake.refs.borrow()[&head_ref(&id)], HEAD);
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Requested; 2]);
+}
+
+#[test]
+fn fan_place_shows_a_head_ref_that_was_not_deleted() {
+    let fake = Fake::new();
+    fake.fail_swap.set(true);
+    fake.fail_delete.set(true);
+    let placed = driver(&fake).place(spec(items(2)));
+    assert!(
+        matches!(&placed, Placed::Kept(reason) if reason.contains("the head ref was not deleted")),
+        "{placed:?}"
+    );
+    assert_eq!(fake.refs.borrow().len(), 1);
+}
+
+#[test]
+fn fan_result_with_the_right_ref_and_a_wrong_round_is_not_taken() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 2);
+    let mut request = fake.request(&id);
+    request = mark_dispatched(&request, &[0, 1], 1, NOW).unwrap();
+    request = bongos_hosted_model::fan::retry(&request, 0).unwrap();
+    request = bongos_hosted_model::fan::retry(&request, 1).unwrap();
+    request = mark_dispatched(&request, &[0, 1], 2, NOW).unwrap();
+    fake.put(request_record(&id), request.to_toml_string());
+    // Index 0: round 1's result naming round 2's ref; index 1: a late round 1 unavailable.
+    fake.put_result(&FanResult {
+        round: 1,
+        branch_ref: Some(branch_ref(&id, 0, 2)),
+        ..finished(&id, 0)
+    });
+    fake.put_result(&FanResult {
+        round: 1,
+        branch_ref: None,
+        unavailable: Some("no runner".to_string()),
+        ..finished(&id, 1)
+    });
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "{:?}", report.news);
+    assert_eq!(report.problems.len(), 2, "{:?}", report.problems);
+    assert!(fetches(&fake).is_empty());
+}
+
+#[test]
+fn fan_cleanup_cancels_the_request_before_deleting_refs() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 2);
+    fake.dispatch_all(&id);
+    let start = fake.log().len();
+    assert!(driver.cleanup(&id).is_empty());
+    let log = fake.log()[start..].to_vec();
+    let swap = log
+        .iter()
+        .position(|line| line == &format!("swap fan-{id}"));
+    let delete = log.iter().position(|line| line.starts_with("delete-ref"));
+    assert!(swap.is_some() && swap < delete, "{log:?}");
+    assert!(fake.canceled_runs().is_empty());
+}
+
+#[test]
+fn fan_cleanup_deletes_results_when_the_request_is_gone() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 2);
+    fake.put_result(&finished(&id, 1));
+    fake.records.borrow_mut().remove(&request_record(&id));
+    assert!(driver.cleanup(&id).is_empty());
+    assert!(fake.records.borrow().is_empty());
 }
