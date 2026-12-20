@@ -161,6 +161,80 @@ fn runs_args_exact() {
         run_cancel_args(&repo(), 9),
         strs(&["run", "cancel", "9", "--repo", "acme/widgets"])
     );
+    assert_eq!(
+        run_jobs_args(&repo(), 9),
+        strs(&[
+            "run",
+            "view",
+            "9",
+            "--repo",
+            "acme/widgets",
+            "--json",
+            "jobs"
+        ])
+    );
+}
+
+#[test]
+fn run_jobs_parse_keeps_name_status_conclusion_url_and_start() {
+    let out = r#"{"jobs":[
+        {"name":"branch 0","status":"completed","conclusion":"timed_out",
+         "url":"https://example.invalid/job/1","startedAt":"2026-12-17T10:00:00Z",
+         "databaseId":1,"steps":[]},
+        {"name":"branch 1","status":"queued","conclusion":"",
+         "url":"https://example.invalid/job/2","startedAt":"0001-01-01T00:00:00Z"},
+        {"name":"branch 2","status":"in_progress","url":"u3"}
+    ]}"#;
+    assert_eq!(
+        crate::gh::jobs_from_json(out).unwrap(),
+        vec![
+            JobInfo {
+                name: "branch 0".into(),
+                status: "completed".into(),
+                conclusion: Some("timed_out".into()),
+                url: "https://example.invalid/job/1".into(),
+                started_at: Some("2026-12-17T10:00:00Z".into()),
+            },
+            JobInfo {
+                name: "branch 1".into(),
+                status: "queued".into(),
+                conclusion: None,
+                url: "https://example.invalid/job/2".into(),
+                started_at: None,
+            },
+            JobInfo {
+                name: "branch 2".into(),
+                status: "in_progress".into(),
+                conclusion: None,
+                url: "u3".into(),
+                started_at: None,
+            },
+        ]
+    );
+    assert_eq!(crate::gh::jobs_from_json("{}").unwrap(), Vec::new());
+    assert!(matches!(
+        crate::gh::jobs_from_json("not json"),
+        Err(ForgeError::Other(_))
+    ));
+}
+
+#[test]
+fn fake_run_jobs_answers_per_run_then_from_the_script() {
+    let fake = FakeForge::new();
+    let job = JobInfo {
+        name: "branch 0".into(),
+        status: "in_progress".into(),
+        conclusion: None,
+        url: "u".into(),
+        started_at: None,
+    };
+    fake.set_run_jobs(7, Ok(vec![job.clone()]));
+    fake.default_run_jobs(Err(ForgeError::Offline));
+    let opts = CallOptions::default();
+    assert_eq!(fake.run_jobs(&opts, &repo(), 7).unwrap(), vec![job.clone()]);
+    assert_eq!(fake.run_jobs(&opts, &repo(), 7).unwrap(), vec![job]);
+    assert_eq!(fake.run_jobs(&opts, &repo(), 8), Err(ForgeError::Offline));
+    assert_eq!(fake.calls()[2].args, strs(&["acme/widgets", "8"]));
 }
 
 #[test]
