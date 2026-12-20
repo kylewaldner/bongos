@@ -1579,8 +1579,8 @@ it is off nothing here is used and the four commands refuse.
 
 A lane kind can run as a GitHub Actions job instead of on your machine. A dispatcher workflow starts
 one job per planned lane; each job installs `bongos-headless`, clones the project, claims a task and
-works it under the project's GitHub authority. The feature is off until the user setting
-`github_lanes.enabled` is true (default false; `pr_poll_seconds` 120 and `status_refresh_seconds` 60
+works it under the project's GitHub authority. The feature is on by default; set the user setting
+`github_lanes.enabled` to false to hide it (`pr_poll_seconds` 120 and `status_refresh_seconds` 60
 are the polling intervals). While it is off the `github` actions are hidden and every `github` word
 says so. Every verb also refuses under local authority: run `project: hand over authority` first.
 
@@ -1628,7 +1628,7 @@ says so. Every verb also refuses under local authority: run `project: hand over 
   declared repositories with a credential helper that reads each token from the environment).
 - **Tokens.** Create one fine-grained token per row, limited to the repositories named, and store it
   as a secret under the name `github.toml` gives it. The generated files never put a token in a
-  URL. Minimum scopes, as the plan states them:
+  URL. Minimum scopes:
   - `tokens.project`: contents and pull requests of the project repository, read and write.
   - `tokens.project_repository`: not a credential; it holds the project's clone URL.
   - `tokens.actions`: `job` uses the workflow's own token (the files then ask for `actions: write`).
@@ -1670,7 +1670,7 @@ says so. Every verb also refuses under local authority: run `project: hand over 
   wake = "WAKE_TOKEN"
   ```
 
-  Steps: turn on `github_lanes.enabled`; run `project: hand over authority`; run `github:
+  Steps: run `project: hand over authority`; run `github:
   requirements`; add the secrets it lists to `acme/atlas-lanes` (all but `WAKE_TOKEN`, which goes to
   `acme/atlas-app`); run `github: set up` and merge the pull request in `acme/atlas-lanes`; run it
   again to disable the timer and dispatcher; run the verify job (`github verify-job`) and, once it
