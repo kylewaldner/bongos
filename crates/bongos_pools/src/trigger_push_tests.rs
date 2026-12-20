@@ -148,6 +148,7 @@ fn enable(on: bool, cx: &mut TestAppContext) {
                 enabled: on,
                 pr_poll_seconds: 120,
                 status_refresh_seconds: 60,
+                fan_out: false,
             },
             cx,
         );

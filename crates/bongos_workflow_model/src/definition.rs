@@ -765,6 +765,23 @@ pub struct FanOut {
     pub over: String,
     pub to: String,
     pub width: Option<u32>,
+    /// Runs the branch's one node for every item as a spread, instead of a branch per item.
+    #[serde(default)]
+    pub spread: bool,
+    /// What a spread does when its width is above the spread limit.
+    #[serde(default)]
+    pub over_limit: OverLimit,
+}
+
+/// What a spread fan-out does when its declared width is above the spread limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OverLimit {
+    /// Validation refuses the definition.
+    #[default]
+    Refuse,
+    /// The definition validates; the excess items run inside the limit.
+    Inside,
 }
 
 #[derive(Debug, Clone, PartialEq)]

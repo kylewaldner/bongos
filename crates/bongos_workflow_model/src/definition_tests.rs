@@ -545,3 +545,24 @@ fn a_definition_without_heal_has_none() {
     assert!(parse(MINIMAL).unwrap().heal.is_none());
     assert!(parse(FULL).unwrap().heal.is_none());
 }
+
+#[test]
+fn spread_keys_parse_and_default() {
+    use crate::definition::OverLimit;
+    let fan_out = |text: &str| {
+        let definition = parse(&FULL.replacen("width = 8", text, 1)).unwrap();
+        definition.node("plan").unwrap().routes[0]
+            .fan_out
+            .clone()
+            .unwrap()
+    };
+    let plain = fan_out("width = 8");
+    assert!(!plain.spread);
+    assert_eq!(plain.over_limit, OverLimit::Refuse);
+    let spread = fan_out("width = 8, spread = true");
+    assert!(spread.spread);
+    assert_eq!(spread.over_limit, OverLimit::Refuse);
+    let inside = fan_out("width = 8, spread = true, over_limit = \"inside\"");
+    assert!(inside.spread);
+    assert_eq!(inside.over_limit, OverLimit::Inside);
+}

@@ -11,9 +11,9 @@ use std::fmt;
 use std::path::{Component, Path};
 
 use crate::definition::{
-    AgentKind, CHECKS_PROGRAM, Definition, EndKind, FieldType, NO_VERDICT, Node, NodeKind, Outcome,
-    OutputField, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM, Scope, Target, checks_output,
-    slack_post_output, slack_read_output,
+    AgentKind, CHECKS_PROGRAM, Definition, EndKind, FanOut, FieldType, NO_VERDICT, Node, NodeKind,
+    Outcome, OutputField, OverLimit, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM, Scope, Target,
+    checks_output, slack_post_output, slack_read_output,
 };
 use crate::failure::{FailureClass, FailureReason};
 use crate::template;
@@ -168,6 +168,16 @@ pub struct ValidationContext {
     pub dir_exists: bool,
     /// The files in the definition directory, relative to it, with `/` separators.
     pub files: BTreeSet<String>,
+    /// The widest spread fan-out a route may declare, when there is a limit.
+    pub spread_limit: Option<SpreadLimit>,
+}
+
+/// The limit on a spread fan-out's declared width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpreadLimit {
+    pub max_branches: u32,
+    /// The setting that holds the limit, named in the diagnostic.
+    pub setting: String,
 }
 
 impl Default for ValidationContext {
@@ -184,6 +194,7 @@ impl Default for ValidationContext {
                 .collect(),
             dir_exists: true,
             files: BTreeSet::new(),
+            spread_limit: None,
         }
     }
 }
@@ -1242,6 +1253,22 @@ impl<'a> Validator<'a> {
                     );
                 }
             }
+            if fan_out.over_limit == OverLimit::Inside && !fan_out.spread {
+                self.error(Some(name), line, "over_limit needs spread = true");
+            }
+            if fan_out.spread
+                && let Some(width) = fan_out.width
+                && let Some(limit) = &self.context.spread_limit
+                && width > limit.max_branches
+                && fan_out.over_limit != OverLimit::Inside
+            {
+                let (max, setting) = (limit.max_branches, limit.setting.clone());
+                self.error(
+                    Some(name),
+                    line,
+                    format!("spread: width {width} is above the limit {max} ({setting})"),
+                );
+            }
         }
 
         for condition in &route.when {
@@ -1641,6 +1668,73 @@ impl<'a> Validator<'a> {
         self.check_fan_outs(graph);
     }
 
+    /// A spread branch is exactly one node whose every route goes to the join.
+    fn check_spread_branch(
+        &mut self,
+        graph: &Graph<'a>,
+        source: &'a Node,
+        route: &'a Route,
+        fan_out: &FanOut,
+    ) {
+        let nodes = &self.definition.nodes;
+        let Some(&branch) = graph.index.get(fan_out.to.as_str()) else {
+            return;
+        };
+        let (name, line) = (source.name.as_str(), route.line);
+        let node = &nodes[branch];
+        if node.join.is_some() {
+            return;
+        }
+        let label = node.name.as_str();
+        let refuse = |this: &mut Self, why: &str| {
+            this.error(Some(name), line, format!("spread: branch '{label}' {why}"));
+        };
+
+        let mut region = BTreeSet::from([branch]);
+        let mut stack = vec![branch];
+        while let Some(at) = stack.pop() {
+            for edge in &graph.edges[at] {
+                if nodes[edge.to].join.is_none() && region.insert(edge.to) {
+                    stack.push(edge.to);
+                }
+            }
+        }
+        if region.len() > 1 {
+            refuse(self, "has more than one node");
+        }
+        if node.routes.len() > 1 {
+            refuse(self, "has more than one route out");
+        }
+        if node.gate.is_some() {
+            refuse(self, "is a gate");
+        }
+        if node.is_checks() {
+            refuse(self, "is a checks node");
+        } else if node.use_node.is_some() {
+            refuse(self, "is a builtin node");
+        }
+        if self.definition.dispatcher {
+            refuse(self, "is a dispatcher");
+        }
+        for out in &node.routes {
+            if out.fan_out.is_some() || matches!(out.to, Some(Target::Many(_))) {
+                refuse(self, "has a fan-out of its own");
+            }
+            if out.max_passes.is_some() {
+                refuse(self, "has a route with max_passes");
+            }
+            if let Some(Target::One(target)) = &out.to
+                && graph
+                    .index
+                    .get(target.as_str())
+                    .is_none_or(|&to| nodes[to].join.is_none())
+                && region.len() == 1
+            {
+                refuse(self, "has a route that does not go to the join");
+            }
+        }
+    }
+
     fn check_fan_outs(&mut self, graph: &Graph<'a>) {
         let nodes = &self.definition.nodes;
         let is_join = |node: usize| nodes[node].join.is_some();
@@ -1745,6 +1839,16 @@ impl<'a> Validator<'a> {
                             ),
                         );
                     }
+                }
+            }
+        }
+
+        for source_node in nodes {
+            for route in &source_node.routes {
+                if let Some(fan_out) = &route.fan_out
+                    && fan_out.spread
+                {
+                    self.check_spread_branch(graph, source_node, route, fan_out);
                 }
             }
         }
