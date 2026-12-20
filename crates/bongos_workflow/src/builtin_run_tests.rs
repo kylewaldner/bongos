@@ -310,9 +310,17 @@ fn wait_env_refuses_engine_only_secrets() {
         Some(&binding),
     );
     let failure = result.unwrap_err();
-    assert!(failure.detail.contains("PROJECT_TOKEN"), "{}", failure.detail);
     assert!(
-        !looked_up.lock().unwrap().iter().any(|n| n == "PROJECT_TOKEN"),
+        failure.detail.contains("PROJECT_TOKEN"),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        !looked_up
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|n| n == "PROJECT_TOKEN"),
         "the value was never read"
     );
 }
