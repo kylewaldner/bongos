@@ -549,6 +549,16 @@ impl WorkflowEngine {
         &self.inputs
     }
 
+    /// Runs one node detached ([`crate::detached`]) through the shipped runners, blocking until it
+    /// ends: call it off the main thread.
+    pub fn run_detached_node(
+        &self,
+        request: crate::detached::DetachedNode,
+    ) -> crate::detached::DetachedOutcome {
+        let mut runner = AppRunner::new(self.inputs.clone());
+        crate::detached::run_detached(&mut runner, request)
+    }
+
     /// A bench for workflow test cases ([`crate::workflow_tests::CaseBench`]) started by
     /// `started_by`, whose agent nodes are `agent_nodes`: the app's runner over a copy of this
     /// engine's runner inputs, the settings, built-ins and test-mode rules of now, the app's start
