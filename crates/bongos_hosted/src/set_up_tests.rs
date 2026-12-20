@@ -1294,3 +1294,21 @@ fn a_separate_host_gets_one_pull_request_for_the_stale_files() {
     assert_eq!(world.get(HOST, BRANCH, DISPATCH_FILE).unwrap(), new.content);
     assert!(world.get(HOST, BRANCH, OLD_FILE).is_none());
 }
+
+#[test]
+fn no_generated_file_names_the_private_project_repository() {
+    for fixture in [private_with_host(), host_is_project()] {
+        let mut input = input(&fixture);
+        input.project_repository = RepoRef::parse("quillmoor-owner/quillmoor-ledger");
+        let proposal = proposal_of(&input);
+        assert!(!proposal.files.is_empty());
+        for file in &proposal.files {
+            let text = format!("{}\n{}", file.path, file.content).to_lowercase();
+            assert!(
+                !text.contains("quillmoor"),
+                "{} names the project",
+                file.path
+            );
+        }
+    }
+}

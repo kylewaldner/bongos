@@ -36,3 +36,22 @@ fn a_task_nobody_holds_has_no_mark() {
     assert_eq!(worked_on(None), None);
     assert_eq!(worked_on(Some(&TaskClaim::default())), None);
 }
+
+#[test]
+fn the_section_marks_held_tasks_only() {
+    let held = vec![
+        (
+            "task-7".to_string(),
+            TaskClaim {
+                lane: Some(LaneId::new("build", 2)),
+                runs_on: Some("github".to_string()),
+                ..TaskClaim::default()
+            },
+        ),
+        ("task-8".to_string(), TaskClaim::default()),
+    ];
+    assert_eq!(
+        crate::graph_mark::mark_lines(&held),
+        ["task-7: worked on by build-2 (github)"]
+    );
+}

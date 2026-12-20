@@ -41,6 +41,38 @@ pub struct RunRow {
     pub env_wait: Option<String>,
     /// Whether the run is unattended and why.
     pub unattended: Option<bongos_workflow_model::UnattendedChoice>,
+    /// Where a hosted run runs ("github"); `None` for a run of this machine.
+    pub system: Option<String>,
+    /// The link to a hosted run's page.
+    pub run_url: Option<String>,
+}
+
+/// Where a hosted run runs and its page, by run id; set by whatever knows the hosted runs, read
+/// by the Runs panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostedRunInfos(pub std::collections::BTreeMap<String, (String, Option<String>)>);
+
+impl gpui::Global for HostedRunInfos {}
+
+impl HostedRunInfos {
+    /// Records the hosted runs: run id to its system and URL.
+    pub fn set(
+        infos: std::collections::BTreeMap<String, (String, Option<String>)>,
+        cx: &mut gpui::App,
+    ) {
+        cx.set_global(Self(infos));
+    }
+
+    /// `rows` with the system and URL of those that are hosted filled in.
+    pub fn apply(&self, mut rows: Vec<RunRow>) -> Vec<RunRow> {
+        for row in &mut rows {
+            if let Some((system, url)) = self.0.get(&row.run) {
+                row.system = Some(system.clone());
+                row.run_url = url.clone().filter(|url| !url.is_empty());
+            }
+        }
+        rows
+    }
 }
 
 impl RunRow {
@@ -117,6 +149,8 @@ impl RunRow {
             refusal: crate::start_preflight::refused_problems(&state),
             env_wait: with_arrival(env_wait_text(&state), arrival),
             unattended: record.unattended,
+            system: None,
+            run_url: None,
         })
     }
 

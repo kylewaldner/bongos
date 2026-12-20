@@ -292,6 +292,71 @@ fn wait_reports_waiting_then_satisfied_when_the_clock_advances() {
     assert!(clock.now() >= Duration::from_secs(60));
 }
 
+/// Starts a wait passing `name` in `with.env`: its result and the names it looked up.
+fn start_wait_with_env(
+    name: &str,
+) -> (
+    Result<(), bongos_workflow_model::Failure>,
+    Vec<String>,
+    Repo,
+) {
+    let repo = repo();
+    let marker = repo.dir.join("ready");
+    fs::write(&marker, "").unwrap();
+    let looked_up = Arc::new(Mutex::new(Vec::new()));
+    let seen = looked_up.clone();
+    let node = WaitNode::new(FakeClock::new(|_| {}), "gh").with_vars(Arc::new(move |name| {
+        seen.lock().unwrap().push(name.to_string());
+        Some("secret-value".to_string())
+    }));
+    let binding = binding(&repo.dir);
+    let result = start(
+        &node,
+        "wait",
+        &wait_with(&marker, &format!(", env = [\"{name}\"]")),
+        Some(&binding),
+    )
+    .map(|_| ());
+    if result.is_ok() {
+        node.wait_finished(1);
+    }
+    let names = looked_up.lock().unwrap().clone();
+    (result, names, repo)
+}
+
+fn assert_refused(name: &str) {
+    let (result, looked_up, _repo) = start_wait_with_env(name);
+    let failure = result.unwrap_err();
+    assert!(failure.detail.contains(name), "{}", failure.detail);
+    assert!(
+        !looked_up.iter().any(|n| n == name),
+        "the value of {name} was never read"
+    );
+}
+
+#[test]
+fn wait_env_refuses_engine_only_secrets() {
+    assert_refused("PROJECT_TOKEN");
+    assert_refused("ACTIONS_TOKEN");
+    assert_refused("ACTIONS_RUNTIME_TOKEN");
+}
+
+#[test]
+fn wait_env_refuses_a_project_declared_token_name() {
+    crate::builtin_run::set_engine_only_secrets(["MY_PAT".to_string()]);
+    assert_refused("MY_PAT");
+}
+
+#[test]
+fn wait_env_copies_an_ordinary_name() {
+    let (result, looked_up, _repo) = start_wait_with_env("ORDINARY_VAR");
+    result.unwrap();
+    assert!(
+        looked_up.iter().any(|n| n == "ORDINARY_VAR"),
+        "{looked_up:?}"
+    );
+}
+
 #[test]
 fn wait_times_out_at_give_up() {
     let repo = repo();

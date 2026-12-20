@@ -36,3 +36,34 @@ fn the_switch_reason_names_the_switch() {
     };
     assert_eq!(wait.text(), "switch dispatch is off");
 }
+
+#[test]
+fn a_hosted_dry_run_shows_the_wait_before_the_summary() {
+    use bongos_lanes_model::{LaneTable, LanesState, PickGraph, PickOptions, parse};
+
+    use super::{DryRunInputs, dry_run_buffer_with, no_arrivals};
+    use crate::wait_text::WaitTextFormatters;
+
+    let graph = PickGraph::new(Vec::new(), []);
+    let state = LanesState::default();
+    let table: LaneTable = parse("schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n").unwrap();
+    let options = PickOptions::default();
+    let text = dry_run_buffer_with(
+        &DryRunInputs {
+            project: "p",
+            graph: &graph,
+            state: &state,
+            table: &table,
+            options: &options,
+        },
+        &[],
+        &WaitTextFormatters::default(),
+        &no_arrivals,
+        &[HostedWait::CapFull {
+            name: "build".to_string(),
+        }],
+    );
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines[lines.len() - 2], "hosted: cap build is full");
+    assert!(lines[lines.len() - 1].starts_with("ready set:"));
+}

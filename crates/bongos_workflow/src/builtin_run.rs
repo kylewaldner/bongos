@@ -25,9 +25,9 @@
 //! runtime asks or refuses before anything runs, and one answer covers the run's program nodes
 //! and waits alike.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use bongos_workflow_model::unsandboxed;
@@ -63,6 +63,40 @@ const GH_VARS: &[&str] = &[
     "GH_ENTERPRISE_TOKEN",
     "GITHUB_ENTERPRISE_TOKEN",
 ];
+
+/// Variables a node never receives through `with.env`, whatever the project declares: the usual
+/// names of the project and Actions tokens, and the Actions runtime credentials a hosted job has.
+const ENGINE_ONLY_FALLBACK: &[&str] = &[
+    "PROJECT_TOKEN",
+    "ACTIONS_TOKEN",
+    "ACTIONS_RUNTIME_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_CACHE_URL",
+    "ACTIONS_RESULTS_URL",
+];
+
+/// The engine-only secrets the open project declares (its project, wake and Actions token
+/// names), kept current by the crate that reads the hosted settings
+/// ([`set_engine_only_secrets`]).
+static ENGINE_ONLY: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
+
+/// Sets the declared engine-only secrets a `wait` node refuses in `with.env`, besides the fixed
+/// ones; an empty name is ignored. A later call replaces the earlier names.
+pub fn set_engine_only_secrets(names: impl IntoIterator<Item = String>) {
+    *ENGINE_ONLY.write().unwrap_or_else(PoisonError::into_inner) =
+        names.into_iter().filter(|name| !name.is_empty()).collect();
+}
+
+/// Whether `name` is a variable only the engine may hold: a declared engine-only secret or one
+/// of the fixed names.
+pub fn is_engine_only_secret(name: &str) -> bool {
+    ENGINE_ONLY_FALLBACK.contains(&name)
+        || ENGINE_ONLY
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(name)
+}
 
 /// The refusal when a `gh` condition has no host to reach.
 pub const NO_GH_HOST: &str =
@@ -761,6 +795,12 @@ impl WaitNode {
                 })
                 .ok_or_else(|| invalid(key, "`with.env` must be a list of variable names"))?,
         };
+        if let Some(name) = names.iter().find(|name| is_engine_only_secret(name)) {
+            return Err(invalid(
+                key,
+                format!("`with.env` cannot pass the engine-only secret {name}"),
+            ));
+        }
         let mut env = BTreeMap::new();
         let gh_vars = if condition.uses_gh() { GH_VARS } else { &[] };
         for name in BASE_VARS

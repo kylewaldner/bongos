@@ -249,6 +249,14 @@ pub(crate) fn current_options(
 }
 
 pub async fn load(location: &Location, waiting_limit: usize) -> Result<Loaded> {
+    Ok(load_with_tree(location, waiting_limit).await?.0)
+}
+
+/// What [`load`] loads, with the work tree at the shown commit its graph was built from.
+pub async fn load_with_tree(
+    location: &Location,
+    waiting_limit: usize,
+) -> Result<(Loaded, bongos_work_model::store::WorkTree)> {
     let repo = read_only_repo(location)?;
     let commit = repo.shown_commit().await?.0;
     let tree = repo
@@ -272,11 +280,14 @@ pub async fn load(location: &Location, waiting_limit: usize) -> Result<Loaded> {
         stamp: read_stamp(&repo, &commit).await?,
         ..PickOptions::default()
     };
-    Ok(Loaded {
-        graph,
-        table,
-        options,
-    })
+    Ok((
+        Loaded {
+            graph,
+            table,
+            options,
+        },
+        tree,
+    ))
 }
 
 fn render_pick(view: Pick, args: &ReadArgs, loaded: &Loaded, state: &LanesState) -> Result<String> {

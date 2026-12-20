@@ -8,7 +8,7 @@
 //! to read, [`poll`] reads them through a [`Forge`] and [`record`] is the command that writes the
 //! result through the work store. [`run`] puts them together for the callers inside the app: the
 //! dispatcher's timer tick and the end of a `ship PR` or `babysit PR` run. The hosted dispatcher
-//! pass uses [`watched`], [`poll`] and [`apply`] itself.
+//! pass uses [`watched`], [`poll`], [`with_verdicts`] and [`apply`] itself.
 //!
 //! Nothing here runs while `github_lanes.enabled` is off. Under the local authority it also waits
 //! for `gh` to be signed in, with one log line. A provider error changes nothing: the result keeps
@@ -256,6 +256,44 @@ pub fn record(verdict: Verdict) -> impl Fn(&WorkTree, &Context) -> Outcome + Sen
             },
         )
     }
+}
+
+/// Lays `verdicts` over `tree` in memory, as [`record`] would write them: each task whose result
+/// is still that pull request in state `open` or `approved` gets the verdict's state. Returns how
+/// many results changed. The hosted dispatcher pass reads the tree at a commit, where a merge the
+/// provider reports is not written yet, and picks over it with the merges laid on.
+pub fn with_verdicts(tree: &mut WorkTree, verdicts: &[Verdict]) -> usize {
+    let mut changed = 0;
+    let mut visit = |task: &mut bongos_work_model::store::Task| {
+        let Some(file) = task.file.as_mut() else {
+            return;
+        };
+        let Some(verdict) = verdicts.iter().find(|verdict| verdict.task == file.id) else {
+            return;
+        };
+        let Some(result) = file.result.as_mut() else {
+            return;
+        };
+        if result.kind == ResultKind::Pr
+            && result.url.as_deref() == Some(verdict.url.as_str())
+            && matches!(
+                result.state,
+                Some(ResultState::Open | ResultState::Approved)
+            )
+        {
+            result.state = Some(verdict.state);
+            changed += 1;
+        }
+    };
+    for project in &mut tree.projects {
+        project.task.walk_mut(&mut visit);
+    }
+    for activity in &mut tree.activities {
+        for oneoff in &mut activity.oneoffs {
+            oneoff.walk_mut(&mut visit);
+        }
+    }
+    changed
 }
 
 /// Writes each verdict to the work store, and resolves with how many were written. Without a work

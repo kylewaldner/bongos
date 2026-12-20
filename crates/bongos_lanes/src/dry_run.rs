@@ -42,20 +42,23 @@ pub fn dry_run_buffer(
     extensions: &[Arc<dyn PickExtension>],
     wait_text: &WaitTextFormatters,
 ) -> String {
-    dry_run_buffer_with(inputs, extensions, wait_text, &no_arrivals)
+    dry_run_buffer_with(inputs, extensions, wait_text, &no_arrivals, &[])
 }
 
-/// [`dry_run_buffer`] with `arrivals` appended to each waiting task.
+/// [`dry_run_buffer`] with `arrivals` appended to each waiting task, and a line under the
+/// lanes for each of the `hosted` waits ("hosted: cap build is full").
 pub fn dry_run_buffer_with(
     inputs: &DryRunInputs,
     extensions: &[Arc<dyn PickExtension>],
     wait_text: &WaitTextFormatters,
     arrivals: Arrivals,
+    hosted: &[HostedWait],
 ) -> String {
     let dry = explain(inputs.graph, inputs.state, inputs.table, inputs.options);
     let extension_lines: Vec<String> = extensions
         .iter()
         .flat_map(|extension| extension.explain(inputs.project, inputs.state, inputs.table))
+        .chain(hosted.iter().map(|wait| format!("hosted: {}", wait.text())))
         .collect();
     dry_run_text_with(inputs.graph, &dry, &extension_lines, wait_text, arrivals)
 }
@@ -68,7 +71,29 @@ pub fn dry_run_buffer_in(inputs: &DryRunInputs, cx: &App) -> String {
         &PickExtensions::extensions(cx),
         &WaitTextFormatters::global(cx),
         &|task| bongos_work_engine::wait_arrival::task_arrival(inputs.project, &task.0, cx),
+        &HostedWaits::get(cx),
     )
+}
+
+/// The reasons hosted lanes take no task now, set by whatever knows them; the dry run buffer
+/// shows each as a line.
+#[derive(Default, Clone)]
+pub struct HostedWaits(pub Vec<HostedWait>);
+
+impl gpui::Global for HostedWaits {}
+
+impl HostedWaits {
+    /// Records `waits` as the current hosted waits.
+    pub fn set(waits: Vec<HostedWait>, cx: &mut App) {
+        cx.set_global(Self(waits));
+    }
+
+    /// The recorded waits; empty when none were set.
+    pub fn get(cx: &App) -> Vec<HostedWait> {
+        cx.try_global::<Self>()
+            .map(|waits| waits.0.clone())
+            .unwrap_or_default()
+    }
 }
 
 fn name_of(graph: &PickGraph, task: &bongos_lanes_model::TaskId) -> String {

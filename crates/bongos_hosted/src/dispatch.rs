@@ -336,6 +336,10 @@ pub struct PassReport {
     pub failure: Option<String>,
     /// Why the verify state is not passed, when it was checked and is not.
     pub verify_note: Option<String>,
+    /// The records the plan was decided on.
+    pub records: Records,
+    /// The lane workflows' runs as listed; empty when a listing was cut short.
+    pub lane_runs: Vec<RunInfo>,
 }
 
 /// What became of the timer.
@@ -695,6 +699,8 @@ pub fn run_pass(
     };
     let mut explained = explain(records);
     let mut report = PassReport {
+        records: records.clone(),
+        lane_runs: if rate_limited { Vec::new() } else { lane_runs },
         seams: seam,
         ..PassReport::default()
     };

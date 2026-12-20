@@ -258,8 +258,10 @@ fn classify_auth_not_found_other_offline() {
 
 #[test]
 fn timeout_through_gh_forge_is_offline() {
+    // A zero timeout expires at once; the child holds its pipes open until it is killed, so the
+    // outcome never depends on how long anything takes.
     let dir = tempfile::tempdir().unwrap();
-    let forge = script_forge(&dir, "exec sleep 30\n", Duration::from_millis(300));
+    let forge = script_forge(&dir, "exec sleep 30\n", Duration::ZERO);
     let result = forge.repo_view(&CallOptions::default(), &repo());
     assert_eq!(result.unwrap_err(), ForgeError::Offline);
 }

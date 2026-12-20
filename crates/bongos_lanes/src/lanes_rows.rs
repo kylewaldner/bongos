@@ -94,6 +94,10 @@ pub struct LanesViewRows {
     /// Where the rows come from and how old they are, under a remote authority; `None` under
     /// local authority. Filled by the view.
     pub source_note: Option<String>,
+    /// The lanes whose jobs run on GitHub, one row each; filled by the view.
+    pub hosted: Vec<HostedRow>,
+    /// The live-per-cap line of hosted jobs ([`caps_line`]); filled by the view.
+    pub caps_line: Option<String>,
 }
 
 fn dispatcher_name(phase: Option<DispatcherPhase>) -> &'static str {
@@ -206,6 +210,8 @@ pub fn lanes_view_rows_with(
         rows,
         needs_you,
         source_note: None,
+        hosted: Vec::new(),
+        caps_line: None,
     }
 }
 
@@ -318,6 +324,65 @@ pub fn hosted_rows(
             provenance: lane.provenance.label(now_secs),
         })
         .collect()
+}
+
+/// The hosted rows of the lanes `status` lists as running on [`HOSTED_PLACE`]; a lane holding no
+/// task has no row. The status carries no run or progress, so those parts are left out.
+pub fn hosted_rows_of_status(
+    status: &LanesStatus,
+    now: chrono::DateTime<chrono::Utc>,
+    now_secs: UnixSeconds,
+) -> Vec<HostedRow> {
+    let claims: Vec<(&crate::lane_control::LaneStatus, LaneClaim)> = status
+        .lanes
+        .iter()
+        .filter(|lane| lane.runs_on.as_deref() == Some(HOSTED_PLACE))
+        .filter_map(|lane| {
+            let task = lane.task.clone()?;
+            Some((
+                lane,
+                LaneClaim {
+                    task,
+                    runs_on: lane.runs_on.clone(),
+                    progress: None,
+                },
+            ))
+        })
+        .collect();
+    let provenance = Provenance::Live;
+    let facts: Vec<HostedLaneFacts> = claims
+        .iter()
+        .map(|(lane, claim)| HostedLaneFacts {
+            lane: &lane.id,
+            state: lane.state,
+            claim,
+            run: None,
+            started: lane.job.as_ref().map(|job| job.started.as_str()),
+            provenance: &provenance,
+        })
+        .collect();
+    hosted_rows(&facts, now, now_secs)
+}
+
+/// The live hosted jobs per cap, set by whatever counts them; the Lanes view shows
+/// [`caps_line`] of it.
+#[derive(Default, Clone)]
+pub struct HostedCapUsage(pub Vec<CapUsage>);
+
+impl gpui::Global for HostedCapUsage {}
+
+impl HostedCapUsage {
+    /// Records `usage` as the current live jobs per cap.
+    pub fn set(usage: Vec<CapUsage>, cx: &mut gpui::App) {
+        cx.set_global(Self(usage));
+    }
+
+    /// The recorded usage; empty when none was set.
+    pub fn get(cx: &gpui::App) -> Vec<CapUsage> {
+        cx.try_global::<Self>()
+            .map(|usage| usage.0.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// Live hosted jobs against one cap.

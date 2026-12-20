@@ -42,6 +42,7 @@ use bongos_hosted::progress::{
 use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
 use bongos_hosted::triggers::{HostedTriggers, TriggerEffects, TriggerSweep};
 use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
+use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::WorkItem;
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
@@ -57,6 +58,8 @@ use bongos_project_repo_model::authority::{
     AuthorityRecord, EngineId, LOCAL, RecordKey, RecordKind, RetryPolicy,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
+use bongos_supervision_model::pass::Thresholds;
+use bongos_supervision_model::watchers::Declaration;
 use bongos_work_engine::pr_watch;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::ProjectFile;
@@ -225,7 +228,48 @@ pub struct PassTriggersRequest {
     /// The text of the triggers file ([`TRIGGERS_DEFINITIONS_FILE`]) at that commit; empty when
     /// there is none.
     pub triggers_text: String,
+    /// The text of the queues file ([`QUEUES_DEFINITIONS_FILE`]) at that commit; empty when there
+    /// is none.
+    pub queues_text: String,
+    /// The tasks of the graph at that commit, for the `task_done` and `all_done` conditions.
+    pub tasks: Vec<bongos_pools_model::TaskFacts>,
     pub repositories: Vec<Repository>,
+}
+
+/// What the conditions of the triggers read of each task of `graph`: its work kind, its
+/// ancestors and whether it is Done. The remote keeps no checks rows, so none is held by owed
+/// checks.
+pub fn task_facts(graph: &bongos_lanes_model::PickGraph) -> Vec<bongos_pools_model::TaskFacts> {
+    let mut facts = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<(bongos_lanes_model::TaskId, Vec<String>)> = graph
+        .top()
+        .iter()
+        .rev()
+        .map(|id| (id.clone(), Vec::new()))
+        .collect();
+    while let Some((id, ancestors)) = stack.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(task) = graph.task(&id) else {
+            continue;
+        };
+        let mut below = ancestors.clone();
+        below.push(id.0.clone());
+        for child in task.children.iter().rev() {
+            stack.push((child.clone(), below.clone()));
+        }
+        facts.push(bongos_pools_model::TaskFacts {
+            id: id.0.clone(),
+            work_kind: task.work_kind.clone(),
+            ancestors,
+            state_done: task.state == bongos_lanes_model::TaskState::Done,
+            checks_owed: false,
+            checks_done: false,
+        });
+    }
+    facts
 }
 
 /// The pass's trigger step: which triggers are due, and the remote writes of a firing. Both run
@@ -238,12 +282,26 @@ pub struct PassTriggers {
 /// Builds the trigger step of the dispatcher pass; `None` runs the pass with no trigger step.
 pub type PassTriggersFactory = Rc<dyn Fn(PassTriggersRequest, &mut App) -> Option<PassTriggers>>;
 
+/// What the watchers step of the dispatcher pass judges with: the watcher declarations in force at
+/// the commit the pass reads (or why they could not be read) and the thresholds they override.
+pub struct PassWatchRules {
+    pub declarations: Result<Vec<Declaration>, String>,
+    pub thresholds: Thresholds,
+}
+
+/// Builds the watchers step's rules from the files under `watchers/` at the commit the pass reads
+/// (text by path relative to `definitions/`), or why they could not be read; `None` runs the pass
+/// with no watchers step.
+pub type PassWatchFactory =
+    Rc<dyn Fn(Result<BTreeMap<String, String>, String>, &mut App) -> Option<PassWatchRules>>;
+
 #[derive(Default)]
 struct HostedHooks {
     observers: Vec<HostedSettingsObserver>,
     preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
     pass_triggers: Option<PassTriggersFactory>,
+    pass_watch: Option<PassWatchFactory>,
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
     /// The projects whose hosted settings are re-read on every repository event.
@@ -271,6 +329,12 @@ pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
 /// this one, sweeps the timers and the push triggers).
 pub fn set_pass_triggers(factory: PassTriggersFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().pass_triggers = Some(factory);
+}
+
+/// Sets what builds the watchers step of the dispatcher pass (the supervision crate, which sits
+/// above this one, knows the shipped declarations and the watch settings).
+pub fn set_pass_watch(factory: PassWatchFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().pass_watch = Some(factory);
 }
 
 /// Tells the observers `settings` of `project` when they differ from the last told.
@@ -321,14 +385,67 @@ async fn hosted_settings_shown(repo: &ProjectRepo) -> Option<HostedSettings> {
 /// The file of the triggers, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
 pub const TRIGGERS_DEFINITIONS_FILE: &str = "triggers/triggers.toml";
 
+/// The file of the queues, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
+pub const QUEUES_DEFINITIONS_FILE: &str = "queues/queues.toml";
+
 /// The text of the triggers file at `commit`; empty when there is none or it cannot be read.
 async fn triggers_text_at(repo: &ProjectRepo, commit: &str) -> String {
-    let path = format!("{DEFINITIONS_DIR}/{TRIGGERS_DEFINITIONS_FILE}");
+    definitions_text_at(repo, commit, TRIGGERS_DEFINITIONS_FILE).await
+}
+
+/// The text of the definitions file `file` (relative to [`DEFINITIONS_DIR`]) at `commit`; empty
+/// when there is none or it cannot be read.
+async fn definitions_text_at(repo: &ProjectRepo, commit: &str, file: &str) -> String {
+    let path = format!("{DEFINITIONS_DIR}/{file}");
     file_at(repo, commit, &path)
         .await
         .ok()
         .flatten()
         .unwrap_or_default()
+}
+
+/// The folder of the watcher declarations and scripts, inside [`DEFINITIONS_DIR`].
+const WATCHERS_FOLDER: &str = "watchers";
+
+/// Every file under `watchers/` at `commit`, text by path relative to [`DEFINITIONS_DIR`] (as the
+/// watcher host reads them at its verified commit).
+pub(crate) async fn watcher_files_at(
+    repo: &ProjectRepo,
+    commit: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let repository = &repo.location().repository;
+    let folder = format!("{DEFINITIONS_DIR}/{WATCHERS_FOLDER}");
+    let listed = repo
+        .git()
+        .run_raw(
+            repository,
+            &["ls-tree", "-r", "-z", "--name-only", commit, "--", &folder],
+        )
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    let mut files = BTreeMap::new();
+    for path in listed
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+    {
+        let path = String::from_utf8_lossy(path).into_owned();
+        let Some(relative) = path
+            .strip_prefix(DEFINITIONS_DIR)
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            continue;
+        };
+        let text = repo
+            .git()
+            .run_raw(repository, &["show", &format!("{commit}:{path}")])
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        files.insert(
+            relative.to_string(),
+            String::from_utf8_lossy(&text).into_owned(),
+        );
+    }
+    Ok(files)
 }
 
 /// The branches the `push` triggers of `triggers_text` watch; none when the text does not parse.
@@ -1230,11 +1347,66 @@ struct HostHealth {
     project: String,
 }
 
+/// Reads `keys` from the remote itself, blocking the calling thread.
+fn read_fresh_blocking(
+    state: &dyn bongos_project_repo::SharedState,
+    keys: &[RecordKey],
+) -> Result<Records, String> {
+    smol::block_on(state.read_fresh(keys))
+        .map(records_of)
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// Writes `key` expecting it absent, blocking the calling thread; `Ok(false)` when it is there.
+fn create_blocking(
+    state: &dyn bongos_project_repo::SharedState,
+    key: &RecordKey,
+    body: &str,
+) -> Result<bool, String> {
+    match smol::block_on(state.swap(vec![bongos_project_repo::RecordWrite {
+        key: key.clone(),
+        expected: None,
+        body: Some(body.to_string()),
+    }])) {
+        Ok(_) => Ok(true),
+        Err(bongos_project_repo::StateError::Contention { .. }) => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The watchers step's seams over the remote authority: the shared state, and the declarations
+/// and thresholds read at the commit the pass reads.
+pub(crate) struct HostWatch {
+    pub(crate) state: Arc<dyn bongos_project_repo::SharedState>,
+    pub(crate) project: String,
+    pub(crate) rules: PassWatchRules,
+}
+
+impl WatchSeams for HostWatch {
+    fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
+        read_fresh_blocking(&*self.state, keys)
+    }
+
+    fn create(&mut self, key: &RecordKey, body: &str) -> Result<bool, String> {
+        create_blocking(&*self.state, key, body)
+    }
+
+    fn project(&self) -> String {
+        self.project.clone()
+    }
+
+    fn declarations(&mut self) -> Result<Vec<Declaration>, String> {
+        self.rules.declarations.clone()
+    }
+
+    fn thresholds(&self) -> Thresholds {
+        self.rules.thresholds.clone()
+    }
+}
+
 impl HealthSeams for HostHealth {
     fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
-        smol::block_on(self.state.read_fresh(keys))
-            .map(records_of)
-            .map_err(|error| format!("{error:#}"))
+        read_fresh_blocking(&*self.state, keys)
     }
 
     fn cede(&mut self, writes: Vec<CedeWrite>) -> Result<(), WriteError> {
@@ -1262,15 +1434,7 @@ impl HealthSeams for HostHealth {
     }
 
     fn create(&mut self, key: &RecordKey, body: &str) -> Result<bool, String> {
-        match smol::block_on(self.state.swap(vec![bongos_project_repo::RecordWrite {
-            key: key.clone(),
-            expected: None,
-            body: Some(body.to_string()),
-        }])) {
-            Ok(_) => Ok(true),
-            Err(bongos_project_repo::StateError::Contention { .. }) => Ok(false),
-            Err(error) => Err(error.to_string()),
-        }
+        create_blocking(&*self.state, key, body)
     }
 
     fn expired_locks(
@@ -1343,10 +1507,12 @@ impl HostMerged {
     }
 }
 
-/// The seams of the dispatcher pass: the health step, the merged pull requests and the triggers;
-/// the others are not built yet.
+/// The seams of the dispatcher pass: the health step, the watchers, the merged pull requests and
+/// the triggers.
 struct HostSeams {
     health: HostHealth,
+    /// The watchers step, when the supervision crate gave its rules.
+    watch: Option<HostWatch>,
     merged: HostMerged,
     /// The trigger step, when the pools crate gave one.
     triggers: Option<PassTriggers>,
@@ -1355,6 +1521,10 @@ struct HostSeams {
 impl PassSeams for HostSeams {
     fn health(&mut self, input: &SeamInput) -> SeamReport {
         bongos_hosted::health::give_back(&mut self.health, input)
+    }
+
+    fn watchers(&mut self, input: &SeamInput) -> SeamReport {
+        watchers_step(self.watch.as_mut(), input)
     }
 
     fn merged(&mut self, input: &SeamInput) -> SeamReport {
@@ -1370,6 +1540,15 @@ impl PassSeams for HostSeams {
             effects: &*triggers.effects,
         }
         .triggers(input)
+    }
+}
+
+/// The watchers step of a pass: the stall and overrun watchers over the hosted lanes' progress
+/// ([`bongos_hosted::watch::watch`]); with no rules (supervision not installed or off) nothing.
+pub(crate) fn watchers_step(watch: Option<&mut HostWatch>, input: &SeamInput) -> SeamReport {
+    match watch {
+        Some(watch) => bongos_hosted::watch::watch(watch, input),
+        None => SeamReport::default(),
     }
 }
 
@@ -1404,17 +1583,88 @@ pub fn workflow_repository(loaded: &Loaded) -> Option<RepoRef> {
     loaded.options.project_repository.clone()
 }
 
+/// The task graph of `tree` with the pull request `verdicts` laid on: `None` when they change no
+/// result (the graph loaded from the tree is the one to pick over).
+pub(crate) fn graph_with_verdicts(
+    tree: &bongos_work_model::store::WorkTree,
+    verdicts: &[pr_watch::Verdict],
+) -> Option<bongos_lanes_model::PickGraph> {
+    if verdicts.is_empty() {
+        return None;
+    }
+    let mut tree = tree.clone();
+    if pr_watch::with_verdicts(&mut tree, verdicts) == 0 {
+        return None;
+    }
+    let slug = tree.projects.first()?.slug.clone();
+    let live = crate::host::live_facts_on_disk(&tree);
+    bongos_lanes_model::from_work_tree(&tree, &slug, &live)
+}
+
+/// Lays `results` (the results the tasks' remote records carry, by task id) over `tree`, each
+/// replacing the result the tree holds, and loads `lanes`' graph again when any changed. Returns
+/// how many changed.
+pub(crate) fn with_record_results(
+    lanes: &mut crate::read_modes::Loaded,
+    tree: &mut bongos_work_model::store::WorkTree,
+    results: &BTreeMap<String, bongos_work_model::TaskResult>,
+) -> usize {
+    let mut changed = 0;
+    let mut visit = |task: &mut bongos_work_model::store::Task| {
+        let Some(file) = task.file.as_mut() else {
+            return;
+        };
+        let Some(result) = results.get(&file.id) else {
+            return;
+        };
+        if file.result.as_ref() != Some(result) {
+            file.result = Some(result.clone());
+            changed += 1;
+        }
+    };
+    for project in &mut tree.projects {
+        project.task.walk_mut(&mut visit);
+    }
+    for activity in &mut tree.activities {
+        for oneoff in &mut activity.oneoffs {
+            oneoff.walk_mut(&mut visit);
+        }
+    }
+    if changed > 0
+        && let Some(project) = tree.projects.first()
+    {
+        let live = crate::host::live_facts_on_disk(tree);
+        if let Some(graph) = bongos_lanes_model::from_work_tree(tree, &project.slug, &live) {
+            lanes.graph = graph;
+        }
+    }
+    changed
+}
+
 /// What `explain` assigns to each hosted kind over the records of one pass: every remote claim
 /// and every released record kept halted or done is claimed elsewhere, and the pick prefers as
 /// a job of the kind would.
-fn hosted_explain(
+///
+/// The graph is the one of `tree` (the work tree at the commit the pass reads); the pull requests
+/// the pass's merged step found merged or closed (`merged`, filled before the plan asks) are laid
+/// on it, so a task that waits for a merge is picked in the pass that sees the merge, before the
+/// result is written.
+pub(crate) fn hosted_explain(
     lanes: crate::read_modes::Loaded,
+    tree: bongos_work_model::store::WorkTree,
+    merged: Arc<std::sync::Mutex<Vec<pr_watch::Verdict>>>,
     state: bongos_lanes_model::LanesState,
     kinds: Vec<String>,
     switches: bongos_hosted_model::Switches,
 ) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> + Send + 'static {
     use bongos_lanes_model::{HostedPick, OwnerState, PickOutcome, TaskId, WaitReason, explain};
     move |records| {
+        let verdicts = merged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let rebuilt = graph_with_verdicts(&tree, &verdicts);
+        let graph = rebuilt.as_ref().unwrap_or(&lanes.graph);
         let mut claimed = BTreeMap::new();
         let mut holders = BTreeMap::new();
         for (key, stored) in records {
@@ -1440,9 +1690,7 @@ fn hosted_explain(
                 );
             } else if claim.state == Some(OwnerState::Halted) {
                 claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
-            } else if claim
-                .released_done(crate::remote_claims::leaves_now(&lanes.graph, &task).as_ref())
-            {
+            } else if claim.released_done(crate::remote_claims::leaves_now(graph, &task).as_ref()) {
                 claimed.insert(
                     task,
                     WaitReason::Other(format!("{id} is {}", crate::remote_claims::DONE_TEXT)),
@@ -1450,7 +1698,7 @@ fn hosted_explain(
             }
         }
         // Enough lanes of the kind that every task it would take is counted.
-        let lanes_of_kind = u32::try_from(lanes.graph.walk().count())
+        let lanes_of_kind = u32::try_from(graph.walk().count())
             .unwrap_or(u32::MAX)
             .max(1);
         kinds
@@ -1472,7 +1720,7 @@ fn hosted_explain(
                 let mut options = crate::dispatcher::pick_options_with(
                     None,
                     &state,
-                    &lanes.graph,
+                    graph,
                     &lanes.table,
                     counts,
                     None,
@@ -1484,7 +1732,7 @@ fn hosted_explain(
                     stacking: switches.stacking,
                     holders: holders.clone(),
                 });
-                let dry = explain(&lanes.graph, &state, &lanes.table, &options);
+                let dry = explain(graph, &state, &lanes.table, &options);
                 let items = dry
                     .per_lane
                     .iter()
@@ -1530,7 +1778,26 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             watch_hosted_settings(&repo, cx);
         });
         let loaded = load(&repo, true).await?;
-        let lanes = crate::read_modes::load(repo.location(), usize::MAX).await?;
+        let (mut lanes, mut tree) =
+            crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
+        // The results live in the engines' work stores, not in the definitions: the tasks' remote
+        // records carry them to this pass.
+        let task_keys: Vec<RecordKey> = lanes
+            .graph
+            .walk()
+            .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
+            .collect();
+        match remote.state.read_fresh(&task_keys).await {
+            Ok(fresh) => {
+                let results = crate::remote_claims::record_results(
+                    task_keys
+                        .iter()
+                        .filter_map(|key| Some((key, fresh.get(key)?.body.as_str()))),
+                );
+                with_record_results(&mut lanes, &mut tree, &results);
+            }
+            Err(error) => log::warn!("github dispatch: reading the tasks' results: {error:#}"),
+        }
         let read = read?;
         let forge = GhForge::new();
         let call = actions_call();
@@ -1553,32 +1820,49 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 })
                 .collect::<BTreeMap<_, _>>()
         });
-        // The pull requests of the tasks' results, as the work store shows them now.
-        let (merged_enabled, watched) = cx.update(|cx| {
-            let enabled =
-                pr_watch::PollSettings::current(cx).is_some_and(|settings| settings.enabled);
-            let watched = if enabled {
-                bongos_work_engine::WorkStore::global(cx)
-                    .and_then(|store| store.read(cx).snapshot())
-                    .map(|tree| pr_watch::watched(&tree))
-                    .unwrap_or_default()
-            } else {
-                Vec::new()
-            };
-            (enabled, watched)
+        // The pull requests of the tasks' results, as the work tree at the commit the pass reads
+        // shows them: a dispatcher on a fresh runner has no work store of its own to ask.
+        let merged_enabled = cx.update(|cx| {
+            pr_watch::PollSettings::current(cx).is_some_and(|settings| settings.enabled)
         });
-        let merged_found = Arc::new(std::sync::Mutex::new(Vec::new()));
-        // Only the dispatcher pass sweeps the timers and the push triggers of a hosted project.
-        let triggers_text = match repo.shown_commit().await {
-            Ok(shown) => triggers_text_at(&repo, &shown.0).await,
-            Err(_) => String::new(),
+        let watched = if merged_enabled {
+            pr_watch::watched(&tree)
+        } else {
+            Vec::new()
         };
+        let merged_found = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // Only the dispatcher pass sweeps the triggers of a hosted project.
+        let shown = repo.shown_commit().await.map(|shown| shown.0);
+        let (triggers_text, queues_text) = match &shown {
+            Ok(commit) => (
+                triggers_text_at(&repo, commit).await,
+                definitions_text_at(&repo, commit, QUEUES_DEFINITIONS_FILE).await,
+            ),
+            Err(_) => (String::new(), String::new()),
+        };
+        // The watcher declarations in force at that commit.
+        let watcher_files = match &shown {
+            Ok(commit) => watcher_files_at(&repo, commit).await,
+            Err(error) => Err(format!("{error:#}")),
+        };
+        let watch = cx
+            .update(|cx| {
+                let factory = cx.try_global::<HostedHooks>()?.pass_watch.clone()?;
+                factory(watcher_files, cx)
+            })
+            .map(|rules| HostWatch {
+                state: remote.state.clone(),
+                project: project.clone(),
+                rules,
+            });
         let request = PassTriggersRequest {
             project: project.clone(),
             engine: remote.engine.clone(),
             state: remote.state.clone(),
             retry: remote.retry,
             triggers_text,
+            queues_text,
+            tasks: task_facts(&lanes.graph),
             repositories: loaded
                 .plan
                 .repositories
@@ -1596,6 +1880,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         });
         let mut seams = HostSeams {
             triggers,
+            watch,
             health: HostHealth {
                 state: remote.state.clone(),
                 locks: repo.opened_authority().and_then(|system| system.locks()),
@@ -1608,7 +1893,16 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 found: merged_found.clone(),
             },
         };
-        let explain = hosted_explain(lanes, read.state, kinds.clone(), loaded.hosted.switches);
+        let view_settings = loaded.hosted.clone();
+        let view_kinds = kinds.clone();
+        let explain = hosted_explain(
+            lanes,
+            tree,
+            merged_found.clone(),
+            read.state,
+            kinds.clone(),
+            loaded.hosted.switches,
+        );
         let options = PassOptions {
             engine: remote.engine.as_str().to_string(),
             report_only,
@@ -1652,11 +1946,153 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         if !merged.is_empty() {
+            // On the tasks' remote records too, which the next pass reads them from.
+            let waiter =
+                crate::remote_claims::ExecutorWaiter::new(cx.background_executor().clone());
+            for verdict in &merged {
+                let result = crate::remote_claims::ClaimResult {
+                    kind: bongos_work_model::ResultKind::Pr,
+                    url: Some(verdict.url.clone()),
+                    state: Some(verdict.state),
+                };
+                let task = bongos_lanes_model::TaskId::new(verdict.task.clone());
+                if let Err(error) = crate::remote_claims::publish_result(
+                    remote.state.as_ref(),
+                    &task,
+                    Some(&result),
+                    remote.retry,
+                    &waiter,
+                )
+                .await
+                {
+                    log::warn!("github dispatch: publishing the result of {task}: {error}");
+                }
+            }
             let written = cx.update(|cx| pr_watch::apply(merged, cx)).await;
             log::info!("github dispatch: {written} pull request result(s) written");
         }
+        let view = hosted_view(&report, &view_settings, &view_kinds);
+        cx.update(|cx| publish_hosted_view(view, cx));
         Ok(json!({ "message": report.text() }))
     })
+}
+
+/// What the views of the hosted lanes read after a pass: live jobs per cap, why hosted lanes take
+/// nothing, the held tasks, and the hosted runs.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct HostedView {
+    pub caps: Vec<crate::lanes_rows::CapUsage>,
+    pub waits: Vec<crate::dry_run::HostedWait>,
+    pub held: Vec<(String, crate::remote_claims::TaskClaim)>,
+    pub runs: BTreeMap<String, (String, Option<String>)>,
+}
+
+/// The view of one pass, from what the pass saw: its records and the lane runs it listed.
+pub(crate) fn hosted_view(
+    report: &bongos_hosted::dispatch::PassReport,
+    settings: &HostedSettings,
+    kinds: &[String],
+) -> HostedView {
+    use crate::dry_run::HostedWait;
+    use crate::lanes_rows::{CapUsage, HOSTED_PLACE};
+
+    let live: Vec<&bongos_forge::RunInfo> = report
+        .lane_runs
+        .iter()
+        .filter(|run| run.status != "completed")
+        .collect();
+    let live_of = |kind: &str| {
+        let prefix = format!("bongos {kind}-");
+        live.iter()
+            .filter(|run| {
+                run.name
+                    .strip_prefix(&prefix)
+                    .is_some_and(|slot| slot.parse::<u32>().is_ok())
+            })
+            .count() as u32
+    };
+    let mut caps = Vec::new();
+    let mut waits = Vec::new();
+    let total = CapUsage {
+        name: "total".into(),
+        live: kinds.iter().map(|kind| live_of(kind)).sum(),
+        cap: settings.caps.total,
+    };
+    if total.live >= total.cap {
+        waits.push(HostedWait::CapFull {
+            name: total.name.clone(),
+        });
+    }
+    caps.push(total);
+    for kind in kinds {
+        let usage = CapUsage {
+            name: kind.clone(),
+            live: live_of(kind),
+            cap: settings.caps.kind_cap(kind),
+        };
+        if usage.live >= usage.cap {
+            waits.push(HostedWait::CapFull {
+                name: usage.name.clone(),
+            });
+        }
+        caps.push(usage);
+    }
+    if !settings.switches.dispatch {
+        waits.push(HostedWait::SwitchOff {
+            name: "dispatch".into(),
+        });
+    }
+    if !settings.switches.health_actions {
+        waits.push(HostedWait::SwitchOff {
+            name: "health_actions".into(),
+        });
+    }
+
+    let mut held = Vec::new();
+    for (key, stored) in &report.records {
+        let RecordKey::Task(task) = key else {
+            continue;
+        };
+        let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(&stored.body) else {
+            continue;
+        };
+        if claim.lane.is_some() {
+            let engine = claim.engine.as_ref().map_or("an engine", |e| e.as_str());
+            waits.push(HostedWait::RemoteClaim {
+                engine: engine.to_string(),
+            });
+            held.push((task.clone(), claim));
+        } else if claim.state == Some(bongos_lanes_model::OwnerState::Halted) {
+            waits.push(HostedWait::Halted);
+        } else if claim.released_done(None) {
+            waits.push(HostedWait::FinishedWaitingToMerge);
+        }
+    }
+    held.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let runs = live
+        .iter()
+        .map(|run| {
+            (
+                run.id.to_string(),
+                (HOSTED_PLACE.to_string(), Some(run.url.clone())),
+            )
+        })
+        .collect();
+    HostedView {
+        caps,
+        waits,
+        held,
+        runs,
+    }
+}
+
+/// Sets the globals the Lanes view, the dry run, the worked-on section and the Runs panel read.
+pub(crate) fn publish_hosted_view(view: HostedView, cx: &mut App) {
+    crate::lanes_rows::HostedCapUsage::set(view.caps, cx);
+    crate::dry_run::HostedWaits::set(view.waits, cx);
+    crate::remote_claims::HeldTasks::set(view.held, cx);
+    bongos_workflow::runs_panel::HostedRunInfos::set(view.runs, cx);
 }
 
 /// How long the verify job waits for the agent's health to be read.

@@ -18,6 +18,7 @@
 pub mod checkouts;
 pub mod dispatch;
 pub mod finish;
+pub mod generate_files;
 pub mod github_words;
 pub mod health;
 pub mod job;
@@ -34,6 +35,8 @@ mod checkouts_tests;
 mod dispatch_tests;
 #[cfg(test)]
 mod finish_tests;
+#[cfg(test)]
+mod generate_files_tests;
 #[cfg(test)]
 mod github_words_tests;
 #[cfg(test)]

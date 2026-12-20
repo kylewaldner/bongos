@@ -80,9 +80,9 @@
 #      hand over (local authority) exits non-zero with the authority refusal and writes nothing.
 #  13. no leak: the project repository has an invented name, found in none of the job and pass
 #      outputs, the jobs' detail files, the fake gh's calls and the pull request it opened.
-# The stage that follows is not built yet; the scenario prints a `stage-pending <name>` line for it
-# and returns 0 after the passing stages:
-#   merged (the results the jobs deliver are not shared with the hosted dispatcher).
+#  14. merged unblocks the next task: the first task's result is an open pull request, the second
+#      task depends on its merge; the pass dispatches nothing, the fake gh then says the pull
+#      request is merged, and the next pass reports the merge and dispatches for the second task.
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -100,9 +100,8 @@ fail() {
 }
 
 HOME_ONE=$HOME
-HOME_TWO=/tmp/h2
+HOME_TWO="$RUN/home2-65"
 mkdir -p "$RUN/home2-65"
-ln -sfn "$RUN/home2-65" "$HOME_TWO"
 
 CONFIG_DIR="$HOME_ONE/$BONGOS_CONFIG_PATH"
 SETTINGS_FILE="$CONFIG_DIR/settings.json"
@@ -712,11 +711,17 @@ DETAIL=$(find "$HOME_TWO_REAL" -name hosted-job-build.log -print -quit)
 [ -n "$DETAIL" ] || fail "no hosted-job-build.log detail file under $HOME_TWO_REAL"
 HOST_LOGS=$(find "$HOME_TWO_REAL/${BONGOS_LOG_PATH%/*}" -name 'engine-host-*.log' 2>/dev/null)
 [ -n "$HOST_LOGS" ] || fail "no engine host log under $HOME_TWO_REAL/${BONGOS_LOG_PATH%/*}"
-for file in "$JOB_OUT" "$JOB_ERR" "$DETAIL" $HOST_LOGS "$CHECKOUT/.git/config"; do
+# The common git directory's config and each worktree's own config (config.worktree) as well.
+GIT_CONFIGS=("$CHECKOUT/.git/config")
+COMMON_DIR=$(git -C "$CHECKOUT" rev-parse --path-format=absolute --git-common-dir)
+GIT_CONFIGS+=("$COMMON_DIR/config")
+while IFS= read -r file; do GIT_CONFIGS+=("$file"); done < <(find "$COMMON_DIR" -maxdepth 3 \( -name config -o -name config.worktree \) -type f)
+while IFS= read -r file; do GIT_CONFIGS+=("$file"); done < <(git -C "$CHECKOUT" rev-parse --path-format=absolute --git-dir | sed 's|$|/config.worktree|' | while IFS= read -r path; do [ -f "$path" ] && echo "$path"; done)
+for file in "$JOB_OUT" "$JOB_ERR" "$DETAIL" $HOST_LOGS "${GIT_CONFIGS[@]}"; do
   [ -f "$file" ] || fail "$file is missing"
   ! grep -qF -e "$DEMO_TOKEN_VALUE" -e "$PROJECT_TOKEN_VALUE" "$file" || fail "a token value is in $file"
 done
-say "smoke: no token value in the job log, its detail file, the engine host log or the checkout's .git/config"
+say "smoke: no token value in the job log, its detail file, the engine host log or the checkout's git configuration files (${#GIT_CONFIGS[@]})"
 say "smoke: github job exited 0 with its lane at rest; its log holds no task text: $(tr '\n' '|' <"$JOB_OUT")"
 
 # ---------------------------------------------------------------------------------------------
@@ -931,11 +936,10 @@ say "smoke: the cancel record ended the job; the task was given back ($CANCEL_NO
 step "dead job continued: a dead job is given back and the next job continues from pushed work"
 DEAD_CHECKOUT="$RUN/checkout-65-dead"
 # Each job of this stage runs on a fresh runner: a home of its own, as the runner's first.
-HOME_DEAD=/tmp/h3
-HOME_NEXT=/tmp/h4
+HOME_DEAD="$RUN/home3-65"
+HOME_NEXT="$RUN/home4-65"
 for home in "$HOME_DEAD" "$HOME_NEXT"; do
-  mkdir -p "$RUN/home${home#/tmp/h}-65"
-  ln -sfn "$RUN/home${home#/tmp/h}-65" "$home"
+  mkdir -p "$home"
   cp "$HOME_TWO/.gitconfig" "$home/.gitconfig"
 done
 NEXT_CHECKOUT="$RUN/checkout-65-next"
@@ -1173,9 +1177,8 @@ SHIP_ID=$(new_id)
 SHIP_CHECKOUT="$RUN/checkout-65-ship"
 SHIP_OUT="$RUN/job-65-ship.out"
 SHIP_ERR="$RUN/job-65-ship.err"
-HOME_SHIP=/tmp/h5
-mkdir -p "$RUN/home5-65"
-ln -sfn "$RUN/home5-65" "$HOME_SHIP"
+HOME_SHIP="$RUN/home5-65"
+mkdir -p "$HOME_SHIP"
 cp "$HOME_TWO/.gitconfig" "$HOME_SHIP/.gitconfig"
 # The agent CLI of the workflow's defaults (no agent node runs: CI is green at once).
 FAKE_CLAUDE_DIR="$RUN/fake-claude-65"
@@ -1370,9 +1373,8 @@ say "smoke: C-c f G r, s and y showed the requirements, status and sync buffers;
 # ---------------------------------------------------------------------------------------------
 step "refusal under local authority: the same job on a project under local authority is refused"
 LOCAL_CHECKOUT="$RUN/checkout-65-local"
-HOME_LOCAL=/tmp/h6
-mkdir -p "$RUN/home6-65"
-ln -sfn "$RUN/home6-65" "$HOME_LOCAL"
+HOME_LOCAL="$RUN/home6-65"
+mkdir -p "$HOME_LOCAL"
 cp "$HOME_TWO/.gitconfig" "$HOME_LOCAL/.gitconfig"
 # The seed is the project as it was before its hand over: under local authority.
 git clone -q "$SEED" "$LOCAL_CHECKOUT"
@@ -1407,12 +1409,114 @@ done
 for home in "$HOME_TWO" "$HOME_DEAD" "$HOME_NEXT" "$HOME_SHIP"; do
   while IFS= read -r file; do LEAK_FILES+=("$file"); done < <(find "$(cd "$home" && pwd -P)" -name 'hosted-job-*.log')
 done
+# The workflow files themselves: the real generator's output for this private project repository
+# (the fake gh serves stand-ins, which prove nothing). No file means no pass.
+GENERATED_DIR="$RUN/generated-65"
+rm -rf "$GENERATED_DIR"
+mkdir -p "$GENERATED_DIR"
+timeout 120 "$HEADLESS" github generate-files "bongos-smoke/$PROJECT_NAME" "$GENERATED_DIR" >"$LEAK_TEXTS/generated.list" </dev/null ||
+  fail "the real workflow generator failed for the private project repository"
+GENERATED_COUNT=0
+while IFS= read -r file; do
+  [ -s "$file" ] || fail "a generated workflow file is missing or empty: $file"
+  LEAK_FILES+=("$file")
+  GENERATED_COUNT=$((GENERATED_COUNT + 1))
+done <"$LEAK_TEXTS/generated.list"
+[ "$GENERATED_COUNT" -gt 0 ] || fail "the real generator produced no workflow files to search"
 [ "${#LEAK_FILES[@]}" -gt 10 ] || fail "too few outputs to search: ${LEAK_FILES[*]}"
-LEAKS=$(grep -rliF -- "$PROJECT_NAME" "${LEAK_FILES[@]}" 2>/dev/null || true)
+LEAKS=$(grep -rliF -e "$PROJECT_NAME" -e "bongos-smoke/$PROJECT_NAME" "${LEAK_FILES[@]}" 2>/dev/null || true)
 [ -z "$LEAKS" ] || fail "the project repository's name is in what reached the host: $LEAKS: $(grep -rhiF -m3 -- "$PROJECT_NAME" $LEAKS </dev/null | cut -c1-300)"
 say "smoke: the project repository's name is in none of ${#LEAK_FILES[@]} outputs, detail files and gh calls"
 
 # ---------------------------------------------------------------------------------------------
-# The stage that is not built yet. The pull request results a job delivers live in its own work
-# state, which the dispatcher's pass does not read, so its merged-pull-request step finds nothing.
-say "stage-pending merged (waits for results shared with the hosted dispatcher)"
+step "merged unblocks the next task: a merged pull request on the first task's result lets the pass dispatch the second"
+# Two tasks land as a person's commit: the first is of a work kind no rule takes; the second depends
+# on it merging. The first task's result, an open pull request, is on its remote task record, as an
+# engine that set it publishes it there. The dispatcher reads it from that record and asks the
+# provider (the fake gh) for the pull request's state.
+MERGED_FIRST_ID=$(new_id)
+MERGED_SECOND_ID=$(new_id)
+MERGED_PR_NUMBER=90
+MERGED_PR_URL="https://github.com/$CODE_SLUG/pull/$MERGED_PR_NUMBER"
+git -C "$EDIT" fetch -q origin "$PROJECT_BRANCH"
+git -C "$EDIT" checkout -q --detach FETCH_HEAD
+mkdir -p "$EDIT/definitions/tasks/merged-first" "$EDIT/definitions/tasks/merged-second"
+cat >"$EDIT/definitions/tasks/merged-first/task.toml" <<TOML
+schema = 1
+id = "$MERGED_FIRST_ID"
+goal = "The first task, in review"
+kind = "pr-ship"
+created = $(iso_now)
+work_kind = "review-wait"
+
+[[todos]]
+id = "$(new_id)"
+name = "implement"
+TOML
+cat >"$EDIT/definitions/tasks/merged-second/task.toml" <<TOML
+schema = 1
+id = "$MERGED_SECOND_ID"
+goal = "The second task, after the merge"
+kind = "pr-ship"
+created = $(iso_now)
+work_kind = "docs"
+
+[[depends_on]]
+id = "$MERGED_FIRST_ID"
+unblock = "merged"
+
+[[todos]]
+id = "$(new_id)"
+name = "implement"
+TOML
+git -C "$EDIT" add definitions/tasks/merged-first/task.toml definitions/tasks/merged-second/task.toml
+git -C "$EDIT" "${GIT_ID[@]}" commit -qm "two tasks, the second after the first's merge"
+git -C "$EDIT" push -q origin "HEAD:refs/heads/$PROJECT_BRANCH"
+# The first task's remote record, holding its result alone, written by hand.
+MERGED_REF="refs/bongos/state/v1/task/$MERGED_FIRST_ID"
+HANDOFF=$(git -C "$BARE" show main:definitions/project.toml | sed -n 's/^handoff = \([0-9]*\)$/\1/p')
+[ -n "$HANDOFF" ] || fail "no handoff number in the remote's project.toml"
+MERGED_BODY=$(printf '[result]\nkind = "pr"\nurl = "%s"\nstate = "open"\n' "$MERGED_PR_URL")
+MERGED_RECORD_TEXT=$(python3 -I -c 'import json, sys; print("schema = 1\nhandoff = %s\nbody = %s" % (sys.argv[1], json.dumps(sys.argv[2])))' \
+  "$HANDOFF" "$MERGED_BODY")
+MERGED_BLOB=$(printf '%s\n' "$MERGED_RECORD_TEXT" | git -C "$BARE" hash-object -w --stdin)
+MERGED_TREE=$(printf '100644 blob %s\tFORMAT\n100644 blob %s\trecord.toml\n' "$FORMAT_BLOB" "$MERGED_BLOB" | git -C "$BARE" mktree)
+MERGED_COMMIT=$(git -C "$BARE" "${GIT_ID[@]}" commit-tree "$MERGED_TREE" -m "task/$MERGED_FIRST_ID")
+git -C "$BARE" update-ref "$MERGED_REF" "$MERGED_COMMIT"
+# The fake gh lists no runs, so the build start of the dispatcher stage is still pending within its
+# grace and holds slot 1: the pass record that carries it goes, as if that run had been listed.
+git -C "$BARE" update-ref -d refs/bongos/state/v1/hosted/pass
+# The pull request, open at the provider.
+mkdir -p "$FAKE_GH_LOG.prs"
+merged_pr_state() {
+  python3 -I - "$FAKE_GH_LOG.prs/$MERGED_PR_NUMBER.json" "$1" <<PY
+import json, sys
+state = sys.argv[2]
+pr = {"number": $MERGED_PR_NUMBER, "url": "$MERGED_PR_URL", "state": state or "OPEN", "headRefName": "merged-first",
+      "baseRefName": "main", "repo": "$CODE_SLUG", "title": "first"}
+json.dump(pr, open(sys.argv[1], "w"))
+PY
+}
+merged_pr_state OPEN
+fresh_gh_log
+DISPATCH_CHECKOUT="$RUN/checkout-65-dispatch-merged-open"
+git clone -q "$BARE" "$DISPATCH_CHECKOUT"
+DISPATCH_REAL=$(cd "$DISPATCH_CHECKOUT" && pwd -P)
+BLOCKED_OUT=$(dispatch_pass 2>&1) || fail "github dispatch failed: $BLOCKED_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
+poll 120 "the dispatcher's engine host to exit" dispatch_hosts_gone || fail "the dispatcher's engine host still runs"
+[ "$(lane_runs)" = 0 ] || fail "the pass dispatched a lane while the first task's pull request is open: $BLOCKED_OUT ($(cat "$FAKE_GH_LOG"))"
+! grep -qF "pull request of task $MERGED_FIRST_ID is" <<<"$BLOCKED_OUT" || fail "the pass reported the open pull request as settled: $BLOCKED_OUT"
+# The provider now says it is merged: the next pass sees it and dispatches for the second task.
+merged_pr_state MERGED
+fresh_gh_log
+DISPATCH_CHECKOUT="$RUN/checkout-65-dispatch-merged"
+git clone -q "$BARE" "$DISPATCH_CHECKOUT"
+DISPATCH_REAL=$(cd "$DISPATCH_CHECKOUT" && pwd -P)
+UNBLOCKED_OUT=$(dispatch_pass 2>&1) || fail "github dispatch failed: $UNBLOCKED_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
+poll 120 "the dispatcher's engine host to exit" dispatch_hosts_gone || fail "the dispatcher's engine host still runs"
+grep -qF "pull request of task $MERGED_FIRST_ID is merged: $MERGED_PR_URL" <<<"$UNBLOCKED_OUT" ||
+  fail "the pass did not find the first task's pull request merged: $UNBLOCKED_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
+grep -qF "build slot 1 (bongos-lane-build.yml): started" <<<"$UNBLOCKED_OUT" ||
+  fail "the pass did not start build slot 1 for the unblocked second task: $UNBLOCKED_OUT"
+[ "$(lane_runs)" = 1 ] || fail "the lane workflow was not dispatched once after the merge: $(cat "$FAKE_GH_LOG")"
+say "smoke: the first task's pull request merged; the pass dispatched the second task: $(tr '\n' '|' <<<"$UNBLOCKED_OUT")"

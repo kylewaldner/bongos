@@ -82,6 +82,7 @@ fn enabled(cx: &App) -> bool {
 /// them while it is true. Call after `command_palette_hooks::init` and after the settings are
 /// registered.
 pub fn init_palette(cx: &mut App) {
+    crate::graph_mark::register_section(cx);
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
 }

@@ -109,6 +109,8 @@ mod heal_triage_tests;
 #[cfg(test)]
 mod heal_wiring_tests;
 #[cfg(test)]
+mod hosted_watch_tests;
+#[cfg(test)]
 mod notices_tests;
 #[cfg(test)]
 mod perf_tests;
@@ -235,6 +237,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     .detach();
     LandingChecks::register(Arc::new(check.clone()), cx);
     LandingChecks::register(Arc::new(CompatibilityMarkCheck::new(switch.clone())), cx);
+    bongos_lanes::github_host::set_pass_watch(std::rc::Rc::new(hosted_watch_rules), cx);
     register_heal_hooks(
         &switch,
         Arc::new(heal_rows::ProjectStateRows::of_this_machine()),
@@ -250,6 +253,41 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     progress_input::register(cx);
     test_mode::install(cx);
     (check, switch)
+}
+
+/// The rules of the hosted dispatcher pass's watchers step: the declarations in force over the
+/// project's `watchers/` files at the commit the pass reads (the shipped ones with the project's
+/// laid over them, as the watcher host reads them) and the thresholds the watch settings give.
+/// While supervision is off the pass has no watchers step.
+pub fn hosted_watch_rules(
+    files: Result<std::collections::BTreeMap<String, String>, String>,
+    cx: &mut App,
+) -> Option<bongos_lanes::github_host::PassWatchRules> {
+    let settings = SupervisionSettings::get_global(cx);
+    if !settings.enabled {
+        return None;
+    }
+    let handover = bongos_lanes::LanesSettings::try_get(cx)
+        .map_or(0, |lanes| lanes.host.handover_timeout.as_secs());
+    let long_hours = bongos_unattended::UnattendedRunsSettings::try_get(cx).map_or(0, |runs| {
+        u64::try_from(runs.waits.long.num_hours().max(0)).unwrap_or(0)
+    });
+    Some(bongos_lanes::github_host::PassWatchRules {
+        declarations: files.map(|files| watcher_declarations(&files)),
+        thresholds: watch_thresholds(&settings.watch, handover, long_hours),
+    })
+}
+
+/// The declarations in force over the project's `watchers/` files; one that does not check is
+/// left out (a shipped one it would replace stays) and logged.
+pub fn watcher_declarations(
+    files: &std::collections::BTreeMap<String, String>,
+) -> Vec<bongos_supervision_model::watchers::Declaration> {
+    let (declarations, problems) = watcher_folder::effective(files);
+    for (name, problem) in problems {
+        log::warn!("watchers: the declaration {name} is not used: {problem}");
+    }
+    declarations.into_values().collect()
 }
 
 /// The pass thresholds the `supervision.watch` settings give, over the built-in defaults;

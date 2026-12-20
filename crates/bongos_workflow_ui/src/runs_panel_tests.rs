@@ -236,3 +236,27 @@ fn explain_on_the_selected_run_asks_for_that_run(cx: &mut TestAppContext) {
     let key = cx.update(|_, cx| bongos_wait_graph::take_explain_request(cx));
     assert_eq!(key, Some(format!("run:{run}")));
 }
+
+#[gpui::test]
+fn a_hosted_run_shows_its_system_and_url(cx: &mut TestAppContext) {
+    let world = two_task_world();
+    let engine = engine_of(&world, cx);
+    let first = start_task(&engine, &world, LEAF, cx);
+    let second = start_task(&engine, &world, SECOND, cx);
+    let infos = bongos_workflow::runs_panel::HostedRunInfos(
+        [(
+            first.clone(),
+            (
+                "github".to_string(),
+                Some("https://example.test/runs/42".to_string()),
+            ),
+        )]
+        .into(),
+    );
+    let rows = infos.apply(rows_of(&engine));
+    let a = rows.iter().find(|row| row.run == first).unwrap();
+    let b = rows.iter().find(|row| row.run == second).unwrap();
+    assert_eq!(a.system.as_deref(), Some("github"));
+    assert_eq!(a.run_url.as_deref(), Some("https://example.test/runs/42"));
+    assert_eq!((b.system.clone(), b.run_url.clone()), (None, None));
+}

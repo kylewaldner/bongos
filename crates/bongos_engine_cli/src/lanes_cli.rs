@@ -205,6 +205,18 @@ enum GithubWord {
     },
     /// Clone the repositories and set the credentials a hosted job needs.
     Prepare,
+    /// Write the workflow files set up proposes for the private project repository `owner/name`
+    /// of an example project whose workflows another repository hosts (no project is read) into
+    /// a directory, one written path per line.
+    GenerateFiles {
+        /// The project repository, `owner/name`.
+        repository: String,
+        /// The directory the files are written under.
+        directory: String,
+        /// The definitions commit written in each file's header; git's null id when not given.
+        #[arg(long)]
+        definitions_commit: Option<String>,
+    },
     /// Verify a hosted runner and the workflow files on the host, and record the result for the
     /// window that asked (`--nonce <nonce>`).
     VerifyJob {
@@ -216,34 +228,48 @@ enum GithubWord {
 impl GithubWord {
     /// The verb as typed, and the arguments after it as the read mode of the word takes them.
     fn mode_args(&self) -> Vec<String> {
-        let (verb, rest): (&str, Vec<String>) = match self {
-            GithubWord::Requirements { json } | GithubWord::Status { json } => {
-                let verb = if matches!(self, GithubWord::Requirements { .. }) {
-                    "requirements"
-                } else {
-                    "status"
-                };
-                (
-                    verb,
-                    json.then(|| "--json".to_string()).into_iter().collect(),
-                )
-            }
-            GithubWord::Dispatch { args } => ("dispatch", args.clone()),
-            GithubWord::Job { kind, firing } => (
-                "job",
-                kind.iter()
-                    .flat_map(|kind| ["--kind".to_string(), kind.clone()])
-                    .chain(
-                        firing
-                            .iter()
-                            .flat_map(|firing| ["--firing".to_string(), firing.clone()]),
+        let (verb, rest): (&str, Vec<String>) =
+            match self {
+                GithubWord::Requirements { json } | GithubWord::Status { json } => {
+                    let verb = if matches!(self, GithubWord::Requirements { .. }) {
+                        "requirements"
+                    } else {
+                        "status"
+                    };
+                    (
+                        verb,
+                        json.then(|| "--json".to_string()).into_iter().collect(),
                     )
-                    .collect(),
-            ),
-            GithubWord::Finish { args } => ("finish", args.clone()),
-            GithubWord::Prepare => ("prepare", Vec::new()),
-            GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
-        };
+                }
+                GithubWord::Dispatch { args } => ("dispatch", args.clone()),
+                GithubWord::Job { kind, firing } => (
+                    "job",
+                    kind.iter()
+                        .flat_map(|kind| ["--kind".to_string(), kind.clone()])
+                        .chain(
+                            firing
+                                .iter()
+                                .flat_map(|firing| ["--firing".to_string(), firing.clone()]),
+                        )
+                        .collect(),
+                ),
+                GithubWord::Finish { args } => ("finish", args.clone()),
+                GithubWord::Prepare => ("prepare", Vec::new()),
+                GithubWord::GenerateFiles {
+                    repository,
+                    directory,
+                    definitions_commit,
+                } => (
+                    "generate-files",
+                    [repository.clone(), directory.clone()]
+                        .into_iter()
+                        .chain(definitions_commit.iter().flat_map(|commit| {
+                            ["--definitions-commit".to_string(), commit.clone()]
+                        }))
+                        .collect(),
+                ),
+                GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
+            };
         std::iter::once("github".to_string())
             .chain(std::iter::once(verb.to_string()))
             .chain(rest)
@@ -667,6 +693,30 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     };
     if let Err(text) = check_lanes(&parsed.word).and_then(|()| check_fields(&parsed.word)) {
         return Outcome::fail(EXIT_USAGE, text);
+    }
+    // Writes files and needs no project, host or setting.
+    if let Word::Github {
+        verb:
+            GithubWord::GenerateFiles {
+                repository,
+                directory,
+                definitions_commit,
+            },
+    } = &parsed.word
+    {
+        return match bongos_hosted::generate_files::generate_files(
+            repository,
+            std::path::Path::new(directory),
+            definitions_commit.as_deref(),
+        ) {
+            Ok(paths) => Outcome::done(
+                paths
+                    .iter()
+                    .map(|path| format!("{}\n", path.display()))
+                    .collect::<String>(),
+            ),
+            Err(text) => Outcome::fail(EXIT_USAGE, format!("github generate-files: {text}")),
+        };
     }
     let project = select_project(parsed.project.as_deref(), env);
     let runner = project

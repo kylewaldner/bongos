@@ -51,13 +51,18 @@ impl RunsPanel {
     }
 
     fn all(&self, cx: &App) -> Vec<RunRow> {
-        cx.try_global::<WorkflowEngine>()
+        let rows = cx
+            .try_global::<WorkflowEngine>()
             .map(|engine| {
                 RunRow::all_with(&engine.lifecycle(), &|run| {
                     wait_arrival::read(engine, run, cx)
                 })
             })
-            .unwrap_or_default()
+            .unwrap_or_default();
+        match cx.try_global::<bongos_workflow::runs_panel::HostedRunInfos>() {
+            Some(infos) => infos.apply(rows),
+            None => rows,
+        }
     }
 
     /// The rows shown now.
@@ -133,6 +138,17 @@ impl RunsPanel {
     }
 
     /// Opens the run view of the selected run.
+    /// Opens the page of the selected hosted run in the browser (`o`).
+    pub fn open_run_url(&mut self, cx: &mut Context<Self>) {
+        let url = self
+            .selected(cx)
+            .and_then(|run| self.rows(cx).into_iter().find(|row| row.run == run))
+            .and_then(|row| row.run_url);
+        if let Some(url) = url {
+            cx.open_url(&url);
+        }
+    }
+
     pub fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = self.selected(cx) else {
             return;
@@ -159,6 +175,7 @@ impl RunsPanel {
             "p" => self.cycle_project(cx),
             "s" => self.cycle_state(cx),
             "c" => self.clear_filters(cx),
+            "o" => self.open_run_url(cx),
             _ => {}
         }
     }
@@ -203,6 +220,16 @@ impl RunsPanel {
                     .size(LabelSize::Small)
                     .color(Color::Muted),
             );
+        if let Some(system) = &row.system {
+            line = line.child(Label::new(system.clone()).size(LabelSize::Small));
+        }
+        if let Some(url) = &row.run_url {
+            line = line.child(
+                Label::new(url.clone())
+                    .size(LabelSize::Small)
+                    .color(Color::Accent),
+            );
+        }
         if let Some(reason) = cap_label(row) {
             line = line.child(
                 Label::new(reason)

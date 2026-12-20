@@ -2429,3 +2429,20 @@ fn the_authority_of_a_project_toml_is_read_from_its_authority_table() {
     );
     assert_eq!(names_github_authority("not = [toml"), None);
 }
+
+#[test]
+fn github_generate_files_prints_each_written_path_and_needs_no_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let outcome = fake.run(&format!(
+        "github generate-files owner/name {}",
+        directory.path().display()
+    ));
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    let paths: Vec<&str> = outcome.stdout.lines().collect();
+    assert!(!paths.is_empty());
+    for path in paths {
+        assert!(std::path::Path::new(path).is_file(), "{path}");
+    }
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
