@@ -33,6 +33,7 @@ use serde_json::Value;
 
 pub use bongos_workflow_model::SpreadLimit;
 
+use crate::dispatch_agent::object_result;
 use crate::lifecycle::{RUN_FILE, definition_copy_dir};
 use crate::reports::QUESTION_FIELD;
 use crate::runtime::RunBinding;
@@ -332,19 +333,32 @@ fn freeze(
     }
     if let Some(rest) = read.strip_prefix("nodes.") {
         let node = rest.split('.').next().unwrap_or_default();
-        // The finish a local rendering reads (`add_results`): the last succeeded one of the
-        // node in any branch, which must be one enclosing the fan.
-        let last = state
-            .finished
-            .iter()
-            .rev()
-            .find(|finished| finished.key.node == node && finished.succeeded());
+        // What a local rendering reads (`add_results`): the fields of every succeeded object
+        // result of the node in any branch, a later one over an earlier. The last such finish
+        // must be one enclosing the fan.
+        let mut merged = serde_json::Map::new();
+        let mut last = None;
+        for finished in &state.finished {
+            if finished.key.node != node {
+                continue;
+            }
+            let Some(fields) = object_result(finished) else {
+                continue;
+            };
+            merged.extend(
+                fields
+                    .iter()
+                    .map(|(field, value)| (field.clone(), value.clone())),
+            );
+            last = Some(finished);
+        }
         let Some(finished) = last.filter(|finished| fan.branch.starts_with(&finished.key.branch))
         else {
             return Err("a result of no key upstream of the fan".to_string());
         };
-        let result = finished.result.clone().unwrap_or(Value::Null);
-        frozen.upstream.insert(finished.key.to_string(), result);
+        frozen
+            .upstream
+            .insert(finished.key.to_string(), Value::Object(merged));
         return Ok(());
     }
     Err("which is not frozen into the request".to_string())

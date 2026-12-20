@@ -408,6 +408,44 @@ fn the_static_check_freezes_upstream_results_and_keeps_a_node_not_upstream() {
 }
 
 #[test]
+fn a_frozen_result_merges_field_by_field_and_skips_a_non_object_finish() {
+    let node = parse(SPREAD).unwrap().node("each").unwrap().clone();
+    let split = NodeKey::new("split", 1);
+    let finish = |try_number: u32, result: Value| Event::NodeFinished {
+        key: split.clone(),
+        try_number,
+        result: Some(result),
+        failure: None,
+        cost_usd: 0.0,
+        turns: None,
+        elapsed_ms: 0,
+        session_id: None,
+        confinement_refusals: Vec::new(),
+        tokens: None,
+        stop: Default::default(),
+    };
+    let state = replay(&[
+        Event::Created,
+        finish(1, json!({ "items": ["a"], "note": "first" })),
+        finish(2, json!({ "items": ["b"] })),
+        finish(3, json!("not an object")),
+    ]);
+    let frozen = static_check(
+        &node,
+        &state,
+        &split,
+        &[each(0)],
+        &[],
+        Some("{{nodes.split.items}} {{nodes.split.note}}"),
+    )
+    .unwrap();
+    assert_eq!(
+        frozen.upstream.get("split#1"),
+        Some(&json!({ "items": ["b"], "note": "first" }))
+    );
+}
+
+#[test]
 fn a_run_run_value_read_by_an_agent_node_is_kept_naming_why() {
     let node = parse(SPREAD).unwrap().node("each").unwrap().clone();
     let state = replay(&[Event::Created]);
@@ -655,6 +693,55 @@ fn a_run_that_ends_with_placed_keys_tells_the_seam_once() {
     let state = runtime.state(RUN).unwrap();
     assert_eq!(state.lifecycle(), Lifecycle::Ended(EndState::Succeeded));
     assert_eq!(placement.seam().cancelled, vec![RUN.to_string()]);
+}
+
+/// [`SPREAD`] with a `check` after the join that sends the run round again while it says so.
+fn looping_spread() -> String {
+    let text = SPREAD
+        .replace(
+            "routes = [{ to = \"done\" }]",
+            "routes = [{ to = \"check\" }]",
+        )
+        .replace(
+            "[ends.done]",
+            "[nodes.check]\nkind = \"agent\"\noutput = { status = { type = \"choice\", values = [\"again\", \"ok\"] } }\nroutes = [\n  { when = { status = \"again\" }, to = \"split\", max_passes = 3 },\n  { when = { status = \"ok\" }, to = \"done\" },\n]\n\n[ends.done]",
+        );
+    assert_ne!(text, SPREAD);
+    text
+}
+
+#[test]
+fn a_reopened_run_that_places_again_tells_the_seam_again() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let text = looping_spread();
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    // `check` fails its first three starts (the run fails), then asks for one more round.
+    runtime
+        .runner_mut()
+        .fail("check", 3)
+        .script_next("check", json!({ "status": "again" }))
+        .script("check", json!({ "status": "ok" }));
+    settle(&mut runtime);
+    for index in 0..3 {
+        placement.tell(finished(each(index), "did it"));
+    }
+    settle(&mut runtime);
+    let state = runtime.state(RUN).unwrap();
+    assert_eq!(state.lifecycle(), Lifecycle::Ended(EndState::Failed));
+    assert_eq!(placed_count(&events(&runtime)), 1);
+    assert_eq!(placement.seam().cancelled, vec![RUN.to_string()]);
+
+    // The retry reopens the run, which goes round and places the fan a second time.
+    runtime.rerun(RUN, NodeKey::new("check", 1)).unwrap();
+    settle(&mut runtime);
+    assert_eq!(placed_count(&events(&runtime)), 2);
+    runtime.cancel(RUN).unwrap();
+    assert_eq!(
+        placement.seam().cancelled,
+        vec![RUN.to_string(), RUN.to_string()]
+    );
 }
 
 #[test]

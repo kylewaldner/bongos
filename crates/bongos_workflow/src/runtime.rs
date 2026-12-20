@@ -2051,6 +2051,7 @@ impl<R: Runner> Runtime<R> {
         self.queue.retain(|queued| *queued != run.id);
         self.settling.retain(|settling| *settling != run.id);
         self.held_back.remove(&run.id);
+        self.placement_released.remove(&run.id);
         self.start_gates.forget_run(&run.id);
         self.runner.unbind(&run.id);
         // A run dropped here (a restart, a handover) takes its grant with it.
@@ -2845,6 +2846,9 @@ impl<R: Runner> Runtime<R> {
     fn spread(&mut self, index: usize, fan: NodeKey, keys: Vec<NodeKey>) {
         match self.place_spread(index, &fan, &keys) {
             Ok(request) => {
+                // A run a retry reopened can place again: that placement is to be released too.
+                let id = self.runs[index].id.clone();
+                self.placement_released.remove(&id);
                 self.runs[index].append_all(vec![Event::FanPlaced { fan, request, keys }])
             }
             Err(reason) => {
