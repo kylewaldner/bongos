@@ -1414,7 +1414,7 @@ done
 GENERATED_DIR="$RUN/generated-65"
 rm -rf "$GENERATED_DIR"
 mkdir -p "$GENERATED_DIR"
-cargo run -q -p bongos_hosted --example generate_host_files -- "bongos-smoke/$PROJECT_NAME" "$GENERATED_DIR" >"$LEAK_TEXTS/generated.list" ||
+timeout 120 "$HEADLESS" github generate-files "bongos-smoke/$PROJECT_NAME" "$GENERATED_DIR" >"$LEAK_TEXTS/generated.list" </dev/null ||
   fail "the real workflow generator failed for the private project repository"
 GENERATED_COUNT=0
 while IFS= read -r file; do

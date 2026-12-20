@@ -1,19 +1,17 @@
-//! Writes the workflow files that set up would put on the host, for a private project repository
-//! named on the command line, into a directory: `generate_host_files <owner/name> <directory>`.
-//! The files come from the real set-up proposal (`propose`), so a check can search them.
+//! `github generate-files <owner/name> <directory>`: writes the workflow files that set up would
+//! put on the host, for a private project repository, into a directory. The files come from the
+//! real set-up proposal (`propose`), so a check can search them.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bongos_forge::{CallOptions, RepoRef};
-use bongos_hosted::set_up::{SetUpInput, propose};
 use bongos_hosted_model::generate::GenerateOptions;
 use bongos_hosted_model::plan::fixtures::private_with_host;
 
-fn main() -> Result<(), String> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let [project, directory] = args.as_slice() else {
-        return Err("usage: generate_host_files <owner/name> <directory>".to_string());
-    };
+use crate::set_up::{SetUpInput, propose};
+
+/// Writes the proposed files for `project` under `directory` and returns the written paths.
+pub fn generate_files(project: &str, directory: &Path) -> Result<Vec<PathBuf>, String> {
     let input = SetUpInput {
         local_authority: false,
         plan: private_with_host().build(),
@@ -29,13 +27,14 @@ fn main() -> Result<(), String> {
     if proposal.files.is_empty() {
         return Err("set up proposed no files".to_string());
     }
+    let mut written = Vec::new();
     for file in &proposal.files {
-        let path = Path::new(directory).join(&file.path);
+        let path = directory.join(&file.path);
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
         }
         std::fs::write(&path, &file.content).map_err(|error| error.to_string())?;
-        println!("{}", path.display());
+        written.push(path);
     }
-    Ok(())
+    Ok(written)
 }

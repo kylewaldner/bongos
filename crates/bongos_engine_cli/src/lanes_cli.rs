@@ -205,6 +205,14 @@ enum GithubWord {
     },
     /// Clone the repositories and set the credentials a hosted job needs.
     Prepare,
+    /// Write the workflow files set up would put on the host for a private project repository
+    /// into a directory, one written path per line.
+    GenerateFiles {
+        /// The project repository, `owner/name`.
+        repository: String,
+        /// The directory the files are written under.
+        directory: String,
+    },
     /// Verify a hosted runner and the workflow files on the host, and record the result for the
     /// window that asked (`--nonce <nonce>`).
     VerifyJob {
@@ -242,6 +250,13 @@ impl GithubWord {
             ),
             GithubWord::Finish { args } => ("finish", args.clone()),
             GithubWord::Prepare => ("prepare", Vec::new()),
+            GithubWord::GenerateFiles {
+                repository,
+                directory,
+            } => (
+                "generate-files",
+                vec![repository.clone(), directory.clone()],
+            ),
             GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
         };
         std::iter::once("github".to_string())
@@ -667,6 +682,27 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     };
     if let Err(text) = check_lanes(&parsed.word).and_then(|()| check_fields(&parsed.word)) {
         return Outcome::fail(EXIT_USAGE, text);
+    }
+    // Writes files and needs no project, host or setting.
+    if let Word::Github {
+        verb: GithubWord::GenerateFiles {
+            repository,
+            directory,
+        },
+    } = &parsed.word
+    {
+        return match bongos_hosted::generate_files::generate_files(
+            repository,
+            std::path::Path::new(directory),
+        ) {
+            Ok(paths) => Outcome::done(
+                paths
+                    .iter()
+                    .map(|path| format!("{}\n", path.display()))
+                    .collect::<String>(),
+            ),
+            Err(text) => Outcome::fail(EXIT_USAGE, format!("github generate-files: {text}")),
+        };
     }
     let project = select_project(parsed.project.as_deref(), env);
     let runner = project
