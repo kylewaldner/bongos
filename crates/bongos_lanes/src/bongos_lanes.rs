@@ -94,9 +94,9 @@ pub use dispatcher::{
 };
 pub use done_owners::CLEARED_NO_CHECKS;
 pub use dry_run::{
-    Arrivals, DryRunInputs, HostedWait, dry_run_buffer, dry_run_buffer_in, dry_run_buffer_with,
-    dry_run_text, dry_run_text_with, idle_reasons, idle_reasons_with, no_arrivals, nothing_reason,
-    nothing_reason_with,
+    Arrivals, DryRunInputs, HostedWait, HostedWaits, dry_run_buffer, dry_run_buffer_in,
+    dry_run_buffer_with, dry_run_text, dry_run_text_with, idle_reasons, idle_reasons_with,
+    no_arrivals, nothing_reason, nothing_reason_with,
 };
 pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV, runs_on_label};
 pub use env::{apply_env, second_tree_env, tip_env};
@@ -128,9 +128,9 @@ pub use lane_waits::{
     read_asks, register_needs_you,
 };
 pub use lanes_rows::{
-    CapUsage, HOSTED_PLACE, HostedLaneFacts, HostedRow, LaneRow, LanesViewRows, NeedsYouRow,
-    RowFacts, caps_line, hosted_rows, lanes_view_rows, lanes_view_rows_with, run_lifecycle_text,
-    runs_on_text, time_in_job,
+    CapUsage, HOSTED_PLACE, HostedCapUsage, HostedLaneFacts, HostedRow, LaneRow, LanesViewRows,
+    NeedsYouRow, RowFacts, caps_line, hosted_rows, hosted_rows_of_status, lanes_view_rows,
+    lanes_view_rows_with, run_lifecycle_text, runs_on_text, time_in_job,
 };
 pub use locations::{
     Fallback, LaneLocation, LaneLocations, Layer, LocationInputs, Place, RepositoryPlace,
