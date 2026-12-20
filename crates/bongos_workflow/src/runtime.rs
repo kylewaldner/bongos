@@ -764,15 +764,9 @@ impl LiveRun {
         Ok(())
     }
 
-    /// The number of the next try of `key`: one more than its `NodeStarted` events.
+    /// The number of the next try of `key` ([`record::next_try`]).
     fn next_try(&self, key: &NodeKey) -> u32 {
-        self.events
-            .iter()
-            .filter(
-                |event| matches!(event, Event::NodeStarted { key: started, .. } if started == key),
-            )
-            .count() as u32
-            + 1
+        record::next_try(&self.events, key)
     }
 
     /// The tries in flight that hold a session slot: every one but a checks node's and the
@@ -2776,6 +2770,13 @@ impl<R: Runner> Runtime<R> {
                     state,
                     failure,
                     note: None,
+                });
+            }
+            // Nothing places a spread yet: it is kept, and the next step starts its keys here.
+            Command::Spread { fan, .. } => {
+                self.runs[index].append(Event::FanKept {
+                    fan,
+                    reason: "no placement seam".to_string(),
                 });
             }
         }
