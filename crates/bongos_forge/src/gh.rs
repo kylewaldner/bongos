@@ -13,8 +13,8 @@ use base64::Engine as _;
 use serde::Deserialize;
 
 use crate::{
-    CallOptions, FileContent, Forge, ForgeError, PrInfo, PrRequest, PrState, RepoInfo, RepoRef,
-    RunInfo, SecretScope, WorkflowInfo, WorkflowState, classify,
+    CallOptions, FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo,
+    RepoRef, RunInfo, SecretScope, WorkflowInfo, WorkflowState, classify,
 };
 
 const PR_FIELDS: &str = "number,url,state,headRefName";
@@ -138,6 +138,18 @@ pub fn runs_list_args(repo: &RepoRef, workflow: &str, limit: u32) -> Vec<String>
 
 pub fn run_view_args(repo: &RepoRef, run_id: u64) -> Vec<String> {
     vec![s("api"), format!("repos/{repo}/actions/runs/{run_id}")]
+}
+
+pub fn run_jobs_args(repo: &RepoRef, run_id: u64) -> Vec<String> {
+    vec![
+        s("run"),
+        s("view"),
+        run_id.to_string(),
+        s("--repo"),
+        s(repo.as_str()),
+        s("--json"),
+        s("jobs"),
+    ]
 }
 
 pub fn run_cancel_args(repo: &RepoRef, run_id: u64) -> Vec<String> {
@@ -397,6 +409,47 @@ struct RawApiRun {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawJob {
+    name: String,
+    status: String,
+    #[serde(default)]
+    conclusion: Option<String>,
+    #[serde(default)]
+    url: String,
+    #[serde(default)]
+    started_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawJobs {
+    #[serde(default)]
+    jobs: Vec<RawJob>,
+}
+
+/// The start time a job that has not started shows: none, an empty text or the zero time.
+fn started(text: Option<String>) -> Option<String> {
+    text.filter(|text| !text.is_empty() && !text.starts_with("0001-01-01"))
+}
+
+/// The jobs of `gh run view <id> --json jobs`.
+pub(crate) fn jobs_from_json(out: &str) -> Result<Vec<JobInfo>, ForgeError> {
+    let raw: RawJobs = serde_json::from_str(out)
+        .map_err(|error| ForgeError::Other(format!("unexpected gh output: {error}")))?;
+    Ok(raw
+        .jobs
+        .into_iter()
+        .map(|job| JobInfo {
+            name: job.name,
+            status: job.status,
+            conclusion: job.conclusion.filter(|text| !text.is_empty()),
+            url: job.url,
+            started_at: started(job.started_at),
+        })
+        .collect())
+}
+
+#[derive(Deserialize)]
 struct RawWorkflow {
     id: u64,
     path: String,
@@ -585,6 +638,16 @@ impl Forge for GhForge {
     ) -> Result<(), ForgeError> {
         self.run(opts, &run_cancel_args(repo, run_id), None)
             .map(drop)
+    }
+
+    fn run_jobs(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        run_id: u64,
+    ) -> Result<Vec<JobInfo>, ForgeError> {
+        let out = self.run(opts, &run_jobs_args(repo, run_id), None)?;
+        jobs_from_json(&out)
     }
 
     fn secret_names(
