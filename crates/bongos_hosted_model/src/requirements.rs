@@ -535,16 +535,19 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
 }
 
 /// The paths of the workflow files the generator writes for `plan`: the dispatcher, timer and
-/// verify files, one lane file per hosted kind, and the wake file when another repository hosts
-/// the workflows. The same paths `generate` writes.
+/// verify files, one lane file per hosted kind, the fan file with a `caps.fan_out` above 0, and
+/// the wake file when another repository hosts the workflows. The same paths `generate` writes.
 pub fn workflow_files(plan: &HostedPlan) -> Vec<String> {
-    use crate::generate::{DISPATCH_FILE, TIMER_FILE, VERIFY_FILE, lane_file};
+    use crate::generate::{DISPATCH_FILE, TIMER_FILE, VERIFY_FILE, fan_file, lane_file};
     let mut files = vec![
         DISPATCH_FILE.to_string(),
         TIMER_FILE.to_string(),
         VERIFY_FILE.to_string(),
     ];
     files.extend(plan.kinds.iter().map(|kind| lane_file(&kind.name)));
+    if plan.has_fan_file() {
+        files.push(fan_file());
+    }
     if !plan.is_empty() && plan.host.is_separate() {
         files.push(WAKE_WORKFLOW_FILE.to_string());
     }

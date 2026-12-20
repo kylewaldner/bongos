@@ -183,19 +183,20 @@ pub(crate) fn served() -> String {
     format!("# generated\n{HASH_MARKER}{HASH}\nname: x\n")
 }
 
-/// A store with a passed verify of every file the pass uses.
+/// A store with a passed verify of every file the pass uses (with the default `caps.fan_out`).
 pub(crate) fn verified_store(forge: &Arc<FakeForge>, kinds: &[&str]) -> FakeStore {
     let store = FakeStore::new(forge);
     let kinds: Vec<String> = kinds.iter().map(|k| k.to_string()).collect();
+    let fan_out = HostedSettings::default().caps.fan_out;
     let record = VerifyRecord {
         nonce: "n".into(),
         passed: true,
         checks: Vec::new(),
-        hashes: verify_paths(&kinds)
+        hashes: verify_paths(&kinds, fan_out)
             .into_iter()
             .map(|path| (path, HASH.to_string()))
             .collect(),
-        contents: verify_paths(&kinds)
+        contents: verify_paths(&kinds, fan_out)
             .into_iter()
             .map(|path| (path, content_hash(&served())))
             .collect(),
@@ -332,6 +333,51 @@ fn dispatch_off_calls_no_dispatch_and_says_why() {
     let record = store.pass_record().unwrap();
     assert!(record.started.is_empty());
     assert!(record.skipped.iter().any(|s| s.contains("dispatch is off")));
+}
+
+#[test]
+fn dispatch_verify_paths_include_the_fan_file_with_a_fan_cap() {
+    let fan = ".github/workflows/bongos-fan.yml".to_string();
+    let kinds = vec!["build".to_string()];
+    let paths = verify_paths(&kinds, 4);
+    assert_eq!(paths.last(), Some(&fan));
+    assert_eq!(paths.iter().filter(|path| **path == fan).count(), 1);
+    assert!(!verify_paths(&kinds, 0).contains(&fan));
+    // No hosted kind: no fan file, whatever the cap.
+    assert!(!verify_paths(&[], 4).contains(&fan));
+}
+
+#[test]
+fn dispatch_an_unverified_fan_file_starts_nothing() {
+    let forge = forge();
+    let store = FakeStore::new(&forge);
+    // A record of every file but the fan file.
+    let paths: Vec<String> = verify_paths(&["build".to_string()], 0);
+    let record = VerifyRecord {
+        nonce: "n".into(),
+        passed: true,
+        checks: Vec::new(),
+        hashes: paths
+            .iter()
+            .map(|path| (path.clone(), HASH.to_string()))
+            .collect(),
+        contents: paths
+            .iter()
+            .map(|path| (path.clone(), content_hash(&served())))
+            .collect(),
+    };
+    store.put(
+        RecordKey::Hosted(VERIFY_RECORD.into()),
+        &toml::to_string(&record).unwrap(),
+    );
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let report = pass(&store, &forge, &ready(&[("build", 1)]), &opts).unwrap();
+    assert_eq!(report.plan.held, Some(Hold::VerifyNotPassed));
+    assert!(
+        report.text().contains("bongos-fan.yml was not verified"),
+        "{}",
+        report.text()
+    );
 }
 
 #[test]
