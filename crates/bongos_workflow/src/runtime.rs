@@ -978,6 +978,8 @@ pub struct Runtime<R: Runner> {
     /// Where a spreading fan-out is placed ([`Runtime::set_fan_placement`]); with none every
     /// spread is kept here and runs as a plain fan-out.
     fan_placement: Option<Box<dyn FanPlacement>>,
+    /// The runs the placement was told to give up (once each, whichever way the run ended).
+    placement_released: BTreeSet<String>,
 }
 
 /// Why a spread is kept when no placement is set.
@@ -1015,6 +1017,7 @@ impl<R: Runner> Runtime<R> {
             test_mode_rules: Vec::new(),
             gate_rules: None,
             fan_placement: None,
+            placement_released: BTreeSet::new(),
         }
     }
 
@@ -1755,14 +1758,49 @@ impl<R: Runner> Runtime<R> {
     pub fn cancel(&mut self, id: &str) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         self.stop_in_flight(&[index]);
-        if let Some(placement) = self.fan_placement.as_mut() {
-            placement.cancel(id);
-        }
+        self.release_placed(id);
         self.drop_landings(index);
         self.runs[index].append(Event::Cancelled);
         self.hold(index);
         self.notify_drained();
         Ok(())
+    }
+
+    /// Tells the placement once to give up what of run `id` is placed.
+    fn release_placed(&mut self, id: &str) {
+        if let Some(placement) = self.fan_placement.as_mut()
+            && self.placement_released.insert(id.to_string())
+        {
+            placement.cancel(id);
+        }
+    }
+
+    /// Gives up what a run that ended (whichever way) had placed, once per run.
+    fn release_ended_placements(&mut self) {
+        if self.fan_placement.is_none() {
+            return;
+        }
+        let ended: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|run| {
+                !self.placement_released.contains(&run.id)
+                    && run
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, Event::FanPlaced { .. }))
+            })
+            // Over, not only with keys still placed: a join that takes its first branch ends
+            // the others as failed finishes, which also takes them out of the placed set.
+            .filter(|run| {
+                let state = run.state();
+                state.cancelled || state.ended.is_some()
+            })
+            .map(|run| run.id.clone())
+            .collect();
+        for id in ended {
+            self.release_placed(&id);
+        }
     }
 
     /// Refuses the start of run `id`: appends a failed `Ended` with `failure`, then `Cancelled`,
@@ -2625,6 +2663,7 @@ impl<R: Runner> Runtime<R> {
     /// slot.
     fn step_runs(&mut self) -> bool {
         let mut changed = self.take_fan_news();
+        self.release_ended_placements();
         for index in 0..self.runs.len() {
             // A run executing only for a verification process of its success end gets no
             // command: what it waits for is its checks.
@@ -2832,6 +2871,8 @@ impl<R: Runner> Runtime<R> {
             return Err(NO_PLACEMENT_SEAM.to_string());
         }
         let spec = self.fan_spec(index, fan, keys)?;
+        // A spread wider than the limit is kept only when it asks for `inside`; `over_limit`
+        // `refuse` is the definition validator's, and the runtime keeps such a fan here as well.
         fan_placement::size_check(keys.len(), fan_placement::spread_limit().as_ref())?;
         let placement = self
             .fan_placement
@@ -3520,6 +3561,7 @@ impl<R: Runner> Runtime<R> {
         // Only an agent step runs under the tool-call policy (a program's try directory has a
         // `policy.json` of its own, the sandbox's). A try placed elsewhere ran under that
         // place's policy: nothing of it is here to read.
+        // The placement side owns policy enforcement for a placed branch (see `FanNews`).
         let placed = self.runs[index].state().placed.contains_key(&finish.key);
         let is_agent = self.runs[index]
             .definition

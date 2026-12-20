@@ -13,6 +13,8 @@
 //!   finish of that node whose branch encloses the fan's (frozen into [`FanSpec::upstream`]).
 //!   So `run.*`, `task.*`, `branches.*`, an input with no value and a node not upstream all keep
 //!   it;
+//! - a program node (`script` or a `use` program), which is handed the whole state document of
+//!   the run, none of which is frozen;
 //! - an environment wait (the node polls, is the `wait` program, or one of its keys waits), a
 //!   pool (`needs`), a person's question (a gate, or the engine-owned question field), or a
 //!   session resumed from an earlier try.
@@ -23,7 +25,7 @@
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
-use bongos_workflow_model::definition::{Definition, Node};
+use bongos_workflow_model::definition::{Definition, Node, NodeKind};
 use bongos_workflow_model::inputs::Input;
 use bongos_workflow_model::template::references;
 use bongos_workflow_model::{Failure, NodeKey, RunState, RunToml};
@@ -98,7 +100,9 @@ pub enum Placed {
 /// What a placement heard of the branches it placed.
 #[derive(Debug, Clone, PartialEq)]
 pub enum FanNews {
-    /// The placed `key` of `run` finished its try, with its typed result or its failure.
+    /// The placed `key` of `run` finished its try, with its typed result or its failure. The
+    /// runtime runs no policy proof for a placed key: the placement side owns enforcement of the
+    /// tool-call policy for the branches it placed, and reports a violation as a failure here.
     Finished {
         run: String,
         key: NodeKey,
@@ -126,9 +130,11 @@ pub enum FanNews {
 pub trait FanPlacement: Send {
     /// Places the branches of `spec`; a placement that cannot is [`Placed::Kept`].
     fn place(&mut self, spec: FanSpec) -> Placed;
-    /// What happened since the last call, without waiting.
+    /// What happened since the last call, without waiting. A [`FanNews::Finished`] is taken as
+    /// proven: the placement side owns policy enforcement for placed branches.
     fn news(&mut self) -> Vec<FanNews>;
-    /// The run was cancelled: whatever of it is placed is given up.
+    /// The run was cancelled, or ended after placing branches (a join that takes its first
+    /// branch ends the rest): whatever of it is placed is given up. Called once per run.
     fn cancel(&mut self, run: &str);
 }
 
@@ -236,6 +242,11 @@ pub fn static_check(
     {
         return Err(format!("{key} waits on its environment"));
     }
+    if node.kind.value == NodeKind::Program {
+        return Err(format!(
+            "node '{name}' is a program node and reads the engine state"
+        ));
+    }
     if node.needs.is_some() {
         return Err(format!("node '{name}' waits for a pool"));
     }
@@ -321,12 +332,15 @@ fn freeze(
     }
     if let Some(rest) = read.strip_prefix("nodes.") {
         let node = rest.split('.').next().unwrap_or_default();
-        let upstream = state.finished.iter().rev().find(|finished| {
-            finished.key.node == node
-                && finished.succeeded()
-                && fan.branch.starts_with(&finished.key.branch)
-        });
-        let Some(finished) = upstream else {
+        // The finish a local rendering reads (`add_results`): the last succeeded one of the
+        // node in any branch, which must be one enclosing the fan.
+        let last = state
+            .finished
+            .iter()
+            .rev()
+            .find(|finished| finished.key.node == node && finished.succeeded());
+        let Some(finished) = last.filter(|finished| fan.branch.starts_with(&finished.key.branch))
+        else {
             return Err("a result of no key upstream of the fan".to_string());
         };
         let result = finished.result.clone().unwrap_or(Value::Null);
