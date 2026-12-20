@@ -80,9 +80,9 @@
 #      hand over (local authority) exits non-zero with the authority refusal and writes nothing.
 #  13. no leak: the project repository has an invented name, found in none of the job and pass
 #      outputs, the jobs' detail files, the fake gh's calls and the pull request it opened.
-# The stage that follows is not built yet; the scenario prints a `stage-pending <name>` line for it
-# and returns 0 after the passing stages:
-#   merged (the results the jobs deliver are not shared with the hosted dispatcher).
+#  14. merged unblocks the next task: the first task's result is an open pull request, the second
+#      task depends on its merge; the pass dispatches nothing, the fake gh then says the pull
+#      request is merged, and the next pass reports the merge and dispatches for the second task.
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -1415,6 +1415,84 @@ LEAKS=$(grep -rliF -- "$PROJECT_NAME" "${LEAK_FILES[@]}" 2>/dev/null || true)
 say "smoke: the project repository's name is in none of ${#LEAK_FILES[@]} outputs, detail files and gh calls"
 
 # ---------------------------------------------------------------------------------------------
-# The stage that is not built yet. The pull request results a job delivers live in its own work
-# state, which the dispatcher's pass does not read, so its merged-pull-request step finds nothing.
-say "stage-pending merged (waits for results shared with the hosted dispatcher)"
+step "merged unblocks the next task: a merged pull request on the first task's result lets the pass dispatch the second"
+# Two tasks land as a person's commit: the first (of a work kind no rule takes) holds a pull request
+# as its result, open; the second depends on it merging. The dispatcher reads the pull request from
+# the work tree it fetched and asks the provider (the fake gh) for its state.
+MERGED_FIRST_ID=$(new_id)
+MERGED_SECOND_ID=$(new_id)
+MERGED_PR_NUMBER=90
+MERGED_PR_URL="https://github.com/$CODE_SLUG/pull/$MERGED_PR_NUMBER"
+git -C "$EDIT" fetch -q origin "$PROJECT_BRANCH"
+git -C "$EDIT" checkout -q --detach FETCH_HEAD
+mkdir -p "$EDIT/definitions/tasks/merged-first" "$EDIT/definitions/tasks/merged-second"
+cat >"$EDIT/definitions/tasks/merged-first/task.toml" <<TOML
+schema = 1
+id = "$MERGED_FIRST_ID"
+goal = "The first task, in review"
+kind = "pr-ship"
+created = $(iso_now)
+work_kind = "review-wait"
+
+[result]
+kind = "pr"
+url = "$MERGED_PR_URL"
+state = "open"
+
+[[todos]]
+id = "$(new_id)"
+name = "implement"
+TOML
+cat >"$EDIT/definitions/tasks/merged-second/task.toml" <<TOML
+schema = 1
+id = "$MERGED_SECOND_ID"
+goal = "The second task, after the merge"
+kind = "pr-ship"
+created = $(iso_now)
+work_kind = "docs"
+
+[[depends_on]]
+id = "$MERGED_FIRST_ID"
+unblock = "merged"
+
+[[todos]]
+id = "$(new_id)"
+name = "implement"
+TOML
+git -C "$EDIT" add definitions/tasks/merged-first/task.toml definitions/tasks/merged-second/task.toml
+git -C "$EDIT" "${GIT_ID[@]}" commit -qm "two tasks, the second after the first's merge"
+git -C "$EDIT" push -q origin "HEAD:refs/heads/$PROJECT_BRANCH"
+# The pull request, open at the provider.
+mkdir -p "$FAKE_GH_LOG.prs"
+merged_pr_state() {
+  python3 -I - "$FAKE_GH_LOG.prs/$MERGED_PR_NUMBER.json" "$1" <<PY
+import json, sys
+state = sys.argv[2]
+pr = {"number": $MERGED_PR_NUMBER, "url": "$MERGED_PR_URL", "state": state or "OPEN", "headRefName": "merged-first",
+      "baseRefName": "main", "repo": "$CODE_SLUG", "title": "first"}
+json.dump(pr, open(sys.argv[1], "w"))
+PY
+}
+merged_pr_state OPEN
+fresh_gh_log
+DISPATCH_CHECKOUT="$RUN/checkout-65-dispatch-merged-open"
+git clone -q "$BARE" "$DISPATCH_CHECKOUT"
+DISPATCH_REAL=$(cd "$DISPATCH_CHECKOUT" && pwd -P)
+BLOCKED_OUT=$(dispatch_pass 2>&1) || fail "github dispatch failed: $BLOCKED_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
+poll 120 "the dispatcher's engine host to exit" dispatch_hosts_gone || fail "the dispatcher's engine host still runs"
+[ "$(lane_runs)" = 0 ] || fail "the pass dispatched a lane while the first task's pull request is open: $BLOCKED_OUT ($(cat "$FAKE_GH_LOG"))"
+! grep -qF "pull request of task $MERGED_FIRST_ID is" <<<"$BLOCKED_OUT" || fail "the pass reported the open pull request as settled: $BLOCKED_OUT"
+# The provider now says it is merged: the next pass sees it and dispatches for the second task.
+merged_pr_state MERGED
+fresh_gh_log
+DISPATCH_CHECKOUT="$RUN/checkout-65-dispatch-merged"
+git clone -q "$BARE" "$DISPATCH_CHECKOUT"
+DISPATCH_REAL=$(cd "$DISPATCH_CHECKOUT" && pwd -P)
+UNBLOCKED_OUT=$(dispatch_pass 2>&1) || fail "github dispatch failed: $UNBLOCKED_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
+poll 120 "the dispatcher's engine host to exit" dispatch_hosts_gone || fail "the dispatcher's engine host still runs"
+grep -qF "pull request of task $MERGED_FIRST_ID is merged: $MERGED_PR_URL" <<<"$UNBLOCKED_OUT" ||
+  fail "the pass did not find the first task's pull request merged: $UNBLOCKED_OUT (gh calls: $(cat "$FAKE_GH_LOG"))"
+grep -qF "build slot 1 (bongos-lane-build.yml): started" <<<"$UNBLOCKED_OUT" ||
+  fail "the pass did not start build slot 1 for the unblocked second task: $UNBLOCKED_OUT"
+[ "$(lane_runs)" = 1 ] || fail "the lane workflow was not dispatched once after the merge: $(cat "$FAKE_GH_LOG")"
+say "smoke: the first task's pull request merged; the pass dispatched the second task: $(tr '\n' '|' <<<"$UNBLOCKED_OUT")"
