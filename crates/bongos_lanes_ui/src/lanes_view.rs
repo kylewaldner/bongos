@@ -220,6 +220,10 @@ pub trait LanesSource {
     fn source_note(&self, _now: u64, _cx: &App) -> Option<String> {
         None
     }
+    /// The live hosted jobs per cap, for the header's caps line.
+    fn hosted_caps(&self, _cx: &App) -> Vec<bongos_lanes::CapUsage> {
+        Vec::new()
+    }
     /// The lanes' status, from the run state and records.
     fn status(&self, cx: &App) -> Result<LanesStatus>;
     /// A dry run of the same moment, for the ready and waiting counts and the reason of an idle
@@ -273,6 +277,10 @@ impl LanesSource for StoreLanes {
     fn run_lifecycle(&self, run: &str, cx: &App) -> Option<String> {
         let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
         bongos_lanes::run_lifecycle_text(&engine.lifecycle(), run)
+    }
+
+    fn hosted_caps(&self, cx: &App) -> Vec<bongos_lanes::CapUsage> {
+        bongos_lanes::HostedCapUsage::get(cx)
     }
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
@@ -465,6 +473,9 @@ impl LanesView {
                     .as_deref()
                     .and_then(|started| time_in_job(started, now));
             }
+            rows.hosted =
+                bongos_lanes::hosted_rows_of_status(status, now, now.timestamp().max(0) as u64);
+            rows.caps_line = bongos_lanes::caps_line(&source.hosted_caps(cx));
             self.rows = Some(rows);
         }
         let len = self.point_rows().len();
@@ -661,6 +672,11 @@ impl Render for LanesView {
                             .iter()
                             .map(|note| Label::new(note.clone()).color(Color::Muted)),
                     )
+                    .children(
+                        rows.caps_line
+                            .iter()
+                            .map(|line| Label::new(line.clone()).color(Color::Muted)),
+                    )
                     .child(
                         Label::new(format!(
                             "dispatcher {}{}",
@@ -715,6 +731,18 @@ impl Render for LanesView {
                 );
                 index += 1;
             }
+            lines.extend(
+                rows.hosted
+                    .iter()
+                    .enumerate()
+                    .map(|(hosted_index, hosted)| {
+                        div()
+                            .id(("lanes-view-hosted", hosted_index))
+                            .px_2()
+                            .child(Label::new(hosted.text()).color(Color::Muted))
+                            .into_any_element()
+                    }),
+            );
             if !rows.needs_you.is_empty() {
                 lines.push(
                     div()

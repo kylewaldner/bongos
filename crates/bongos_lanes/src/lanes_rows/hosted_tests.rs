@@ -93,3 +93,36 @@ fn the_header_names_live_jobs_for_two_caps() {
     );
     assert_eq!(caps_line(&[]), None);
 }
+
+#[test]
+fn only_github_lanes_holding_a_task_get_a_hosted_row() {
+    use crate::lane_control::{LaneStatus, LanesStatus};
+
+    fn lane(index: u32, task: Option<&str>, runs_on: Option<&str>) -> LaneStatus {
+        LaneStatus {
+            id: LaneId::new("build", index),
+            state: LaneState::Running,
+            reason: None,
+            task: task.map(|task| TaskId(task.to_string())),
+            pause_requested: false,
+            stop_requested: false,
+            asked: None,
+            job: None,
+            jobs_done: 0,
+            runs_on: runs_on.map(str::to_string),
+        }
+    }
+    let status = LanesStatus {
+        phase: None,
+        table_commit: None,
+        table_wait: None,
+        lanes: vec![
+            lane(1, Some("task-7"), Some("github")),
+            lane(2, Some("task-8"), None),
+            lane(3, None, Some("github")),
+        ],
+    };
+    let rows = super::hosted_rows_of_status(&status, clock(), 0);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].text(), "build-1  github  running  task-7");
+}
