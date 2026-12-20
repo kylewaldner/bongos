@@ -433,7 +433,7 @@ impl HostedPlan {
     }
 }
 
-fn engine_only_names(tokens: &Tokens) -> BTreeSet<&str> {
+pub(crate) fn engine_only_names(tokens: &Tokens) -> BTreeSet<&str> {
     let actions = tokens
         .actions
         .as_deref()
