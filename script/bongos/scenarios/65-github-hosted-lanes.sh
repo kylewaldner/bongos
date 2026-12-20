@@ -100,9 +100,8 @@ fail() {
 }
 
 HOME_ONE=$HOME
-HOME_TWO=/tmp/h2
+HOME_TWO="$RUN/home2-65"
 mkdir -p "$RUN/home2-65"
-ln -sfn "$RUN/home2-65" "$HOME_TWO"
 
 CONFIG_DIR="$HOME_ONE/$BONGOS_CONFIG_PATH"
 SETTINGS_FILE="$CONFIG_DIR/settings.json"
@@ -712,11 +711,17 @@ DETAIL=$(find "$HOME_TWO_REAL" -name hosted-job-build.log -print -quit)
 [ -n "$DETAIL" ] || fail "no hosted-job-build.log detail file under $HOME_TWO_REAL"
 HOST_LOGS=$(find "$HOME_TWO_REAL/${BONGOS_LOG_PATH%/*}" -name 'engine-host-*.log' 2>/dev/null)
 [ -n "$HOST_LOGS" ] || fail "no engine host log under $HOME_TWO_REAL/${BONGOS_LOG_PATH%/*}"
-for file in "$JOB_OUT" "$JOB_ERR" "$DETAIL" $HOST_LOGS "$CHECKOUT/.git/config"; do
+# The common git directory's config and each worktree's own config (config.worktree) as well.
+GIT_CONFIGS=("$CHECKOUT/.git/config")
+COMMON_DIR=$(git -C "$CHECKOUT" rev-parse --path-format=absolute --git-common-dir)
+GIT_CONFIGS+=("$COMMON_DIR/config")
+while IFS= read -r file; do GIT_CONFIGS+=("$file"); done < <(find "$COMMON_DIR" -maxdepth 3 \( -name config -o -name config.worktree \) -type f)
+while IFS= read -r file; do GIT_CONFIGS+=("$file"); done < <(git -C "$CHECKOUT" rev-parse --path-format=absolute --git-dir | sed 's|$|/config.worktree|' | while IFS= read -r path; do [ -f "$path" ] && echo "$path"; done)
+for file in "$JOB_OUT" "$JOB_ERR" "$DETAIL" $HOST_LOGS "${GIT_CONFIGS[@]}"; do
   [ -f "$file" ] || fail "$file is missing"
   ! grep -qF -e "$DEMO_TOKEN_VALUE" -e "$PROJECT_TOKEN_VALUE" "$file" || fail "a token value is in $file"
 done
-say "smoke: no token value in the job log, its detail file, the engine host log or the checkout's .git/config"
+say "smoke: no token value in the job log, its detail file, the engine host log or the checkout's git configuration files (${#GIT_CONFIGS[@]})"
 say "smoke: github job exited 0 with its lane at rest; its log holds no task text: $(tr '\n' '|' <"$JOB_OUT")"
 
 # ---------------------------------------------------------------------------------------------
@@ -931,11 +936,10 @@ say "smoke: the cancel record ended the job; the task was given back ($CANCEL_NO
 step "dead job continued: a dead job is given back and the next job continues from pushed work"
 DEAD_CHECKOUT="$RUN/checkout-65-dead"
 # Each job of this stage runs on a fresh runner: a home of its own, as the runner's first.
-HOME_DEAD=/tmp/h3
-HOME_NEXT=/tmp/h4
+HOME_DEAD="$RUN/home3-65"
+HOME_NEXT="$RUN/home4-65"
 for home in "$HOME_DEAD" "$HOME_NEXT"; do
-  mkdir -p "$RUN/home${home#/tmp/h}-65"
-  ln -sfn "$RUN/home${home#/tmp/h}-65" "$home"
+  mkdir -p "$home"
   cp "$HOME_TWO/.gitconfig" "$home/.gitconfig"
 done
 NEXT_CHECKOUT="$RUN/checkout-65-next"
@@ -1173,9 +1177,8 @@ SHIP_ID=$(new_id)
 SHIP_CHECKOUT="$RUN/checkout-65-ship"
 SHIP_OUT="$RUN/job-65-ship.out"
 SHIP_ERR="$RUN/job-65-ship.err"
-HOME_SHIP=/tmp/h5
-mkdir -p "$RUN/home5-65"
-ln -sfn "$RUN/home5-65" "$HOME_SHIP"
+HOME_SHIP="$RUN/home5-65"
+mkdir -p "$HOME_SHIP"
 cp "$HOME_TWO/.gitconfig" "$HOME_SHIP/.gitconfig"
 # The agent CLI of the workflow's defaults (no agent node runs: CI is green at once).
 FAKE_CLAUDE_DIR="$RUN/fake-claude-65"
@@ -1370,9 +1373,8 @@ say "smoke: C-c f G r, s and y showed the requirements, status and sync buffers;
 # ---------------------------------------------------------------------------------------------
 step "refusal under local authority: the same job on a project under local authority is refused"
 LOCAL_CHECKOUT="$RUN/checkout-65-local"
-HOME_LOCAL=/tmp/h6
-mkdir -p "$RUN/home6-65"
-ln -sfn "$RUN/home6-65" "$HOME_LOCAL"
+HOME_LOCAL="$RUN/home6-65"
+mkdir -p "$HOME_LOCAL"
 cp "$HOME_TWO/.gitconfig" "$HOME_LOCAL/.gitconfig"
 # The seed is the project as it was before its hand over: under local authority.
 git clone -q "$SEED" "$LOCAL_CHECKOUT"
