@@ -1304,7 +1304,11 @@ fn no_generated_file_names_the_private_project_repository() {
         assert!(!proposal.files.is_empty());
         for file in &proposal.files {
             let text = format!("{}\n{}", file.path, file.content).to_lowercase();
-            assert!(!text.contains("quillmoor"), "{} names the project", file.path);
+            assert!(
+                !text.contains("quillmoor"),
+                "{} names the project",
+                file.path
+            );
         }
     }
 }

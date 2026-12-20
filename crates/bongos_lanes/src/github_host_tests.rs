@@ -510,10 +510,7 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
              [run]\nrun_id = \"77\"\nattempt = 1\nurl = \"https://example.invalid/runs/77\"\n",
         ),
     );
-    records.insert(
-        RecordKey::Task("t2".into()),
-        stored("state = \"halted\"\n"),
-    );
+    records.insert(RecordKey::Task("t2".into()), stored("state = \"halted\"\n"));
     let mut settings = HostedSettings::default();
     settings.caps.total = 4;
     settings.caps.kinds.insert("build".into(), 1);
