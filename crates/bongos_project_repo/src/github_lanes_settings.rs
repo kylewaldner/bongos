@@ -9,6 +9,8 @@ pub struct GithubLanesSettings {
     pub pr_poll_seconds: u32,
     /// How many seconds pass between two refreshes of the status of hosted lanes; at least one.
     pub status_refresh_seconds: u32,
+    /// Whether a hosted lane may fan its work out over several hosted jobs.
+    pub fan_out: bool,
 }
 
 /// The default of `pr_poll_seconds`.
@@ -34,6 +36,7 @@ impl Settings for GithubLanesSettings {
                 .status_refresh_seconds
                 .unwrap_or(DEFAULT_STATUS_REFRESH_SECONDS)
                 .max(1),
+            fan_out: settings.fan_out.unwrap_or(false),
         }
     }
 }
@@ -54,6 +57,7 @@ mod tests {
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
         let settings = GithubLanesSettings::from_settings(&content);
         assert!(settings.enabled);
+        assert!(!settings.fan_out);
         assert_eq!(settings.pr_poll_seconds, DEFAULT_PR_POLL_SECONDS);
         assert_eq!(
             settings.status_refresh_seconds,
@@ -70,6 +74,14 @@ mod tests {
         assert!(settings.enabled);
         assert_eq!(settings.pr_poll_seconds, 30);
         assert_eq!(settings.status_refresh_seconds, 15);
+    }
+
+    #[test]
+    fn fan_out_is_off_by_default_and_can_be_turned_on() {
+        assert!(!settings_from(r#"{ "github_lanes": { "enabled": true } }"#).fan_out);
+        assert!(
+            settings_from(r#"{ "github_lanes": { "enabled": true, "fan_out": true } }"#).fan_out
+        );
     }
 
     #[test]
