@@ -1030,7 +1030,11 @@ required = true
     assert_eq!(
         m.harness.source.env(PROJECT, &build),
         [
-            EnvEdit::secret("API_TOKEN".to_string(), PLANTED.to_string()),
+            EnvEdit::secret(
+                "API_TOKEN".to_string(),
+                "API_TOKEN".to_string(),
+                PLANTED.to_string()
+            ),
             set("FLAG", "1")
         ]
     );
@@ -1057,6 +1061,7 @@ secret = "API_TOKEN"
         m.harness.source.env(PROJECT, &build),
         [EnvEdit::secret(
             "TOKEN_FOR_BUILDS".to_string(),
+            "API_TOKEN".to_string(),
             PLANTED.to_string()
         )]
     );

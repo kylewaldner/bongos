@@ -126,7 +126,8 @@ impl RecordRoute for KindRoute {
             | RecordKey::Lane { .. }
             | RecordKey::Ledger(_)
             | RecordKey::Handoff(_)
-            | RecordKey::Lock(_) => return None,
+            | RecordKey::Lock(_)
+            | RecordKey::Hosted(_) => return None,
         };
         let path = RelPath::unix(&path).ok()?.to_rel_path_buf();
         Some((namespace.to_string(), path))

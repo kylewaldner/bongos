@@ -523,6 +523,7 @@ pub fn on_text(on: &On) -> String {
             Some(workflow) => format!("run of {workflow} ended"),
             None => "run ended".to_string(),
         },
+        On::Push { repository, branch } => format!("push to {repository} {branch}"),
     }
 }
 

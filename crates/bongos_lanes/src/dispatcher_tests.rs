@@ -31,6 +31,9 @@ use crate::test_support::{SINCE, tree, writer};
 
 const DISPATCHER_RUN: &str = "0190dispatcher";
 
+/// The time between two timed snapshots of a running job, in the tests.
+pub(crate) const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
+
 pub(crate) struct TestHost {
     project: String,
     writer: Arc<StateWriter>,
@@ -69,6 +72,17 @@ pub(crate) struct TestHost {
     pub(crate) on_graph: RefCell<Option<Box<dyn FnOnce(&StateWriter)>>>,
     /// What `now` answers instead of [`SINCE`], when a test moves the clock.
     pub(crate) now: RefCell<Option<String>>,
+    /// The trees every job's preparation runs it in.
+    pub(crate) job_trees: RefCell<Option<crate::JobTrees>>,
+    /// Where every task's branch syncs, when a test gives one.
+    pub(crate) sync_target: RefCell<Option<(bongos_work_engine::branch_sync::SyncTarget, String)>>,
+    /// Every task branch a job's end gave back: the lane, the task and what the push came to.
+    pub(crate) given_back: RefCell<Vec<(LaneId, TaskId, Result<(), String>)>>,
+    /// Told at each give-back.
+    pub(crate) given_back_waiters: RefCell<Vec<oneshot::Sender<()>>>,
+    /// Runs at each give-back, before the dispatcher goes on: what a process that died right
+    /// after the push answered would leave.
+    pub(crate) on_given_back: RefCell<Option<Box<dyn Fn()>>>,
 }
 
 /// A policy that answers every job with one commit decision.
@@ -194,6 +208,36 @@ impl LanesHost for TestHost {
         Duration::from_secs(60)
     }
 
+    fn snapshot_interval(&self, _cx: &mut App) -> gpui::Task<Duration> {
+        gpui::Task::ready(SNAPSHOT_INTERVAL)
+    }
+
+    fn task_sync_target(
+        &self,
+        _task: &TaskId,
+        _cx: &App,
+    ) -> Option<(bongos_work_engine::branch_sync::SyncTarget, String)> {
+        self.sync_target.borrow().clone()
+    }
+
+    fn branch_given_back(
+        &self,
+        lane: &LaneId,
+        task: &TaskId,
+        pushed: Result<(), String>,
+        _cx: &mut App,
+    ) {
+        if let Some(hook) = self.on_given_back.borrow().as_ref() {
+            hook();
+        }
+        self.given_back
+            .borrow_mut()
+            .push((lane.clone(), task.clone(), pushed));
+        for waiter in self.given_back_waiters.borrow_mut().drain(..) {
+            waiter.send(()).ok();
+        }
+    }
+
     fn prepare_job(
         &self,
         _lane: &LaneId,
@@ -206,6 +250,7 @@ impl LanesHost for TestHost {
         if !self.gated.get() {
             return gpui::Task::ready(Ok(JobSetup {
                 lane_trees: self.lane_trees.borrow().clone(),
+                trees: self.job_trees.borrow().clone(),
                 ..JobSetup::default()
             }));
         }
@@ -278,9 +323,19 @@ pub(crate) struct FakeEngine {
     pub(crate) resumes: RefCell<Vec<(String, Option<crate::recovery::InterruptionRecord>)>>,
     /// Every call that closes a run: `interrupt <run>`, `end <run> <note>`, in order.
     pub(crate) closes: RefCell<Vec<String>>,
+    /// The fresh run worktree every job's run gets, when set.
+    pub(crate) run_worktree: RefCell<Option<bongos_work_engine::branch_sync::RunWork>>,
 }
 
 impl JobEngine for FakeEngine {
+    fn run_worktree(&self, run: &str) -> Option<bongos_work_engine::branch_sync::RunWork> {
+        self.status
+            .borrow()
+            .contains_key(run)
+            .then(|| self.run_worktree.borrow().clone())
+            .flatten()
+    }
+
     fn start(&self, request: StartRequest, _cx: &mut App) -> Result<RunId, Refusal> {
         if matches!(request.subject, StartSubject::Project { .. }) && request.run_id.is_none() {
             self.dispatcher_starts.borrow_mut().push(request);
@@ -430,6 +485,7 @@ fn fake_engine(writer: &Arc<StateWriter>, limits: &[(&str, u32)]) -> Rc<FakeEngi
         interrupted: RefCell::new(BTreeSet::new()),
         resumes: RefCell::new(Vec::new()),
         closes: RefCell::new(Vec::new()),
+        run_worktree: RefCell::new(None),
     })
 }
 
@@ -482,6 +538,11 @@ fn harness_of(
         no_graph: Cell::new(false),
         on_graph: RefCell::new(None),
         now: RefCell::new(None),
+        job_trees: RefCell::new(None),
+        sync_target: RefCell::new(None),
+        given_back: RefCell::new(Vec::new()),
+        given_back_waiters: RefCell::new(Vec::new()),
+        on_given_back: RefCell::new(None),
     });
     let engine = fake_engine(&writer, limits);
     let lanes = Lanes::new(LanesParts {
@@ -504,6 +565,7 @@ pub(crate) fn start_request() -> StartLanes {
         bound: None,
         max_jobs: None,
         unattended: None,
+        only_kind: None,
         by: Author::Person("kim".to_string()),
     }
 }
@@ -529,7 +591,7 @@ impl Harness {
     }
 
     /// The run id of the job of the lane that works on `task`.
-    fn run_of(&self, task: &str) -> String {
+    pub(crate) fn run_of(&self, task: &str) -> String {
         self.state()
             .lanes
             .values()
@@ -1573,7 +1635,8 @@ mod recovery_tests;
 #[test]
 fn a_fresh_home_with_no_profile_and_no_lane_table_runs_exactly_one_lane() {
     let table = LaneTable::implicit();
-    let lanes = crate::locations::table_lane_ids(&table, "project-1", None);
+    let lanes =
+        crate::locations::table_lane_ids(&table, "project-1", None, &crate::EngineScope::default());
     assert_eq!(lanes, [LaneId::new("default", 1)]);
 }
 
@@ -1610,5 +1673,175 @@ fn a_refusal_of_the_profile_says_the_problem_and_its_hint() {
         refusal.to_string(),
         "the project profile refused the dispatcher: drive 'fast' is not mounted; mount the \
          drive, then retry; link workspace is missing"
+    );
+}
+
+// Hosted kinds: a kind with `runner` runs only on the engine that has the label.
+fn hosted_table() -> LaneTable {
+    parse(
+        "schema = 1\n[[kind]]\nname = \"build\"\ncount = 2\n[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\ncount = 3\n",
+    )
+    .unwrap()
+}
+
+fn scope(runner: Option<&str>, only_kind: Option<&str>) -> crate::EngineScope {
+    crate::EngineScope {
+        runner: runner.map(str::to_string),
+        only_kind: only_kind.map(str::to_string),
+    }
+}
+
+fn counts_for(scope: &crate::EngineScope) -> Vec<(String, u32)> {
+    crate::dispatcher::effective_counts(&hosted_table(), "project-1", None, scope)
+        .into_iter()
+        .collect()
+}
+
+fn lane_ids_for(scope: &crate::EngineScope) -> Vec<String> {
+    crate::locations::table_lane_ids(&hosted_table(), "project-1", None, scope)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn a_machine_without_the_label_counts_zero_hosted_lanes() {
+    for scope in [scope(None, None), scope(Some("gh-2"), None)] {
+        assert_eq!(
+            counts_for(&scope),
+            [("build".to_string(), 2), ("ci".to_string(), 0)]
+        );
+        assert_eq!(lane_ids_for(&scope), ["build-1", "build-2"]);
+    }
+}
+
+#[test]
+fn the_engine_with_the_label_counts_one_hosted_lane() {
+    let scope = scope(Some("gh-1"), None);
+    assert_eq!(
+        counts_for(&scope),
+        [("build".to_string(), 2), ("ci".to_string(), 1)]
+    );
+    assert_eq!(lane_ids_for(&scope), ["build-1", "build-2", "ci-1"]);
+}
+
+#[test]
+fn with_only_kind_that_kind_counts_one_and_every_other_kind_zero() {
+    let scope = scope(Some("gh-1"), Some("ci"));
+    assert_eq!(
+        counts_for(&scope),
+        [("build".to_string(), 0), ("ci".to_string(), 1)]
+    );
+    assert_eq!(lane_ids_for(&scope), ["ci-1"]);
+    let plain = crate::EngineScope {
+        runner: None,
+        only_kind: Some("build".to_string()),
+    };
+    assert_eq!(lane_ids_for(&plain), ["build-1"]);
+}
+
+#[test]
+fn only_kind_resolves_no_location_of_another_kind() {
+    // build binds a directory; with only-kind ci only ci's locations are resolved.
+    let table = parse(
+        "schema = 1\n[[kind]]\nname = \"build\"\n[kind.binding]\ndirs = [\"out\"]\n[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\n",
+    )
+    .unwrap();
+    let lanes = crate::locations::table_lane_ids(
+        &table,
+        "project-1",
+        None,
+        &scope(Some("gh-1"), Some("ci")),
+    );
+    assert_eq!(lanes, [LaneId::new("ci", 1)]);
+    let inputs = crate::locations::LocationInputs {
+        project_id: "project-1".to_string(),
+        project_folder: "/w/project".into(),
+        project_repository: None,
+        home: "/home".into(),
+        central: "/central".into(),
+        repositories: Vec::new(),
+    };
+    let resolved = crate::locations::check_lanes(&inputs, &table, &lanes, None).unwrap();
+    let kinds: Vec<&str> = resolved
+        .iter()
+        .map(|locations| locations.lane.kind.as_str())
+        .collect();
+    assert_eq!(kinds, ["ci"]);
+}
+
+#[gpui::test]
+async fn a_start_with_only_kind_runs_that_kinds_one_lane_and_keeps_it_engine_wide(
+    cx: &mut TestAppContext,
+) {
+    let table =
+        "[[kind]]\nname = \"build\"\ncount = 2\n[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\n";
+    let harness = harness(table, graph(vec![leaf("a")]), &[]);
+    cx.update(|cx| scope(Some("gh-1"), None).set(cx));
+    let request = StartLanes {
+        only_kind: Some("ci".to_string()),
+        ..start_request()
+    };
+    let _started = start(&harness, request, cx).await;
+    let ids: Vec<String> = harness
+        .state()
+        .lanes
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(ids, ["ci-1"]);
+    let kept = cx.update(|cx| crate::EngineScope::current(cx));
+    assert_eq!(kept, scope(Some("gh-1"), Some("ci")));
+}
+
+#[gpui::test]
+async fn a_hosted_engine_without_only_kind_is_refused(cx: &mut TestAppContext) {
+    let table =
+        "[[kind]]\nname = \"build\"\ncount = 2\n[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\n";
+    let harness = harness(table, graph(vec![leaf("a")]), &[]);
+    cx.update(|cx| scope(Some("gh-1"), None).set(cx));
+    let task = cx.update(|cx| harness.lanes.start(start_request(), cx));
+    let error = task.await.err().expect("the start is refused");
+    assert_eq!(
+        error.downcast_ref::<crate::dispatcher::StartRefusal>(),
+        Some(&crate::dispatcher::StartRefusal::HostedNeedsOnlyKind(
+            "gh-1".to_string()
+        ))
+    );
+    assert!(error.to_string().contains("only-kind"), "{error}");
+    assert!(harness.state().lanes.is_empty());
+}
+
+#[gpui::test]
+async fn a_machine_that_is_not_a_hosted_runner_starts_without_only_kind(cx: &mut TestAppContext) {
+    let table =
+        "[[kind]]\nname = \"build\"\ncount = 2\n[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\n";
+    let harness = harness(table, graph(vec![leaf("a")]), &[]);
+    cx.update(|cx| scope(None, None).set(cx));
+    let _started = start(&harness, start_request(), cx).await;
+    let ids: Vec<String> = harness
+        .state()
+        .lanes
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(ids, ["build-1", "build-2"]);
+}
+
+#[gpui::test]
+async fn an_unknown_only_kind_is_refused(cx: &mut TestAppContext) {
+    let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+    cx.update(|cx| scope(None, None).set(cx));
+    let request = StartLanes {
+        only_kind: Some("nope".to_string()),
+        ..start_request()
+    };
+    let task = cx.update(|cx| harness.lanes.start(request, cx));
+    let error = task.await.err().expect("the start is refused");
+    assert_eq!(
+        error.downcast_ref::<crate::dispatcher::StartRefusal>(),
+        Some(&crate::dispatcher::StartRefusal::UnknownOnlyKind(
+            "nope".to_string()
+        ))
     );
 }

@@ -463,6 +463,7 @@ pub fn plan_machine(
         lane_dirs: lane_dirs(source, project, slug, commit, values),
         env_dir,
         paths: BTreeMap::new(),
+        engine_only: source.engine_only().names().map(str::to_string).collect(),
     }
 }
 

@@ -1,0 +1,2676 @@
+//! The `github` word of the command line, served by the process that holds a project's writer (the
+//! host command `github`) and, with no writer, by the app's read mode of the same name.
+//!
+//! The answers are in `bongos_hosted::github_words`; this module loads what they read (the
+//! project's definitions at the commit it shows) and asks the project's authority. Both entry
+//! points refuse while `github_lanes.enabled` is off, and every verb refuses under local
+//! authority before it reads anything.
+//!
+//! Three verbs only the writer serves, for `github job` and `github finish`: `give-back` (the
+//! give-back of `bongos_hosted::finish`: the lane's work pushed, then its claim released with the
+//! note of how the job ended, at the job's start, its end and the workflow's finish), `prepare` (the declared code repositories are
+//! cloned or fetched, the project checkout gets its credential helper, and the engine-only
+//! secrets are set from the hosted settings) and `preflight` (the runner preflight of the active
+//! profile). The profile crate, which sits above this one, gives the engine-only secrets and the
+//! preflight through [`on_hosted_settings`] and [`set_runner_preflight`].
+//!
+//! The writer also serves `verify-job`, for `github verify-job`: the runner checks of the verify
+//! job (the sandbox, the agent CLI, each clone, the profile check [`set_runner_verify`] gives), then
+//! [`bongos_hosted::verify_job::run_verify_job`], which reads the host's files and writes
+//! `hosted/verify` last, by one swap.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_engine_host::{HostCommands, HostHandler, ReadExit, ReadModes};
+use bongos_forge::{CallOptions, Forge as _, GhForge, RepoRef};
+use bongos_hosted::checkouts::{self, Repository};
+use bongos_hosted::dispatch::{
+    PassOptions, PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport, Stored, run_pass,
+};
+use bongos_hosted::finish::{
+    Caller, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release, parse_class,
+};
+use bongos_hosted::github_words::{AUTHORITY_REFUSAL, Loaded, Refusal, answer};
+use bongos_hosted::health::{CedeWrite, HealthSeams, WriteError};
+use bongos_hosted::progress::{
+    Begin, Outcome, ProgressWriter, WriteResult, build as build_progress, cancel_name,
+    cancel_requested,
+};
+use bongos_hosted::requirements::{PresenceOptions, repo_ref_of_url};
+use bongos_hosted::triggers::{HostedTriggers, TriggerEffects, TriggerSweep};
+use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
+use bongos_hosted::watch::WatchSeams;
+use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::dispatch::WorkItem;
+use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
+use bongos_hosted_model::note::{EndClass, HostedRun};
+use bongos_hosted_model::plan::HostedPlan;
+use bongos_lanes_model::Progress;
+use bongos_project_profile_model::{Profile, parse_profile};
+use bongos_project_repo::{
+    DefinitionFolders, GithubLanesSettings, PeerIdentity, ProjectRepo, SharedWrites, StateReader,
+};
+use bongos_project_repo_model::Problem;
+use bongos_project_repo_model::authority::{
+    AuthorityRecord, EngineId, LOCAL, Provenance, RecordKey, RecordKind, RetryPolicy,
+};
+use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
+use bongos_supervision_model::pass::Thresholds;
+use bongos_supervision_model::watchers::Declaration;
+use bongos_work_engine::pr_watch;
+use bongos_work_engine::project_repos::OpenProjectRepos;
+use bongos_work_model::ProjectFile;
+use bongos_workflow_model::FailureReason;
+use gpui::{App, AppContext as _, Global, Task};
+use serde_json::{Value, json};
+use settings::Settings as _;
+
+use crate::accept_graph::file_at;
+use crate::definitions::{LANES_FILE, LANES_FOLDER};
+use crate::read_modes::{location, read_only_repo};
+use crate::remote_claims::{ClaimClass, ClaimNotes, RemoteAuthority};
+
+/// The namespace of the host command and the name of the read mode.
+pub const GITHUB_NAMESPACE: &str = "github";
+
+/// What the word says while `github_lanes.enabled` is off.
+pub const GITHUB_OFF: &str = "GitHub-hosted lanes are off (github_lanes.enabled)";
+
+/// The file of the hosted settings, inside [`DEFINITIONS_DIR`].
+const HOSTED_FILE: &str = "github/github.toml";
+
+/// Serves the host command and the read mode `github`.
+pub fn register(cx: &mut App) {
+    let handler: HostHandler = Rc::new(|payload, peer, cx| handle(payload, peer, cx));
+    HostCommands::register(GITHUB_NAMESPACE, handler, cx);
+    ReadModes::register_async(GITHUB_NAMESPACE, github_mode, cx);
+    DefinitionFolders::register(HOSTED_FOLDER, validate_hosted_folder, cx);
+}
+
+/// The folder of `definitions/` that holds the hosted settings.
+const HOSTED_FOLDER: &str = "github";
+
+/// The problems of one file of the `github` folder (`path` relative to `definitions/`): the
+/// hosted settings must parse and validate, each problem with its line. Other files are not read.
+fn validate_hosted_folder(path: &std::path::Path, text: &str) -> Vec<Problem> {
+    let shown = path.to_string_lossy().replace('\\', "/");
+    if shown != HOSTED_FILE {
+        return Vec::new();
+    }
+    match HostedSettings::parse(text) {
+        Ok(_) => Vec::new(),
+        Err(diagnostics) => diagnostics
+            .iter()
+            .map(|diagnostic| Problem {
+                path: shown.clone(),
+                reason: format!("line {}: {}", diagnostic.line, diagnostic.message),
+            })
+            .collect(),
+    }
+}
+
+fn is_enabled(cx: &App) -> bool {
+    GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.enabled)
+}
+
+/// Whether the project's shared writes are made in its own transaction (local authority). A
+/// record that cannot be read counts as local: nothing hosted runs without a known authority.
+///
+/// A repository with no writer (the read mode) has no opened authority and cannot ask for the
+/// writer's record, so its `[authority]` table is read from the project file at the commit it
+/// shows.
+pub async fn in_transaction(repo: &ProjectRepo) -> bool {
+    if let Some(system) = repo.opened_authority() {
+        return matches!(system.shared(), SharedWrites::InTransaction);
+    }
+    let Ok(commit) = repo.shown_commit().await.map(|shown| shown.0) else {
+        return true;
+    };
+    match file_at(repo, &commit, &project_file_path()).await {
+        Ok(Some(text)) => local_in_project_file(&text),
+        _ => true,
+    }
+}
+
+/// The project file's path in the repository.
+fn project_file_path() -> String {
+    format!("{DEFINITIONS_DIR}/{PROJECT_FILE}")
+}
+
+/// Whether the text of a project file names local authority; text that cannot be read counts as
+/// local.
+fn local_in_project_file(text: &str) -> bool {
+    AuthorityRecord::parse_project_toml(text).map_or(true, |record| record.system == LOCAL)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{local_in_project_file, push_branches, validate_hosted_folder};
+
+    #[test]
+    fn the_hosted_settings_file_is_validated_with_its_lines() {
+        let path = std::path::Path::new("github/github.toml");
+        assert!(validate_hosted_folder(path, "schema = 1\n").is_empty());
+        let problems = validate_hosted_folder(path, "schema = 1\nfrobnicate = 2\n");
+        assert_eq!(problems.len(), 1, "{problems:?}");
+        assert_eq!(problems[0].path, "github/github.toml");
+        assert!(problems[0].reason.starts_with("line 2: "), "{problems:?}");
+        let other = std::path::Path::new("github/notes.md");
+        assert!(validate_hosted_folder(other, "anything").is_empty());
+    }
+
+    #[test]
+    fn the_push_branches_are_those_the_push_triggers_watch() {
+        let text = r#"schema = 1
+[[trigger]]
+name = "deploy"
+on = { push = { repository = "app", branch = "main" } }
+action = { workflow = "check" }
+
+[[trigger]]
+name = "again"
+on = { push = { repository = "app", branch = "main" } }
+action = { workflow = "check" }
+
+[[trigger]]
+name = "nightly"
+on = { timer = { at = ["03:00"] } }
+action = { workflow = "check" }
+"#;
+        let branches = push_branches(text);
+        assert_eq!(branches.len(), 2);
+        assert!(
+            branches
+                .iter()
+                .all(|watched| watched.repository == "app" && watched.branch == "main")
+        );
+        assert!(push_branches("").is_empty());
+        assert!(push_branches("= not toml").is_empty());
+    }
+
+    #[test]
+    fn a_github_authority_table_is_not_local() {
+        let text = "[authority]\nsystem = \"github\"\nhandoff = 1\n";
+        assert!(!local_in_project_file(text));
+    }
+
+    #[test]
+    fn local_missing_or_unreadable_authority_is_local() {
+        assert!(local_in_project_file("[authority]\nsystem = \"local\"\n"));
+        assert!(local_in_project_file("name = \"p\"\n"));
+        assert!(local_in_project_file("[authority\nsystem = "));
+        assert!(local_in_project_file("authority = 3\n"));
+    }
+}
+
+/// Told the hosted settings of a project each time they are read and differ from the last read:
+/// `None` when the project has no hosted settings file (or it cannot be read).
+pub type HostedSettingsObserver = Rc<dyn Fn(Option<&HostedSettings>, &mut App)>;
+
+/// Runs the runner preflight of the project with this id; an error is the text of the problems.
+pub type RunnerPreflight = Rc<dyn Fn(&str, &mut App) -> Task<Result<(), String>>>;
+
+/// Runs the profile check of the verify job for the project with this id: the profile's install
+/// actions, then `profile verify --deep`. `Ok` says what passed, an error why it failed.
+pub type RunnerVerify = Rc<dyn Fn(&str, &mut App) -> Task<Result<String, String>>>;
+
+/// What the trigger step of the dispatcher pass is built from: the project, its authority's
+/// shared state, the triggers file at the commit the pass reads, and the declared code
+/// repositories.
+pub struct PassTriggersRequest {
+    pub project: String,
+    pub engine: EngineId,
+    pub state: Arc<dyn bongos_project_repo::SharedState>,
+    pub retry: RetryPolicy,
+    /// The text of the triggers file ([`TRIGGERS_DEFINITIONS_FILE`]) at that commit; empty when
+    /// there is none.
+    pub triggers_text: String,
+    /// The text of the queues file ([`QUEUES_DEFINITIONS_FILE`]) at that commit; empty when there
+    /// is none.
+    pub queues_text: String,
+    /// The tasks of the graph at that commit, for the `task_done` and `all_done` conditions.
+    pub tasks: Vec<bongos_pools_model::TaskFacts>,
+    pub repositories: Vec<Repository>,
+}
+
+/// What the conditions of the triggers read of each task of `graph`: its work kind, its
+/// ancestors and whether it is Done. The remote keeps no checks rows, so none is held by owed
+/// checks.
+pub fn task_facts(graph: &bongos_lanes_model::PickGraph) -> Vec<bongos_pools_model::TaskFacts> {
+    let mut facts = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut stack: Vec<(bongos_lanes_model::TaskId, Vec<String>)> = graph
+        .top()
+        .iter()
+        .rev()
+        .map(|id| (id.clone(), Vec::new()))
+        .collect();
+    while let Some((id, ancestors)) = stack.pop() {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let Some(task) = graph.task(&id) else {
+            continue;
+        };
+        let mut below = ancestors.clone();
+        below.push(id.0.clone());
+        for child in task.children.iter().rev() {
+            stack.push((child.clone(), below.clone()));
+        }
+        facts.push(bongos_pools_model::TaskFacts {
+            id: id.0.clone(),
+            work_kind: task.work_kind.clone(),
+            ancestors,
+            state_done: task.state == bongos_lanes_model::TaskState::Done,
+            checks_owed: false,
+            checks_done: false,
+        });
+    }
+    facts
+}
+
+/// The pass's trigger step: which triggers are due, and the remote writes of a firing. Both run
+/// on the pass's own thread.
+pub struct PassTriggers {
+    pub sweep: Box<dyn TriggerSweep + Send>,
+    pub effects: Box<dyn TriggerEffects + Send + Sync>,
+}
+
+/// Builds the trigger step of the dispatcher pass; `None` runs the pass with no trigger step.
+pub type PassTriggersFactory = Rc<dyn Fn(PassTriggersRequest, &mut App) -> Option<PassTriggers>>;
+
+/// What the watchers step of the dispatcher pass judges with: the watcher declarations in force at
+/// the commit the pass reads (or why they could not be read) and the thresholds they override.
+pub struct PassWatchRules {
+    pub declarations: Result<Vec<Declaration>, String>,
+    pub thresholds: Thresholds,
+}
+
+/// Builds the watchers step's rules from the files under `watchers/` at the commit the pass reads
+/// (text by path relative to `definitions/`), or why they could not be read; `None` runs the pass
+/// with no watchers step.
+pub type PassWatchFactory =
+    Rc<dyn Fn(Result<BTreeMap<String, String>, String>, &mut App) -> Option<PassWatchRules>>;
+
+#[derive(Default)]
+struct HostedHooks {
+    observers: Vec<HostedSettingsObserver>,
+    preflight: Option<RunnerPreflight>,
+    verify: Option<RunnerVerify>,
+    pass_triggers: Option<PassTriggersFactory>,
+    pass_watch: Option<PassWatchFactory>,
+    /// The hosted settings last told to the observers, by project id.
+    last: HashMap<String, Option<HostedSettings>>,
+    /// The projects whose hosted settings are re-read on every repository event.
+    watched: BTreeSet<String>,
+}
+
+impl Global for HostedHooks {}
+
+/// Adds an observer of the hosted settings (the profile crate sets the engine-only secrets).
+pub fn on_hosted_settings(observer: HostedSettingsObserver, cx: &mut App) {
+    cx.default_global::<HostedHooks>().observers.push(observer);
+}
+
+/// Sets what `github preflight` runs.
+pub fn set_runner_preflight(preflight: RunnerPreflight, cx: &mut App) {
+    cx.default_global::<HostedHooks>().preflight = Some(preflight);
+}
+
+/// Sets what the profile check of `github verify-job` runs.
+pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
+    cx.default_global::<HostedHooks>().verify = Some(verify);
+}
+
+/// Sets what builds the trigger step of the dispatcher pass (the pools crate, which sits above
+/// this one, sweeps the timers and the push triggers).
+pub fn set_pass_triggers(factory: PassTriggersFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().pass_triggers = Some(factory);
+}
+
+/// Sets what builds the watchers step of the dispatcher pass (the supervision crate, which sits
+/// above this one, knows the shipped declarations and the watch settings).
+pub fn set_pass_watch(factory: PassWatchFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().pass_watch = Some(factory);
+}
+
+/// Tells the observers `settings` of `project` when they differ from the last told.
+fn hosted_settings_read(project: &str, settings: Option<HostedSettings>, cx: &mut App) {
+    let hooks = cx.default_global::<HostedHooks>();
+    if hooks.last.get(project) == Some(&settings) {
+        return;
+    }
+    hooks.last.insert(project.to_string(), settings.clone());
+    let observers = hooks.observers.clone();
+    for observer in observers {
+        observer(settings.as_ref(), cx);
+    }
+}
+
+/// Re-reads the hosted settings of `repo` at the commit it shows on every event of the
+/// repository, from now on, so a change of them reaches the observers before the next job.
+fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
+    let project = repo.location().id.clone();
+    if !cx
+        .default_global::<HostedHooks>()
+        .watched
+        .insert(project.clone())
+    {
+        return;
+    }
+    let mut events = repo.repo_events();
+    let repo = repo.clone();
+    cx.spawn(async move |cx| {
+        use futures::StreamExt as _;
+        while events.next().await.is_some() {
+            let read = hosted_settings_readable(&repo).await;
+            cx.update(|cx| hosted_settings_read_kept(&project, read, cx));
+        }
+    })
+    .detach();
+}
+
+/// The hosted settings of `repo` at the commit it shows; `None` when there are none or they
+/// cannot be read.
+async fn hosted_settings_shown(repo: &ProjectRepo) -> Option<HostedSettings> {
+    hosted_settings_readable(repo).await.flatten()
+}
+
+/// The hosted settings of `repo` at the commit it shows: `Some(None)` when the project has none,
+/// and `None` when they cannot be read (no commit, a failed read, a file that does not parse), so
+/// the observers keep the last good settings rather than lose the engine-only secrets.
+async fn hosted_settings_readable(repo: &ProjectRepo) -> Option<Option<HostedSettings>> {
+    let commit = repo.shown_commit().await.ok()?.0;
+    let path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
+    let text = file_at(repo, &commit, &path).await.ok()?;
+    settings_of_file(text.as_deref())
+}
+
+/// The settings of the hosted file's text (`None` when there is no file): `Some(None)` for no
+/// file, `None` for a file that does not parse.
+pub(crate) fn settings_of_file(text: Option<&str>) -> Option<Option<HostedSettings>> {
+    match text {
+        None => Some(None),
+        Some(text) => HostedSettings::parse(text).ok().map(Some),
+    }
+}
+
+/// Tells the observers what a read gave, unless it failed: a failed read keeps the last good
+/// settings (an unreadable `github.toml` never empties the engine-only secrets).
+pub(crate) fn hosted_settings_read_kept(
+    project: &str,
+    read: Option<Option<HostedSettings>>,
+    cx: &mut App,
+) {
+    if let Some(settings) = read {
+        hosted_settings_read(project, settings, cx);
+    }
+}
+
+/// The file of the triggers, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
+pub const TRIGGERS_DEFINITIONS_FILE: &str = "triggers/triggers.toml";
+
+/// The file of the queues, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
+pub const QUEUES_DEFINITIONS_FILE: &str = "queues/queues.toml";
+
+/// The text of the triggers file at `commit`; empty when there is none or it cannot be read.
+async fn triggers_text_at(repo: &ProjectRepo, commit: &str) -> String {
+    definitions_text_at(repo, commit, TRIGGERS_DEFINITIONS_FILE).await
+}
+
+/// The text of the definitions file `file` (relative to [`DEFINITIONS_DIR`]) at `commit`; empty
+/// when there is none or it cannot be read.
+async fn definitions_text_at(repo: &ProjectRepo, commit: &str, file: &str) -> String {
+    let path = format!("{DEFINITIONS_DIR}/{file}");
+    file_at(repo, commit, &path)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default()
+}
+
+/// The folder of the watcher declarations and scripts, inside [`DEFINITIONS_DIR`].
+const WATCHERS_FOLDER: &str = "watchers";
+
+/// Every file under `watchers/` at `commit`, text by path relative to [`DEFINITIONS_DIR`] (as the
+/// watcher host reads them at its verified commit).
+pub(crate) async fn watcher_files_at(
+    repo: &ProjectRepo,
+    commit: &str,
+) -> Result<BTreeMap<String, String>, String> {
+    let repository = &repo.location().repository;
+    let folder = format!("{DEFINITIONS_DIR}/{WATCHERS_FOLDER}");
+    let listed = repo
+        .git()
+        .run_raw(
+            repository,
+            &["ls-tree", "-r", "-z", "--name-only", commit, "--", &folder],
+        )
+        .await
+        .map_err(|error| format!("{error:#}"))?;
+    let mut files = BTreeMap::new();
+    for path in listed
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+    {
+        let path = String::from_utf8_lossy(path).into_owned();
+        let Some(relative) = path
+            .strip_prefix(DEFINITIONS_DIR)
+            .and_then(|rest| rest.strip_prefix('/'))
+        else {
+            continue;
+        };
+        let text = repo
+            .git()
+            .run_raw(repository, &["show", &format!("{commit}:{path}")])
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        files.insert(
+            relative.to_string(),
+            String::from_utf8_lossy(&text).into_owned(),
+        );
+    }
+    Ok(files)
+}
+
+/// The branches the `push` triggers of `triggers_text` watch; none when the text does not parse.
+pub fn push_branches(triggers_text: &str) -> Vec<bongos_hosted_model::plan::PushBranch> {
+    let Ok(parsed) = bongos_pools_model::parse_triggers(triggers_text) else {
+        return Vec::new();
+    };
+    parsed
+        .decls
+        .iter()
+        .filter_map(|decl| match &decl.on {
+            bongos_pools_model::On::Push { repository, branch } => {
+                Some(bongos_hosted_model::plan::PushBranch {
+                    repository: repository.clone(),
+                    branch: branch.clone(),
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+/// `github prepare`: the hosted settings to the observers (the engine-only secrets), the clones
+/// of the declared code repositories under `<state dir>/repositories`, and the credential helper
+/// of the project checkout for the project token.
+pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+    cx.spawn(async move |cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let project = repo.location().id.clone();
+        let read = hosted_settings_readable(&repo).await;
+        cx.update(|cx| {
+            hosted_settings_read_kept(&project, read, cx);
+            watch_hosted_settings(&repo, cx);
+        });
+        let loaded = load(&repo, true).await?;
+        let headless = std::env::current_exe().context("finding this executable")?;
+        let repositories: Vec<Repository> = loaded
+            .plan
+            .repositories
+            .iter()
+            .map(|repository| Repository {
+                name: repository.name.clone(),
+                url: repository.url.clone(),
+                token_variable: repository.token.clone(),
+            })
+            .collect();
+        let clones = checkouts::prepare(paths::state_dir(), &headless, &repositories)
+            .await
+            .map_err(|error| anyhow!("{error}"))?;
+        if let Some(token) = loaded.hosted.tokens.project.as_deref() {
+            checkouts::configure_checkout(&repo.location().repository, token, &headless).await?;
+        }
+        Ok(json!({
+            "message": format!("prepared: {} code repositories", clones.len())
+        }))
+    })
+}
+
+/// `github preflight`: the runner preflight the profile crate set; nothing when none is set.
+pub(crate) fn preflight(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+    cx.spawn(async move |cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let project = repo.location().id.clone();
+        let check = cx.update(|cx| {
+            let hook = cx.try_global::<HostedHooks>()?.preflight.clone()?;
+            Some(hook(&project, cx))
+        });
+        match check {
+            None => Ok(json!({ "message": "no runner preflight" })),
+            Some(check) => {
+                check.await.map_err(|problems| anyhow!(problems))?;
+                Ok(json!({ "message": "the runner preflight passed" }))
+            }
+        }
+    })
+}
+
+/// What `github give-back` is asked: who calls it and how the job ended.
+struct GiveBackAsk {
+    /// The lane kind; read from the engine id (`hosted-<kind>-<slot>`) when not given.
+    kind: Option<String>,
+    /// `None` for `mark-end`: only the class of the claim's release is set.
+    caller: Option<Caller>,
+    outcome: JobOutcome,
+    pause_until: Option<u64>,
+}
+
+impl GiveBackAsk {
+    fn parse(payload: &Value) -> Result<Self> {
+        let kind = payload["kind"].as_str().map(str::to_string);
+        let caller_word = payload["caller"].as_str().unwrap_or("start");
+        let caller = match caller_word {
+            "mark-end" => None,
+            word => Some(
+                Caller::parse(word)
+                    .with_context(|| format!("github give-back: {word} is not a caller"))?,
+            ),
+        };
+        let outcome = match payload["outcome"].as_str().unwrap_or("at-rest") {
+            "at-rest" => JobOutcome::AtRest,
+            "halted" => JobOutcome::Halted,
+            "deferred" => JobOutcome::Deferred,
+            word => JobOutcome::Ended(
+                parse_class(word)
+                    .with_context(|| format!("github give-back: {word} is not an end class"))?,
+            ),
+        };
+        Ok(Self {
+            kind,
+            caller,
+            outcome,
+            pause_until: payload["until"].as_u64(),
+        })
+    }
+}
+
+/// The lane kind of a hosted engine id, `hosted-<kind>-<slot>`.
+fn kind_of_engine(engine: &str) -> Option<String> {
+    let rest = engine.strip_prefix("hosted-")?;
+    let (kind, slot) = rest.rsplit_once('-')?;
+    (!kind.is_empty() && slot.parse::<u32>().is_ok()).then(|| kind.to_string())
+}
+
+/// One task the give-back may push: where its branch syncs, and the worktree of its live job.
+struct PushTarget {
+    target: bongos_work_engine::branch_sync::SyncTarget,
+    branch: String,
+    work: Option<bongos_work_engine::branch_sync::RunWork>,
+}
+
+/// The give-back's seams over this engine host: everything the app gives is read before the
+/// give-back runs on a thread of its own, where each call blocks on the store, git or the forge.
+/// The refresh and the dispatch of the dispatcher are asked for here and made after it, in order.
+struct HostGiveBack {
+    remote: RemoteAuthority,
+    lane: bongos_lanes_model::LaneId,
+    held: Result<Option<Held>, String>,
+    local: Vec<String>,
+    targets: BTreeMap<String, PushTarget>,
+    kept: BTreeMap<String, crate::remote_claims::KeptState>,
+    max_attempts: u32,
+    waiter: crate::remote_claims::ExecutorWaiter,
+    forge: GhForge,
+    call: CallOptions,
+    repository: Option<RepoRef>,
+    wants_refresh: bool,
+    wants_dispatch: bool,
+    /// The id of the hosted run this job belongs to, whose cancel record a cancel give-back
+    /// deletes.
+    run_id: Option<String>,
+}
+
+impl GiveBackSeams for HostGiveBack {
+    fn local_tasks(&mut self) -> Vec<String> {
+        self.local.clone()
+    }
+
+    fn held(&mut self) -> Result<Option<Held>, String> {
+        self.held.clone()
+    }
+
+    fn push(&mut self, task: &str) -> Result<(), String> {
+        // A task with no branch in a repository with a URL has nothing to push.
+        let Some(push) = self.targets.get(task) else {
+            return Ok(());
+        };
+        let ending = bongos_work_engine::branch_sync::GiveBack {
+            task_id: task.to_string(),
+            branch: push.branch.clone(),
+            work: push.work.clone(),
+            succeeded: false,
+        };
+        // A last snapshot that fails is a failed push: the claim is not released after it.
+        smol::block_on(bongos_work_engine::branch_sync::give_back_strict(
+            &push.target,
+            &ending,
+        ))
+        .map(drop)
+        .map_err(|error| error.to_string())
+    }
+
+    fn run_class(&mut self, run: &HostedRun) -> Option<EndClass> {
+        let repository = self.repository.as_ref()?;
+        let id = run.run_id.parse::<u64>().ok()?;
+        let info = self.forge.run_view(&self.call, repository, id).ok()?;
+        Some(if info.conclusion.as_deref() == Some("timed_out") {
+            EndClass::JobTimeLimit
+        } else {
+            EndClass::RunnerLost
+        })
+    }
+
+    fn set_class(&mut self, task: &str, release: Release) {
+        let engine = &self.remote.engine;
+        let task_id = bongos_lanes_model::TaskId::new(task.to_string());
+        match release {
+            Release::Note(end) => {
+                let target = self
+                    .targets
+                    .get(task)
+                    .map(|push| (push.target.clone(), push.branch.clone()));
+                let task_name = task.to_string();
+                let tree: crate::remote_claims::TreeOf = std::sync::Arc::new(move || {
+                    let target = target.clone();
+                    let task = task_name.clone();
+                    Box::pin(async move {
+                        let (target, branch) = target?;
+                        bongos_work_engine::branch_sync::given_back_tree(&target, &task, &branch)
+                            .await
+                            .inspect_err(|error| {
+                                log::warn!("github: the given-back tree of {task}: {error}")
+                            })
+                            .ok()
+                            .flatten()
+                    })
+                });
+                ClaimNotes::set_class(
+                    engine,
+                    &task_id,
+                    ClaimClass {
+                        end,
+                        tree,
+                        max_attempts: self.max_attempts,
+                    },
+                );
+            }
+            Release::KeepHalted | Release::Plain => {
+                ClaimNotes::clear_class(engine, &task_id);
+                ClaimNotes::clear(engine, &task_id);
+            }
+        }
+    }
+
+    fn release(&mut self, task: &str, release: Release) -> Result<bool, String> {
+        let task_id = bongos_lanes_model::TaskId::new(task.to_string());
+        let kept = match release {
+            Release::KeepHalted => {
+                let kept = self.kept.get(task);
+                Some(crate::remote_claims::KeptState {
+                    state: bongos_lanes_model::OwnerState::Halted,
+                    prepared_commit: kept.and_then(|kept| kept.prepared_commit.clone()),
+                    finished: kept.map(|kept| kept.finished.clone()).unwrap_or_default(),
+                    finished_todos: kept
+                        .map(|kept| kept.finished_todos.clone())
+                        .unwrap_or_default(),
+                })
+            }
+            Release::Note(_) | Release::Plain => self.kept.get(task).cloned(),
+        };
+        smol::block_on(crate::remote_claims::release(
+            self.remote.state.as_ref(),
+            &self.remote.engine,
+            &self.lane,
+            &task_id,
+            kept.as_ref(),
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())
+    }
+
+    fn delete_cancel(&mut self) -> Result<bool, String> {
+        let Some(run_id) = self.run_id.clone() else {
+            return Ok(false);
+        };
+        let key = RecordKey::Hosted(cancel_name(&run_id));
+        let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
+            self.remote.state.as_ref(),
+            std::slice::from_ref(&key),
+            |fresh| match fresh.get(&key) {
+                None => bongos_project_repo::Decision::GiveUp,
+                Some(record) => {
+                    bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
+                        key: key.clone(),
+                        expected: Some(record.version.clone()),
+                        body: None,
+                    }])
+                }
+            },
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())?;
+        Ok(matches!(
+            outcome,
+            bongos_project_repo::SwapOutcome::Written(_)
+        ))
+    }
+
+    fn write_pause(&mut self, until: u64) -> Result<bool, String> {
+        use bongos_hosted::dispatch::{PAUSE_RECORD, PauseRecord};
+        let key = RecordKey::Hosted(PAUSE_RECORD.to_string());
+        let body = toml::to_string(&PauseRecord { until }).map_err(|error| error.to_string())?;
+        let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
+            self.remote.state.as_ref(),
+            std::slice::from_ref(&key),
+            |fresh| {
+                let record = fresh.get(&key);
+                let later = record
+                    .and_then(|record| toml::from_str::<PauseRecord>(&record.body).ok())
+                    .is_some_and(|pause| pause.until >= until);
+                if later {
+                    return bongos_project_repo::Decision::GiveUp;
+                }
+                bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
+                    key: key.clone(),
+                    expected: record.map(|record| record.version.clone()),
+                    body: Some(body.clone()),
+                }])
+            },
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())?;
+        Ok(matches!(
+            outcome,
+            bongos_project_repo::SwapOutcome::Written(_)
+        ))
+    }
+
+    fn refresh(&mut self) -> Result<(), String> {
+        self.wants_refresh = true;
+        Ok(())
+    }
+
+    fn dispatch_dispatcher(&mut self) -> Result<(), String> {
+        self.wants_dispatch = true;
+        Ok(())
+    }
+}
+
+/// `github give-back`: [`bongos_hosted::finish::give_back`] for this engine's one lane (the job's
+/// start, its end, `github finish`), or with caller `mark-end` only the class of the claim's
+/// release ([`bongos_hosted::finish::mark_end`]), set before the job's deadline cancels its run.
+/// It needs no lane to run: the claim is read from the remote, and a task's work is pushed by git
+/// alone.
+fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let ask = match GiveBackAsk::parse(&payload) {
+        Ok(ask) => ask,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    let remote = crate::host::remote_authority(&repo, cx);
+    let runner = crate::engine_scope::EngineScope::current(cx).runner;
+    let run = HostedRun::from_env();
+    let executor = cx.background_executor().clone();
+    let local_state = repo
+        .state()
+        .map(|state| state.read(crate::read_modes::read_pick_state));
+    cx.spawn(async move |cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            return Ok(json!({ "message": "no shared state: nothing to give back" }));
+        };
+        let kind = ask
+            .kind
+            .clone()
+            .or_else(|| kind_of_engine(remote.engine.as_str()))
+            .with_context(|| format!("{} is not a hosted engine; name --kind", remote.engine))?;
+        let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
+            .with_context(|| format!("{kind} is not a lane kind"))?;
+        let local_state = match local_state {
+            Some(Ok(read)) => Some(read.state),
+            Some(Err(error)) => {
+                log::warn!("github give-back: the lanes' state: {error:#}");
+                None
+            }
+            None => None,
+        };
+        let state = local_state.clone().unwrap_or_default();
+        let held = crate::remote_claims::lane_holding(remote.state.as_ref(), &remote.engine, &lane)
+            .await
+            .map_err(|error| error.to_string())
+            .map(|held| {
+                held.map(|(task, claim)| {
+                    let succeeded = state
+                        .owners
+                        .get(&task)
+                        .is_some_and(|owner| owner.state == bongos_lanes_model::OwnerState::Done);
+                    let this_run =
+                        runner.is_none() || run.is_none() || claim.run.as_ref() == run.as_ref();
+                    Held {
+                        task: task.0,
+                        run: claim.run,
+                        this_run,
+                        succeeded,
+                    }
+                })
+            });
+        let local: Vec<String> = state
+            .lanes
+            .get(&lane)
+            .and_then(|record| record.job.as_ref())
+            .and_then(|job| match &job.subject {
+                bongos_lanes_model::RunSubject::Task(task) => Some(task.0.clone()),
+                bongos_lanes_model::RunSubject::Other(_) => None,
+            })
+            .into_iter()
+            .collect();
+        let mut tasks = local.clone();
+        if let Ok(Some(held)) = &held {
+            tasks.push(held.task.clone());
+        }
+        let settings = hosted_settings_shown(&repo).await.unwrap_or_default();
+        let project = repo.location().id.clone();
+        let (targets, kept) = cx.update(|cx| {
+            let mut targets = BTreeMap::new();
+            let mut kept = BTreeMap::new();
+            // The graph only confirms a done owner: finished work whose owner is done is
+            // released marked done (left to merge); with no owner nothing is marked.
+            let graph = bongos_work_engine::WorkStore::global(cx)
+                .and_then(|store| store.read(cx).snapshot())
+                .and_then(|tree| {
+                    bongos_lanes_model::from_work_tree(
+                        &tree,
+                        &project,
+                        &crate::host::live_facts(&tree, cx),
+                    )
+                });
+            for task in &tasks {
+                let id = bongos_lanes_model::TaskId::new(task.clone());
+                if let Some(owner_kept) = crate::remote_claims::KeptState::at_release(
+                    state.owners.get(&id),
+                    graph.as_ref(),
+                    &id,
+                ) {
+                    kept.insert(task.clone(), owner_kept);
+                }
+                let Some((target, branch)) =
+                    bongos_work_engine::branch_sync::task_target(task, true, cx)
+                else {
+                    continue;
+                };
+                let work = local
+                    .contains(task)
+                    .then(|| crate::job_trees::job_work(&lane, cx))
+                    .flatten();
+                targets.insert(
+                    task.clone(),
+                    PushTarget {
+                        target,
+                        branch,
+                        work,
+                    },
+                );
+            }
+            (targets, kept)
+        });
+        let repository = std::env::var("GITHUB_REPOSITORY")
+            .ok()
+            .and_then(|slug| RepoRef::parse(&slug));
+        let mut seams = HostGiveBack {
+            remote,
+            lane,
+            held,
+            local,
+            targets,
+            kept,
+            max_attempts: settings.timing.max_attempts,
+            waiter: crate::remote_claims::ExecutorWaiter::new(executor),
+            forge: GhForge::new(),
+            call: actions_call(),
+            repository: repository.clone(),
+            wants_refresh: false,
+            wants_dispatch: false,
+            run_id: run.as_ref().map(|run| run.run_id.clone()),
+        };
+        let request = ask.caller.map(|caller| GiveBackRequest {
+            caller,
+            outcome: ask.outcome,
+            pause_until: ask.pause_until,
+        });
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let answer = match (&request, ask.outcome) {
+                (Some(request), _) => bongos_hosted::finish::give_back(&mut seams, request)
+                    .map(|done| done.text())
+                    .map_err(|error| error.to_string()),
+                (None, JobOutcome::Ended(class)) => {
+                    bongos_hosted::finish::mark_end(&mut seams, class).map(|task| {
+                        if task.is_some() {
+                            "the end class of the claim's release is set".to_string()
+                        } else {
+                            "no claim to set an end class for".to_string()
+                        }
+                    })
+                }
+                (None, _) => Err("github give-back mark-end needs an end class".to_string()),
+            };
+            tx.send((answer, seams.wants_refresh, seams.wants_dispatch))
+                .ok();
+        });
+        let (answer, wants_refresh, wants_dispatch) = rx
+            .await
+            .map_err(|_| anyhow!("the give-back ended without an answer"))?;
+        let mut message = answer.map_err(|error| anyhow!(error))?;
+        if wants_refresh && let Some(system) = repo.opened_authority() {
+            if let Err(error) = system.refresh().await {
+                message.push_str(&format!("; the refresh failed: {error:#}"));
+            }
+        }
+        if wants_dispatch {
+            match dispatch_dispatcher(repository).await {
+                Ok(()) => message.push_str("; dispatched the dispatcher"),
+                Err(error) => {
+                    message.push_str(&format!("; the dispatcher was not dispatched: {error}"))
+                }
+            }
+        }
+        Ok(json!({ "message": message }))
+    })
+}
+
+/// The decider of when this engine's lane progress is written, shared by the verb's calls.
+pub(crate) type SharedWriter = std::sync::Mutex<Option<ProgressWriter>>;
+
+/// The writer of this engine's lane progress; one engine, one lane, one writer per process.
+fn process_writer() -> Arc<SharedWriter> {
+    static WRITER: std::sync::OnceLock<Arc<SharedWriter>> = std::sync::OnceLock::new();
+    WRITER.get_or_init(Arc::default).clone()
+}
+
+fn locked(writer: &SharedWriter) -> std::sync::MutexGuard<'_, Option<ProgressWriter>> {
+    writer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// The Unix time now, in seconds.
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
+/// A progress write the writer let begin. It ends with [`Self::finish`]; dropped without that (the
+/// write panicked or its task was dropped) it ends as a failed write, so the writer never stays
+/// `in flight` for good.
+pub(crate) struct InFlight {
+    writer: Arc<SharedWriter>,
+    progress: Option<Progress>,
+}
+
+impl InFlight {
+    /// The progress being written.
+    fn progress(&self) -> Progress {
+        self.progress.clone().unwrap_or_default()
+    }
+
+    fn finish(mut self, now: u64, result: &WriteResult) {
+        if let Some(progress) = self.progress.take() {
+            end_write(&self.writer, now, progress, result);
+        }
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        if let Some(progress) = self.progress.take() {
+            let result = WriteResult::Failed("the write did not finish".to_string());
+            end_write(&self.writer, unix_now(), progress, &result);
+        }
+    }
+}
+
+fn end_write(writer: &SharedWriter, now: u64, progress: Progress, result: &WriteResult) {
+    if let Some(writer) = locked(writer).as_mut() {
+        writer.finish(now, progress, result);
+    }
+}
+
+/// Asks `writer` at `now` what to do with `current` (the progress of the live run, `None` without
+/// one) under the settings' `interval`: the write to make, or why none is made.
+pub(crate) fn begin_write(
+    writer: &Arc<SharedWriter>,
+    interval: u32,
+    now: u64,
+    current: Option<&Progress>,
+) -> Result<InFlight, Outcome> {
+    let begin = {
+        let mut guard = locked(writer);
+        let decider = guard.get_or_insert_with(|| ProgressWriter::new(u64::from(interval)));
+        decider.set_interval(u64::from(interval));
+        decider.begin(now, current)
+    };
+    match begin {
+        Begin::Skip(outcome) => Err(outcome),
+        Begin::Write(progress) => Ok(InFlight {
+            writer: writer.clone(),
+            progress: Some(progress),
+        }),
+    }
+}
+
+/// What the store did with a progress write, as the writer counts it.
+fn write_result(
+    written: Result<crate::remote_claims::ProgressWrite, impl std::fmt::Display>,
+) -> WriteResult {
+    match written {
+        Ok(crate::remote_claims::ProgressWrite::Written) => WriteResult::Written,
+        Ok(crate::remote_claims::ProgressWrite::BudgetSpent) => WriteResult::BudgetSpent,
+        Ok(crate::remote_claims::ProgressWrite::NoClaim) => WriteResult::NoClaim,
+        Err(error) => {
+            log::warn!("github: the progress write was dropped: {error}");
+            WriteResult::Failed(error.to_string())
+        }
+    }
+}
+
+/// Runs the write `write` of the progress `flight` stands for and ends it with what it did.
+pub(crate) async fn run_write<E: std::fmt::Display>(
+    flight: InFlight,
+    write: impl std::future::Future<Output = Result<crate::remote_claims::ProgressWrite, E>>,
+) {
+    let result = write_result(write.await);
+    flight.finish(unix_now(), &result);
+}
+
+/// `github progress`: publishes the progress of the lane's live run, when it is due and changed
+/// (see [`bongos_hosted::progress`]). The write is one swap of the engine's own lane ref made in
+/// the background, and is skipped (never queued) while the write budget is spent; this answers at
+/// once with what it decided, so the driver's tick never waits for the remote.
+fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let project = repo.location().id.clone();
+    let local_state = repo
+        .state()
+        .map(|state| state.read(crate::read_modes::read_pick_state));
+    let kind = payload["kind"].as_str().map(str::to_string);
+    cx.spawn(async move |cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            return Ok(json!({ "message": "no shared state: no progress to publish" }));
+        };
+        let kind = kind
+            .or_else(|| kind_of_engine(remote.engine.as_str()))
+            .with_context(|| format!("{} is not a hosted engine; name --kind", remote.engine))?;
+        let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
+            .with_context(|| format!("{kind} is not a lane kind"))?;
+        let job_run = match local_state {
+            Some(Ok(read)) => read
+                .state
+                .lanes
+                .get(&lane)
+                .and_then(|record| record.job.as_ref())
+                .map(|job| job.run_id.clone()),
+            _ => None,
+        };
+        let observed = job_run
+            .and_then(|run| cx.update(|cx| crate::hosted_progress::observe(&project, &run, cx)));
+        let current = match observed {
+            Some(crate::hosted_progress::Observed { mut input, branch }) => {
+                if let Some(branch) = branch {
+                    input.branch_tip = crate::hosted_progress::branch_tip(
+                        repo.git(),
+                        &repo.location().repository,
+                        &branch,
+                    )
+                    .await;
+                }
+                Some(build_progress(&input))
+            }
+            None => None,
+        };
+        let interval = hosted_settings_shown(&repo)
+            .await
+            .unwrap_or_default()
+            .timing
+            .progress_seconds;
+        let flight = match begin_write(&process_writer(), interval, unix_now(), current.as_ref()) {
+            Ok(flight) => flight,
+            Err(outcome) => return Ok(json!({ "message": outcome.text() })),
+        };
+        // The write runs on its own: a lost swap or a spent budget is dropped, and the next
+        // tick offers the newer state.
+        cx.background_spawn(async move {
+            let progress = flight.progress();
+            run_write(
+                flight,
+                crate::remote_claims::write_progress(
+                    remote.state.as_ref(),
+                    &remote.engine,
+                    &lane,
+                    &progress,
+                ),
+            )
+            .await;
+        })
+        .detach();
+        Ok(json!({ "message": "progress write started" }))
+    })
+}
+
+/// `github cancel-check`: whether `hosted/cancel-<run id>` of this job's hosted run exists, read
+/// fresh from the remote. The answer's message is `{"cancel": <bool>}`.
+fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let run = HostedRun::from_env();
+    cx.spawn(async move |_| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            return Ok(json!({ "message": json!({ "cancel": false }).to_string() }));
+        };
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let found = cancel_requested(run.as_ref(), |name| {
+                let key = RecordKey::Hosted(name.to_string());
+                smol::block_on(remote.state.read_fresh(std::slice::from_ref(&key)))
+                    .map(|fresh| fresh.get(&key).is_some())
+                    .map_err(|error| error.to_string())
+            });
+            tx.send(found).ok();
+        });
+        let found = rx
+            .await
+            .map_err(|_| anyhow!("the cancel read ended without an answer"))?
+            .map_err(|error| anyhow!(error))?;
+        Ok(json!({ "message": json!({ "cancel": found }).to_string() }))
+    })
+}
+
+/// `github firing`: claims the firing record `hosted/firing-<id>` of the payload's `firing` by a
+/// swap for this job's engine and run. The answer's message is `{"claimed": <bool>, "trigger":
+/// <name or null>, "inputs": <the firing's stored inputs>, "why": <text or null>}`; a claim another job won (or a record already gone) is
+/// an answer, not an error. The caller fires the trigger when it holds the claim.
+fn claim_firing_verb(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let run = HostedRun::from_env();
+    let id = payload["firing"].as_str().map(str::to_string);
+    cx.spawn(async move |_| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let id = id.ok_or_else(|| anyhow!("github firing names no firing"))?;
+        let remote = remote?.ok_or_else(|| anyhow!(AUTHORITY_REFUSAL))?;
+        // The claim is the job's first write, made before its lanes start: a host that just
+        // started takes no write until its first refresh reached the remote and the adoption of
+        // the remote main that refresh started decided, so both are waited for here.
+        if let Some(system) = repo.opened_authority() {
+            system
+                .refresh()
+                .await
+                .context("refreshing the project's shared state")?;
+            system.settled().await;
+        }
+        let claimant = bongos_hosted::triggers::FiringClaim {
+            engine: remote.engine.as_str().to_string(),
+            run_id: run.map(|run| run.run_id).unwrap_or_default(),
+        };
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let store = PassState {
+                state: remote.state,
+            };
+            tx.send(bongos_hosted::triggers::claim_firing(&store, &id, claimant))
+                .ok();
+        });
+        let claimed = rx
+            .await
+            .map_err(|_| anyhow!("the firing claim ended without an answer"))?
+            .map_err(|error| anyhow!(error))?;
+        let message = match claimed {
+            Ok(record) => json!({
+                "claimed": true,
+                "trigger": record.trigger,
+                "inputs": record.inputs,
+                "why": null,
+            }),
+            Err(why) => json!({ "claimed": false, "trigger": null, "why": format!("{why:?}") }),
+        };
+        Ok(json!({ "message": message.to_string() }))
+    })
+}
+
+/// Dispatches the dispatcher workflow on the default branch of the repository the workflows run
+/// in, so its next pass does not wait for the timer.
+async fn dispatch_dispatcher(repository: Option<RepoRef>) -> Result<(), String> {
+    let repository =
+        repository.ok_or_else(|| "the repository the workflows run in is not known".to_string())?;
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let forge = GhForge::new();
+        let call = actions_call();
+        let git_ref = match std::env::var(DEFAULT_BRANCH_ENV) {
+            Ok(branch) if !branch.is_empty() => Ok(branch),
+            _ => forge
+                .repo_view(&call, &repository)
+                .map(|info| info.default_branch)
+                .map_err(|error| error.to_string()),
+        };
+        let file = bongos_hosted_model::generate::DISPATCH_FILE
+            .rsplit('/')
+            .next()
+            .unwrap_or_default()
+            .to_string();
+        let result = git_ref.and_then(|git_ref| {
+            forge
+                .workflow_dispatch(&call, &repository, &file, &git_ref, &[])
+                .map_err(|error| error.to_string())
+        });
+        tx.send(result).ok();
+    });
+    rx.await
+        .map_err(|_| "the dispatch ended without an answer".to_string())?
+}
+
+/// The shared state of the remote authority as the dispatcher pass uses it. Each call blocks the
+/// pass's own thread on the store's task.
+struct PassState {
+    state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+}
+
+impl PassStore for PassState {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        let fresh = smol::block_on(self.state.read_fresh(keys)).map_err(|e| format!("{e:#}"))?;
+        Ok(records_of(fresh))
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        let keys =
+            smol::block_on(self.state.list(RecordKind::Hosted)).map_err(|e| format!("{e:#}"))?;
+        Ok(keys
+            .into_iter()
+            .filter_map(|key| match key {
+                RecordKey::Hosted(name) => Some(name),
+                _ => None,
+            })
+            .collect())
+    }
+
+    fn delete(&self, keys: Vec<(RecordKey, String)>) -> Result<(), String> {
+        let writes = keys
+            .into_iter()
+            .map(|(key, version)| bongos_project_repo::RecordWrite {
+                key,
+                expected: Some(version),
+                body: None,
+            })
+            .collect();
+        smol::block_on(self.state.swap(writes))
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+
+    fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        let writes = writes
+            .into_iter()
+            .map(|write| bongos_project_repo::RecordWrite {
+                key: write.key,
+                expected: write.expected,
+                body: Some(write.body),
+            })
+            .collect();
+        smol::block_on(self.state.swap(writes))
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+}
+
+fn records_of(fresh: bongos_project_repo::Fresh) -> Records {
+    fresh
+        .records
+        .into_iter()
+        .map(|(key, record)| {
+            (
+                key,
+                Stored {
+                    version: record.version,
+                    body: record.body,
+                },
+            )
+        })
+        .collect()
+}
+
+fn write_error(error: bongos_project_repo::StateError) -> WriteError {
+    match error {
+        bongos_project_repo::StateError::Contention { .. } => WriteError::Lost(error.to_string()),
+        error => WriteError::Remote(error.to_string()),
+    }
+}
+
+/// The health step's seams over the remote authority: the shared state, its locks, and the code
+/// remote of each task (read by git alone). Each call blocks the pass's own thread.
+struct HostHealth {
+    state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+    locks: Option<std::sync::Arc<dyn bongos_project_repo::SharedLocks>>,
+    /// Where each task's branch syncs, by task id.
+    targets: BTreeMap<String, (bongos_work_engine::branch_sync::SyncTarget, String)>,
+    project: String,
+}
+
+/// Reads `keys` from the remote itself, blocking the calling thread.
+fn read_fresh_blocking(
+    state: &dyn bongos_project_repo::SharedState,
+    keys: &[RecordKey],
+) -> Result<Records, String> {
+    smol::block_on(state.read_fresh(keys))
+        .map(records_of)
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// Writes `key` expecting it absent, blocking the calling thread; `Ok(false)` when it is there.
+fn create_blocking(
+    state: &dyn bongos_project_repo::SharedState,
+    key: &RecordKey,
+    body: &str,
+) -> Result<bool, String> {
+    match smol::block_on(state.swap(vec![bongos_project_repo::RecordWrite {
+        key: key.clone(),
+        expected: None,
+        body: Some(body.to_string()),
+    }])) {
+        Ok(_) => Ok(true),
+        Err(bongos_project_repo::StateError::Contention { .. }) => Ok(false),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// The watchers step's seams over the remote authority: the shared state, and the declarations
+/// and thresholds read at the commit the pass reads.
+pub(crate) struct HostWatch {
+    pub(crate) state: Arc<dyn bongos_project_repo::SharedState>,
+    pub(crate) project: String,
+    pub(crate) rules: PassWatchRules,
+}
+
+impl WatchSeams for HostWatch {
+    fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
+        read_fresh_blocking(&*self.state, keys)
+    }
+
+    fn create(&mut self, key: &RecordKey, body: &str) -> Result<bool, String> {
+        create_blocking(&*self.state, key, body)
+    }
+
+    fn project(&self) -> String {
+        self.project.clone()
+    }
+
+    fn declarations(&mut self) -> Result<Vec<Declaration>, String> {
+        self.rules.declarations.clone()
+    }
+
+    fn thresholds(&self) -> Thresholds {
+        self.rules.thresholds.clone()
+    }
+}
+
+impl HealthSeams for HostHealth {
+    fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
+        read_fresh_blocking(&*self.state, keys)
+    }
+
+    fn cede(&mut self, writes: Vec<CedeWrite>) -> Result<(), WriteError> {
+        let writes = writes
+            .into_iter()
+            .map(|write| bongos_project_repo::RecordWrite {
+                key: write.key,
+                expected: Some(write.expected),
+                body: write.body,
+            })
+            .collect();
+        smol::block_on(self.state.cede(writes))
+            .map(drop)
+            .map_err(write_error)
+    }
+
+    fn delete(&mut self, key: &RecordKey, version: &str) -> Result<(), WriteError> {
+        smol::block_on(self.state.swap(vec![bongos_project_repo::RecordWrite {
+            key: key.clone(),
+            expected: Some(version.to_string()),
+            body: None,
+        }]))
+        .map(drop)
+        .map_err(write_error)
+    }
+
+    fn create(&mut self, key: &RecordKey, body: &str) -> Result<bool, String> {
+        create_blocking(&*self.state, key, body)
+    }
+
+    fn expired_locks(
+        &mut self,
+    ) -> Result<Vec<(String, bongos_project_repo_model::authority::LockRecord)>, String> {
+        match &self.locks {
+            Some(locks) => smol::block_on(locks.expired()).map_err(|error| error.to_string()),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    fn break_lock(
+        &mut self,
+        name: &str,
+        seen: &bongos_project_repo_model::authority::LockRecord,
+    ) -> Result<(), WriteError> {
+        let Some(locks) = &self.locks else {
+            return Err(WriteError::Remote("this authority has no locks".into()));
+        };
+        smol::block_on(locks.break_lock(name, seen)).map_err(write_error)
+    }
+
+    fn tree(&mut self, task: &str) -> Option<String> {
+        let (target, branch) = self.targets.get(task)?;
+        smol::block_on(bongos_work_engine::branch_sync::given_back_tree(
+            target, task, branch,
+        ))
+        .inspect_err(|error| log::warn!("github dispatch: the given-back tree of {task}: {error}"))
+        .ok()
+        .flatten()
+    }
+
+    fn project(&self) -> String {
+        self.project.clone()
+    }
+}
+
+/// The merged pull requests step of the pass: the pull requests of the tasks' results, read from
+/// the provider. What it found is written after the pass, through the work store.
+struct HostMerged {
+    /// Whether `github_lanes.enabled` is on.
+    enabled: bool,
+    watched: Vec<pr_watch::WatchedPr>,
+    found: Arc<std::sync::Mutex<Vec<pr_watch::Verdict>>>,
+}
+
+impl HostMerged {
+    fn read(&mut self, input: &SeamInput) -> SeamReport {
+        let mut report = SeamReport::default();
+        // `--report` changes nothing, and each pass is its own process: it is due every time.
+        if input.report_only || !self.enabled || self.watched.is_empty() {
+            return report;
+        }
+        let verdicts = pr_watch::poll(&self.watched, input.forge, input.call);
+        for verdict in &verdicts {
+            let state = match verdict.state {
+                bongos_work_model::ResultState::Merged => "merged",
+                _ => "closed",
+            };
+            report.notes.push(format!(
+                "pull request of task {} is {state}: {}",
+                verdict.task, verdict.url
+            ));
+        }
+        self.found
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .extend(verdicts);
+        report
+    }
+}
+
+/// The seams of the dispatcher pass: the health step, the watchers, the merged pull requests and
+/// the triggers.
+struct HostSeams {
+    health: HostHealth,
+    /// The watchers step, when the supervision crate gave its rules.
+    watch: Option<HostWatch>,
+    merged: HostMerged,
+    /// The trigger step, when the pools crate gave one.
+    triggers: Option<PassTriggers>,
+}
+
+impl PassSeams for HostSeams {
+    fn health(&mut self, input: &SeamInput) -> SeamReport {
+        bongos_hosted::health::give_back(&mut self.health, input)
+    }
+
+    fn watchers(&mut self, input: &SeamInput) -> SeamReport {
+        watchers_step(self.watch.as_mut(), input)
+    }
+
+    fn merged(&mut self, input: &SeamInput) -> SeamReport {
+        self.merged.read(input)
+    }
+
+    fn triggers(&mut self, input: &SeamInput) -> SeamReport {
+        let Some(triggers) = &mut self.triggers else {
+            return SeamReport::default();
+        };
+        HostedTriggers {
+            sweep: &mut *triggers.sweep,
+            effects: &*triggers.effects,
+        }
+        .triggers(input)
+    }
+}
+
+/// The watchers step of a pass: the stall and overrun watchers over the hosted lanes' progress
+/// ([`bongos_hosted::watch::watch`]); with no rules (supervision not installed or off) nothing.
+pub(crate) fn watchers_step(watch: Option<&mut HostWatch>, input: &SeamInput) -> SeamReport {
+    match watch {
+        Some(watch) => bongos_hosted::watch::watch(watch, input),
+        None => SeamReport::default(),
+    }
+}
+
+/// The token of the dispatcher's provider calls: the actions token the workflow passes, else the
+/// job's own token; with neither, `gh`'s own sign-in.
+pub fn actions_call() -> CallOptions {
+    [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .map(|token| CallOptions::with_token(bongos_forge::Token::new(token)))
+        .unwrap_or_default()
+}
+
+/// The repository the workflows run in: the provider's own variable in a workflow run, else the
+/// declared workflow host, else the project's `origin`.
+pub fn workflow_repository(loaded: &Loaded) -> Option<RepoRef> {
+    if let Some(slug) = std::env::var("GITHUB_REPOSITORY")
+        .ok()
+        .and_then(|slug| RepoRef::parse(&slug))
+    {
+        return Some(slug);
+    }
+    if let Some(host) = &loaded.hosted.workflow_host {
+        let url = loaded
+            .plan
+            .repositories
+            .iter()
+            .find(|repository| &repository.name == host)
+            .map(|repository| repository.url.clone());
+        return url.as_deref().and_then(repo_ref_of_url);
+    }
+    loaded.options.project_repository.clone()
+}
+
+/// The task graph of `tree` with the pull request `verdicts` laid on: `None` when they change no
+/// result (the graph loaded from the tree is the one to pick over).
+pub(crate) fn graph_with_verdicts(
+    tree: &bongos_work_model::store::WorkTree,
+    verdicts: &[pr_watch::Verdict],
+) -> Option<bongos_lanes_model::PickGraph> {
+    if verdicts.is_empty() {
+        return None;
+    }
+    let mut tree = tree.clone();
+    if pr_watch::with_verdicts(&mut tree, verdicts) == 0 {
+        return None;
+    }
+    let slug = tree.projects.first()?.slug.clone();
+    let live = crate::host::live_facts_on_disk(&tree);
+    bongos_lanes_model::from_work_tree(&tree, &slug, &live)
+}
+
+/// Lays `results` (the results the tasks' remote records carry, by task id) over `tree`, each
+/// replacing the result the tree holds, and loads `lanes`' graph again when any changed. Returns
+/// how many changed.
+pub(crate) fn with_record_results(
+    lanes: &mut crate::read_modes::Loaded,
+    tree: &mut bongos_work_model::store::WorkTree,
+    results: &BTreeMap<String, bongos_work_model::TaskResult>,
+) -> usize {
+    let mut changed = 0;
+    let mut visit = |task: &mut bongos_work_model::store::Task| {
+        let Some(file) = task.file.as_mut() else {
+            return;
+        };
+        let Some(result) = results.get(&file.id) else {
+            return;
+        };
+        if file.result.as_ref() != Some(result) {
+            file.result = Some(result.clone());
+            changed += 1;
+        }
+    };
+    for project in &mut tree.projects {
+        project.task.walk_mut(&mut visit);
+    }
+    for activity in &mut tree.activities {
+        for oneoff in &mut activity.oneoffs {
+            oneoff.walk_mut(&mut visit);
+        }
+    }
+    if changed > 0
+        && let Some(project) = tree.projects.first()
+    {
+        let live = crate::host::live_facts_on_disk(tree);
+        if let Some(graph) = bongos_lanes_model::from_work_tree(tree, &project.slug, &live) {
+            lanes.graph = graph;
+        }
+    }
+    changed
+}
+
+/// What `explain` assigns to each hosted kind over the records of one pass: every remote claim
+/// and every released record kept halted or done is claimed elsewhere, and the pick prefers as
+/// a job of the kind would.
+///
+/// The graph is the one of `tree` (the work tree at the commit the pass reads); the pull requests
+/// the pass's merged step found merged or closed (`merged`, filled before the plan asks) are laid
+/// on it, so a task that waits for a merge is picked in the pass that sees the merge, before the
+/// result is written.
+pub(crate) fn hosted_explain(
+    lanes: crate::read_modes::Loaded,
+    tree: bongos_work_model::store::WorkTree,
+    merged: Arc<std::sync::Mutex<Vec<pr_watch::Verdict>>>,
+    state: bongos_lanes_model::LanesState,
+    kinds: Vec<String>,
+    switches: bongos_hosted_model::Switches,
+) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> + Send + 'static {
+    use bongos_lanes_model::{HostedPick, OwnerState, PickOutcome, TaskId, WaitReason, explain};
+    move |records| {
+        let verdicts = merged
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let rebuilt = graph_with_verdicts(&tree, &verdicts);
+        let graph = rebuilt.as_ref().unwrap_or(&lanes.graph);
+        let mut claimed = BTreeMap::new();
+        let mut holders = BTreeMap::new();
+        for (key, stored) in records {
+            let RecordKey::Task(id) = key else {
+                continue;
+            };
+            let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(&stored.body) else {
+                continue;
+            };
+            let task = TaskId::new(id.clone());
+            if let Some(lane) = &claim.lane {
+                let engine = claim
+                    .engine
+                    .as_ref()
+                    .map_or("an engine", |engine| engine.as_str())
+                    .to_string();
+                holders.insert(task.clone(), engine.clone());
+                claimed.insert(
+                    task,
+                    WaitReason::Held {
+                        reason: format!("{id} is claimed by {lane} on {engine}"),
+                    },
+                );
+            } else if claim.state == Some(OwnerState::Halted) {
+                claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
+            } else if claim.released_done(crate::remote_claims::leaves_now(graph, &task).as_ref()) {
+                claimed.insert(
+                    task,
+                    WaitReason::Other(format!("{id} is {}", crate::remote_claims::DONE_TEXT)),
+                );
+            }
+        }
+        // Enough lanes of the kind that every task it would take is counted.
+        let lanes_of_kind = u32::try_from(graph.walk().count())
+            .unwrap_or(u32::MAX)
+            .max(1);
+        kinds
+            .iter()
+            .map(|kind| {
+                let counts = lanes
+                    .table
+                    .kinds
+                    .iter()
+                    .map(|declared| {
+                        let count = if &declared.name == kind {
+                            lanes_of_kind
+                        } else {
+                            0
+                        };
+                        (declared.name.clone(), count)
+                    })
+                    .collect();
+                let mut options = crate::dispatcher::pick_options_with(
+                    None,
+                    &state,
+                    graph,
+                    &lanes.table,
+                    counts,
+                    None,
+                    lanes.options.stamp.clone(),
+                );
+                options.claimed_elsewhere = claimed.clone();
+                options.hosted = Some(HostedPick {
+                    two_lanes: switches.two_lanes,
+                    stacking: switches.stacking,
+                    holders: holders.clone(),
+                });
+                let dry = explain(graph, &state, &lanes.table, &options);
+                let items = dry
+                    .per_lane
+                    .iter()
+                    .filter(|(lane, outcome)| {
+                        &lane.kind == kind && matches!(outcome, PickOutcome::Assign(_))
+                    })
+                    .map(|_| WorkItem::default())
+                    .collect();
+                (kind.clone(), items)
+            })
+            .collect()
+    }
+}
+
+/// `github dispatch [--report]`: one dispatcher pass. It sets the engine-only secrets from the
+/// hosted settings first (as `github prepare` does), since a dispatcher runs no prepare.
+fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let read = repo
+        .state()
+        .ok_or_else(|| anyhow!("the project's state is not open"))
+        .and_then(|state| state.read(crate::read_modes::read_pick_state));
+    cx.spawn(async move |cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            bail!(AUTHORITY_REFUSAL);
+        };
+        // A host that just started writes nothing until its first refresh reached the remote and
+        // the adoption of the remote main that refresh started decided, so both are waited for.
+        if let Some(system) = repo.opened_authority() {
+            system
+                .refresh()
+                .await
+                .context("refreshing the project's shared state")?;
+            system.settled().await;
+        }
+        let project = repo.location().id.clone();
+        let settings = hosted_settings_shown(&repo).await;
+        cx.update(|cx| {
+            hosted_settings_read(&project, settings, cx);
+            watch_hosted_settings(&repo, cx);
+        });
+        let loaded = load(&repo, true).await?;
+        let (mut lanes, mut tree) =
+            crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
+        // The results live in the engines' work stores, not in the definitions: the tasks' remote
+        // records carry them to this pass.
+        let task_keys: Vec<RecordKey> = lanes
+            .graph
+            .walk()
+            .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
+            .collect();
+        match remote.state.read_fresh(&task_keys).await {
+            Ok(fresh) => {
+                let results = crate::remote_claims::record_results(
+                    task_keys
+                        .iter()
+                        .filter_map(|key| Some((key, fresh.get(key)?.body.as_str()))),
+                );
+                with_record_results(&mut lanes, &mut tree, &results);
+            }
+            Err(error) => log::warn!("github dispatch: reading the tasks' results: {error:#}"),
+        }
+        let read = read?;
+        let forge = GhForge::new();
+        let call = actions_call();
+        let slug = workflow_repository(&loaded)
+            .context("the repository the workflows run in is not known (GITHUB_REPOSITORY)")?;
+        let kinds: Vec<String> = loaded
+            .plan
+            .kinds
+            .iter()
+            .map(|kind| kind.name.clone())
+            .collect();
+        let task_ids: Vec<String> = lanes.graph.walk().map(|task| task.id.0.clone()).collect();
+        // Where each task's branch syncs, for the tree of the work a dead job pushed.
+        let targets = cx.update(|cx| {
+            task_ids
+                .iter()
+                .filter_map(|task| {
+                    let target = bongos_work_engine::branch_sync::task_target(task, true, cx)?;
+                    Some((task.clone(), target))
+                })
+                .collect::<BTreeMap<_, _>>()
+        });
+        // The pull requests of the tasks' results, as the work tree at the commit the pass reads
+        // shows them: a dispatcher on a fresh runner has no work store of its own to ask.
+        let merged_enabled = cx.update(|cx| {
+            pr_watch::PollSettings::current(cx).is_some_and(|settings| settings.enabled)
+        });
+        let watched = if merged_enabled {
+            pr_watch::watched(&tree)
+        } else {
+            Vec::new()
+        };
+        let merged_found = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // Only the dispatcher pass sweeps the triggers of a hosted project.
+        let shown = repo.shown_commit().await.map(|shown| shown.0);
+        let (triggers_text, queues_text) = match &shown {
+            Ok(commit) => (
+                triggers_text_at(&repo, commit).await,
+                definitions_text_at(&repo, commit, QUEUES_DEFINITIONS_FILE).await,
+            ),
+            Err(_) => (String::new(), String::new()),
+        };
+        // The watcher declarations in force at that commit.
+        let watcher_files = match &shown {
+            Ok(commit) => watcher_files_at(&repo, commit).await,
+            Err(error) => Err(format!("{error:#}")),
+        };
+        let watch = cx
+            .update(|cx| {
+                let factory = cx.try_global::<HostedHooks>()?.pass_watch.clone()?;
+                factory(watcher_files, cx)
+            })
+            .map(|rules| HostWatch {
+                state: remote.state.clone(),
+                project: project.clone(),
+                rules,
+            });
+        let request = PassTriggersRequest {
+            project: project.clone(),
+            engine: remote.engine.clone(),
+            state: remote.state.clone(),
+            retry: remote.retry,
+            triggers_text,
+            queues_text,
+            tasks: task_facts(&lanes.graph),
+            repositories: loaded
+                .plan
+                .repositories
+                .iter()
+                .map(|repository| Repository {
+                    name: repository.name.clone(),
+                    url: repository.url.clone(),
+                    token_variable: repository.token.clone(),
+                })
+                .collect(),
+        };
+        let triggers = cx.update(|cx| {
+            let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
+            factory(request, cx)
+        });
+        let mut seams = HostSeams {
+            triggers,
+            watch,
+            health: HostHealth {
+                state: remote.state.clone(),
+                locks: repo.opened_authority().and_then(|system| system.locks()),
+                targets,
+                project: project.clone(),
+            },
+            merged: HostMerged {
+                enabled: merged_enabled,
+                watched,
+                found: merged_found.clone(),
+            },
+        };
+        let view_settings = loaded.hosted.clone();
+        let view_kinds = kinds.clone();
+        let explain = hosted_explain(
+            lanes,
+            tree,
+            merged_found.clone(),
+            read.state,
+            kinds.clone(),
+            loaded.hosted.switches,
+        );
+        let options = PassOptions {
+            engine: remote.engine.as_str().to_string(),
+            report_only,
+            now: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |elapsed| elapsed.as_secs()),
+            settings: loaded.hosted.clone(),
+            kinds,
+            task_ids,
+            repo: slug,
+            git_ref: String::new(),
+            call,
+        };
+        let state = PassState {
+            state: remote.state.clone(),
+        };
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let mut options = options;
+            let git_ref = match std::env::var(DEFAULT_BRANCH_ENV) {
+                Ok(branch) if !branch.is_empty() => Ok(branch),
+                _ => forge
+                    .repo_view(&options.call, &options.repo)
+                    .map(|info| info.default_branch)
+                    .map_err(|error| format!("reading {}: {error}", options.repo)),
+            };
+            let result = git_ref.and_then(|git_ref| {
+                options.git_ref = git_ref;
+                run_pass(&state, &forge, &mut seams, &explain, &options)
+                    .map_err(|error| error.to_string())
+            });
+            tx.send(result).ok();
+        });
+        let report = rx
+            .await
+            .map_err(|_| anyhow!("the dispatcher pass ended without an answer"))?
+            .map_err(|error| anyhow!(error))?;
+        let merged = std::mem::take(
+            &mut *merged_found
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        if !merged.is_empty() {
+            // On the tasks' remote records too, which the next pass reads them from.
+            let waiter =
+                crate::remote_claims::ExecutorWaiter::new(cx.background_executor().clone());
+            for verdict in &merged {
+                let result = crate::remote_claims::ClaimResult {
+                    kind: bongos_work_model::ResultKind::Pr,
+                    url: Some(verdict.url.clone()),
+                    state: Some(verdict.state),
+                };
+                let task = bongos_lanes_model::TaskId::new(verdict.task.clone());
+                if let Err(error) = crate::remote_claims::publish_result(
+                    remote.state.as_ref(),
+                    &task,
+                    Some(&result),
+                    remote.retry,
+                    &waiter,
+                )
+                .await
+                {
+                    log::warn!("github dispatch: publishing the result of {task}: {error}");
+                }
+            }
+            let written = cx.update(|cx| pr_watch::apply(merged, cx)).await;
+            log::info!("github dispatch: {written} pull request result(s) written");
+        }
+        let view = hosted_view(&report, &view_settings, &view_kinds);
+        cx.update(|cx| publish_hosted_view(view, cx));
+        Ok(json!({ "message": report.text() }))
+    })
+}
+
+/// What the views of the hosted lanes read after a pass or a desktop read: live jobs per cap, why
+/// hosted lanes take nothing, the held tasks, the hosted runs, and where it was read.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct HostedView {
+    pub(crate) caps: Vec<crate::lanes_rows::CapUsage>,
+    pub(crate) waits: Vec<crate::dry_run::HostedWait>,
+    pub(crate) held: Vec<(String, crate::remote_claims::TaskClaim)>,
+    pub(crate) runs: BTreeMap<String, (String, Option<String>)>,
+    /// Where the records were read; `None` for a pass, which reads them live.
+    pub(crate) provenance: Option<Provenance>,
+}
+
+/// The view of one pass, from what the pass saw: its records and the lane runs it listed.
+pub(crate) fn hosted_view(
+    report: &bongos_hosted::dispatch::PassReport,
+    settings: &HostedSettings,
+    kinds: &[String],
+) -> HostedView {
+    hosted_view_of(
+        report
+            .records
+            .iter()
+            .map(|(key, stored)| (key, stored.body.as_str())),
+        &report.lane_runs,
+        settings,
+        kinds,
+    )
+}
+
+/// How many runs of one lane workflow a desktop read lists.
+const DESKTOP_RUNS_LIMIT: u32 = 50;
+
+/// The runs of every hosted kind's lane workflow on `slug`, or the first listing's error.
+pub(crate) fn lane_runs_listed(
+    forge: &dyn bongos_forge::Forge,
+    call: &CallOptions,
+    slug: &RepoRef,
+    kinds: &[String],
+) -> Result<Vec<bongos_forge::RunInfo>, String> {
+    let mut runs = Vec::new();
+    for kind in kinds {
+        let workflow = bongos_hosted_model::dispatch::workflow_file(kind);
+        let listed = forge
+            .runs_list(call, slug, &workflow, DESKTOP_RUNS_LIMIT)
+            .map_err(|error| format!("listing the runs of {workflow}: {error}"))?;
+        runs.extend(listed);
+    }
+    Ok(runs)
+}
+
+/// The view a desktop shows from a fresh remote read: the tasks' records, the lane workflows'
+/// runs (or why they could not be listed, which leaves the caps unknown and names no full cap),
+/// and where the records were read.
+pub(crate) fn desktop_hosted_view<'a>(
+    records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
+    runs: Result<Vec<bongos_forge::RunInfo>, String>,
+    settings: &HostedSettings,
+    kinds: &[String],
+    provenance: Provenance,
+) -> HostedView {
+    let listed = runs.as_ref().ok().cloned().unwrap_or_default();
+    let mut view = hosted_view_of(records, &listed, settings, kinds);
+    if let Err(error) = runs {
+        log::warn!("github: {error}; the caps line is left out");
+        view.caps.clear();
+        view.waits
+            .retain(|wait| !matches!(wait, crate::dry_run::HostedWait::CapFull { .. }));
+    }
+    view.provenance = Some(provenance);
+    view
+}
+
+/// Reads what the hosted views show from the remote, for the desktop's `github: status` and
+/// `github: sync` (on a runner only the dispatcher pass fills them): the remote records of the
+/// project's tasks and the runs of the lane workflows. Its forge calls block, so it runs on a
+/// background thread.
+pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
+    let loaded = load(repo, true).await?;
+    let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
+    let keys: Vec<RecordKey> = lanes
+        .graph
+        .walk()
+        .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
+        .collect();
+    let fresh = repo
+        .read_fresh(&keys)
+        .await
+        .context("reading the tasks' shared state")?;
+    let kinds: Vec<String> = loaded
+        .plan
+        .kinds
+        .iter()
+        .map(|kind| kind.name.clone())
+        .collect();
+    let runs = match workflow_repository(&loaded) {
+        Some(slug) => lane_runs_listed(&GhForge::new(), &actions_call(), &slug, &kinds),
+        None => Err("the repository the workflows run in is not known".to_string()),
+    };
+    let provenance = repo
+        .opened_authority()
+        .map_or(Provenance::Live, |system| system.provenance("hosted"));
+    Ok(desktop_hosted_view(
+        fresh
+            .records
+            .iter()
+            .map(|(key, record)| (key, record.body.as_str())),
+        runs,
+        &loaded.hosted,
+        &kinds,
+        provenance,
+    ))
+}
+
+/// The view of `records` (each key with its body) and the lane runs `lane_runs`.
+pub(crate) fn hosted_view_of<'a>(
+    records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
+    lane_runs: &[bongos_forge::RunInfo],
+    settings: &HostedSettings,
+    kinds: &[String],
+) -> HostedView {
+    use crate::dry_run::HostedWait;
+    use crate::lanes_rows::{CapUsage, HOSTED_PLACE};
+
+    let live: Vec<&bongos_forge::RunInfo> = lane_runs
+        .iter()
+        .filter(|run| run.status != "completed")
+        .collect();
+    let live_of = |kind: &str| {
+        let prefix = format!("bongos {kind}-");
+        live.iter()
+            .filter(|run| {
+                run.name
+                    .strip_prefix(&prefix)
+                    .is_some_and(|slot| slot.parse::<u32>().is_ok())
+            })
+            .count() as u32
+    };
+    let mut caps = Vec::new();
+    let mut waits = Vec::new();
+    let total = CapUsage {
+        name: "total".into(),
+        live: kinds.iter().map(|kind| live_of(kind)).sum(),
+        cap: settings.caps.total,
+    };
+    if total.live >= total.cap {
+        waits.push(HostedWait::CapFull {
+            name: total.name.clone(),
+        });
+    }
+    caps.push(total);
+    for kind in kinds {
+        let usage = CapUsage {
+            name: kind.clone(),
+            live: live_of(kind),
+            cap: settings.caps.kind_cap(kind),
+        };
+        if usage.live >= usage.cap {
+            waits.push(HostedWait::CapFull {
+                name: usage.name.clone(),
+            });
+        }
+        caps.push(usage);
+    }
+    if !settings.switches.dispatch {
+        waits.push(HostedWait::SwitchOff {
+            name: "dispatch".into(),
+        });
+    }
+    if !settings.switches.health_actions {
+        waits.push(HostedWait::SwitchOff {
+            name: "health_actions".into(),
+        });
+    }
+
+    let mut held = Vec::new();
+    for (key, body) in records {
+        let RecordKey::Task(task) = key else {
+            continue;
+        };
+        let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(body) else {
+            continue;
+        };
+        if claim.lane.is_some() {
+            let engine = claim.engine.as_ref().map_or("an engine", |e| e.as_str());
+            waits.push(HostedWait::RemoteClaim {
+                engine: engine.to_string(),
+            });
+            held.push((task.clone(), claim));
+        } else if claim.state == Some(bongos_lanes_model::OwnerState::Halted) {
+            waits.push(HostedWait::Halted);
+        } else if claim.released_done(None) {
+            waits.push(HostedWait::FinishedWaitingToMerge);
+        }
+    }
+    held.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let runs = live
+        .iter()
+        .map(|run| {
+            (
+                run.id.to_string(),
+                (HOSTED_PLACE.to_string(), Some(run.url.clone())),
+            )
+        })
+        .collect();
+    HostedView {
+        caps,
+        waits,
+        held,
+        runs,
+        provenance: None,
+    }
+}
+
+/// Sets the globals the Lanes view, the dry run, the worked-on section and the Runs panel read.
+pub fn publish_hosted_view(view: HostedView, cx: &mut App) {
+    crate::lanes_rows::HostedReadProvenance::set(view.provenance.unwrap_or(Provenance::Live), cx);
+    crate::lanes_rows::HostedCapUsage::set(view.caps, cx);
+    crate::dry_run::HostedWaits::set(view.waits, cx);
+    crate::remote_claims::HeldTasks::set(view.held, cx);
+    bongos_workflow::runs_panel::HostedRunInfos::set(view.runs, cx);
+}
+
+/// How long the verify job waits for the agent's health to be read.
+const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The runner checks of a verify job, each run before the job's checks are read.
+struct RanChecks {
+    sandbox: Result<String, String>,
+    agent: Result<String, String>,
+    clones: BTreeMap<String, Result<String, FailureReason>>,
+    profile: Result<String, String>,
+}
+
+impl RunnerChecks for RanChecks {
+    fn sandbox(&mut self) -> Result<String, String> {
+        self.sandbox.clone()
+    }
+
+    fn agent(&mut self) -> Result<String, String> {
+        self.agent.clone()
+    }
+
+    fn clone_repository(&mut self, repository: &Repository) -> Result<String, FailureReason> {
+        self.clones
+            .get(&repository.name)
+            .cloned()
+            .unwrap_or(Err(FailureReason::RepositoryUnavailable))
+    }
+
+    fn profile(&mut self) -> Result<String, String> {
+        self.profile.clone()
+    }
+}
+
+/// `github verify-job`: the verify job on this runner. Every check runs, then the record
+/// is written by one swap ([`bongos_hosted::verify_job`]). A record that says failed is an error
+/// with the job's lines, so the workflow step fails.
+fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    cx.spawn(async move |cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = remote? else {
+            bail!(AUTHORITY_REFUSAL);
+        };
+        // The job's first write waits for the first refresh and the adoption it started.
+        if let Some(system) = repo.opened_authority() {
+            system
+                .refresh()
+                .await
+                .context("refreshing the project's shared state")?;
+            system.settled().await;
+        }
+        let project = repo.location().id.clone();
+        let loaded = load(&repo, true).await?;
+
+        let sandbox = cx
+            .background_spawn(async {
+                match bongos_confine::sandbox_availability() {
+                    bongos_confine::SandboxAvailability::Available => {
+                        Ok("a node sandbox starts on this runner".to_string())
+                    }
+                    _ => Err("the node sandbox does not start on this runner".to_string()),
+                }
+            })
+            .await;
+
+        let waited = std::time::Instant::now();
+        let agent = loop {
+            if let Some(found) = cx.update(|cx| bongos_workflow::engine::claude_check_now(cx)) {
+                break found;
+            }
+            if waited.elapsed() >= AGENT_WAIT {
+                break Err(format!(
+                    "the agent's health was not read within {} seconds, so the check could not run",
+                    AGENT_WAIT.as_secs()
+                ));
+            }
+            cx.background_executor()
+                .timer(std::time::Duration::from_secs(1))
+                .await;
+        };
+
+        let headless = std::env::current_exe().context("finding this executable")?;
+        let mut clones = BTreeMap::new();
+        for repository in bongos_hosted::verify_job::repositories(&loaded.plan) {
+            let outcome = checkouts::prepare(
+                paths::state_dir(),
+                &headless,
+                std::slice::from_ref(&repository),
+            )
+            .await
+            .map(|_| format!("cloned {}", repository.name))
+            .map_err(|error| error.failure_reason());
+            clones.insert(repository.name.clone(), outcome);
+        }
+
+        let profile = match cx.update(|cx| {
+            let hook = cx.try_global::<HostedHooks>()?.verify.clone()?;
+            Some(hook(&project, cx))
+        }) {
+            Some(check) => check.await,
+            None => Err("no profile check is set in this process, so it could not run".into()),
+        };
+
+        let checks = RanChecks {
+            sandbox,
+            agent,
+            clones,
+            profile,
+        };
+        let project_url = loaded
+            .plan
+            .tokens
+            .project_repository
+            .as_deref()
+            .and_then(|name| std::env::var(name).ok())
+            .filter(|url| !url.trim().is_empty());
+        let slug = workflow_repository(&loaded)
+            .context("the repository the workflows run in is not known (GITHUB_REPOSITORY)")?;
+        let input = VerifyInput {
+            nonce,
+            plan: loaded.plan.clone(),
+            project_url,
+        };
+        let state = PassState {
+            state: remote.state.clone(),
+        };
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let forge = GhForge::new();
+            let call = actions_call();
+            let git_ref = match std::env::var(DEFAULT_BRANCH_ENV) {
+                Ok(branch) if !branch.is_empty() => Ok(branch),
+                _ => forge
+                    .repo_view(&call, &slug)
+                    .map(|info| info.default_branch)
+                    .map_err(|error| error.to_string()),
+            };
+            let read_file = |path: &str| match &git_ref {
+                Ok(git_ref) => forge
+                    .file_view(&call, &slug, path, git_ref)
+                    .map(|file| file.text)
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(format!("the default branch of {slug}: {error}")),
+            };
+            let mut checks = checks;
+            let mut lines = Vec::new();
+            let code = run_verify_job(&input, &mut checks, &read_file, &state, &mut |line| {
+                lines.push(line.to_string())
+            });
+            tx.send((code, lines)).ok();
+        });
+        let (code, lines) = rx
+            .await
+            .map_err(|_| anyhow!("the verify job ended without an answer"))?;
+        let text = lines.join("\n");
+        if code == bongos_hosted::verify_job::EXIT_PASSED {
+            Ok(json!({ "message": text }))
+        } else {
+            Err(anyhow!(text))
+        }
+    })
+}
+
+fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Value>> {
+    let started = (|| {
+        if !is_enabled(cx) {
+            bail!(GITHUB_OFF);
+        }
+        let verb = payload["verb"]
+            .as_str()
+            .context("the github command names no verb")?
+            .to_string();
+        let mut args = Vec::new();
+        if payload["json"].as_bool().unwrap_or(false) {
+            args.push("--json".to_string());
+        }
+        let project = HostCommands::dispatching_project(cx)
+            .context("open exactly one project repository to serve this command")?;
+        let repo = OpenProjectRepos::listed(cx)
+            .into_iter()
+            .map(|loaded| loaded.repo().clone())
+            .find(|repo| repo.location().id == project)
+            .ok_or_else(|| anyhow!("project {project} is not open here"))?;
+        Ok((verb, args, repo))
+    })();
+    let (verb, args, repo) = match started {
+        Ok(started) => started,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    match verb.as_str() {
+        "prepare" => return prepare(repo, cx),
+        "preflight" => return preflight(repo, cx),
+        "dispatch" => {
+            let report_only = payload["report"].as_bool().unwrap_or(false);
+            return dispatch(repo, report_only, cx);
+        }
+        "verify-job" => {
+            let Some(nonce) = payload["nonce"].as_str().map(str::to_string) else {
+                return Task::ready(Err(anyhow!("github verify-job names no nonce")));
+            };
+            return verify_job(repo, nonce, cx);
+        }
+        "give-back" => return give_back(repo, payload, cx),
+        "progress" => return progress(repo, payload, cx),
+        "cancel-check" => return cancel_check(repo, cx),
+        "firing" => return claim_firing_verb(repo, payload, cx),
+        _ => {}
+    }
+    cx.background_spawn(async move {
+        let message = run(&repo, &verb, &args, true)
+            .await
+            .map_err(|refusal| anyhow!(refusal.message))?;
+        Ok(json!({ "message": message }))
+    })
+}
+
+fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Result<String>> {
+    let started = (|| {
+        if !is_enabled(cx) {
+            return Err(anyhow::Error::new(ReadExit::message(1, GITHUB_OFF)));
+        }
+        let Some((verb, rest)) = args.split_first() else {
+            return Err(anyhow::Error::new(ReadExit::message(
+                2,
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare or verify-job",
+            )));
+        };
+        let repo = read_only_repo(&location(cx)?)?;
+        Ok((verb.clone(), rest.to_vec(), repo))
+    })();
+    let (verb, rest, repo) = match started {
+        Ok(started) => started,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    cx.background_spawn(async move {
+        run(&repo, &verb, &rest, true)
+            .await
+            .map_err(|refusal| anyhow::Error::new(ReadExit::message(refusal.code, refusal.message)))
+    })
+}
+
+/// Answers `verb` for `repo`: the authority first, then what the verb reads.
+async fn run(
+    repo: &ProjectRepo,
+    verb: &str,
+    args: &[String],
+    enabled: bool,
+) -> Result<String, Refusal> {
+    let local = in_transaction(repo).await;
+    let loaded = if !local && matches!(verb, "requirements" | "status") {
+        Some(load(repo, enabled).await.map_err(|error| Refusal {
+            code: 1,
+            message: format!("{error:#}"),
+        })?)
+    } else {
+        None
+    };
+    answer(
+        verb,
+        args,
+        local,
+        || loaded.ok_or_else(|| "nothing was loaded".to_string()),
+        &GhForge::new(),
+    )
+}
+
+/// The hosted settings' `timing.push_interval_minutes` of `repo` at `commit`; the default when
+/// there is no hosted settings file or it cannot be read.
+pub(crate) async fn push_interval_minutes(repo: &ProjectRepo, commit: &str) -> u32 {
+    let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
+    let read = match file_at(repo, commit, &hosted_path).await {
+        Ok(Some(text)) => HostedSettings::parse(&text).ok(),
+        Ok(None) => None,
+        Err(error) => {
+            log::warn!("lanes: reading {hosted_path}: {error:#}");
+            None
+        }
+    };
+    read.unwrap_or_default().timing.push_interval_minutes
+}
+
+/// The profiles of `repo` at `commit` (`definitions/profiles/<slug>/profile.toml`); one that does
+/// not parse is left out, as the profile crate leaves it out.
+pub(crate) async fn profiles_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<Profile>> {
+    let folder = format!("{DEFINITIONS_DIR}/profiles/");
+    let listed = repo
+        .git()
+        .run(
+            &repo.location().repository,
+            &["ls-tree", "--name-only", commit, "--", &folder],
+        )
+        .await?;
+    let mut profiles = Vec::new();
+    for entry in listed.lines().filter(|line| !line.trim().is_empty()) {
+        let path = format!("{entry}/profile.toml");
+        let Some(text) = file_at(repo, commit, &path).await? else {
+            continue;
+        };
+        match parse_profile(&path, &text) {
+            Ok(profile) => profiles.push(profile),
+            Err(problem) => log::warn!("github: {problem}; the profile is left out"),
+        }
+    }
+    Ok(profiles)
+}
+
+/// The definition hash of each workflow of the project layer of `repo` at `commit`, by its name:
+/// the hash a run of it records, over the files of its folder. A folder whose `workflow.toml`
+/// names no workflow is left out.
+pub(crate) async fn project_workflow_hashes(
+    repo: &ProjectRepo,
+    commit: &str,
+) -> BTreeMap<String, String> {
+    let root = format!("{DEFINITIONS_DIR}/workflows/");
+    let repository = &repo.location().repository;
+    let Ok(listed) = repo
+        .git()
+        .run_raw(
+            repository,
+            &["ls-tree", "-r", "-z", "--name-only", commit, "--", &root],
+        )
+        .await
+    else {
+        return BTreeMap::new();
+    };
+    let mut folders: BTreeMap<String, Vec<(std::path::PathBuf, Vec<u8>)>> = BTreeMap::new();
+    for path in listed.split(|byte| *byte == 0) {
+        let path = String::from_utf8_lossy(path).into_owned();
+        let Some((folder, relative)) = path
+            .strip_prefix(&root)
+            .and_then(|rest| rest.split_once('/'))
+        else {
+            continue;
+        };
+        let Ok(bytes) = repo
+            .git()
+            .run_raw(repository, &["show", &format!("{commit}:{path}")])
+            .await
+        else {
+            continue;
+        };
+        folders
+            .entry(folder.to_string())
+            .or_default()
+            .push((relative.into(), bytes));
+    }
+    folders
+        .into_values()
+        .filter_map(|files| {
+            let text = files
+                .iter()
+                .find(|(relative, _)| relative.as_os_str() == "workflow.toml")
+                .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned())?;
+            let name = text
+                .parse::<toml::Table>()
+                .ok()?
+                .get("name")?
+                .as_str()?
+                .to_string();
+            Some((
+                name,
+                bongos_workflow::definitions::definition_hash_of_files(files),
+            ))
+        })
+        .collect()
+}
+
+/// The reasons the hosted plan cannot be built; [`load`] fails with it, so a caller can take the
+/// errors with `downcast_ref`.
+#[derive(Debug)]
+pub struct PlanBuildError(pub Vec<bongos_hosted_model::plan::PlanError>);
+
+impl std::fmt::Display for PlanBuildError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reasons: Vec<String> = self.0.iter().map(ToString::to_string).collect();
+        write!(f, "the hosted plan cannot be built: {}", reasons.join("; "))
+    }
+}
+
+impl std::error::Error for PlanBuildError {}
+
+/// The project's definitions at the commit it shows, as the answers read them, with the
+/// project's profiles and the current hash of each workflow of the project and shipped layers.
+/// Owners known to be personal accounts are not known here: a secret missing from a repository
+/// stays `unknown`.
+pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
+    let commit = repo.shown_commit().await?.0;
+    let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
+    let hosted = match file_at(repo, &commit, &hosted_path).await? {
+        Some(text) => HostedSettings::parse(&text).map_err(|problems| {
+            anyhow!(
+                "{hosted_path}: {}",
+                problems
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        })?,
+        None => HostedSettings::default(),
+    };
+    let project_path = project_file_path();
+    let project_text = file_at(repo, &commit, &project_path)
+        .await?
+        .with_context(|| format!("{project_path} is not in the project"))?;
+    let project: ProjectFile =
+        toml::from_str(&project_text).with_context(|| format!("reading {PROJECT_FILE}"))?;
+    let lanes_path = format!("{DEFINITIONS_DIR}/{LANES_FOLDER}/{LANES_FILE}");
+    let lanes_text = file_at(repo, &commit, &lanes_path)
+        .await?
+        .unwrap_or_else(|| "schema = 1\n".to_string());
+    let lanes = bongos_lanes_model::parse(&lanes_text)
+        .map_err(|error| anyhow!("{lanes_path}: line {}: {}", error.line, error.message))?;
+    let profiles = profiles_at(repo, &commit).await?;
+    let plan = HostedPlan::build(&project, &hosted, &lanes, &profiles)
+        .map_err(PlanBuildError)?
+        .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await));
+    // The project repository is the project's own `origin`; its owner is not known to be a person,
+    // so a secret missing there stays `unknown`.
+    let remote = repo
+        .git()
+        .run(
+            &repo.location().repository,
+            &["remote", "get-url", "origin"],
+        )
+        .await
+        .ok();
+    let hashes = project_workflow_hashes(repo, &commit).await;
+    let options = PresenceOptions {
+        call: CallOptions::default(),
+        project_repository: remote.as_deref().and_then(repo_ref_of_url),
+        user_owners: Default::default(),
+    };
+    Ok(Loaded {
+        enabled,
+        hosted,
+        plan,
+        options,
+        current_hash: Box::new(move |workflow, layer| match layer {
+            "project" => hashes.get(workflow).cloned(),
+            "shipped" => bongos_workflow::definitions::shipped_definition_hash(workflow),
+            _ => None,
+        }),
+    })
+}

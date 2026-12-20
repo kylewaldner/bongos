@@ -216,6 +216,7 @@ impl Fixture {
             permit: Permit::Allowed(AllowedBy::Setting),
             mode: Mode::Allow,
             trees: Vec::new(),
+            git_credential: None,
         }
     }
 
@@ -1584,6 +1585,91 @@ fn use_real_sandbox(fixture: &mut Fixture) -> bool {
         .with_clock(fixture.clock.clone())
         .with_sandbox_probe(os_sandbox_probe());
     true
+}
+
+#[test]
+fn a_node_with_a_bound_token_variable_pushes_to_the_declared_origin() {
+    let Some(mut fixture) = Fixture::new() else {
+        return;
+    };
+    let Some(common) = git_repo(&fixture) else {
+        return;
+    };
+    let remote = fixture.path("remote.git");
+    std::fs::create_dir_all(&remote).unwrap();
+    if git(fixture.root.path(), &remote, &["init", "-q", "--bare"]).is_none() {
+        return;
+    }
+    let url = remote.to_string_lossy().into_owned();
+    // The repository's own configuration names no `origin`: the node's environment does.
+    let mut node = private_node(
+        &fixture,
+        &common,
+        &script(
+            "count = int(os.environ['GIT_CONFIG_COUNT'])\n\
+             config = [(os.environ[f'GIT_CONFIG_KEY_{n}'], os.environ[f'GIT_CONFIG_VALUE_{n}']) \
+             for n in range(count)]\n\
+             urls = [value for key, value in config if key == 'remote.origin.url']\n\
+             helpers = [value for key, value in config if key == 'credential.helper']\n\
+             assert urls == [os.environ['EXPECTED_URL']], urls\n\
+             assert helpers[-1].endswith(\"--git-credential 'REPO_PAT'\"), helpers\n\
+             assert 'repo-token-value' not in ' '.join(os.environ[k] for k in os.environ \
+             if k.startswith('GIT_CONFIG_')), 'the token is in the git configuration'\n\
+             subprocess.run(['git', 'push', '-q', 'origin', 'HEAD:refs/heads/pushed'], check=True)",
+            "'done'",
+        ),
+        &[],
+    );
+    node.env = vec![
+        bongos_workflow_model::EnvEdit::secret(
+            "REPO_PAT".to_string(),
+            "APP_TOKEN".to_string(),
+            "repo-token-value".to_string(),
+        ),
+        bongos_workflow_model::EnvEdit::Set {
+            name: "EXPECTED_URL".to_string(),
+            value: url.clone(),
+        },
+    ];
+    let access = crate::repo_access::RepoAccess {
+        name: "app".to_string(),
+        url,
+        token: "APP_TOKEN".to_string(),
+    };
+    node.git_credential = crate::repo_access::git_credential(
+        &access,
+        &node.env,
+        Path::new("/opt/bongos/bongos-headless"),
+    );
+    assert!(node.git_credential.is_some());
+    let finish = fixture.run_node(node);
+    assert_eq!(
+        finish.outcome,
+        Ok(json!({ "status": "done" })),
+        "{finish:?}"
+    );
+    let pushed = git(
+        fixture.root.path(),
+        &remote,
+        &["rev-parse", "--verify", "refs/heads/pushed"],
+    );
+    assert!(pushed.is_some_and(|sha| !sha.is_empty()));
+}
+
+#[test]
+fn a_node_with_no_bound_token_variable_sees_no_git_configuration() {
+    let Some(mut fixture) = Fixture::new() else {
+        return;
+    };
+    let finish = fixture.run(&script(
+        "assert not any(k.startswith('GIT_CONFIG') for k in os.environ), 'git config is set'",
+        "'done'",
+    ));
+    assert_eq!(
+        finish.outcome,
+        Ok(json!({ "status": "done" })),
+        "{finish:?}"
+    );
 }
 
 #[test]

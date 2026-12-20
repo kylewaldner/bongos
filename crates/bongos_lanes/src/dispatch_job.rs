@@ -4,7 +4,12 @@
 //! environment are prepared, the job hooks' `before_job` are awaited (when
 //! any hook is registered), then the run is started. A refusal is cleared in a second
 //! transaction: one of the machine leaves the lane waiting, any other halts the lane and its
-//! task. The end of a job comes from its run's status changes.
+//! task. The end of a job comes from its run's status changes. Under a remote authority with
+//! `github_lanes.enabled` on, a running job pushes a work-in-progress snapshot of its tree (its
+//! lane tree, or the fresh run worktree the engine made, [`crate::job_trees::job_work`]) every
+//! `push_interval_minutes` (`start_snapshots`), and a job's end takes a last snapshot and
+//! pushes its task branch before the lane's claim on the task may be released
+//! (`push_then_release`).
 //!
 //! A job that went through the job hooks is kept in [`Dispatcher`]'s `hooked` list until every
 //! hook owed an `after_job` got it; its lane is not evaluated meanwhile, and the dispatcher's run
@@ -30,18 +35,20 @@ use bongos_lanes_model::{
     LanesState, OwnerRecord, OwnerState, PickGraph, RunSubject, TaskId, Transition, WaitReason,
     lane_after_retry, owner_after_job_end, short_run, stop_at_job_boundary,
 };
-use bongos_project_repo::{CommitId, StateTx};
+use bongos_project_repo::{CommitId, SharedWrites, StateTx};
+use bongos_work_engine::branch_sync::{self, RunWork, SnapshotGate, SyncTarget};
 use bongos_work_model::HistoryEntry;
+use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{RunStatus, StartRequest, StartSubject, WorkflowEvent};
 use bongos_workflow_model::InputValue;
 use bongos_workflow_model::record::{EndState, LaneRef, Lifecycle, StartedBy};
-use gpui::{App, Task};
+use gpui::{App, AppContext as _, Task};
 
 use crate::dispatcher::{
     AheadLanding, Dispatcher, JobSetup, PendingJob, RefreshFirst, environment_refusal, held_task,
 };
 use crate::hooks::{BeforeJob, JobEnd as HookEnd, JobHookCx, JobHooks, after_job_of};
-use crate::job_trees::{CurrentJobTrees, JobTrees};
+use crate::job_trees::{CurrentJobTrees, CurrentRunWork, JobTrees};
 use crate::pick_extension::{
     JobChange, LaneAfterJob, PickExtension, PickExtensions, extension_job_changed, lane_after_run,
     lane_after_unstarted, with_parts,
@@ -51,6 +58,91 @@ use crate::profile::LaneProfiles;
 use crate::staleness::{Staleness, StalenessCheck};
 use crate::store::{put_lane, put_owner, read_state, read_state_in};
 use crate::task_trees::LaneTaskTrees;
+
+/// The wait of a lane on a runner while it starts its task's worktree; the hosted job's driver
+/// reads it in the lanes' status, so such a lane does not count as idle.
+pub(crate) use bongos_hosted::job::RUNNER_STARTS_TASK;
+
+/// How long a lane on a runner waits before it tries again a start of its task that was refused
+/// for now (the Work tree still loading, a failed fetch).
+const RUNNER_START_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The tasks a lane on a runner is starting, and those it started (or whose start failed for
+/// good), in this process.
+#[derive(Default)]
+pub(crate) struct RunnerTaskStarts {
+    starting: std::collections::BTreeSet<String>,
+    done: std::collections::BTreeSet<String>,
+}
+
+impl gpui::Global for RunnerTaskStarts {}
+
+/// What a lane on a runner does about a task with no worktree here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum RunnerStart {
+    /// Start it now.
+    Begin,
+    /// A start of it is under way; the lane waits for it.
+    Starting,
+    /// It was started, or its start failed for good, in this process: the lane waits for a person.
+    Done,
+}
+
+impl RunnerTaskStarts {
+    /// Whether `task` is started now; a start that begins is under way until [`Self::finish`].
+    pub(crate) fn begin(&mut self, task: &str) -> RunnerStart {
+        if self.done.contains(task) {
+            RunnerStart::Done
+        } else if self.starting.insert(task.to_string()) {
+            RunnerStart::Begin
+        } else {
+            RunnerStart::Starting
+        }
+    }
+
+    /// Records the end of the start of `task`: a success or a refusal for good is remembered (it
+    /// is not tried again in this process), a refusal for now lets the next [`Self::begin`] try
+    /// again. Whether it is tried again.
+    pub(crate) fn finish(
+        &mut self,
+        task: &str,
+        refused: Option<&bongos_work_engine::worktrees_engine::StartRefused>,
+    ) -> bool {
+        self.starting.remove(task);
+        let again = refused.is_some_and(transient_start_refusal);
+        if !again {
+            self.done.insert(task.to_string());
+        }
+        again
+    }
+}
+
+/// Whether a refused start of a task may go through later with nothing changed by a person: the
+/// Work tree was still loading, or the branch sync failed for an environment reason (a fetch).
+pub(crate) fn transient_start_refusal(
+    refused: &bongos_work_engine::worktrees_engine::StartRefused,
+) -> bool {
+    refused.message.contains("still loading")
+        || refused.reason.is_some_and(|reason| {
+            reason.class() == bongos_workflow_model::FailureClass::Environment
+        })
+}
+
+/// The task a lane starts itself when its job has no task worktree: only on an engine with a
+/// runner label, and only for a job of a task.
+pub(crate) fn runner_task_to_start<'a>(
+    runner: Option<&str>,
+    subject: &'a RunSubject,
+) -> Option<&'a TaskId> {
+    runner?;
+    match subject {
+        RunSubject::Task(task) => Some(task),
+        _ => None,
+    }
+}
+
+/// The entity a lane's start of its task on a runner runs in.
+struct RunnerTaskStarter;
 
 /// Who the history entries of lanes are written by.
 pub const HISTORY_BY: &str = "lanes";
@@ -644,21 +736,102 @@ impl Dispatcher {
         let trees = setup.trees.clone();
         let lane_trees = setup.lane_trees.clone();
         let request = self.start_request(pending, setup);
+        // The lane's earlier job (one that failed keeps its entries) or a refused start must never
+        // lend its work to this job: both entries are forgotten before any is set.
+        CurrentRunWork::clear(&pending.lane, cx);
         match self.parts().engine.start(request, cx) {
             Ok(_) => {
                 if let Some(trees) = trees {
+                    self.start_snapshots(pending, run_work(&trees), cx);
                     CurrentJobTrees::set(pending.lane.clone(), trees, cx);
+                } else {
+                    CurrentJobTrees::clear(&pending.lane, cx);
+                    // A job in a fresh run worktree: its snapshots and give-back push that tree.
+                    // A start still waiting on its preflight has none yet: no tree is recorded
+                    // and no snapshot runs, rather than the lane's earlier one being used.
+                    if let Some(work) = self.parts().engine.run_worktree(&pending.job.run_id) {
+                        CurrentRunWork::set(pending.lane.clone(), work.clone(), cx);
+                        self.start_snapshots(pending, Some(work), cx);
+                    } else {
+                        log::info!(
+                            "lanes: the run {} has no worktree yet; its work is not snapshot",
+                            pending.job.run_id
+                        );
+                    }
                 }
                 if let (Some(setup), Some(task_trees)) = (lane_trees, LaneTaskTrees::global(cx)) {
                     task_trees.set_lane(&self.0.config.project, pending.lane.clone(), setup);
                 }
                 None
             }
+            Err(refusal)
+                if refusal.kind == RefusalKind::NoTaskWorktree
+                    && self.start_task_on_runner(pending, cx) =>
+            {
+                Some(Cleared::Wait(WaitReason::Environment(
+                    RUNNER_STARTS_TASK.to_string(),
+                )))
+            }
             Err(refusal) if environment_refusal(refusal.kind) => {
                 Some(Cleared::Wait(WaitReason::Environment(refusal.to_string())))
             }
             Err(refusal) => Some(Cleared::Halt(refusal.to_string())),
         }
+    }
+
+    /// On an engine with a runner label nobody starts a task by hand, so the lane starts the
+    /// task of `pending` itself (its worktree, cut from the fetched remote), as `task: start`
+    /// would, and its lane is evaluated again once that is done. Whether a start began now or is
+    /// under way; `false` on any other engine, whose lane waits for a person.
+    fn start_task_on_runner(&self, pending: &PendingJob, cx: &mut App) -> bool {
+        let runner = crate::engine_scope::EngineScope::current(cx).runner;
+        let Some(task) = runner_task_to_start(runner.as_deref(), &pending.job.subject) else {
+            return false;
+        };
+        if bongos_work_engine::WorkStore::global(cx).is_none() {
+            return false;
+        }
+        // Once per task in this process: a start that did not give the task a worktree here for
+        // good (it waits for a person's approval, or failed for a reason a retry does not fix) is
+        // not tried again, and the lane waits. A refusal for now is tried again after a wait.
+        match cx.default_global::<RunnerTaskStarts>().begin(&task.0) {
+            RunnerStart::Begin => {}
+            RunnerStart::Starting => return true,
+            RunnerStart::Done => return false,
+        }
+        let ctx = bongos_work_model::commands::Context::new(
+            format!("lane:{}", pending.lane),
+            bongos_work_model::now(),
+        );
+        let id = task.0.clone();
+        // The start reads the work store, so it runs in an entity of its own, kept until it ends.
+        let starter = cx.new(|_| RunnerTaskStarter);
+        let starting = starter.update(cx, |_, cx| {
+            bongos_work_engine::start_task_headless(&id, ctx, cx)
+        });
+        let lane = pending.lane.clone();
+        let weak = self.downgrade();
+        cx.spawn(async move |cx| {
+            let started = starting.await;
+            drop(starter);
+            let again = cx.update(|cx| {
+                if let Err(refused) = &started {
+                    log::warn!("lanes: {lane} could not start its task on this runner: {refused}");
+                }
+                cx.default_global::<RunnerTaskStarts>()
+                    .finish(&id, started.as_ref().err())
+            });
+            if again {
+                cx.background_executor().timer(RUNNER_START_RETRY).await;
+            }
+            cx.update(|cx| {
+                if let Some(inner) = weak.upgrade() {
+                    Dispatcher(inner).reevaluate(&lane, cx);
+                }
+            });
+        })
+        .detach();
+        true
     }
 
     /// `setup` with the tree an extension job with no task names: a fresh run worktree of its
@@ -920,12 +1093,41 @@ impl Dispatcher {
         landing: Option<AheadLanding>,
         cx: &mut App,
     ) {
-        let graph = self.parts().host.graph(cx);
+        let graph = self.graph(cx);
         let now = self.parts().host.now();
         let table = self.table();
         let master = self.verified();
         let extensions = PickExtensions::extensions(cx);
         let close = RefCell::new(None);
+        let ended = matches!(
+            state,
+            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Halted | RunStatus::Cancelled
+        );
+        // Read before the change clears the job, so its end knows the task to give back.
+        let synced = if ended {
+            self.branch_to_push(run, state, cx)
+        } else {
+            None
+        };
+        // The job's timed snapshots end with it; its end's last snapshot waits for one in flight.
+        let snapshots = if ended {
+            self.0.snapshots.borrow_mut().remove(run)
+        } else {
+            None
+        };
+        let mut synced = synced;
+        if let Some((timer, gate)) = snapshots {
+            // Never dropped: a timed snapshot in flight finishes, and the closed gate ends it.
+            timer.detach();
+            match synced.as_mut() {
+                Some(synced) => synced.gate = Some(gate),
+                // Nothing to give back (the setting went off, or the job's task is gone): the
+                // timed snapshots still stop, after any in flight.
+                None => cx
+                    .background_spawn(async move { gate.close().await })
+                    .detach(),
+            }
+        }
         let result = with_parts(self.parts(), || {
             self.parts().writer.transact(|tx| {
                 let end = JobChangeInput {
@@ -951,25 +1153,207 @@ impl Dispatcher {
                 }
             });
         }
-        let ended = matches!(
-            state,
-            RunStatus::Succeeded | RunStatus::Failed | RunStatus::Halted | RunStatus::Cancelled
-        );
         match result {
             Ok(Some(lane)) => {
                 if matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
                     CurrentJobTrees::clear(&lane, cx);
+                    CurrentRunWork::clear(&lane, cx);
                 }
                 if ended {
                     self.parts().host.snapshot_after_job(&lane, run, state, cx);
+                    // Before `schedule` below, so no pass releases the claim ahead of the push.
+                    if let Some(synced) = synced {
+                        self.push_then_release(synced, cx);
+                    }
                 }
             }
-            Ok(None) => {}
-            Err(error) => log::error!("lanes: the change of run {run}: {error:#}"),
+            // A job whose end leaves its lane with no change to make (a paused or stopped lane)
+            // still gives its work back.
+            Ok(None) => {
+                if let Some(synced) = synced {
+                    self.push_then_release(synced, cx);
+                }
+            }
+            Err(error) => {
+                log::error!("lanes: the change of run {run}: {error:#}");
+                // The job's work is given back even when its end could not be written.
+                if let Some(synced) = synced {
+                    self.push_then_release(synced, cx);
+                }
+            }
         }
         self.settle_if_ended(run, cx);
         self.schedule(false, cx);
     }
+
+    /// The task branch the job of `run` gives back at its end: under a remote authority with
+    /// `github_lanes.enabled` on, the branch of the job's task in a repository with a URL
+    /// ([`branch_sync::task_target`]). `None` otherwise, and nothing is read then.
+    fn branch_to_push(&self, run: &str, status: RunStatus, cx: &App) -> Option<GiveBack> {
+        if !self.syncs_branches(cx) {
+            return None;
+        }
+        let state = self.parts().writer.read(read_state).ok()?;
+        let (lane, task) = state.lanes.iter().find_map(|(lane, record)| {
+            let job = record.job.as_ref().filter(|job| job.run_id == run)?;
+            match &job.subject {
+                RunSubject::Task(task) => Some((lane.clone(), task.clone())),
+                RunSubject::Other(_) => None,
+            }
+        })?;
+        let (target, branch) = self.parts().host.task_sync_target(&task, cx)?;
+        // Read before the job's trees are forgotten at its end.
+        let work = crate::job_trees::job_work(&lane, cx);
+        Some(GiveBack {
+            lane,
+            task: task.clone(),
+            target,
+            gate: None,
+            ending: branch_sync::GiveBack {
+                task_id: task.0,
+                branch,
+                work,
+                succeeded: status == RunStatus::Succeeded,
+            },
+        })
+    }
+
+    /// Whether task branches sync with their remote: under a remote authority with
+    /// `github_lanes.enabled` on.
+    fn syncs_branches(&self, cx: &App) -> bool {
+        let remote =
+            self.parts().host.authority().is_some_and(|authority| {
+                matches!(authority.system.shared(), SharedWrites::Remote(_))
+            });
+        remote && branch_sync::enabled(cx)
+    }
+
+    /// Starts the timed work-in-progress snapshots of `pending`'s job, whose work is `work` (its
+    /// primary lane tree, or the fresh run worktree the engine made), when its task branch syncs
+    /// with its remote: every `push_interval_minutes`
+    /// ([`crate::dispatcher::LanesHost::snapshot_interval`]) that tree is snapshot and force-pushed to the
+    /// task's snapshot ref ([`branch_sync::snapshot_every`]). A snapshot that fails is dropped.
+    /// They stop at the job's end, whose last snapshot comes after any in flight.
+    fn start_snapshots(&self, pending: &PendingJob, work: Option<RunWork>, cx: &mut App) {
+        let RunSubject::Task(task) = &pending.job.subject else {
+            return;
+        };
+        if !self.syncs_branches(cx) {
+            return;
+        }
+        let (Some((target, _)), Some(work)) = (self.parts().host.task_sync_target(task, cx), work)
+        else {
+            return;
+        };
+        let interval = self.parts().host.snapshot_interval(cx);
+        let gate = SnapshotGate::default();
+        let task_id = task.0.clone();
+        let timer = cx.spawn({
+            let gate = gate.clone();
+            async move |cx| {
+                let interval = interval.await;
+                let executor = cx.background_executor().clone();
+                let ticks = futures::stream::unfold(executor, move |executor| async move {
+                    executor.timer(interval).await;
+                    Some(((), executor))
+                });
+                cx.background_spawn(async move {
+                    branch_sync::snapshot_every(ticks, &gate, &target, &task_id, &work, |pushed| {
+                        if let Ok(commit) = pushed {
+                            log::info!("lanes: pushed the snapshot {commit} of {task_id}");
+                        }
+                    })
+                    .await;
+                })
+                .await;
+            }
+        });
+        self.0
+            .snapshots
+            .borrow_mut()
+            .insert(pending.job.run_id.clone(), (timer, gate));
+    }
+
+    /// Pushes the task branch of a job that ended (a lane stop ends its job the same way), and
+    /// only then lets the lane's claim on the task be released: the claim is held back from the
+    /// passes' releases (marked releasing) until the push answered, so a process that dies in
+    /// between leaves the work pushed and the claim held. The push is never forced; a failure,
+    /// after its one retry, is written to the task's history with its reason, and the branch
+    /// stays as it is.
+    fn push_then_release(&self, give_back: GiveBack, cx: &mut App) {
+        let GiveBack {
+            lane,
+            task,
+            target,
+            gate,
+            ending,
+        } = give_back;
+        let branch = ending.branch.clone();
+        let key = (task.clone(), lane.clone());
+        // A release already in flight is not this push's to hold back.
+        let holds = self.0.releasing.borrow_mut().insert(key.clone());
+        let pushing = cx.background_spawn(async move {
+            if let Some(gate) = gate {
+                gate.close().await;
+            }
+            branch_sync::give_back(&target, &ending).await
+        });
+        let weak = self.downgrade();
+        cx.spawn(async move |cx| {
+            let pushed = pushing.await;
+            let Some(inner) = weak.upgrade() else {
+                return;
+            };
+            cx.update(|cx| {
+                let this = Dispatcher(inner);
+                let given = match pushed {
+                    Ok(_) => {
+                        log::info!("lanes: {lane} gave back {branch} of {task}");
+                        Ok(())
+                    }
+                    Err(error) => {
+                        log::error!(
+                            "lanes: {lane} could not give back {branch} of {task}: {error}"
+                        );
+                        let now = this.parts().host.now();
+                        let event = format!("push of {branch} failed: {error}");
+                        if let Err(error) = this
+                            .parts()
+                            .writer
+                            .transact(|tx| append_history(tx, &task, &event, &now))
+                        {
+                            log::error!("lanes: recording the failed push of {task}: {error:#}");
+                        }
+                        Err(error.to_string())
+                    }
+                };
+                if holds {
+                    this.0.releasing.borrow_mut().remove(&key);
+                }
+                this.parts().host.branch_given_back(&lane, &task, given, cx);
+                this.schedule(false, cx);
+            });
+        })
+        .detach();
+    }
+}
+
+/// A task branch to push at the end of its lane's job, after a last snapshot of its work.
+struct GiveBack {
+    lane: LaneId,
+    task: TaskId,
+    target: SyncTarget,
+    /// The gate of the job's timed snapshots, closed before the last one.
+    gate: Option<SnapshotGate>,
+    ending: branch_sync::GiveBack,
+}
+
+/// The primary tree of a job's `trees` and the run branch it was reset onto, to snapshot.
+pub(crate) fn run_work(trees: &JobTrees) -> Option<RunWork> {
+    Some(RunWork {
+        worktree: trees.primary().to_path_buf(),
+        run_branch: trees.branch(trees.primary_repo())?.to_string(),
+    })
 }
 
 /// Whether lanes of `kind` prepare ahead of their task's turn.

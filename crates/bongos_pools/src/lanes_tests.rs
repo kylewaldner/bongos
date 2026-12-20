@@ -320,6 +320,7 @@ impl LaneBench {
             bound: None,
             max_jobs: None,
             unattended: None,
+            only_kind: None,
             by: Author::Person("kim".to_string()),
         };
         let task = cx.update(|cx| self.lanes.start(request, cx));

@@ -575,11 +575,12 @@ pub fn apply_env_edits(env: &mut BTreeMap<String, String>, edits: &[EnvEdit]) {
                 env.insert(name.clone(), value.clone());
             }
             // A secret read back from a record has no value: the variable is left as it is.
-            EnvEdit::SetSecret { name, value } => {
+            EnvEdit::SetSecret { name, value, .. } => {
                 if let Some(value) = value.get() {
                     env.insert(name.clone(), value.to_string());
                 }
             }
+            EnvEdit::Refused { .. } => {}
             EnvEdit::Unset { name } => {
                 env.remove(name);
             }

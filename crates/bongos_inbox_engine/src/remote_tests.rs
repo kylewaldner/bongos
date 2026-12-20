@@ -2,7 +2,7 @@ use super::*;
 use bongos_authority::cache::{Cache, CacheConfig};
 use bongos_authority::store::{RecordFile, RemoteConfig, RemoteStore, write_record_commit};
 use bongos_inbox_model::format::{self, Item};
-use bongos_inbox_model::remote::{PROJECT, REMOTE_ID, note_file};
+use bongos_inbox_model::remote::{ITEM_FILE, PROJECT, REMOTE_ID, note_file};
 use bongos_project_repo::{
     AuthoritySettings, Fresh, Git, Identity, LedgerAppend, LocalAuthority, Location, ProjectRepo,
     RefSwap, StateApplyHooks, StateError, StateStore, Swapped, Versioned,
@@ -169,7 +169,30 @@ impl Machine {
         state: &Arc<FakeState>,
         cx: &TestAppContext,
     ) -> RemoteInbox {
+        self.inbox_with(name, handoff, state, cx, false)
+    }
+
+    /// An inbox with `github_lanes.enabled` on.
+    fn lanes_inbox(
+        &self,
+        name: &str,
+        handoff: u64,
+        state: &Arc<FakeState>,
+        cx: &TestAppContext,
+    ) -> RemoteInbox {
+        self.inbox_with(name, handoff, state, cx, true)
+    }
+
+    fn inbox_with(
+        &self,
+        name: &str,
+        handoff: u64,
+        state: &Arc<FakeState>,
+        cx: &TestAppContext,
+        publish_after_complete: bool,
+    ) -> RemoteInbox {
         RemoteInbox::new(RemoteInboxConfig {
+            publish_after_complete,
             root: self.root(),
             project: self.location.id.clone(),
             state: state.clone(),
@@ -656,4 +679,213 @@ async fn dropping_the_authority_of_a_project_closes_its_remote_inbox(cx: &mut Te
         Default::default(),
     )));
     assert!(!inboxes.is_open(&id));
+}
+
+#[gpui::test]
+async fn with_lanes_on_an_item_made_after_completion_is_published_at_the_next_refresh(
+    cx: &mut TestAppContext,
+) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let first = machine.add(None);
+    let inbox = machine.lanes_inbox("pc-a", 1, &state, cx);
+
+    let published = inbox.publish().await.unwrap();
+    assert_eq!(published.published, [first.as_str()]);
+    assert!(published.complete);
+
+    let later = machine.add(None);
+    let published = inbox.publish().await.unwrap();
+    assert_eq!(published.published, [later.as_str()]);
+    assert!(published.complete);
+    assert_eq!(state.body(&inbox_key(&later)).unwrap().origin, "pc-a");
+    let marker = inbox.marker().unwrap();
+    assert!(marker.complete && marker.items.contains(&first) && marker.items.contains(&later));
+}
+
+#[gpui::test]
+async fn with_lanes_on_a_published_item_is_not_written_twice(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    machine.add(None);
+    let inbox = machine.lanes_inbox("pc-a", 1, &state, cx);
+    inbox.publish().await.unwrap();
+    let swaps = state.swaps.load(Ordering::SeqCst);
+    let records = state.records.lock().clone();
+
+    let again = inbox.publish().await.unwrap();
+    assert!(again.published.is_empty() && again.failed.is_empty() && again.complete);
+    assert_eq!(state.swaps.load(Ordering::SeqCst), swaps);
+    assert_eq!(*state.records.lock(), records);
+}
+
+#[gpui::test]
+async fn with_lanes_on_nothing_is_written_for_an_empty_inbox(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let inbox = machine.lanes_inbox("pc-a", 1, &state, cx);
+
+    for _ in 0..2 {
+        let published = inbox.publish().await.unwrap();
+        assert!(published.published.is_empty() && published.complete);
+    }
+    assert_eq!(state.swaps.load(Ordering::SeqCst), 0);
+    assert!(state.records.lock().is_empty());
+    assert!(inbox.marker().unwrap().items.is_empty());
+}
+
+#[gpui::test]
+async fn with_lanes_off_publishing_stops_at_completion(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let first = machine.add(None);
+    let inbox = machine.inbox("pc-a", 1, &state, cx);
+    assert_eq!(inbox.publish().await.unwrap().published, [first.as_str()]);
+
+    let later = machine.add(None);
+    let again = inbox.publish().await.unwrap();
+    assert!(again.published.is_empty() && again.complete);
+    assert!(state.body(&inbox_key(&later)).is_none());
+    assert!(!inbox.marker().unwrap().items.contains(&later));
+}
+
+#[gpui::test]
+async fn with_lanes_on_machine_only_and_delivered_items_stay_out(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let inbox = machine.lanes_inbox("pc-a", 1, &state, cx);
+    inbox.publish().await.unwrap();
+
+    let path_item = machine.add(Some("/home/me/plan.md"));
+    let text = format::render(&item(None));
+    state.put(inbox_key("r-1"), RemoteItem::new("pc-b", &text).render());
+    let keys = [inbox_key("r-1")];
+    assert_eq!(inbox.deliver(&keys).await.unwrap().len(), 1);
+    assert!(inbox.deliver(&keys).await.unwrap().is_empty());
+
+    let published = inbox.publish().await.unwrap();
+    assert!(published.published.is_empty() && published.complete);
+    assert!(state.body(&inbox_key(&path_item)).is_none());
+    assert_eq!(state.body(&inbox_key("r-1")).unwrap().files.len(), 1);
+    assert_eq!(machine.remote_ids(), ["r-1"]);
+    assert_eq!(state.swaps.load(Ordering::SeqCst), 0);
+}
+
+#[gpui::test]
+async fn with_lanes_on_a_failed_swap_is_published_at_the_next_refresh(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let inbox = machine.lanes_inbox("pc-a", 1, &state, cx);
+    inbox.publish().await.unwrap();
+    let later = machine.add(None);
+    state.unreachable.store(u32::MAX, Ordering::SeqCst);
+
+    let failed = inbox.publish().await.unwrap();
+    assert_eq!(failed.failed, [later.as_str()]);
+    assert!(inbox.marker().unwrap().complete);
+    assert!(!inbox.marker().unwrap().items.contains(&later));
+    assert!(state.body(&inbox_key(&later)).is_none());
+
+    state.unreachable.store(0, Ordering::SeqCst);
+    let next = inbox.publish().await.unwrap();
+    assert_eq!(next.published, [later.as_str()]);
+    assert!(inbox.marker().unwrap().items.contains(&later));
+}
+
+#[gpui::test]
+async fn with_lanes_on_a_record_written_before_the_mark_is_only_marked(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let inbox = machine.lanes_inbox("pc-a", 1, &state, cx);
+    inbox.publish().await.unwrap();
+    let id = machine.add(None);
+    let text = format::render(&item(None));
+    state.put(inbox_key(&id), RemoteItem::new("pc-a", &text).render());
+    let before = state.records.lock()[&inbox_key(&id)].clone();
+
+    let published = inbox.publish().await.unwrap();
+    assert_eq!(published.published, [id.as_str()]);
+    assert_eq!(state.swaps.load(Ordering::SeqCst), 0);
+    assert_eq!(state.records.lock()[&inbox_key(&id)], before);
+    assert!(inbox.marker().unwrap().items.contains(&id));
+}
+
+#[gpui::test]
+async fn the_marker_set_only_grows(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let machine = Machine::new();
+    let inbox = machine.lanes_inbox("pc-a", 1, &state, cx);
+    let retained = PublishMarker {
+        handoff: 1,
+        items: ["gone-1".to_string(), "gone-2".to_string()].into(),
+        complete: true,
+    };
+    write_marker(&inbox.config, &retained).unwrap();
+    let id = machine.add(None);
+
+    inbox.publish().await.unwrap();
+    let first = inbox.marker().unwrap();
+    assert!(first.items.is_superset(&retained.items));
+    assert!(first.items.contains(&id));
+    assert_eq!(first.items.len(), 3);
+
+    // A second item whose swap fails stays out of the set, and the set keeps what it had.
+    let later = machine.add(None);
+    state.unreachable.store(u32::MAX, Ordering::SeqCst);
+    let failed = inbox.publish().await.unwrap();
+    assert_eq!(failed.failed, [later.as_str()]);
+    let second = inbox.marker().unwrap();
+    assert!(second.items.is_superset(&first.items));
+    assert!(!second.items.contains(&later));
+
+    // Once the swap works the set gains the item and still holds everything before it.
+    state.unreachable.store(0, Ordering::SeqCst);
+    inbox.publish().await.unwrap();
+    let third = inbox.marker().unwrap();
+    assert!(third.items.is_superset(&second.items));
+    assert!(third.items.contains(&later));
+    assert_eq!(third.items.len(), 4);
+}
+
+#[gpui::test]
+async fn with_lanes_on_a_losing_absent_lease_adds_only_a_note(cx: &mut TestAppContext) {
+    let state = Arc::new(FakeState::default());
+    let a = Machine::new();
+    let b = Machine::new();
+    let b_inbox = b.lanes_inbox("pc-b", 1, &state, cx);
+    b_inbox.publish().await.unwrap();
+    let id = a.add(None);
+    std::fs::copy(
+        a.root().join("new").join(&id),
+        b.root().join("new").join(&id),
+    )
+    .unwrap();
+    // pc-b reads the id absent, then pc-a's record lands before pc-b's swap, so pc-b's first
+    // swap loses the absent lease.
+    let a_state = state.clone();
+    let a_text = format::render(&item(None));
+    let key = inbox_key(&id);
+    *state.before_swap.lock() = Some(Box::new(move |records: &mut Records| {
+        let version = a_state.versions.fetch_add(1, Ordering::SeqCst).to_string();
+        records.insert(
+            key,
+            Versioned {
+                version,
+                body: RemoteItem::new("pc-a", &a_text).render(),
+            },
+        );
+    }));
+    let swaps_before = state.swaps.load(Ordering::SeqCst);
+
+    let b_published = b_inbox.publish().await.unwrap();
+    assert_eq!(b_published.published, [id.as_str()]);
+    // The lost swap and the retry.
+    assert_eq!(state.swaps.load(Ordering::SeqCst) - swaps_before, 2);
+    assert_eq!(state.records.lock().len(), 1);
+    let after = state.body(&inbox_key(&id)).unwrap();
+    // The loser never overwrites the winner's item, and adds only its own note.
+    assert_eq!(after.origin, "pc-a");
+    assert_eq!(after.files.len(), 2);
+    assert!(after.files.contains_key(&note_file("pc-b")) && after.files.contains_key(ITEM_FILE));
+    assert!(b_inbox.marker().unwrap().items.contains(&id));
 }

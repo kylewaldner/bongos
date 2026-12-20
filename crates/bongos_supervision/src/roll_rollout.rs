@@ -144,6 +144,7 @@ impl RolloutLanes for LanesRollout {
             bound,
             max_jobs: None,
             unattended: restart.unattended,
+            only_kind: None,
             by: LaneAuthor::Person(restart.by.clone()),
         };
         let started = self.lanes.start(request, cx);

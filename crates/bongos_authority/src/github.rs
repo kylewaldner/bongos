@@ -24,7 +24,8 @@ use bongos_project_repo::{
     StateExporter, StateWriter, Swapped,
 };
 use bongos_project_repo_model::authority::{
-    AuthorityRecord, EngineId, LandingPath, LockRecord, Provenance, RecordKey, UnixSeconds,
+    AuthorityRecord, EngineId, LandingPath, LockRecord, Provenance, RecordKey, RecordKind,
+    UnixSeconds,
 };
 use gpui::{BackgroundExecutor, Task};
 use parking_lot::Mutex;
@@ -547,6 +548,13 @@ impl AuthoritySystem for GithubAuthority {
         })
     }
 
+    /// Waits for the adoptions of the remote main the refreshes started: until the first one
+    /// decided, writes are refused as unreachable.
+    fn settled(&self) -> Task<()> {
+        let adoption = self.adoption.clone();
+        self.executor.spawn(async move { adoption.settled().await })
+    }
+
     fn handoff(&self) -> Arc<dyn HandoffSide> {
         Arc::new(GithubHandoff {
             store: self.store.clone(),
@@ -624,6 +632,21 @@ impl SharedState for ConnectedState {
     fn ledger_writes(&self) -> Task<Result<Vec<(EngineId, Option<UnixSeconds>)>, StateError>> {
         self.store.ledger_writes()
     }
+
+    fn list(&self, kind: RecordKind) -> Task<Result<Vec<RecordKey>>> {
+        self.store.list(kind)
+    }
+
+    fn cede(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
+        let store = self.store.clone();
+        let connection = self.connection.clone();
+        self.executor
+            .spawn(async move { connection.write(|| store.cede(writes)).await })
+    }
+
+    fn write_budget_spent(&self) -> bool {
+        self.connection.budget_spent()
+    }
 }
 
 /// The remote locks, each change of a lock written through the connection.
@@ -668,6 +691,10 @@ impl SharedLocks for ConnectedLocks {
 
     fn list(&self) -> Task<Result<Vec<(String, LockRecord)>, StateError>> {
         self.locks.list()
+    }
+
+    fn expired(&self) -> Task<Result<Vec<(String, LockRecord)>, StateError>> {
+        self.locks.expired()
     }
 }
 

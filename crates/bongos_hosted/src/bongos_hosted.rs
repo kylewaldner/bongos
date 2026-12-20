@@ -1,0 +1,57 @@
+//! What a hosted run does on the machine it runs on before its workflow starts. UI-free, so the
+//! headless binary can carry it.
+//!
+//! - [`checkouts`]: clones (or fetches) the code repositories a project declares, with a git
+//!   credential helper that reads each repository's token from the environment, never from a
+//!   file.
+//! - [`dispatch`]: the dispatcher pass of `github dispatch`, which starts hosted lane jobs.
+//! - [`finish`]: the give-back of a hosted job's work and claim, at its start, end and finish.
+//! - [`github_words`]: the answers of the `github` command line word.
+//! - [`health`]: the dispatcher pass's health step, which gives back the claims of dead jobs.
+//! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
+//! - [`progress`]: the progress a hosted lane publishes for its live run, and the cancel record.
+//! - [`set_up`]: the logic of `github: set up`, UI-free.
+//! - [`triggers`]: the trigger sweep of the dispatcher pass and the trigger job.
+//! - [`watch`]: the dispatcher pass's watchers over the hosted lanes' progress.
+//! - [`verify_job`]: the verify job of `github verify-job` and the window's wait for its record.
+
+pub mod checkouts;
+pub mod dispatch;
+pub mod finish;
+pub mod generate_files;
+pub mod github_words;
+pub mod health;
+pub mod job;
+pub mod progress;
+pub mod requirements;
+pub mod set_up;
+pub mod triggers;
+pub mod verify_job;
+pub mod watch;
+
+#[cfg(test)]
+mod checkouts_tests;
+#[cfg(test)]
+mod dispatch_tests;
+#[cfg(test)]
+mod finish_tests;
+#[cfg(test)]
+mod generate_files_tests;
+#[cfg(test)]
+mod github_words_tests;
+#[cfg(test)]
+mod health_tests;
+#[cfg(test)]
+mod job_tests;
+#[cfg(test)]
+mod progress_tests;
+#[cfg(test)]
+mod requirements_tests;
+#[cfg(test)]
+mod set_up_tests;
+#[cfg(test)]
+mod triggers_tests;
+#[cfg(test)]
+mod verify_job_tests;
+#[cfg(test)]
+mod watch_tests;

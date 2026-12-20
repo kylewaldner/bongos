@@ -270,6 +270,19 @@ fn a_missing_allowed_server_fails_naming_it() {
 }
 
 #[test]
+fn a_variable_bound_to_an_engine_only_secret_fails_the_agent_node() {
+    let mut world = world();
+    world.binding.setup.env = vec![bongos_workflow_model::EnvEdit::Refused {
+        name: "WAKE".to_string(),
+        secret: "WAKE_TOKEN".to_string(),
+    }];
+    let failure = run(&world, &RunState::default(), None).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
+    assert!(failure.detail.contains("WAKE_TOKEN"), "{}", failure.detail);
+    assert_eq!(failure.node, Some(NodeKey::new("triage", 1)));
+}
+
+#[test]
 fn the_run_budget_lowers_the_cost_cap() {
     let world = world();
     let (argv, _) = run(&world, &RunState::default(), Some(0.25)).unwrap();

@@ -298,3 +298,87 @@ fn lane_fields_are_raw_located_values() {
     assert_eq!(docs.pulls[1].value["queue"].as_str(), Some("fixes"));
     assert!(docs.hooks.is_empty());
 }
+
+fn push_trigger(on: &str) -> String {
+    format!(
+        "schema = 1\n[[trigger]]\nname = \"deploy\"\non = {on}\naction = {{ dispatcher = {{}} }}\n"
+    )
+}
+
+#[test]
+fn a_push_trigger_names_a_repository_and_a_branch() {
+    let parsed = parse_triggers(&push_trigger(
+        "{ push = { repository = \"app\", branch = \"release/1\" } }",
+    ))
+    .unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert_eq!(
+        parsed.decls[0].on,
+        On::Push {
+            repository: "app".to_string(),
+            branch: "release/1".to_string()
+        }
+    );
+}
+
+#[test]
+fn a_push_trigger_with_no_repository_or_an_empty_branch_is_refused() {
+    for (on, message) in [
+        (
+            "{ push = { branch = \"main\" } }",
+            "trigger `deploy`: push needs a repository",
+        ),
+        (
+            "{ push = { repository = \"\", branch = \"main\" } }",
+            "trigger `deploy`: push needs a repository",
+        ),
+        (
+            "{ push = { repository = \"app\" } }",
+            "trigger `deploy`: push needs a branch",
+        ),
+        (
+            "{ push = { repository = \"app\", branch = \"\" } }",
+            "trigger `deploy`: push needs a branch",
+        ),
+        (
+            "{ push = { repository = \"app\", branch = \"--upload-pack=x\" } }",
+            "trigger `deploy`: push branch \"--upload-pack=x\" must not start with a dash",
+        ),
+        (
+            "{ push = { repository = \"app\", branch = \"a b\" } }",
+            "trigger `deploy`: push branch \"a b\" must not hold a space or a control character",
+        ),
+        (
+            "{ push = { repository = \"app\", branch = \"main\", paths = [\"x\"] } }",
+            "trigger `deploy`: unknown key \"paths\" in push",
+        ),
+        (
+            "{ push = \"app\" }",
+            "trigger `deploy`: push must be a table",
+        ),
+    ] {
+        let parsed = parse_triggers(&push_trigger(on)).unwrap();
+        assert!(parsed.decls.is_empty(), "{on}");
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "{on}: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(parsed.diagnostics[0].message, message, "{on}");
+        assert_eq!(parsed.diagnostics[0].line, 4, "{on}");
+    }
+}
+
+#[test]
+fn the_landing_check_refuses_a_push_trigger_with_an_empty_branch() {
+    let problems = crate::validate_triggers(
+        "triggers/triggers.toml",
+        &push_trigger("{ push = { repository = \"app\", branch = \"\" } }"),
+    );
+    assert_eq!(problems.len(), 1);
+    assert_eq!(
+        problems[0].to_string(),
+        "triggers/triggers.toml line 4: trigger `deploy`: push needs a branch"
+    );
+}

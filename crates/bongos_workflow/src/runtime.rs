@@ -83,6 +83,7 @@ use crate::admission::{Admission, NodeAdmission, NodeWait};
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
 use crate::env_waits::{NodeGo, StartGateQueue, WaitDue};
+use crate::gate_policy::{BY_POLICY, GateFacts, GateRuleSource, closing_rule};
 use crate::graph_edits::{
     GRAPH_EDITS_OFF, GraphEditReceipt, graph_edit_fields, refs_of_others, refused_detail,
     run_end_batches,
@@ -246,6 +247,9 @@ pub struct RunSetup {
     /// run's record keeps it (`RunToml::repos`): where the `merge` node merges each of them. Empty
     /// for a lane run, whose further repositories were started branch-only.
     pub repos: Vec<record::RepoTree>,
+    /// What the run's gates are matched on against the project's `[[gates]]` rules; `None` when
+    /// the run's record was not read, and then every gate asks.
+    pub gate: Option<GateFacts>,
 }
 
 /// What `run.toml` says about who is there to answer for a run: whether it runs unattended and
@@ -302,6 +306,17 @@ impl RunSetup {
         self.snapshot || self.work_dir
     }
 
+    /// Why a node of this run is refused: a variable of the run's environment is bound to a
+    /// secret only the engine may hold. `None` when no variable is.
+    pub fn refused_env(&self) -> Option<String> {
+        self.env.iter().find_map(|edit| match edit {
+            EnvEdit::Refused { name, secret } => Some(format!(
+                "variable {name} is bound to the engine-only secret {secret}, which no node may get"
+            )),
+            _ => None,
+        })
+    }
+
     /// The edits every node of the run gets, in order: the run's own, less any that names one of
     /// bongos's own `BONGOS_*` variables, then for a lane run `BONGOS_LANE`, `BONGOS_LANE_KIND`
     /// and one `BONGOS_LANE_DIR_<NAME>` per named directory. So no edit changes a `BONGOS_*`
@@ -314,6 +329,7 @@ impl RunSetup {
             .filter(|edit| match edit {
                 EnvEdit::Set { name, .. }
                 | EnvEdit::SetSecret { name, .. }
+                | EnvEdit::Refused { name, .. }
                 | EnvEdit::Unset { name } => !name.starts_with("BONGOS_"),
                 EnvEdit::PrependPath { .. } => true,
             })
@@ -704,6 +720,21 @@ impl LiveRun {
         self.events.push(event);
     }
 
+    /// Appends `events` to the log in one write (their lines together, then `sync_data`) and to
+    /// the events in memory. A failed write is logged as [`Self::append`]'s is.
+    fn append_all(&mut self, events: Vec<Event>) {
+        let lines: String = events.iter().map(Event::to_line).collect();
+        let written = std::io::Write::write_all(&mut self.log, lines.as_bytes())
+            .and_then(|()| self.log.sync_data());
+        if let Err(error) = written {
+            log::error!(
+                "workflows: could not append to the log of run {}: {error}",
+                self.id
+            );
+        }
+        self.events.extend(events);
+    }
+
     /// What a built-in started for this run is told of it: its binding's facts, unattended as
     /// [`Runtime::set_unattended`] said and started by whom [`Runtime::set_started_by`] said when
     /// either was said. A run that was told neither and has no binding is a person's.
@@ -947,6 +978,9 @@ pub struct Runtime<R: Runner> {
     /// ([`Runtime::set_test_mode_rules`]): their refusals are recorded as `TestModeRefused`, and
     /// a `command` wait of a test-mode run that one refuses never runs.
     test_mode_rules: Vec<bongos_unattended_model::policy::Rule>,
+    /// Where a node's gate reads the project's `[[gates]]` rules when it opens
+    /// ([`Runtime::set_gate_rules`]); with none every gate asks.
+    gate_rules: Option<Box<dyn GateRuleSource>>,
 }
 
 /// The most rounds one [`Runtime::tick`] runs; a round that changes nothing ends it sooner.
@@ -979,7 +1013,25 @@ impl<R: Runner> Runtime<R> {
             start_gates: StartGateQueue::default(),
             rules: UnattendedRules::default(),
             test_mode_rules: Vec::new(),
+            gate_rules: None,
         }
+    }
+
+    /// Reads the project's `[[gates]]` rules from `source` each time a node's gate opens, from now
+    /// on ([`crate::gate_policy`]).
+    pub fn set_gate_rules(&mut self, source: Box<dyn GateRuleSource>) {
+        self.gate_rules = Some(source);
+    }
+
+    /// The rule that closes the gate about to open on `key` of run `index`, described; `None`
+    /// when it asks: no source, the key's node has no gate of its own, the run's record was not
+    /// read, or no rule matches.
+    fn gate_policy(&self, index: usize, key: &NodeKey) -> Option<String> {
+        let source = self.gate_rules.as_ref()?;
+        let run = &self.runs[index];
+        run.definition.node(&key.node)?.gate.as_ref()?;
+        let facts = run.binding.as_ref()?.setup.gate.as_ref()?;
+        closing_rule(&source.rules(&run.id), facts, &key.node)
     }
 
     /// Asks `admission` before every start of a key from now on ([`NodeAdmission`]).
@@ -2645,11 +2697,25 @@ impl<R: Runner> Runtime<R> {
                     .and_then(|node| node.gate.as_ref())
                     .map(|gate| gate.question.clone())
                     .unwrap_or_default();
-                self.runs[index].append(Event::GateOpened {
-                    key,
+                let opened = Event::GateOpened {
+                    key: key.clone(),
                     question,
                     person_only: false,
-                });
+                };
+                match self.gate_policy(index, &key) {
+                    // A matching rule: the gate opens and closes in one write, so a log that ends
+                    // after the open alone replays as an open gate that asks.
+                    Some(rule) => self.runs[index].append_all(vec![
+                        opened,
+                        Event::GateClosed {
+                            key,
+                            by: BY_POLICY.to_string(),
+                            edit: None,
+                            comment: Some(rule),
+                        },
+                    ]),
+                    None => self.runs[index].append(opened),
+                }
             }
             Command::MergeBranch { join, branch, key } => {
                 let run = &mut self.runs[index];

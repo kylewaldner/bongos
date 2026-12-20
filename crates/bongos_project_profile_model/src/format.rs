@@ -118,6 +118,8 @@ pub struct Profile {
     pub install: Vec<Install>,
     #[serde(default, skip_serializing_if = "Runner::is_empty")]
     pub runner: Runner,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cache: Vec<Cache>,
     #[serde(skip)]
     pub lines: Lines,
 }
@@ -129,21 +131,88 @@ pub struct Profile {
 pub struct Runner {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
+    /// `[runner.settings]`: sections of the user settings. Under a runner label this table is
+    /// the user settings layer, and no settings file of the machine is read.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub settings: BTreeMap<String, toml::Value>,
 }
 
 impl Runner {
     pub fn is_empty(&self) -> bool {
-        self.labels.is_empty()
+        self.labels.is_empty() && self.settings.is_empty()
     }
 }
 
-/// A runner label is 1 to 64 ASCII letters, digits, `-`, `_` or `.`.
-pub fn is_runner_label(label: &str) -> bool {
-    (1..=64).contains(&label.len())
-        && label
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+/// The top-level sections of the user settings a profile's `[runner.settings]` may hold.
+pub const RUNNER_SETTABLE: [&str; 10] = [
+    "lanes",
+    "workflows",
+    "confinement",
+    "unattended",
+    "project_authority",
+    "supervision",
+    "pools",
+    "chats",
+    "inbox",
+    "github_lanes",
+];
+
+/// `[[cache]]`: a folder set a runner restores before a run and saves after it.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Cache {
+    pub name: String,
+    /// The folders cached, with the location tokens of the other tables.
+    #[serde(default)]
+    pub paths: Vec<String>,
+    /// Files (relative to the project) whose bytes are hashed into the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_files: Vec<String>,
+    /// Names of environment variables whose values enter the key.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_env: Vec<String>,
+    #[serde(default)]
+    pub save: CacheSave,
 }
+
+/// When a lane saves a cache: `"never"` or the lane kinds that do.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum CacheSave {
+    #[default]
+    Never,
+    Kinds(Vec<String>),
+}
+
+impl Serialize for CacheSave {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Never => serializer.serialize_str("never"),
+            Self::Kinds(kinds) => kinds.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for CacheSave {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Word(String),
+            Kinds(Vec<String>),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Word(word) if word == "never" => Ok(Self::Never),
+            Raw::Word(word) => Err(serde::de::Error::custom(format!(
+                "save `{word}` is not \"never\" or a list of lane kinds"
+            ))),
+            Raw::Kinds(kinds) => Ok(Self::Kinds(kinds)),
+        }
+    }
+}
+
+/// A runner label is 1 to 64 ASCII letters, digits, `-`, `_` or `.`. The check lives in the lane
+/// model, which a hosted lane kind also uses.
+pub use bongos_lanes_model::is_runner_label;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

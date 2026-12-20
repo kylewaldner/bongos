@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use bongos_checks::TaskTreesRegistry;
 use bongos_graph_model::repos::{REPOS_NAMESPACE, RepoWork, repo_key, task_repositories};
-use bongos_work::{WorkSettings, WorkStore, expand_home};
+use bongos_work::{WorkStore, expand_home};
 use bongos_workflow::WorkflowEngine;
 use bongos_workflow::merge_repos::partly_landed;
 use bongos_workflow::worktrees::Git;
@@ -19,7 +19,6 @@ use gpui::{
     Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
     Styled as _, Task, UniformListScrollHandle, Window, div, uniform_list,
 };
-use settings::Settings as _;
 use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize};
 use util::ResultExt as _;
 use workspace::item::{Item, ItemEvent};
@@ -173,7 +172,7 @@ fn gather(task_id: &str, cx: &App) -> Vec<TreeFacts> {
         return Vec::new();
     };
     let names = task_repositories(&file);
-    let machine = WorkSettings::get_global(cx).repositories.clone();
+    let machine = bongos_work::RepositorySource::all(cx);
     let trees = TaskTreesRegistry::get(cx);
     let live = cx.try_global::<WorkflowEngine>().and_then(|engine| {
         engine

@@ -8,7 +8,9 @@
 //! authority's `kv` namespace (with the handoff number) right after its write, so a crash
 //! between the two finds the record already holds this machine's copy and only marks it. A
 //! failed publish leaves the item unmarked and the marker incomplete, so the next refresh tries
-//! again; once complete for the handoff, later refreshes publish nothing.
+//! again. Once complete for the handoff, later refreshes publish nothing, unless the setting
+//! `github_lanes.enabled` is on: then every refresh publishes the local items not in the
+//! marker's set, which only grows.
 
 use anyhow::{Context as _, Result, anyhow};
 use bongos_authority::github::ExecutorRetryWaiter;
@@ -42,6 +44,9 @@ pub struct RemoteInboxConfig {
     pub retry: RetryPolicy,
     pub waiter: Arc<dyn RetryWaiter>,
     pub executor: BackgroundExecutor,
+    /// Publish after every refresh the local items not in the marker's set, even once the marker
+    /// is complete (the user setting `github_lanes.enabled`). Off: publish stops at `complete`.
+    pub publish_after_complete: bool,
 }
 
 /// What one publish did.
@@ -85,6 +90,7 @@ impl RemoteInbox {
         repo: &ProjectRepo,
         root: PathBuf,
         executor: BackgroundExecutor,
+        publish_after_complete: bool,
     ) -> Result<Option<RemoteInbox>> {
         let system = repo
             .opened_authority()
@@ -107,6 +113,7 @@ impl RemoteInbox {
             retry: repo.retry_policy(&RetryPolicy::default()),
             waiter: Arc::new(ExecutorRetryWaiter(executor.clone())),
             executor,
+            publish_after_complete,
         })))
     }
 
@@ -204,7 +211,7 @@ fn write_marker(config: &RemoteInboxConfig, marker: &PublishMarker) -> Result<()
 async fn publish(config: &RemoteInboxConfig) -> Result<Published> {
     let mut marker = read_marker(config)?;
     let mut done = Published::default();
-    if !marker.complete {
+    if !marker.complete || config.publish_after_complete {
         for item in remote::local_items(&config.root, &config.project)? {
             if item.machine_only || marker.items.contains(&item.id) {
                 continue;
@@ -228,7 +235,7 @@ async fn publish(config: &RemoteInboxConfig) -> Result<Published> {
                 }
             }
         }
-        if done.failed.is_empty() {
+        if done.failed.is_empty() && !marker.complete {
             marker.complete = true;
             write_marker(config, &marker)?;
         }
@@ -362,11 +369,19 @@ impl RemoteInboxes {
 
     /// Runs the inbox of `repo` after each refresh of its cache, while its authority writes the
     /// shared state on a remote. Answers whether it does.
-    pub fn open(&self, repo: &ProjectRepo, executor: BackgroundExecutor) -> Result<bool> {
+    ///
+    /// `publish_after_complete` is the user setting `github_lanes.enabled`, read by the caller.
+    pub fn open(
+        &self,
+        repo: &ProjectRepo,
+        executor: BackgroundExecutor,
+        publish_after_complete: bool,
+    ) -> Result<bool> {
         let Some(root) = self.root.lock().clone() else {
             return Ok(false);
         };
-        let Some(inbox) = RemoteInbox::for_project(repo, root, executor)? else {
+        let Some(inbox) = RemoteInbox::for_project(repo, root, executor, publish_after_complete)?
+        else {
             self.inboxes.lock().remove(&repo.location().id);
             return Ok(false);
         };

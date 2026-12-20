@@ -17,14 +17,18 @@ pub const SIZE_AND_KIND_CHECK: &str = "size-and-kind";
 pub const SECRETS_CHECK: &str = "secrets";
 pub const PROTECTED_CHANGES_CHECK: &str = "protected-changes";
 pub const RELEASE_PIN_CHECK: &str = "release-pin";
+pub const DECLARATIONS_VALID_CHECK: &str = "declarations-valid";
+/// The check that keeps the hosted-lane declarations a person's to change.
+pub const HOSTED_PROTECTED_CHECK: &str = "hosted-protected";
 
 /// The checks a `[[landing.checks]]` entry cannot disable.
-pub const CANNOT_DISABLE: [&str; 5] = [
+pub const CANNOT_DISABLE: [&str; 6] = [
     APPROVAL_CHECK,
     NO_STATE_CHECK,
     super::SCHEMA_CHECK,
     PROTECTED_CHANGES_CHECK,
     RELEASE_PIN_CHECK,
+    HOSTED_PROTECTED_CHECK,
 ];
 
 /// The keys a `[[landing.checks]]` entry may hold.

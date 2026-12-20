@@ -67,12 +67,12 @@ fn parse_args(args: &[String]) -> Result<ReadArgs> {
     Ok(parsed)
 }
 
-fn location(cx: &App) -> Result<Location> {
+pub(crate) fn location(cx: &App) -> Result<Location> {
     ReadProject::get(cx).context("no project is open for this read")
 }
 
 /// The project's repository with its store open for reading only.
-fn read_only_repo(location: &Location) -> Result<ProjectRepo> {
+pub(crate) fn read_only_repo(location: &Location) -> Result<ProjectRepo> {
     let git = Git::locate().map_err(|error| anyhow!("{error}"))?;
     let reader = StateStore::open_reader(location)?;
     Ok(ProjectRepo::new(location.clone(), git).with_state(StateHandle::Reader(Arc::new(reader))))
@@ -190,12 +190,14 @@ pub(crate) fn options_now(
         .try_global::<WorkflowEngine>()
         .map(|engine| engine as &dyn JobEngine);
     let profile = LaneProfiles::source(cx);
+    let scope = crate::EngineScope::current(cx);
     current_options(
         &OptionSources {
             dispatcher: dispatcher.as_ref(),
             engine,
             profile: profile.as_deref(),
             project,
+            scope: &scope,
         },
         loaded,
         read,
@@ -210,6 +212,8 @@ pub(crate) struct OptionSources<'a> {
     pub(crate) engine: Option<&'a dyn JobEngine>,
     pub(crate) profile: Option<&'a dyn LaneProfileSource>,
     pub(crate) project: &'a str,
+    /// The engine's runner label and only-kind (see [`crate::EngineScope`]).
+    pub(crate) scope: &'a crate::EngineScope,
 }
 
 /// The options of a dry run or a pick over `read` (see [`options_now`]), with the waiting limit
@@ -226,7 +230,12 @@ pub(crate) fn current_options(
             &read.state,
             &loaded.graph,
             &loaded.table,
-            effective_counts(&loaded.table, sources.project, sources.profile),
+            effective_counts(
+                &loaded.table,
+                sources.project,
+                sources.profile,
+                sources.scope,
+            ),
             read.record
                 .as_ref()
                 .filter(|record| record.ended.is_none())
@@ -240,6 +249,14 @@ pub(crate) fn current_options(
 }
 
 pub async fn load(location: &Location, waiting_limit: usize) -> Result<Loaded> {
+    Ok(load_with_tree(location, waiting_limit).await?.0)
+}
+
+/// What [`load`] loads, with the work tree at the shown commit its graph was built from.
+pub async fn load_with_tree(
+    location: &Location,
+    waiting_limit: usize,
+) -> Result<(Loaded, bongos_work_model::store::WorkTree)> {
     let repo = read_only_repo(location)?;
     let commit = repo.shown_commit().await?.0;
     let tree = repo
@@ -263,11 +280,14 @@ pub async fn load(location: &Location, waiting_limit: usize) -> Result<Loaded> {
         stamp: read_stamp(&repo, &commit).await?,
         ..PickOptions::default()
     };
-    Ok(Loaded {
-        graph,
-        table,
-        options,
-    })
+    Ok((
+        Loaded {
+            graph,
+            table,
+            options,
+        },
+        tree,
+    ))
 }
 
 fn render_pick(view: Pick, args: &ReadArgs, loaded: &Loaded, state: &LanesState) -> Result<String> {

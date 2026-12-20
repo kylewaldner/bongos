@@ -15,8 +15,8 @@ use bongos_pools_model::{
     Action, AllDone, On, PoolDecl, Problem, QueueDecl, TriggerDecl, lane_fields, parse_need,
     parse_pools, parse_queues, parse_triggers,
 };
-use bongos_project_repo_model::DefinitionTree;
-use bongos_project_repo_model::layout::{TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR};
+use bongos_project_repo_model::layout::{PROJECT_FILE, TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR};
+use bongos_project_repo_model::{DefinitionTree, declared_repositories};
 use bongos_workflow_model::{Definition, LayerDirs, parse as parse_workflow};
 
 pub const POOLS_FOLDER: &str = "pools";
@@ -55,6 +55,10 @@ pub struct ReferenceInputs {
     pub check_files: Vec<(String, String)>,
     /// The ids of the tasks in the tree; `None` when the tasks do not parse.
     pub task_ids: Option<BTreeSet<String>>,
+    /// The project's declared code repositories (`[code_repository.<name>]`), each with whether
+    /// it names a `url`; `None` when they are not known, and then a `push` trigger's repository
+    /// is not judged.
+    pub repositories: Option<BTreeMap<String, bool>>,
 }
 
 fn problem(file: &str, line: usize, message: impl Into<String>) -> Problem {
@@ -272,18 +276,20 @@ fn check_item_inputs<'a>(
 }
 
 /// Refuses each source of a trigger's `inputs` or push `fields` that a trigger cannot set: a
-/// trigger sets `literal:<text>` and, on a queue, `item.<field>`; a task or todo source would
+/// trigger sets `literal:<text>`, on a queue `item.<field>` and on a push `push.sha`; a task or todo source would
 /// silently fall back to the workflow's own.
 fn check_trigger_sources(
     trigger: &str,
     what: &str,
     sources: &BTreeMap<String, String>,
+    on_push: bool,
     file: &str,
     line: usize,
     out: &mut Vec<Problem>,
 ) {
     for (name, source) in sources {
-        if source.starts_with("literal:") || item_field(source).is_some() {
+        let tip = on_push && source == crate::triggers::PUSH_SHA_SOURCE;
+        if tip || source.starts_with("literal:") || item_field(source).is_some() {
             continue;
         }
         out.push(problem(
@@ -504,17 +510,47 @@ fn check_pulls_entry(
     }
 }
 
+/// A `push` trigger's repository must be a declared code repository with a `url`.
+fn check_push_repository(
+    repositories: Option<&BTreeMap<String, bool>>,
+    trigger: &str,
+    line: usize,
+    repository: &str,
+    out: &mut Vec<Problem>,
+) {
+    let Some(repositories) = repositories else {
+        return;
+    };
+    match repositories.get(repository) {
+        None => out.push(problem(
+            TRIGGERS_FILE,
+            line,
+            format!(
+                "trigger `{trigger}`: repository `{repository}` is not a declared code repository"
+            ),
+        )),
+        Some(false) => out.push(problem(
+            TRIGGERS_FILE,
+            line,
+            format!("trigger `{trigger}`: repository `{repository}` has no url"),
+        )),
+        Some(true) => {}
+    }
+}
+
 fn check_trigger(
     trigger: &TriggerDecl,
     queues: &Queues,
     workflows: &Workflows,
     task_ids: Option<&BTreeSet<String>>,
+    repositories: Option<&BTreeMap<String, bool>>,
     out: &mut Vec<Problem>,
 ) {
     let on_line = trigger.key_line("on");
     let action_line = trigger.key_line("action");
     let name = trigger.name.as_str();
     let mut on_queue = None;
+    let on_push = matches!(trigger.on, On::Push { .. });
     match &trigger.on {
         On::Queue { queue, consume } => {
             on_queue = queues
@@ -524,12 +560,23 @@ fn check_trigger(
         On::TaskDone(task) | On::AllDone(AllDone::Under(task)) => {
             check_task(task_ids, TRIGGERS_FILE, on_line, name, task, out);
         }
+        On::Push { repository, .. } => {
+            check_push_repository(repositories, name, on_line, repository, out);
+        }
         On::Timer(_) | On::AllDone(AllDone::WorkKind(_)) | On::RunEnded { .. } => {}
     }
     match &trigger.action {
         Action::Dispatcher => {}
         Action::Push { queue, fields } => {
-            check_trigger_sources(name, "field", fields, TRIGGERS_FILE, action_line, out);
+            check_trigger_sources(
+                name,
+                "field",
+                fields,
+                on_push,
+                TRIGGERS_FILE,
+                action_line,
+                out,
+            );
             if let Some(queue) = queues.get(TRIGGERS_FILE, action_line, queue, out) {
                 for field in fields.keys() {
                     if !queue.item.iter().any(|item| &item.name == field) {
@@ -556,7 +603,15 @@ fn check_trigger(
             if let Some(task) = task {
                 check_task(task_ids, TRIGGERS_FILE, action_line, name, task, out);
             }
-            check_trigger_sources(name, "input", inputs, TRIGGERS_FILE, action_line, out);
+            check_trigger_sources(
+                name,
+                "input",
+                inputs,
+                on_push,
+                TRIGGERS_FILE,
+                action_line,
+                out,
+            );
             if repo.is_none() && (base.is_some() || merge_into.is_some()) {
                 out.push(problem(
                     TRIGGERS_FILE,
@@ -698,6 +753,7 @@ pub fn reference_problems(inputs: &ReferenceInputs) -> Vec<Problem> {
             &queues,
             &workflows,
             inputs.task_ids.as_ref(),
+            inputs.repositories.as_ref(),
             &mut out,
         );
     }
@@ -808,5 +864,20 @@ pub fn read_inputs(definitions: &Path, other_layers: Option<LayerDirs>) -> Refer
         other_workflows,
         check_files,
         task_ids,
+        repositories: declared_repositories_in(definitions),
     }
+}
+
+/// The project's declared code repositories (`[code_repository.<name>]` of its project file in
+/// `definitions`), each with whether it names a `url`. `None` when the project file is missing or
+/// does not parse: then a `push` trigger's repository is not judged.
+pub fn declared_repositories_in(definitions: &Path) -> Option<BTreeMap<String, bool>> {
+    let text = std::fs::read_to_string(definitions.join(PROJECT_FILE)).ok()?;
+    let project: bongos_work_model::ProjectFile = toml::from_str(&text).ok()?;
+    Some(
+        declared_repositories(&project)
+            .into_iter()
+            .map(|repository| (repository.name, !repository.url.trim().is_empty()))
+            .collect(),
+    )
 }

@@ -1,6 +1,6 @@
 //! The facts of a change that the checks read (both trees' files and parsed definitions, the
 //! changed files with their contents, the change summary), and the built-in in-queue checks
-//! 1 to 4 and 6 to 8, and `protected-changes`, run over them. The checks themselves are pure and
+//! 1 to 4 and 6 to 8, `protected-changes` and `hosted-protected`, run over them. The checks themselves are pure and
 //! live in `bongos_project_repo_model::checks` (and [`crate::protected`]); this reads git once
 //! per tree and feeds them.
 
@@ -10,11 +10,12 @@ use std::path::Path;
 use anyhow::Result;
 use bongos_project_repo_model::authority::parse_handoff_trailer;
 use bongos_project_repo_model::checks::{
-    CheckOutcome, FileFacts, LiveFacts, NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK,
-    REFERENCES_CHECK, RELEASE_PIN_CHECK, SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK,
-    STARTED_UNCHANGED_CHECK, SizeLimits, StagedTodoMove, Stamp, StartedInput,
-    approval_policy_problems, compile_secret_patterns, landing_declaration_problems, no_cycle,
-    no_state, references_in, schema_problems, secrets, size_and_kind, started_unchanged,
+    CheckOutcome, DECLARATIONS_VALID_CHECK, FileFacts, HOSTED_PROTECTED_CHECK, LiveFacts,
+    NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK, REFERENCES_CHECK, RELEASE_PIN_CHECK,
+    SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, SizeLimits,
+    StagedTodoMove, Stamp, StartedInput, approval_policy_problems, compile_secret_patterns,
+    landing_declaration_problems, no_cycle, no_state, references_in, schema_problems, secrets,
+    size_and_kind, started_unchanged,
 };
 use bongos_project_repo_model::layout::{
     DEFINITIONS_DIR, PROJECT_FILE, TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR,
@@ -26,7 +27,10 @@ use bongos_project_repo_model::{
 
 use crate::git::{Git, TreeEntry};
 use crate::landing_checks::CheckRegistry;
-use crate::protected::{ProtectedInput, judged_kind, protected_changes};
+use crate::protected::{
+    HostedProtectedInput, HostedTree, NOT_UTF8, ProtectedInput, hosted_protected, is_hosted_text,
+    judged_kind, protected_changes,
+};
 use crate::state_ops::StateOp;
 
 /// One tree as the checks read it.
@@ -37,6 +41,9 @@ pub(crate) struct TreeFacts {
     pub(crate) files: Vec<(RelPath, Vec<u8>)>,
     /// The files of the registered definition folders, relative to `definitions/`.
     pub(crate) folder_files: Vec<(String, Vec<u8>)>,
+    /// The texts `hosted-protected` parses, from the repository root (see
+    /// [`crate::protected::is_hosted_text`]), read whether or not their folder is registered.
+    pub(crate) hosted_texts: Vec<(String, Vec<u8>)>,
     pub(crate) definitions: Result<DefinitionTree, Vec<Problem>>,
 }
 
@@ -69,7 +76,10 @@ pub(crate) async fn tree_facts(
     let id = git.tree_of(repository, treeish).await?;
     let entries = git.ls_tree_r(repository, &id).await?;
     let prefix = format!("{DEFINITIONS_DIR}/");
-    let mut wanted: Vec<(String, bool)> = Vec::new();
+    // Each wanted blob: its path relative to `definitions/`, whether it is a registered folder's,
+    // whether it is a definition file, and whether `hosted-protected` parses it (whatever is
+    // registered: that check reads no setting).
+    let mut wanted: Vec<(String, bool, bool, bool)> = Vec::new();
     let mut objects = Vec::new();
     for entry in &entries {
         if entry.kind != "blob" {
@@ -82,25 +92,28 @@ pub(crate) async fn tree_facts(
         let in_folder = relative
             .split_once('/')
             .is_some_and(|(folder, _)| folders.iter().any(|known| known == folder));
-        if in_folder {
-            wanted.push((relative.to_string(), true));
-        } else if name == TASK_FILE || name == PROJECT_FILE {
-            wanted.push((relative.to_string(), false));
-        } else {
+        let hosted = is_hosted_text(&entry.path);
+        let definition = name == TASK_FILE || name == PROJECT_FILE;
+        if !in_folder && !definition && !hosted {
             continue;
         }
+        wanted.push((relative.to_string(), in_folder, definition, hosted));
         objects.push(entry.object.clone());
     }
     let blobs = git.cat_file_batch(repository, &objects).await?;
     let mut files = Vec::new();
     let mut folder_files = Vec::new();
-    for ((relative, in_folder), blob) in wanted.into_iter().zip(blobs) {
+    let mut hosted_texts = Vec::new();
+    for ((relative, in_folder, definition, hosted), blob) in wanted.into_iter().zip(blobs) {
         let Some(bytes) = blob else {
             continue;
         };
+        if hosted {
+            hosted_texts.push((format!("{prefix}{relative}"), bytes.clone()));
+        }
         if in_folder {
             folder_files.push((relative, bytes));
-        } else if let Some(path) = RelPath::new(relative) {
+        } else if definition && let Some(path) = RelPath::new(relative) {
             files.push((path, bytes));
         }
     }
@@ -110,8 +123,39 @@ pub(crate) async fn tree_facts(
         entries,
         files,
         folder_files,
+        hosted_texts,
         definitions,
     })
+}
+
+/// A tree as `hosted-protected` reads it: every file by its blob id, and the texts it parses.
+pub(crate) fn hosted_tree(tree: &TreeFacts) -> HostedTree<'_> {
+    HostedTree {
+        files: tree
+            .entries
+            .iter()
+            .map(|entry| {
+                (
+                    entry.path.as_str(),
+                    (
+                        entry.mode.as_str(),
+                        entry.kind.as_str(),
+                        entry.object.as_str(),
+                    ),
+                )
+            })
+            .collect(),
+        texts: tree
+            .hosted_texts
+            .iter()
+            .map(|(path, bytes)| {
+                (
+                    path.as_str(),
+                    std::str::from_utf8(bytes).unwrap_or(NOT_UTF8),
+                )
+            })
+            .collect(),
+    }
 }
 
 /// A file that differs between master and the change, with its contents in the change.
@@ -450,6 +494,14 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
                 authority_enabled: input.authority_enabled,
             })
         }
+        HOSTED_PROTECTED_CHECK => hosted_protected(&HostedProtectedInput {
+            master: hosted_tree(&facts.master),
+            new: hosted_tree(&facts.new),
+            author: judged_kind(
+                facts.summary.author.as_ref().map(Author::kind),
+                input.meta.author.kind(),
+            ),
+        }),
         RELEASE_PIN_CHECK => match facts.new.project_text() {
             Some(text) => match bongos_project_repo_model::release::parse(&text) {
                 Ok(_) => CheckOutcome::Pass,
@@ -457,6 +509,17 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
             },
             None => CheckOutcome::Pass,
         },
+        DECLARATIONS_VALID_CHECK => {
+            let problems = match parsed {
+                Ok(tree) => tree
+                    .project
+                    .as_ref()
+                    .map(bongos_project_repo_model::declaration_problems)
+                    .unwrap_or_default(),
+                Err(_) => return CheckOutcome::no_verdict(UNPARSED),
+            };
+            CheckOutcome::from_refusals(problems.iter().map(ToString::to_string).collect())
+        }
         other => CheckOutcome::no_verdict(format!("{other} is not a built-in check")),
     }
 }
@@ -476,3 +539,7 @@ pub(crate) fn builtin_stamp(name: &str, input: &BuiltinInput) -> Stamp {
         started.join(",")
     ))
 }
+
+#[cfg(test)]
+#[path = "builtin_checks_hosted_tests.rs"]
+mod hosted_tests;

@@ -1,0 +1,840 @@
+//! The `github` host verbs over a real project repository in a temporary directory: the profiles
+//! and the workflow hashes read at a commit, and the preflight and prepare refusals.
+
+use std::rc::Rc;
+use std::sync::Arc;
+
+use bongos_forge::{CallOptions, FakeForge, RepoRef};
+use bongos_hosted::dispatch::{
+    DISPATCHER_ENGINE, LaneSeen, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport, Stored,
+};
+use bongos_hosted::github_words::AUTHORITY_REFUSAL;
+use bongos_hosted_model::HostedSettings;
+use bongos_lanes_model::{
+    LanesState, NodeProgress, Progress, ProgressLifecycle, TaskId, TaskState,
+};
+use bongos_project_repo::{
+    Git, Identity, Location, MAIN_BRANCH, ProjectRepo, SharedState as _, StateApplyHooks,
+    StateHandle, StateStore,
+};
+use bongos_project_repo_model::authority::{EngineId, RecordKey};
+use bongos_work_engine::pr_watch::Verdict;
+use bongos_work_model::fixtures::{after, done, file_mut, group, id_of, pr_ship, tree};
+use bongos_work_model::store::WorkTree;
+use bongos_work_model::{Extra, ResultKind, ResultState, TaskResult, UnblockPoint};
+use futures::executor::block_on;
+use gpui::{Task, TestAppContext};
+use tempfile::TempDir;
+
+use crate::github_host::{
+    HostWatch, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain, hosted_view,
+    preflight, prepare, profiles_at, project_workflow_hashes, publish_hosted_view,
+    set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_record_results,
+};
+use crate::remote_claims_tests::FakeRemote;
+
+const GITHUB_AUTHORITY: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n[authority]\nsystem = \"github\"\nhandoff = 1\n";
+const LOCAL_AUTHORITY: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n";
+
+/// A project repository inside `root` whose `definitions/` holds `files`, committed on `main`
+/// once, with its state store open for writing.
+fn project(root: &TempDir, files: &[(&str, &str)]) -> ProjectRepo {
+    let folder = root.path().join("project");
+    let state = folder.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let location = Location {
+        id: "project-1".to_string(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        files: folder.join("files"),
+        state,
+        folder,
+        remote: None,
+        converted_from: None,
+    };
+    let definitions = location.repository.join("definitions");
+    for (path, text) in files {
+        let path = definitions.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    std::fs::create_dir_all(&location.files).unwrap();
+    let git = Git::locate().expect("git is installed").isolated();
+    block_on(async {
+        git.init_repo(&location.repository, MAIN_BRANCH)
+            .await
+            .unwrap();
+        git.commit_all(&location.repository, "create", &Identity::default())
+            .await
+            .unwrap();
+    });
+    let writer =
+        Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
+    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
+}
+
+fn main_commit(repo: &ProjectRepo) -> String {
+    block_on(
+        repo.git()
+            .run(&repo.location().repository, &["rev-parse", MAIN_BRANCH]),
+    )
+    .unwrap()
+    .trim()
+    .to_string()
+}
+
+#[test]
+fn the_profiles_at_a_commit_leave_out_one_that_does_not_parse() {
+    let root = TempDir::new().unwrap();
+    let repo = project(
+        &root,
+        &[
+            ("project.toml", GITHUB_AUTHORITY),
+            (
+                "profiles/desk/profile.toml",
+                "schema = 1\nname = \"Desk\"\n",
+            ),
+            (
+                "profiles/hosted/profile.toml",
+                "schema = 1\nname = \"Hosted\"\n",
+            ),
+            (
+                "profiles/broken/profile.toml",
+                "schema = 1\nname = \"B\"\nspeed = 3\n",
+            ),
+            ("profiles/empty/notes.md", "no profile here\n"),
+        ],
+    );
+    let commit = main_commit(&repo);
+
+    let profiles = block_on(profiles_at(&repo, &commit)).unwrap();
+
+    let mut names: Vec<String> = profiles
+        .iter()
+        .map(|profile| profile.name.clone())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Desk", "Hosted"]);
+}
+
+#[test]
+fn a_project_with_no_profiles_has_none() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+    let commit = main_commit(&repo);
+    assert!(block_on(profiles_at(&repo, &commit)).unwrap().is_empty());
+}
+
+#[test]
+fn each_project_workflow_hashes_as_a_run_copied_from_its_folder_records() {
+    let root = TempDir::new().unwrap();
+    let repo = project(
+        &root,
+        &[
+            ("project.toml", GITHUB_AUTHORITY),
+            ("workflows/build/workflow.toml", "name = \"build-it\"\n"),
+            ("workflows/build/prompts/work.md", "Build it.\n"),
+            ("workflows/check/workflow.toml", "name = \"check\"\n"),
+            ("workflows/nameless/workflow.toml", "schema = 1\n"),
+            ("workflows/no-definition/notes.md", "nothing\n"),
+            ("workflows/loose.toml", "name = \"loose\"\n"),
+        ],
+    );
+    let commit = main_commit(&repo);
+    let folder = |name: &str| {
+        repo.location()
+            .repository
+            .join("definitions/workflows")
+            .join(name)
+    };
+
+    let hashes = block_on(project_workflow_hashes(&repo, &commit));
+
+    let names: Vec<&str> = hashes.keys().map(String::as_str).collect();
+    assert_eq!(names, ["build-it", "check"], "by the name, not the folder");
+    assert_eq!(
+        hashes["build-it"],
+        bongos_workflow::definitions::definition_hash(&folder("build"))
+    );
+    assert_eq!(
+        hashes["check"],
+        bongos_workflow::definitions::definition_hash(&folder("check"))
+    );
+    assert_ne!(hashes["build-it"], hashes["check"]);
+}
+
+#[test]
+fn a_commit_with_no_workflows_has_no_hashes() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+    let commit = main_commit(&repo);
+    assert!(block_on(project_workflow_hashes(&repo, &commit)).is_empty());
+    assert!(block_on(project_workflow_hashes(&repo, "not-a-commit")).is_empty());
+}
+
+#[test]
+fn the_watcher_files_at_a_commit_are_those_under_watchers() {
+    let root = TempDir::new().unwrap();
+    let repo = project(
+        &root,
+        &[
+            ("project.toml", GITHUB_AUTHORITY),
+            ("watchers/stall.toml", "use = \"stall\"\nenabled = false\n"),
+            ("watchers/scripts/look.sh", "echo hi\n"),
+            ("triggers/triggers.toml", "schema = 1\n"),
+        ],
+    );
+    let commit = main_commit(&repo);
+
+    let files = block_on(watcher_files_at(&repo, &commit)).unwrap();
+
+    let paths: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(paths, ["watchers/scripts/look.sh", "watchers/stall.toml"]);
+    assert_eq!(
+        files["watchers/stall.toml"],
+        "use = \"stall\"\nenabled = false\n"
+    );
+    assert!(block_on(watcher_files_at(&repo, "not-a-commit")).is_err());
+}
+
+/// The records of hosted lane `hosted-build-1/build-1` working task `t1` in provider run 6501,
+/// silent since its record was first seen an hour before `now`.
+fn silent_lane(now: u64) -> Records {
+    let runner = 7_000_000_000_000_i64;
+    let minute = 60_000;
+    let progress = Progress {
+        lifecycle: ProgressLifecycle::Running,
+        started_at: Some(runner),
+        progress_at: Some(runner + minute),
+        last_event_at: Some(runner + minute),
+        checked: true,
+        nodes: vec![NodeProgress {
+            key: "build".into(),
+            attempt: Some(1),
+            try_started_at: Some(runner),
+            last_output_at: Some(runner + minute),
+            ..NodeProgress::default()
+        }],
+        ..Progress::default()
+    };
+    let engine = EngineId::new("hosted-build-1").unwrap();
+    let stored = |version: &str, body: String| Stored {
+        version: version.into(),
+        body,
+    };
+    let mut records = Records::new();
+    let mut lane = toml::Table::new();
+    lane.insert("task".into(), "t1".into());
+    lane.insert("progress".into(), toml::Value::try_from(&progress).unwrap());
+    records.insert(
+        RecordKey::Lane {
+            engine,
+            lane: "build-1".into(),
+        },
+        stored("lane-v", toml::to_string(&lane).unwrap()),
+    );
+    let claim = "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
+         [run]\nrun_id = \"6501\"\nattempt = 1\nurl = \"https://example.invalid/runs/6501\"\n";
+    records.insert(
+        RecordKey::Task("t1".into()),
+        stored("task-v", claim.to_string()),
+    );
+    let pass = PassRecord {
+        at: now - 3600,
+        lanes_seen: vec![LaneSeen {
+            lane: "hosted-build-1/build-1".into(),
+            version: "lane-v".into(),
+            at: now - 3600,
+            ..LaneSeen::default()
+        }],
+        ..PassRecord::default()
+    };
+    records.insert(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        stored("pass-v", pass.to_toml_string()),
+    );
+    records
+}
+
+// The pass's watchers step judges the hosted lanes with the declarations it was given: a lane
+// silent past the bound raises the overrun watcher's line, delivered once as an inbox item on the
+// remote, and the first sightings are handed back for the pass record.
+#[test]
+fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
+    let now = 1_800_000_000;
+    let remote = Arc::new(FakeRemote::default());
+    let overrun =
+        bongos_supervision_model::watchers::parse("watchers/overrun.toml", "use = \"overrun\"\n")
+            .unwrap();
+    let mut watch = HostWatch {
+        state: remote.clone(),
+        project: "project-1".into(),
+        rules: PassWatchRules {
+            declarations: Ok(vec![overrun]),
+            thresholds: Default::default(),
+        },
+    };
+    let records = silent_lane(now);
+    let mut settings = HostedSettings::default();
+    settings.switches.health_actions = true;
+    let forge = FakeForge::new();
+    let repo = RepoRef::parse("owner/project").unwrap();
+    let call = CallOptions::default();
+    let input = SeamInput {
+        records: &records,
+        settings: &settings,
+        report_only: false,
+        now,
+        engine: DISPATCHER_ENGINE,
+        forge: &*forge,
+        repo: &repo,
+        call: &call,
+        runs: None,
+    };
+
+    let report = watchers_step(Some(&mut watch), &input);
+
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("overran by silence")),
+        "{report:?}"
+    );
+    let item = RecordKey::Inbox("hosted-watch-overrun-6501-build".into());
+    let read = block_on(remote.read_fresh(std::slice::from_ref(&item))).unwrap();
+    assert!(
+        read.get(&item).is_some(),
+        "the line is an item on the remote"
+    );
+    let seen = report.lanes_seen.expect("the sightings are kept");
+    assert_eq!(seen[0].at, now - 3600);
+
+    // No rules (supervision is off): nothing is judged and the sightings are left as they were.
+    let none = watchers_step(None, &input);
+    assert_eq!(none, SeamReport::default());
+
+    // Declarations that cannot be read are said, and nothing is judged.
+    watch.rules.declarations = Err("git failed".into());
+    let failed = watchers_step(Some(&mut watch), &input);
+    assert!(
+        failed
+            .notes
+            .iter()
+            .any(|note| note.contains("could not be read (git failed)")),
+        "{failed:?}"
+    );
+}
+
+const PR_A: &str = "https://github.com/acme/widgets/pull/1";
+
+/// A project whose task `a` is implemented and reviewed with its pull request open (its ship
+/// todo has no workflow, so no lane takes it), and whose task `b` waits for that pull request to
+/// merge; with its graph and lane table loaded as the pass loads them.
+fn merge_waiting_project() -> (crate::read_modes::Loaded, WorkTree) {
+    let mut a = done(pr_ship("a"), &[0, 1]);
+    file_mut(&mut a).result = Some(TaskResult {
+        kind: ResultKind::Pr,
+        url: Some(PR_A.to_string()),
+        state: Some(ResultState::Open),
+        urls: Vec::new(),
+        extra: Extra::new(),
+    });
+    let mut b = after(pr_ship("b"), "a", UnblockPoint::Merged);
+    file_mut(&mut b).todos[0].workflow = Some("implement".to_string());
+    let tree = tree(vec![a, b]);
+    let live = crate::host::live_facts_on_disk(&tree);
+    let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+    let table =
+        bongos_lanes_model::parse("schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n").unwrap();
+    let loaded = crate::read_modes::Loaded {
+        graph,
+        table,
+        options: Default::default(),
+    };
+    (loaded, tree)
+}
+
+// A hosted pass sequence: while a's pull request is open no job of the kind is planned for b;
+// once the merged step of a pass found it merged, that same pass's plan starts a job for b,
+// though the tree at the commit still says open. A closed pull request frees nothing.
+#[test]
+fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
+    let (loaded, tree) = merge_waiting_project();
+    let b = TaskId::new(id_of(&tree, "b"));
+    let a = id_of(&tree, "a");
+    let merged = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let explain = hosted_explain(
+        loaded,
+        tree.clone(),
+        merged.clone(),
+        LanesState::default(),
+        vec!["build".to_string()],
+        Default::default(),
+    );
+    let records = Records::new();
+
+    assert!(
+        explain(&records)["build"].is_empty(),
+        "b waits for a's merge"
+    );
+
+    *merged.lock().unwrap() = vec![Verdict {
+        task: a.clone(),
+        url: PR_A.to_string(),
+        state: ResultState::Closed,
+    }];
+    assert!(
+        explain(&records)["build"].is_empty(),
+        "a closed PR is no merge"
+    );
+
+    *merged.lock().unwrap() = vec![Verdict {
+        task: a.clone(),
+        url: PR_A.to_string(),
+        state: ResultState::Merged,
+    }];
+    assert_eq!(explain(&records)["build"].len(), 1, "b is started");
+    let graph = graph_with_verdicts(&tree, &merged.lock().unwrap()).unwrap();
+    assert_eq!(graph.task(&b).unwrap().state, TaskState::Ready);
+
+    // A verdict about another pull request changes nothing.
+    let other = Verdict {
+        task: a,
+        url: "https://github.com/acme/widgets/pull/9".to_string(),
+        state: ResultState::Merged,
+    };
+    assert!(graph_with_verdicts(&tree, &[other]).is_none());
+}
+
+// A dispatcher on a fresh runner has no work store: the tree at the commit holds no result. The
+// pull request a's remote record carries is watched, and once the provider says it merged, the
+// pass starts a job for b.
+#[test]
+fn a_result_on_the_remote_record_is_watched_and_its_merge_unblocks_the_waiting_task() {
+    let (mut loaded, mut tree) = merge_waiting_project();
+    for project in &mut tree.projects {
+        project
+            .task
+            .walk_mut(&mut |task: &mut bongos_work_model::store::Task| {
+                if let Some(file) = task.file.as_mut() {
+                    file.result = None;
+                }
+            });
+    }
+    let live = crate::host::live_facts_on_disk(&tree);
+    loaded.graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+    assert!(bongos_work_engine::pr_watch::watched(&tree).is_empty());
+    let a = id_of(&tree, "a");
+    let b = TaskId::new(id_of(&tree, "b"));
+
+    let record = crate::remote_claims::TaskClaim {
+        result: Some(crate::remote_claims::ClaimResult {
+            kind: ResultKind::Pr,
+            url: Some(PR_A.to_string()),
+            state: Some(ResultState::Open),
+        }),
+        ..Default::default()
+    };
+    let body = toml::to_string(&record).unwrap();
+    let key = RecordKey::Task(a.clone());
+    let results = crate::remote_claims::record_results([(&key, body.as_str())]);
+    assert_eq!(
+        with_record_results(&mut loaded, &mut tree, &results),
+        1,
+        "a gets its result"
+    );
+    assert_eq!(
+        with_record_results(&mut loaded, &mut tree, &results),
+        0,
+        "laid on once"
+    );
+    assert_eq!(
+        bongos_work_engine::pr_watch::watched(&tree),
+        vec![bongos_work_engine::pr_watch::WatchedPr {
+            task: a.clone(),
+            url: PR_A.to_string(),
+        }]
+    );
+
+    let merged = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let explain = hosted_explain(
+        loaded,
+        tree.clone(),
+        merged.clone(),
+        LanesState::default(),
+        vec!["build".to_string()],
+        Default::default(),
+    );
+    let mut records = Records::new();
+    records.insert(
+        key,
+        Stored {
+            version: "v".into(),
+            body,
+        },
+    );
+    assert!(
+        explain(&records)["build"].is_empty(),
+        "b waits for a's merge"
+    );
+
+    *merged.lock().unwrap() = vec![Verdict {
+        task: a,
+        url: PR_A.to_string(),
+        state: ResultState::Merged,
+    }];
+    assert_eq!(explain(&records)["build"].len(), 1, "b is started");
+    let graph = graph_with_verdicts(&tree, &merged.lock().unwrap()).unwrap();
+    assert_eq!(graph.task(&b).unwrap().state, TaskState::Ready);
+}
+
+// The conditions of the hosted triggers read each task of the graph with its ancestors and
+// whether it is Done.
+#[test]
+fn the_task_facts_carry_each_tasks_ancestors_and_doneness() {
+    let feature = group(
+        "feature",
+        vec![done(pr_ship("x"), &[0, 1, 2]), pr_ship("y")],
+    );
+    let tree = tree(vec![feature, pr_ship("z")]);
+    let live = crate::host::live_facts_on_disk(&tree);
+    let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+
+    let facts = task_facts(&graph);
+
+    let of = |slug: &str| {
+        let id = id_of(&tree, slug);
+        facts.iter().find(|fact| fact.id == id).unwrap().clone()
+    };
+    assert_eq!(facts.len(), 4);
+    assert_eq!(of("x").ancestors, [id_of(&tree, "feature")]);
+    assert!(of("feature").ancestors.is_empty() && of("z").ancestors.is_empty());
+    assert!(of("x").state_done && !of("y").state_done && !of("feature").state_done);
+    assert!(facts.iter().all(|fact| !fact.checks_owed));
+}
+
+#[gpui::test]
+async fn preflight_and_prepare_refuse_under_local_authority(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &[("project.toml", LOCAL_AUTHORITY)]);
+
+    let refused = cx.update(|cx| preflight(repo.clone(), cx)).await;
+    assert_eq!(refused.unwrap_err().to_string(), AUTHORITY_REFUSAL);
+    let refused = cx.update(|cx| prepare(repo.clone(), cx)).await;
+    assert_eq!(refused.unwrap_err().to_string(), AUTHORITY_REFUSAL);
+}
+
+#[gpui::test]
+async fn preflight_runs_the_runner_preflight_that_was_set(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+
+    // None set: nothing to run.
+    let answer = cx.update(|cx| preflight(repo.clone(), cx)).await.unwrap();
+    assert_eq!(answer["message"], "no runner preflight");
+
+    // One that passes, for this project.
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let passes: RunnerPreflight = {
+        let seen = seen.clone();
+        Rc::new(move |project, _| {
+            seen.borrow_mut().push(project.to_string());
+            Task::ready(Ok(()))
+        })
+    };
+    cx.update(|cx| set_runner_preflight(passes, cx));
+    let answer = cx.update(|cx| preflight(repo.clone(), cx)).await.unwrap();
+    assert_eq!(answer["message"], "the runner preflight passed");
+    assert_eq!(*seen.borrow(), ["project-1"]);
+
+    // One that fails: its problems are the error.
+    let fails: RunnerPreflight =
+        Rc::new(|_, _| Task::ready(Err("gh is not installed".to_string())));
+    cx.update(|cx| set_runner_preflight(fails, cx));
+    let refused = cx.update(|cx| preflight(repo.clone(), cx)).await;
+    assert_eq!(refused.unwrap_err().to_string(), "gh is not installed");
+}
+
+/// A store of fixed records for a pass that writes nothing it reads back.
+struct Held(Records);
+
+impl bongos_hosted::dispatch::PassStore for Held {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        Ok(keys
+            .iter()
+            .filter_map(|key| Some((key.clone(), self.0.get(key)?.clone())))
+            .collect())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn swap(&self, _writes: Vec<bongos_hosted::dispatch::PassWrite>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[gpui::test]
+fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
+    let stored = |body: &str| Stored {
+        version: "v".into(),
+        body: body.into(),
+    };
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::Task("t1".into()),
+        stored(
+            "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
+             [run]\nrun_id = \"77\"\nattempt = 1\nurl = \"https://example.invalid/runs/77\"\n",
+        ),
+    );
+    records.insert(RecordKey::Task("t2".into()), stored("state = \"halted\"\n"));
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 4;
+    settings.caps.kinds.insert("build".into(), 1);
+    let kinds = vec!["build".to_string()];
+    let forge = FakeForge::new();
+    forge.default_runs_list(Ok(vec![bongos_forge::RunInfo {
+        id: 77,
+        status: "in_progress".into(),
+        conclusion: None,
+        attempt: 1,
+        workflow: "bongos-lane-build.yml".into(),
+        url: "https://example.invalid/runs/77".into(),
+        created_at: "2027-01-15T08:00:00Z".into(),
+        name: "bongos build-1".into(),
+    }]));
+    let options = bongos_hosted::dispatch::PassOptions {
+        engine: DISPATCHER_ENGINE.into(),
+        report_only: true,
+        now: 1_800_000_000,
+        settings: settings.clone(),
+        kinds: kinds.clone(),
+        task_ids: vec!["t1".into(), "t2".into()],
+        repo: RepoRef::parse("owner/project").unwrap(),
+        git_ref: "main".into(),
+        call: CallOptions::default(),
+    };
+    let report = bongos_hosted::dispatch::run_pass(
+        &Held(records),
+        &*forge,
+        &mut bongos_hosted::dispatch::EmptySeams,
+        &|_| Default::default(),
+        &options,
+    )
+    .unwrap();
+
+    cx.update(|cx| publish_hosted_view(hosted_view(&report, &settings, &kinds), cx));
+
+    cx.update(|cx| {
+        use crate::dry_run::{HostedWait, HostedWaits};
+        use crate::lanes_rows::{CapUsage, HostedCapUsage};
+        let usage = |name: &str, live, cap| CapUsage {
+            name: name.into(),
+            live,
+            cap,
+        };
+        assert_eq!(
+            HostedCapUsage::get(cx),
+            vec![usage("total", 1, 4), usage("build", 1, 1)]
+        );
+        let waits = HostedWaits::get(cx);
+        assert!(waits.contains(&HostedWait::CapFull {
+            name: "build".into()
+        }));
+        assert!(waits.contains(&HostedWait::Halted));
+        assert!(waits.contains(&HostedWait::RemoteClaim {
+            engine: "hosted-build-1".into()
+        }));
+        let held = cx.global::<crate::remote_claims::HeldTasks>();
+        assert_eq!(held.0.len(), 1);
+        assert_eq!(held.0[0].0, "t1");
+        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        assert_eq!(
+            infos.0.get("77"),
+            Some(&(
+                "github".to_string(),
+                Some("https://example.invalid/runs/77".to_string())
+            ))
+        );
+    });
+}
+
+#[test]
+fn a_hosted_file_that_does_not_parse_is_unreadable_and_no_file_is_none() {
+    use crate::github_host::settings_of_file;
+    assert_eq!(settings_of_file(None), Some(None));
+    assert_eq!(settings_of_file(Some("schema = [[[")), None);
+    assert_eq!(settings_of_file(Some("schema = 99\n")), None);
+    assert!(matches!(
+        settings_of_file(Some("schema = 1\n")),
+        Some(Some(_))
+    ));
+}
+
+#[gpui::test]
+fn an_unreadable_hosted_file_keeps_the_last_good_settings(cx: &mut TestAppContext) {
+    use crate::github_host::{hosted_settings_read_kept, on_hosted_settings};
+    let told: Rc<std::cell::RefCell<Vec<Option<HostedSettings>>>> = Rc::default();
+    let seen = told.clone();
+    cx.update(|cx| {
+        on_hosted_settings(
+            Rc::new(move |settings, _cx| seen.borrow_mut().push(settings.cloned())),
+            cx,
+        );
+        let good = HostedSettings::parse("schema = 1\n").unwrap();
+        hosted_settings_read_kept("project-kept", Some(Some(good.clone())), cx);
+        // A failed read tells the observers nothing, so they keep the good settings.
+        hosted_settings_read_kept("project-kept", None, cx);
+        assert_eq!(*told.borrow(), [Some(good)]);
+        // A project with no file is told so.
+        hosted_settings_read_kept("project-kept", Some(None), cx);
+        assert_eq!(told.borrow().last(), Some(&None));
+    });
+}
+
+fn lane_run(id: u64, name: &str, status: &str) -> bongos_forge::RunInfo {
+    bongos_forge::RunInfo {
+        id,
+        status: status.into(),
+        conclusion: None,
+        attempt: 1,
+        workflow: "bongos-lane-build.yml".into(),
+        url: format!("https://example.invalid/runs/{id}"),
+        created_at: "2027-01-15T08:00:00Z".into(),
+        name: name.into(),
+    }
+}
+
+const HELD_T1: &str = "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
+     [run]\nrun_id = \"77\"\nattempt = 1\nurl = \"https://example.invalid/runs/77\"\n";
+
+#[gpui::test]
+fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut TestAppContext) {
+    use crate::github_host::{desktop_hosted_view, lane_runs_listed};
+    use crate::lane_control::{LaneStatus, LanesStatus};
+    use bongos_lanes_model::{LaneId, LaneState};
+    use bongos_project_repo_model::authority::Provenance;
+
+    let t1 = RecordKey::Task("t1".into());
+    let records = [(&t1, HELD_T1)];
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 4;
+    settings.caps.kinds.insert("build".into(), 2);
+    let kinds = vec!["build".to_string()];
+    let forge = FakeForge::new();
+    forge.default_runs_list(Ok(vec![
+        lane_run(77, "bongos build-1", "in_progress"),
+        lane_run(70, "bongos build-2", "completed"),
+    ]));
+    let slug = RepoRef::parse("owner/project").unwrap();
+    let runs = lane_runs_listed(&*forge, &CallOptions::default(), &slug, &kinds);
+    // The lane workflow of each kind is the one listed.
+    let listed: Vec<Vec<String>> = forge
+        .calls()
+        .iter()
+        .filter(|call| call.method == "runs_list")
+        .map(|call| call.args.clone())
+        .collect();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        listed[0].iter().any(|arg| arg == "bongos-lane-build.yml"),
+        "{listed:?}"
+    );
+    let read_at = 1_800_000_000;
+    let view = desktop_hosted_view(
+        records,
+        runs,
+        &settings,
+        &kinds,
+        Provenance::Remote { at: read_at },
+    );
+
+    cx.update(|cx| publish_hosted_view(view, cx));
+
+    cx.update(|cx| {
+        use crate::lanes_rows::{CapUsage, HostedCapUsage, HostedReadProvenance};
+        let usage = |name: &str, live, cap| CapUsage {
+            name: name.into(),
+            live,
+            cap,
+        };
+        // The caps line, the worked-on marks and the Runs panel's link, as a pass sets them.
+        assert_eq!(
+            HostedCapUsage::get(cx),
+            vec![usage("total", 1, 4), usage("build", 1, 2)]
+        );
+        let held = cx.global::<crate::remote_claims::HeldTasks>().0.clone();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, "t1");
+        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        assert_eq!(
+            infos.0.get("77"),
+            Some(&(
+                "github".to_string(),
+                Some("https://example.invalid/runs/77".to_string())
+            ))
+        );
+        assert_eq!(infos.0.get("70"), None, "a completed run has no live link");
+        let provenance = HostedReadProvenance::get(cx);
+        assert_eq!(provenance, Provenance::Remote { at: read_at });
+
+        let lane = |index, task: &str| LaneStatus {
+            id: LaneId::new("build", index),
+            state: LaneState::Running,
+            reason: None,
+            task: Some(TaskId::new(task)),
+            pause_requested: false,
+            stop_requested: false,
+            asked: None,
+            job: None,
+            jobs_done: 0,
+            runs_on: Some(crate::lanes_rows::HOSTED_PLACE.to_string()),
+        };
+        let status = LanesStatus {
+            phase: None,
+            table_commit: None,
+            table_wait: None,
+            // build-2 holds a task whose record names another lane: no run of build-1's shows.
+            lanes: vec![lane(1, "t1"), lane(2, "t1")],
+        };
+        let now = chrono::DateTime::from_timestamp(read_at as i64 + 4, 0).unwrap();
+        let rows =
+            crate::lanes_rows::hosted_rows_of_status(&status, &held, &provenance, now, read_at + 4);
+        assert_eq!(
+            rows[0].run_url.as_deref(),
+            Some("https://example.invalid/runs/77")
+        );
+        assert!(!rows[0].provenance.is_empty());
+        assert_eq!(rows[0].provenance, provenance.label(read_at + 4));
+        assert_eq!(rows[1].run_url, None);
+    });
+}
+
+#[test]
+fn a_runs_listing_that_fails_leaves_the_caps_out_and_keeps_the_held_tasks() {
+    use crate::github_host::desktop_hosted_view;
+    use bongos_project_repo_model::authority::Provenance;
+    let t1 = RecordKey::Task("t1".into());
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 0;
+    let view = desktop_hosted_view(
+        [(&t1, HELD_T1)],
+        Err("offline".into()),
+        &settings,
+        &["build".to_string()],
+        Provenance::Live,
+    );
+    assert!(view.caps.is_empty());
+    assert!(
+        !view
+            .waits
+            .iter()
+            .any(|wait| matches!(wait, crate::dry_run::HostedWait::CapFull { .. }))
+    );
+    assert_eq!(view.held.len(), 1);
+}

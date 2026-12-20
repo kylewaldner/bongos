@@ -39,6 +39,8 @@ use bongos_project_repo::{
     CommitId, RepoEvent, RetryWaiter, SharedState, SharedWrites, StateRead, StateTx, StateWriter,
 };
 use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
+use bongos_work_engine::branch_sync::{self, SnapshotGate, SyncTarget};
+use bongos_work_engine::pr_watch;
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{
     Refusal, RunId, RunStatus, RunTree, StartRequest, WorkflowEngine, WorkflowEvent,
@@ -83,6 +85,9 @@ pub struct StartLanes {
     pub max_jobs: Option<u32>,
     /// Whether the lanes' runs run unattended; `None` leaves it to the lane kind or the project.
     pub unattended: Option<bool>,
+    /// Limits this engine to one lane kind (`<kind>-1`), kept engine-wide after the start. A
+    /// hosted engine must name one.
+    pub only_kind: Option<String>,
     pub by: Author,
 }
 
@@ -326,6 +331,34 @@ pub trait LanesHost {
     /// run, which the engine does not snapshot.
     fn snapshot_after_job(&self, _lane: &LaneId, _run: &str, _status: RunStatus, _cx: &mut App) {}
 
+    /// How long a running job waits between two work-in-progress snapshots of its run worktree,
+    /// when its task branch syncs with its remote: the project's hosted
+    /// `timing.push_interval_minutes`, at least a minute. By default the hosted settings' default.
+    fn snapshot_interval(&self, _cx: &mut App) -> Task<Duration> {
+        Task::ready(push_interval(
+            bongos_hosted_model::Timing::default().push_interval_minutes,
+        ))
+    }
+
+    /// Where the branch of `task` syncs, once the dispatcher knows task branches sync with their
+    /// remote: the target of the task's repository and the task's branch
+    /// ([`branch_sync::task_target`]). `None` for a task with no branch, or in a repository with
+    /// no URL.
+    fn task_sync_target(&self, task: &TaskId, cx: &App) -> Option<(SyncTarget, String)> {
+        branch_sync::task_target(&task.0, true, cx)
+    }
+
+    /// Called once the end of `lane`'s job gave the branch of `task` back: `pushed` is what the
+    /// push came to, its error's text on a failure (already written to the task's history).
+    fn branch_given_back(
+        &self,
+        _lane: &LaneId,
+        _task: &TaskId,
+        _pushed: Result<(), String>,
+        _cx: &mut App,
+    ) {
+    }
+
     /// The primary checkout of the project's repository `name`; with `None`, of its only
     /// repository. `None` when there is no such repository (or, with no name, not exactly one).
     fn project_repository(&self, _name: Option<&str>, _cx: &App) -> Option<PathBuf> {
@@ -399,6 +432,12 @@ pub trait JobEngine {
     }
     /// The project the run is in. By default the engine knows of none.
     fn run_project(&self, _run: &str) -> Option<String> {
+        None
+    }
+    /// The fresh run worktree of the run's current attempt and its run branch, once made; `None`
+    /// for one not made yet (a start that waits on its preflight), a run in no worktree, or one
+    /// the engine does not know. By default the engine knows of none.
+    fn run_worktree(&self, _run: &str) -> Option<bongos_work_engine::branch_sync::RunWork> {
         None
     }
     /// Calls `f` with every run status change from now on.
@@ -489,6 +528,17 @@ impl JobEngine for WorkflowEngine {
 
     fn run_project(&self, run: &str) -> Option<String> {
         self.run_project_id(run)
+    }
+
+    fn run_worktree(&self, run: &str) -> Option<bongos_work_engine::branch_sync::RunWork> {
+        let lifecycle = self.lifecycle();
+        let worktree = lifecycle.worktree(run)?;
+        (!worktree.branch.is_empty() && !worktree.path.as_os_str().is_empty()).then(|| {
+            bongos_work_engine::branch_sync::RunWork {
+                worktree: worktree.path.clone(),
+                run_branch: worktree.branch.clone(),
+            }
+        })
     }
 
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App) {
@@ -632,6 +682,12 @@ pub enum StartRefusal {
     Engine(Refusal),
     #[error("the state store failed: {0}")]
     Store(String),
+    #[error(
+        "this engine is a hosted runner (runner label \"{0}\"), so it must start with an only-kind"
+    )]
+    HostedNeedsOnlyKind(String),
+    #[error("only-kind \"{0}\" is not a kind of the lane table")]
+    UnknownOnlyKind(String),
 }
 
 /// The problems of a refusal, each with its hint, one after another.
@@ -760,7 +816,21 @@ fn start_verified(
         .lane_table(&table_commit)
         .map_err(StartRefusal::Table)?;
     crate::roots::LaneTables::set(project.clone(), Arc::new(table.clone()), cx);
-    let lanes = table_lane_ids(&table, &project, profile.as_deref());
+    let mut scope = crate::EngineScope::current(cx);
+    scope.only_kind = request.only_kind.clone().or(scope.only_kind);
+    if let Some(only) = &scope.only_kind
+        && !table.kinds.iter().any(|kind| &kind.name == only)
+    {
+        return Err(StartRefusal::UnknownOnlyKind(only.clone()));
+    }
+    if scope.only_kind.is_none()
+        && scope.runs_a_hosted_kind_of(&table)
+        && let Some(runner) = &scope.runner
+    {
+        return Err(StartRefusal::HostedNeedsOnlyKind(runner.clone()));
+    }
+    scope.clone().set(cx);
+    let lanes = table_lane_ids(&table, &project, profile.as_deref(), &scope);
     host.check_locations(&table, &lanes, cx)
         .map_err(StartRefusal::Locations)?;
 
@@ -801,7 +871,7 @@ fn start_verified(
         .start(start, cx)
         .map_err(StartRefusal::Engine)?;
 
-    let counts = effective_counts(&table, &project, profile.as_deref());
+    let counts = effective_counts(&table, &project, profile.as_deref(), &scope);
     let stamp = read_stamp(host.as_ref(), &table_commit);
     let now = host.now();
     let record = DispatcherRecord {
@@ -929,22 +999,28 @@ pub(crate) fn pick_options_with(
         waiting_limit: None,
         stamp,
         claimed_elsewhere: BTreeMap::new(),
+        hosted: None,
     }
 }
 
-/// The lane count of each kind of `table`: the profile's, else the table's.
+/// The lane count of each kind of `table`: the profile's, else the table's. A hosted kind counts 0
+/// on an engine whose runner label is absent or differs, and 1 on the one that has it. With
+/// `scope.only_kind` that kind counts 1 and every other kind 0.
 pub(crate) fn effective_counts(
     table: &LaneTable,
     project: &str,
     profile: Option<&dyn crate::LaneProfileSource>,
+    scope: &crate::EngineScope,
 ) -> BTreeMap<String, u32> {
     table
         .kinds
         .iter()
         .map(|kind| {
-            let count = profile
-                .and_then(|profile| profile.count(project, &kind.name))
-                .unwrap_or(kind.count);
+            let count = scope.count_of(kind).unwrap_or_else(|| {
+                profile
+                    .and_then(|profile| profile.count(project, &kind.name))
+                    .unwrap_or(kind.count)
+            });
             (kind.name.clone(), count)
         })
         .collect()
@@ -1171,8 +1247,12 @@ pub(crate) struct Inner {
     /// store as it is first evaluated, a lane only an owner record still names at the first
     /// pass).
     recovered: RefCell<BTreeSet<LaneId>>,
-    /// Remote claims whose release is in flight.
-    releasing: RefCell<BTreeSet<(TaskId, LaneId)>>,
+    /// Remote claims whose release is in flight, or held back while the task branch is pushed at
+    /// the job's end (see `dispatch_job`), so no release starts meanwhile.
+    pub(crate) releasing: RefCell<BTreeSet<(TaskId, LaneId)>>,
+    /// The timed work-in-progress snapshots of running jobs whose task branch syncs with its
+    /// remote, by run, each with the gate its job's end closes (see `dispatch_job`).
+    pub(crate) snapshots: RefCell<BTreeMap<String, (Task<()>, SnapshotGate)>>,
     /// The remote claims this engine holds, by task and lane, as far as it knows: added when a
     /// claim is won or found by a recovery, removed only once a release answered. Each pass
     /// releases those its lanes do not hold ([`crate::remote_claims::held_claims`]), so at rest
@@ -1184,6 +1264,12 @@ pub(crate) struct Inner {
     /// a restart, is not found again. Both its refs stay, so others see the task as claimed by
     /// that lane until a person breaks it.
     held: RefCell<BTreeSet<(TaskId, LaneId)>>,
+    /// The leaves another engine's owner finished under each task a lane of this engine took
+    /// over from a released claim: the graph counts them done (see [`Dispatcher::graph`]), so no
+    /// lane does them again, and this engine's release of the task writes them back. Each comes
+    /// with the todo names it had when its work finished; a task whose definition changed since
+    /// (or that is gone, or released) is forgotten.
+    taken_finished: RefCell<BTreeMap<TaskId, crate::remote_claims::FinishedLeaves>>,
 }
 
 /// What one lane's transaction decided.
@@ -1227,6 +1313,12 @@ fn extension_task(assignment: &Assignment, lane: &LaneId) -> Option<TaskId> {
             AssignedWork::Extension { task, .. } => task.clone(),
             AssignedWork::Leaf { task, .. } => Some(task.clone()),
         })
+}
+
+/// The time between two work-in-progress snapshots for a `push_interval_minutes` of `minutes`;
+/// never under a minute.
+pub(crate) fn push_interval(minutes: u32) -> Duration {
+    Duration::from_secs(60 * u64::from(minutes.max(1)))
 }
 
 /// `host`'s time now in Unix seconds, `None` when its text cannot be read.
@@ -1309,8 +1401,50 @@ impl Dispatcher {
             passed_over: RefCell::new(BTreeMap::new()),
             recovered: RefCell::new(BTreeSet::new()),
             releasing: RefCell::new(BTreeSet::new()),
+            snapshots: RefCell::new(BTreeMap::new()),
             held: RefCell::new(BTreeSet::new()),
+            taken_finished: RefCell::new(BTreeMap::new()),
         }))
+    }
+
+    /// The host's graph, with the leaves taken over finished from a released claim counted
+    /// done; `None` when the project is not loaded. Those of a task the graph no longer has, or
+    /// whose definition changed since in a way that matters
+    /// ([`crate::remote_claims::marker_holds`]), are forgotten.
+    pub(crate) fn graph(&self, cx: &App) -> Option<PickGraph> {
+        let mut graph = self.parts().host.graph(cx)?;
+        let mut taken = self.0.taken_finished.borrow_mut();
+        taken.retain(|task, (leaves, todos)| {
+            let now = crate::remote_claims::leaves_now(&graph, task);
+            now.is_some()
+                && crate::remote_claims::marker_holds(
+                    OwnerState::Active,
+                    leaves,
+                    todos,
+                    now.as_ref(),
+                )
+        });
+        for (task, (leaves, todos)) in taken.iter() {
+            graph.mark_finished(
+                task,
+                leaves
+                    .iter()
+                    .map(|leaf| (leaf.as_str(), todos.get(leaf).map(Vec::as_slice))),
+            );
+        }
+        Some(graph)
+    }
+
+    /// Counts the leaves `finished` (with their todos) under `task` done from now on, finished
+    /// by an earlier owner.
+    fn take_finished(&self, task: &TaskId, (leaves, todos): crate::remote_claims::FinishedLeaves) {
+        if leaves.is_empty() {
+            return;
+        }
+        let mut taken = self.0.taken_finished.borrow_mut();
+        let entry = taken.entry(task.clone()).or_default();
+        entry.0.extend(leaves);
+        entry.1.extend(todos);
     }
 
     pub(crate) fn downgrade(&self) -> Weak<Inner> {
@@ -1399,7 +1533,26 @@ impl Dispatcher {
                 let Some(inner) = weak.upgrade() else {
                     return;
                 };
-                cx.update(|cx| Dispatcher(inner).evaluate(true, cx));
+                let dispatcher = Dispatcher(inner);
+                // The merged pull requests are read first, at most every `pr_poll_seconds`; a
+                // task they free is taken by a pass after the writes.
+                let watching = cx.update(|cx| {
+                    let authority = if dispatcher.remote_claims().is_some() {
+                        pr_watch::Authority::Remote
+                    } else {
+                        pr_watch::Authority::Local
+                    };
+                    let watching = pr_watch::run(pr_watch::Trigger::Tick, authority, cx);
+                    dispatcher.evaluate(true, cx);
+                    watching
+                });
+                drop(dispatcher);
+                if let Some(watching) = watching
+                    && watching.await > 0
+                    && let Some(inner) = weak.upgrade()
+                {
+                    cx.update(|cx| Dispatcher(inner).evaluate(true, cx));
+                }
             }
         }));
         self.0.triggers.borrow_mut().extend(triggers);
@@ -1486,11 +1639,12 @@ impl Dispatcher {
         let parts = self.parts().clone();
         let table = self.table();
         let profile = LaneProfiles::source(cx);
-        let counts = effective_counts(&table, &self.0.config.project, profile.as_deref());
+        let scope = crate::EngineScope::current(cx);
+        let counts = effective_counts(&table, &self.0.config.project, profile.as_deref(), &scope);
         if counts == *self.0.counts.borrow() {
             return false;
         }
-        let lanes = table_lane_ids(&table, &self.0.config.project, profile.as_deref());
+        let lanes = table_lane_ids(&table, &self.0.config.project, profile.as_deref(), &scope);
         let overlap = parts.host.check_locations(&table, &lanes, cx).err();
         let existing = match parts.writer.read(crate::store::read_state) {
             Ok(state) => state.lanes.into_keys().collect::<BTreeSet<_>>(),
@@ -1619,7 +1773,7 @@ impl Dispatcher {
         if state.lanes.is_empty() || state.lanes.values().any(busy) {
             return false;
         }
-        let Some(graph) = parts.host.graph(cx) else {
+        let Some(graph) = self.graph(cx) else {
             return false;
         };
         let table = self.0.table.borrow();
@@ -1705,13 +1859,19 @@ impl Dispatcher {
             self.recover_claim(lane.clone(), remote.clone(), true, cx);
             return Ok(());
         }
-        let runs_on = remote.as_ref().map(|remote| remote.engine.to_string());
+        let runs_on = remote.as_ref().map(|remote| {
+            crate::engine_scope::runs_on_label(
+                &self.0.table.borrow(),
+                &lane.kind,
+                &remote.engine.to_string(),
+            )
+        });
         let extensions = PickExtensions::extensions(cx);
         for _ in 0..MAX_RESTARTS {
             let master = self.0.verified.borrow().clone();
             let commit = parts.policy.commit_for_job(Some(lane), &master);
             let generation = parts.writer.generation()?;
-            let Some(graph) = parts.host.graph(cx) else {
+            let Some(graph) = self.graph(cx) else {
                 return Ok(());
             };
             let graph = Arc::new(graph);
@@ -2154,10 +2314,18 @@ impl Dispatcher {
     /// claim unless a lane holds the task.
     fn recover_claim(&self, lane: LaneId, remote: RemoteClaims, of_store: bool, cx: &mut App) {
         self.0.claims.borrow_mut().insert(lane.clone());
+        let runner = crate::engine_scope::EngineScope::current(cx).runner;
+        let run = bongos_hosted_model::note::HostedRun::from_env();
         let weak = self.downgrade();
         cx.spawn(async move |cx| {
-            let found =
-                crate::remote_claims::recover(remote.state.as_ref(), &remote.engine, &lane).await;
+            let found = crate::remote_claims::recover_record(
+                remote.state.as_ref(),
+                &remote.engine,
+                &lane,
+                runner.as_deref(),
+                run.as_ref(),
+            )
+            .await;
             let Some(inner) = weak.upgrade() else {
                 return;
             };
@@ -2170,7 +2338,10 @@ impl Dispatcher {
         &self,
         lane: &LaneId,
         of_store: bool,
-        found: Result<Option<TaskId>, bongos_project_repo::StateError>,
+        found: Result<
+            Option<(TaskId, crate::remote_claims::TaskClaim)>,
+            bongos_project_repo::StateError,
+        >,
         cx: &mut App,
     ) {
         self.0.claims.borrow_mut().remove(lane);
@@ -2195,11 +2366,18 @@ impl Dispatcher {
                 return;
             }
         };
-        if let Some(task) = task {
+        if let Some((task, record)) = task {
+            // The leaves the record says its owners finished count as done again, while its
+            // marker holds against the definition now, so the lane does not do them again and
+            // its release writes them back.
+            if let Some(graph) = self.parts().host.graph(cx) {
+                let now = crate::remote_claims::leaves_now(&graph, &task);
+                self.take_finished(&task, record.finished_against(now.as_ref()));
+            }
             if of_store {
                 // Without the graph the lane cannot tell an ended task: it looks again at the
                 // next pass.
-                let Some(graph) = self.parts().host.graph(cx) else {
+                let Some(graph) = self.graph(cx) else {
                     return;
                 };
                 // A claim its task outlived is never adopted; the next pass releases it.
@@ -2278,20 +2456,81 @@ impl Dispatcher {
     ) {
         // A lane that holds no task in the store may drop the claim its lane ref still names; a
         // store that cannot be read drops nothing (the passes release it later).
-        let replaces_previous = self
-            .parts()
-            .writer
-            .read(read_state)
-            .is_ok_and(|state| !self.lanes_hold(&state).iter().any(|(_, by)| by == &lane));
+        let read = self.parts().writer.read(read_state);
+        let replaces_previous = read
+            .as_ref()
+            .is_ok_and(|state| !self.lanes_hold(state).iter().any(|(_, by)| by == &lane));
+        // A leftover previous task the lane has done keeps its done record when replaced.
+        let previous_kept = match &read {
+            Ok(state) if replaces_previous => {
+                let done: Vec<&TaskId> = state
+                    .owners
+                    .iter()
+                    .filter(|(_, owner)| {
+                        owner.state == OwnerState::Done && owner.lane.as_ref() == Some(&lane)
+                    })
+                    .map(|(task, _)| task)
+                    .collect();
+                let graph = if done.is_empty() {
+                    None
+                } else {
+                    self.graph(cx)
+                };
+                done.into_iter()
+                    .filter_map(|task| {
+                        let kept = self.kept_at_release(state, graph.as_ref(), task)?;
+                        Some((task.clone(), kept))
+                    })
+                    .collect()
+            }
+            _ => BTreeMap::new(),
+        };
+        // The lane's own task first, when a person gave it to the lane: their take-over.
+        let by_person = candidates
+            .first()
+            .filter(|task| {
+                read.as_ref().is_ok_and(|state| {
+                    state.owners.get(*task).is_some_and(|owner| {
+                        owner.lane.as_ref() == Some(&lane) && matches!(owner.by, Author::Person(_))
+                    })
+                })
+            })
+            .cloned();
         self.0.claims.borrow_mut().insert(lane.clone());
         let waiter = self.parts().host.claim_waiter(cx);
+        let runs_on = crate::engine_scope::runs_on_label(
+            &self.0.table.borrow(),
+            &lane.kind,
+            &remote.engine.to_string(),
+        );
+        // The leaves of each candidate now, which a released record's finished leaves are read
+        // against.
+        let leaves = self
+            .parts()
+            .host
+            .graph(cx)
+            .map(|graph| {
+                candidates
+                    .iter()
+                    .filter_map(|task| {
+                        let now = crate::remote_claims::leaves_now(&graph, task)?;
+                        Some((task.clone(), now))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         let request = ClaimRequest {
             engine: remote.engine.clone(),
             lane,
             candidates,
-            runs_on: Some(remote.engine.to_string()),
+            leaves,
+            previous_kept,
+            by_person,
+            runs_on: Some(runs_on),
             replaces_previous,
             at: unix_now(self.parts().host.as_ref()),
+            runner: crate::engine_scope::EngineScope::current(cx).runner,
+            run: bongos_hosted_model::note::HostedRun::from_env(),
         };
         let weak = self.downgrade();
         cx.spawn(async move |cx| {
@@ -2372,6 +2611,8 @@ impl Dispatcher {
     /// and prepared commit), so the lane's evaluation goes on from it instead of doing it again.
     /// A task the store already has an owner for keeps it: this engine knows the task better.
     fn take_over(&self, lane: &LaneId, task: &TaskId, kept: &crate::remote_claims::KeptState) {
+        // The leaves the earlier owner finished count as done here, so no lane does them again.
+        self.take_finished(task, (kept.finished.clone(), kept.finished_todos.clone()));
         let now = self.parts().host.now();
         let written = self.parts().writer.transact(|tx| {
             let state = read_state_in(tx)?;
@@ -2472,16 +2713,43 @@ impl Dispatcher {
             })
             .cloned()
             .collect();
+        if due.is_empty() {
+            return;
+        }
+        let graph = self.graph(cx);
         for (task, lane) in due {
-            // Prepared, stopped or halted work stays on the remote for whoever takes it next.
-            let kept = crate::remote_claims::KeptState::of_owner(state.owners.get(&task));
+            // Prepared, stopped or halted work stays on the remote for whoever takes it next,
+            // and done work stays marked until it merges, each with the leaves finished.
+            let kept = self.kept_at_release(state, graph.as_ref(), &task);
             self.release_on_remote(lane, task, kept, remote.clone(), cx);
         }
     }
 
+    /// The tasks whose remote claim a lane of this engine still holds (released or not yet).
+    pub(crate) fn claimed_tasks(&self) -> BTreeSet<TaskId> {
+        self.0
+            .held
+            .borrow()
+            .iter()
+            .map(|(task, _)| task.clone())
+            .collect()
+    }
+
+    /// What a release of `task` keeps on the remote, by its owner record in `state` and the
+    /// leaves `graph` (this engine's, with the leaves it took over finished) shows finished.
+    fn kept_at_release(
+        &self,
+        state: &LanesState,
+        graph: Option<&PickGraph>,
+        task: &TaskId,
+    ) -> Option<crate::remote_claims::KeptState> {
+        crate::remote_claims::KeptState::at_release(state.owners.get(task), graph, task)
+    }
+
     /// Releases every remote claim this engine holds, as the dispatcher's run ended (a clean stop
     /// gives its claims up): stopped, halted and prepared work stays on the remote, owned by no
-    /// lane, for whoever takes it next; any other task's ref is deleted. Best effort, like
+    /// lane, for whoever takes it next, and done work stays marked until it merges; any other
+    /// task's ref is deleted. Best effort, like
     /// [`Self::release_unheld`]: a release that fails is logged and the claim stays.
     pub(crate) fn release_every_claim(&self, cx: &mut App) {
         let Some(remote) = self.remote_claims() else {
@@ -2495,14 +2763,21 @@ impl Dispatcher {
             }
         };
         let held: Vec<(TaskId, LaneId)> = self.0.held.borrow().iter().cloned().collect();
+        let graph = if held.is_empty() {
+            None
+        } else {
+            self.graph(cx)
+        };
         for (task, lane) in held {
-            let kept = crate::remote_claims::KeptState::of_owner(state.owners.get(&task));
+            let kept = self.kept_at_release(&state, graph.as_ref(), &task);
             self.release_on_remote(lane, task, kept, remote.clone(), cx);
         }
     }
 
     /// Releases `lane`'s claim on `task` on the remote, keeping `kept` on the task's record,
-    /// unless a release of that claim is in flight.
+    /// unless a release of that claim is in flight. Every release path ends here, so each writes
+    /// the note [`crate::remote_claims::ClaimNotes`] holds for this engine and task (a hosted
+    /// run's give-back), and clears the record's note when none is set.
     fn release_on_remote(
         &self,
         lane: LaneId,
@@ -2537,6 +2812,11 @@ impl Dispatcher {
                     // Released, or nothing on the remote names this lane and task any more.
                     Ok(_) => {
                         inner.held.borrow_mut().remove(&key);
+                        // The remote has the finished leaves now; this engine counts them again
+                        // only once a lane of it takes the task over again.
+                        if !inner.held.borrow().iter().any(|(held, _)| held == &task) {
+                            inner.taken_finished.borrow_mut().remove(&task);
+                        }
                         // A lane may have waited for this release to claim the task again.
                         Dispatcher(inner).reevaluate(&lane, cx);
                     }

@@ -259,6 +259,9 @@ impl Triggers {
     /// Evaluates the queue triggers now and after every write of the `queues` or `triggers`
     /// namespace of the project's store, while the writer lives; dropping the task stops it.
     pub fn run_watch(&self, cx: &mut App) -> Task<()> {
+        if !self.hosted_role().sweeps_triggers() {
+            return Task::ready(());
+        }
         let Some(writer) = self.writer() else {
             return Task::ready(());
         };

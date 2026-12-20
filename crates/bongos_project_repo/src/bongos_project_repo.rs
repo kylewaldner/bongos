@@ -17,6 +17,7 @@ mod create;
 mod declared_checks;
 mod diffs;
 mod git;
+mod github_lanes_settings;
 mod grants;
 mod history;
 mod host_boundary;
@@ -112,6 +113,9 @@ pub use git::{
     CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity, ListedCommit,
     PushFailure, RebaseOutcome, RefSwap, TreeEntry, TreeId, TreeRef, classify_push_failure,
 };
+pub use github_lanes_settings::{
+    DEFAULT_PR_POLL_SECONDS, DEFAULT_STATUS_REFRESH_SECONDS, GithubLanesSettings,
+};
 pub use grants::APPROVAL_GRANTS_NAMESPACE;
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
 pub use host_boundary::HostBoundary;
@@ -144,6 +148,7 @@ pub use project_values::{
     SNAPSHOT_INTERVAL_KEY, STATE_RETRY_BASE_DELAY_KEY, STATE_RETRY_MAX_DELAY_KEY,
     STATE_RETRY_MAX_KEY, ValueSource,
 };
+pub use protected::hosted_settings_refusal;
 pub use quick_edit::{
     LANDING_MARK, NOT_LANDED_MARK, QUICK_EDIT_APPROVAL_GONE, QUICK_EDIT_APPROVAL_WAIT,
     QUICK_EDIT_NEEDS_A_SIGNATURE, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted,
@@ -178,6 +183,7 @@ pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
     ProjectRepositorySettings::register(cx);
     AuthoritySettings::register(cx);
+    GithubLanesSettings::register(cx);
 }
 
 #[cfg(test)]
@@ -230,6 +236,8 @@ mod moves_tests;
 mod peer_tests;
 #[cfg(test)]
 mod project_values_tests;
+#[cfg(test)]
+mod protected_hosted_tests;
 #[cfg(test)]
 mod protected_tests;
 #[cfg(test)]

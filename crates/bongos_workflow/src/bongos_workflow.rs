@@ -10,6 +10,7 @@ pub mod admission;
 pub mod agent_confinement;
 pub mod builtin_merge;
 pub mod builtin_nodes;
+pub mod builtin_publish;
 pub mod builtin_run;
 pub mod builtin_wait;
 pub mod commands;
@@ -22,6 +23,7 @@ mod dispatch_agent;
 mod dispatch_program;
 pub mod engine;
 pub mod env_waits;
+pub mod gate_policy;
 pub mod gates;
 pub mod graph_edits;
 pub mod landing;
@@ -37,6 +39,7 @@ pub mod process;
 pub mod project_sources;
 mod project_unattended;
 pub mod remote;
+pub mod repo_access;
 pub mod repo_trees;
 pub mod reports;
 pub mod run_end_checks;
@@ -152,6 +155,8 @@ fn init_test_job_roots() {
 #[cfg(test)]
 mod admission_tests;
 #[cfg(test)]
+mod builtin_publish_tests;
+#[cfg(test)]
 mod builtin_run_tests;
 #[cfg(test)]
 mod builtin_wait_tests;
@@ -167,6 +172,8 @@ mod drain_tests;
 mod env_waits_tests;
 #[cfg(test)]
 mod extra_policy_tests;
+#[cfg(test)]
+mod gate_policy_tests;
 #[cfg(test)]
 mod graph_edits_tests;
 #[cfg(test)]
@@ -187,6 +194,8 @@ mod policy_runtime_tests;
 mod prereq_waits_tests;
 #[cfg(test)]
 mod program_tests;
+#[cfg(test)]
+mod repo_access_tests;
 #[cfg(test)]
 mod reports_tests;
 #[cfg(test)]

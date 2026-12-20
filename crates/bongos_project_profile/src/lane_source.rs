@@ -54,6 +54,8 @@ use gpui::{App, AppContext as _, AsyncApp, Global, Task};
 
 use crate::applied::{self, AppliedLane, AppliedProject, AppliedRows, Master};
 use crate::commits::{At, CommitProfiles, OpenRepos, ProfileCommits, ProfileRepos, RepoMaster};
+use crate::confirmation::Scripts;
+use crate::engine_only::EngineOnlySecrets;
 use crate::lane_values::{MachineTokens, ProfileAt};
 use crate::machine_facts::{MachineFacts, RealFacts};
 use crate::preflight::{
@@ -82,6 +84,7 @@ pub fn init(cx: &mut App) {
     let commits = ProfileCommits::new(repos);
     profiles.set_master(Arc::new(RepoMaster::new(commits.clone())));
     let source = ProfileLaneSource::new(profiles, commits, machine_tokens());
+    hosted_hooks(&source, cx);
     cx.set_global(LaneSourceGlobal {
         source,
         registered: false,
@@ -89,6 +92,83 @@ pub fn init(cx: &mut App) {
     if crate::is_registered(cx) {
         register(cx);
     }
+}
+
+/// Gives the hosted lanes' `github prepare` and `github preflight` what this crate owns: the
+/// engine-only secrets follow the hosted settings each time they change, and the runner
+/// preflight is the dispatcher's (the profile's install actions on a runner, then verify).
+fn hosted_hooks(source: &ProfileLaneSource, cx: &mut App) {
+    let engine_only = source.clone();
+    bongos_lanes::github_host::on_hosted_settings(
+        std::rc::Rc::new(move |settings, _cx| {
+            let registry = EngineOnlySecrets::from_hosted(settings);
+            // A `wait` node's `with.env` is refused the same names.
+            bongos_workflow::builtin_run::set_engine_only_secrets(
+                registry.names().map(str::to_string),
+            );
+            engine_only.set_engine_only(registry);
+        }),
+        cx,
+    );
+    let preflight = source.clone();
+    bongos_lanes::github_host::set_runner_preflight(
+        std::rc::Rc::new(move |project, cx| {
+            let check = preflight.preflight(project, PreflightScope::Dispatcher, cx);
+            cx.background_spawn(async move {
+                check.await.map_err(|problems| {
+                    problems
+                        .iter()
+                        .map(|problem| problem.message.clone())
+                        .collect::<Vec<_>>()
+                        .join("; ")
+                })
+            })
+        }),
+        cx,
+    );
+    // The verify job's profile check: the dispatcher's preflight (the install actions, then the
+    // fast set), then the deep verify; a required requirement that fails fails it.
+    let verify = source.clone();
+    bongos_lanes::github_host::set_runner_verify(
+        std::rc::Rc::new(move |project, cx| {
+            let preflight = verify.preflight(project, PreflightScope::Dispatcher, cx);
+            let this = verify.clone();
+            let project = project.to_string();
+            cx.spawn(async move |cx| {
+                preflight.await.map_err(|problems| {
+                    let text: Vec<String> = problems
+                        .iter()
+                        .map(|problem| problem.message.clone())
+                        .collect();
+                    format!("the profile's install and preflight: {}", text.join("; "))
+                })?;
+                let deep =
+                    cx.update(|cx| this.verify(&project, crate::verify::VerifyScope::Deep, cx));
+                let report = deep.await;
+                let failed: Vec<String> = report
+                    .results
+                    .iter()
+                    .filter(|result| !result.advisory)
+                    .filter_map(|result| match &result.status {
+                        crate::verify::Status::Failed { .. } => Some(result.id.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                if failed.is_empty() {
+                    Ok(format!(
+                        "installed; profile verify --deep passed ({} requirements)",
+                        report.results.len()
+                    ))
+                } else {
+                    Err(format!(
+                        "profile verify --deep failed: {}",
+                        failed.join(", ")
+                    ))
+                }
+            })
+        }),
+        cx,
+    );
 }
 
 /// A lane source that reads `repo`, a repository opened for reading only, in place of the
@@ -166,6 +246,8 @@ struct Shared {
     credentials: RwLock<Option<Arc<dyn CredentialsProvider>>>,
     /// What verify asks of the scheduler that holds the installed timers.
     scheduler: RwLock<Arc<dyn SchedulerRunner>>,
+    /// The secrets no variable may be bound to; empty unless the project is hosted.
+    engine_only: RwLock<EngineOnlySecrets>,
     /// The label of this participant among the profile's `[runner]` labels; `None` has none.
     runner_label: RwLock<Option<String>>,
     /// What runs a runner's install actions before its verify.
@@ -199,6 +281,7 @@ impl ProfileLaneSource {
             facts: RwLock::new(Arc::new(RealFacts)),
             credentials: RwLock::new(None),
             scheduler: RwLock::new(Arc::new(RealRunner)),
+            engine_only: RwLock::new(EngineOnlySecrets::default()),
             runner_label: RwLock::new(None),
             installer: RwLock::new(Arc::new(RealRunnerInstaller)),
             runner_installs: Mutex::new(RunnerInstalls::default()),
@@ -230,6 +313,25 @@ impl ProfileLaneSource {
     /// Makes verify ask `runner` about installed timers in place of the real scheduler.
     pub fn set_scheduler(&self, runner: Arc<dyn SchedulerRunner>) {
         *self.0.scheduler.write().unwrap_or_else(|e| e.into_inner()) = runner;
+    }
+
+    /// Sets the secrets no variable may be bound to (see [`EngineOnlySecrets`]); a variable
+    /// bound to one gives no value and fails the node it would reach.
+    pub fn set_engine_only(&self, engine_only: EngineOnlySecrets) {
+        *self
+            .0
+            .engine_only
+            .write()
+            .unwrap_or_else(|e| e.into_inner()) = engine_only;
+    }
+
+    /// The secrets no variable may be bound to.
+    pub fn engine_only(&self) -> EngineOnlySecrets {
+        self.0
+            .engine_only
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Sets the label of this participant among the runners of the active profile.
@@ -281,6 +383,30 @@ impl ProfileLaneSource {
             .unwrap_or_else(|e| e.into_inner())
             .clone();
         RunnerPlan::for_participant(profile, label.as_deref())
+    }
+
+    /// The scripts a runner runs: the profile folder at the verified commit of main, written to a
+    /// folder of its own. Nothing is run when master's folder is not read or cannot be written.
+    pub fn main_scripts(&self, project: &str, slug: &str) -> Scripts {
+        let Some((active, at)) = self.master_values(project) else {
+            return Scripts::NotReviewed;
+        };
+        let Some(folder) = at.folders.get(slug) else {
+            return Scripts::NotReviewed;
+        };
+        match self
+            .profiles()
+            .store()
+            .runner_copy(project, slug, &active.commit, folder)
+        {
+            Ok(copy) => match copy.profile() {
+                Some(_) => Scripts::Confirmed(Arc::new(copy)),
+                None => Scripts::Untrusted("profile.toml at main does not parse".to_string()),
+            },
+            Err(error) => Scripts::Untrusted(format!(
+                "the profile at main cannot be put in place for this runner ({error:#})"
+            )),
+        }
     }
 
     /// What this source asks of the machine.
@@ -373,7 +499,7 @@ impl ProfileLaneSource {
                 SecretSource::Unknown(_) => None,
             })
         };
-        crate::timers::env_edits(&text, &resolve)
+        crate::timers::env_edits(&text, &resolve, &self.engine_only())
     }
 
     pub fn profiles(&self) -> &ProjectProfiles {
@@ -953,9 +1079,13 @@ impl LaneProfileSource for ProfileLaneSource {
             slug: &active.slug,
             kinds: at.kinds.as_ref(),
         }
-        .env_with(project, lane, &self.0.machine, &|secret| {
-            self.0.secrets.env_value(project, secret)
-        })
+        .env_guarded(
+            project,
+            lane,
+            &self.0.machine,
+            &|secret| self.0.secrets.env_value(project, secret),
+            &self.engine_only(),
+        )
     }
 
     fn floor(&self, project: &str, lane: &LaneId, location: &str) -> Option<u64> {
@@ -1072,7 +1202,8 @@ impl ProfileLaneSource {
     /// variables, never those of a pinned commit, so a secret only an older pinned commit
     /// references is missing here and the lane waits rather than run with the variable unset.
     /// Empty in a process that does not keep the project's cache (not the writer), which sets
-    /// no secret-backed variable either.
+    /// no secret-backed variable either; a variable bound to an engine-only secret is a problem
+    /// in every process.
     pub fn lane_secret_problems(
         &self,
         project: &str,
@@ -1080,15 +1211,16 @@ impl ProfileLaneSource {
         commit: &str,
         slug: &str,
     ) -> Vec<Problem> {
-        if !self.0.secrets.is_open(project) {
-            return Vec::new();
-        }
         let At::Read(at) = self.0.commits.at(project, commit) else {
             return Vec::new();
         };
         let Some(profile) = at.profiles.get(slug) else {
             return Vec::new();
         };
+        let mut problems = self.engine_only_problems(profile, lane);
+        if !self.0.secrets.is_open(project) {
+            return problems;
+        }
         let kept = self.0.secrets.names(project);
         let wanted: BTreeSet<&str> = profile
             .variable
@@ -1102,17 +1234,46 @@ impl ProfileLaneSource {
                     .is_some_and(|secret| secret.required == Some(true))
             })
             .collect();
-        wanted
-            .into_iter()
-            .filter(|name| !kept.iter().any(|kept| kept == name))
-            .map(|name| Problem {
-                requirement: format!("secret:{name}"),
-                message: format!("secret '{name}' does not resolve for {lane}"),
-                hint: Some(
-                    "make it available from a source the profile names; the lane's next check \
-                     passes once it resolves"
-                        .to_string(),
-                ),
+        problems.extend(
+            wanted
+                .into_iter()
+                .filter(|name| !kept.iter().any(|kept| kept == name))
+                .map(|name| Problem {
+                    requirement: format!("secret:{name}"),
+                    message: format!("secret '{name}' does not resolve for {lane}"),
+                    hint: Some(
+                        "make it available from a source the profile names; the lane's next \
+                         check passes once it resolves"
+                            .to_string(),
+                    ),
+                }),
+        );
+        problems
+    }
+
+    /// One problem for each variable `lane` gets that the profile binds to an engine-only
+    /// secret: a lane with such a variable fails its nodes, so it waits until the profile is
+    /// changed.
+    fn engine_only_problems(&self, profile: &Profile, lane: &LaneId) -> Vec<Problem> {
+        let engine_only = self.engine_only();
+        profile
+            .variable
+            .iter()
+            .filter(|variable| scope_covers(&variable.scope, lane))
+            .filter_map(|variable| {
+                let secret = variable.secret.as_deref()?;
+                engine_only.contains(secret).then(|| Problem {
+                    requirement: format!("variable:{}", variable.name),
+                    message: format!(
+                        "variable '{}' is bound to the engine-only secret '{secret}'",
+                        variable.name
+                    ),
+                    hint: Some(
+                        "an engine-only secret reaches no node; bind the variable to a code \
+                         repository's token or remove it"
+                            .to_string(),
+                    ),
+                })
             })
             .collect()
     }

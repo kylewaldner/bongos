@@ -3,7 +3,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use bongos_project_repo_model::DefinitionTree;
-use bongos_project_repo_model::authority::{EngineId, LOCAL, Provenance, RecordKey, RetryPolicy};
+use bongos_project_repo_model::authority::{
+    EngineId, LOCAL, Provenance, RecordKey, RecordKind, RetryPolicy,
+};
 use bongos_work_model::ProjectFile;
 use gpui::{Task, TestAppContext};
 use parking_lot::Mutex;
@@ -162,9 +164,11 @@ fn authority_kv_round_trips_and_opens_only_the_authority_namespace() {
         .unwrap();
 }
 
-/// A shared state that loses the first `losses` swaps and gives each read a new version.
+/// A shared state that loses the first `losses` swaps and gives each read a new version. The
+/// first `read_losses` reads meet a ref another writer holds locked (contention).
 struct FakeState {
     losses: Mutex<u32>,
+    read_losses: Mutex<u32>,
     reads: Mutex<u32>,
     swaps: Mutex<Vec<Vec<RecordWrite>>>,
 }
@@ -173,6 +177,7 @@ impl FakeState {
     fn losing(losses: u32) -> Self {
         Self {
             losses: Mutex::new(losses),
+            read_losses: Mutex::new(0),
             reads: Mutex::new(0),
             swaps: Mutex::new(Vec::new()),
         }
@@ -181,6 +186,12 @@ impl FakeState {
 
 impl SharedState for FakeState {
     fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
+        let mut read_losses = self.read_losses.lock();
+        if *read_losses > 0 {
+            *read_losses -= 1;
+            return Task::ready(Err(StateError::Contention { attempts: 1 }.into()));
+        }
+        drop(read_losses);
         let mut reads = self.reads.lock();
         *reads += 1;
         let version = format!("v{reads}");
@@ -308,6 +319,41 @@ async fn a_swap_that_keeps_losing_gives_contention_at_the_bound(_cx: &mut TestAp
             Duration::from_millis(25)
         ]
     );
+}
+
+#[gpui::test]
+async fn a_read_that_meets_a_locked_ref_is_retried_like_a_lost_swap(_cx: &mut TestAppContext) {
+    let state = FakeState::losing(1);
+    *state.read_losses.lock() = 2;
+    let waiter = RecordingWaiter::default();
+    let seen = Mutex::new(Vec::new());
+    let outcome = swap_with_retry(&state, &[task_key()], overwrite(&seen), policy(5), &waiter)
+        .await
+        .unwrap();
+
+    assert!(matches!(outcome, SwapOutcome::Written(_)));
+    // Two contended reads, a lost swap, then a won one: each try waits, and decides only from
+    // a read that succeeded.
+    assert_eq!(*seen.lock(), ["v1", "v2"]);
+    assert_eq!(state.swaps.lock().len(), 2);
+    assert_eq!(waiter.delays.lock().len(), 3);
+}
+
+#[gpui::test]
+async fn reads_that_keep_meeting_a_locked_ref_give_contention_at_the_bound(
+    _cx: &mut TestAppContext,
+) {
+    let state = FakeState::losing(0);
+    *state.read_losses.lock() = u32::MAX;
+    let waiter = RecordingWaiter::default();
+    let seen = Mutex::new(Vec::new());
+    let error = swap_with_retry(&state, &[task_key()], overwrite(&seen), policy(3), &waiter)
+        .await
+        .unwrap_err();
+
+    assert_eq!(error, StateError::Contention { attempts: 4 });
+    assert!(seen.lock().is_empty());
+    assert!(state.swaps.lock().is_empty());
 }
 
 #[gpui::test]
@@ -675,4 +721,25 @@ fn a_client_window_shows_nothing_once_the_engine_host_is_under_local_authority()
     assert_eq!(client.source_note(now), None);
     // The host itself never reads the published facts.
     assert_eq!(host.source_note(now), None);
+}
+
+#[gpui::test]
+async fn a_shared_state_lists_no_hosted_records_and_cedes_nothing_by_default(
+    _cx: &mut TestAppContext,
+) {
+    let state = FakeState::losing(0);
+    assert_eq!(state.list(RecordKind::Hosted).await.unwrap(), Vec::new());
+    let error = state
+        .cede(vec![RecordWrite {
+            key: RecordKey::Lane {
+                engine: EngineId::new("hosted-1").unwrap(),
+                lane: "l1".to_string(),
+            },
+            expected: Some("v1".to_string()),
+            body: None,
+        }])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StateError::Denied(_)), "{error:?}");
+    assert!(state.swaps.lock().is_empty());
 }

@@ -135,6 +135,9 @@ pub struct WorkflowEngine {
     merger: Merger,
     /// The project repository of each run started in a new-format project.
     projects: RunProjects,
+    /// Whether a node's gate reads the project's `[[gates]]` rules (`github_lanes.enabled`), set
+    /// at every tick ([`crate::gate_policy`]).
+    gate_policy_on: Arc<AtomicBool>,
     /// The runs loaded from disk whose project is not known yet ([`Self::place_runs`]).
     unplaced: Arc<Mutex<BTreeSet<RunId>>>,
     /// The runs whose `runs.unsandboxed` was warned about as misread.
@@ -358,6 +361,27 @@ pub(crate) struct AppReading {
     pub(crate) mcp: BTreeMap<AgentKind, BTreeSet<String>>,
 }
 
+/// The Claude CLI check (`ClaudeCli::check`) as a start in this process would make it now: `Ok`
+/// with the CLI's command, `Err` with why none may start. `None` while the agent's health has not
+/// been read yet (no health in this process, or its first check has not answered), so a caller
+/// may wait for it.
+pub fn claude_check_now(cx: &App) -> Option<Result<String, String>> {
+    let health = ChatHealth::global(cx)?;
+    let health = health.read(cx);
+    let claude = health.health(Agent::Claude);
+    if matches!(claude.state, HealthState::Unchecked | HealthState::Waiting)
+        && claude.caps.is_none()
+    {
+        return None;
+    }
+    let command = bongos_chat::ChatsSettings::get_global(cx).claude.clone();
+    Some(
+        crate::runner_claude::ClaudeCli::check(&command, claude, health.env())
+            .map(|cli| format!("{} ({})", cli.command, cli.program.display()))
+            .map_err(|failure| failure.to_string()),
+    )
+}
+
 /// The agent health part of an [`AppReading`].
 pub(crate) struct HealthReading {
     pub(crate) command: AgentCommand,
@@ -490,12 +514,17 @@ impl WorkflowEngine {
     /// [`crate::task_link`]), so the lifecycle's runtime is set to hold it.
     pub fn with_lifecycle(dirs: LayerDirs, mut lifecycle: Lifecycle<EngineRunner>) -> Self {
         lifecycle.runtime_mut().hold_success(true);
+        let projects = RunProjects::default();
+        let gate_rules = crate::gate_policy::VerifiedGateRules::new(projects.clone());
+        let gate_policy_on = gate_rules.enabled();
+        lifecycle.runtime_mut().set_gate_rules(Box::new(gate_rules));
         Self {
             dirs,
             runs: Arc::new(Mutex::new(lifecycle)),
             writes: Arc::new(StoreWrites),
             merger: git_merger(),
-            projects: Arc::default(),
+            projects,
+            gate_policy_on,
             unplaced: Arc::default(),
             misread: Arc::default(),
             lookup: ProjectLookup::default(),
@@ -853,6 +882,11 @@ impl WorkflowEngine {
         self.refresh_runner_inputs(cx);
         let settings = WorkflowsSettings::get_global(cx).clone();
         let graph_edits = GraphEditSinks::is_set(cx);
+        self.gate_policy_on.store(
+            bongos_project_repo::GithubLanesSettings::try_get(cx)
+                .is_some_and(|settings| settings.enabled),
+            Ordering::SeqCst,
+        );
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
@@ -2334,6 +2368,7 @@ impl WorkflowEngine {
             } = event;
             self.export_run(run, *state, cx);
             self.end_landing_wait(run, *state);
+            self.watch_pull_requests_at_end(run, *state, cx);
             if matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
                 self.pinned
                     .lock()
@@ -2408,6 +2443,44 @@ impl WorkflowEngine {
                 }
             })
             .detach();
+        }
+    }
+
+    /// When a `ship PR` or `babysit PR` run ends, reads the pull requests of the tasks' results
+    /// once ([`bongos_work::pr_watch`]): a pull request the run merged, or one merged meanwhile,
+    /// is then recorded as merged. A no-op while `github_lanes.enabled` is off.
+    fn watch_pull_requests_at_end(&self, run: &str, state: RunStatus, cx: &mut App) {
+        if !matches!(
+            state,
+            RunStatus::Succeeded | RunStatus::Cancelled | RunStatus::Failed
+        ) {
+            return;
+        }
+        let Some(workflow) = self
+            .lifecycle()
+            .record(run)
+            .map(|record| record.workflow.clone())
+        else {
+            return;
+        };
+        if workflow != crate::shipped::SHIP_PR && workflow != crate::shipped::BABYSIT_PR {
+            return;
+        }
+        let authority = match self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+        {
+            Some(repo) if bongos_work::branch_sync::shares_remotely(Some(repo)) => {
+                bongos_work::pr_watch::Authority::Remote
+            }
+            _ => bongos_work::pr_watch::Authority::Local,
+        };
+        if let Some(watching) =
+            bongos_work::pr_watch::run(bongos_work::pr_watch::Trigger::RunEnded, authority, cx)
+        {
+            watching.detach();
         }
     }
 
@@ -3593,6 +3666,8 @@ pub(crate) struct AppChecks {
     /// The servers each discovered CLI has, less `workflows.mcp_exclude`.
     mcp: BTreeMap<AgentKind, BTreeSet<String>>,
     mcp_exclude: Vec<String>,
+    /// `work.repositories` and the project's declarations, for `task.merge_method`.
+    repositories: Vec<bongos_work::settings::Repository>,
 }
 
 impl AppChecks {
@@ -3619,6 +3694,7 @@ impl AppChecks {
             env: BTreeMap::new(),
             mcp,
             mcp_exclude,
+            repositories: Vec::new(),
         }
     }
 
@@ -3642,12 +3718,14 @@ impl AppChecks {
                 agents.insert(kind, verdict);
             }
         }
+        let repositories = known_repositories(cx);
         let settings = WorkflowsSettings::get_global(cx);
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         Self {
             agents,
             python: settings.programs.python.clone(),
             env,
+            repositories,
             ..Self::from_cache(
                 settings.validation_context(),
                 cache,
@@ -3684,6 +3762,35 @@ impl StartChecks for AppChecks {
     fn validation(&self) -> ValidationContext {
         self.validation.clone()
     }
+
+    fn merge_method(&self, tree: &WorkTree, task_id: &str) -> Option<String> {
+        repository_merge_method(tree, task_id, &self.repositories)
+    }
+}
+
+/// `work.repositories` and the open projects' declarations; none before the work settings load.
+fn known_repositories(cx: &App) -> Vec<bongos_work::settings::Repository> {
+    use ::settings::Settings as _;
+    if bongos_work::WorkSettings::try_get(cx).is_some() {
+        bongos_work::repositories_engine::RepositorySource::all(cx)
+    } else {
+        Vec::new()
+    }
+}
+
+fn repository_merge_method(
+    tree: &WorkTree,
+    task_id: &str,
+    repositories: &[bongos_work::settings::Repository],
+) -> Option<String> {
+    bongos_work::repositories_engine::resolve_repository(tree, task_id, repositories)
+        .and_then(|repository| repository.merge_method.clone())
+}
+
+/// The merge method the repository of task `task_id` declares, which a run's `task.merge_method`
+/// reads; `None` when it declares none (the input is then `squash`).
+pub fn declared_merge_method(tree: &WorkTree, task_id: &str, cx: &App) -> Option<String> {
+    repository_merge_method(tree, task_id, &known_repositories(cx))
 }
 
 /// The project layer of an old-format `task`: `<root>/projects/<project>/workflows`, where the
@@ -3701,4 +3808,10 @@ pub fn old_format_layer(root: &Path, task: &Task) -> Option<PathBuf> {
 /// Creates the global engine when `workflows.enabled` is true. Call after [`crate::init`].
 pub(crate) fn init(cx: &mut App) {
     WorkflowEngine::ensure(cx);
+}
+
+/// The version of the running app as `major.minor.patch`.
+pub fn app_version_text(cx: &App) -> String {
+    let version = release_channel::AppVersion::global(cx);
+    format!("{}.{}.{}", version.major, version.minor, version.patch)
 }

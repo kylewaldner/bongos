@@ -21,13 +21,15 @@ use bongos_work_model::worktree_path::{
     Configured, ResolveError, ResolveInput, Source, TemplateLayer, resolve,
 };
 use bongos_work_model::{Kind, ResultKind, Status, TaskFile};
+use bongos_workflow_model::FailureReason;
 use fs::Fs;
 use git::repository::{CreateWorktreeTarget, GitRepository, Worktree};
 use gpui::{AppContext as _, Context, SharedString};
 use settings::Settings as _;
 use util::ResultExt as _;
 
-use crate::repositories_engine::resolve_repository;
+use crate::branch_sync::{self, Cut, SyncError, SyncTarget};
+use crate::repositories_engine::{RepositorySource, resolve_repository};
 use crate::root_resolvers::WorktreeRootResolvers;
 use crate::settings::Repository;
 use crate::start_hooks::{TaskStartHooks, TaskStarted};
@@ -94,6 +96,9 @@ pub struct Request {
     /// The worktree root a registered resolver gave each repository of `repositories` in the
     /// task's project, by name, when the start was planned.
     root_overrides: BTreeMap<String, String>,
+    /// The remote the new branch is synced with before it is cut (see [`branch_sync`]); `None`
+    /// cuts it from the local repository alone.
+    sync: Option<SyncTarget>,
 }
 
 /// Where the worktrees of `task: start` go besides the repository's own settings: the default
@@ -160,6 +165,14 @@ impl Request {
     #[doc(hidden)]
     pub fn with_source(mut self, source: Source) -> Self {
         self.location.source = source;
+        self
+    }
+
+    /// The request synced with `target` before its branch is cut.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn with_sync(mut self, target: SyncTarget) -> Self {
+        self.sync = Some(target);
         self
     }
 
@@ -285,6 +298,13 @@ pub fn plan_with(
              it in work.repositories"
         )
     })?;
+    if !repository.has_path() {
+        return Err(format!(
+            "{slug} is in the repository {name}, which the project declares but this machine has no \
+             checkout of: add {name} to work.repositories with its path",
+            name = repository.name
+        ));
+    }
     let repository_path = expand_home(&repository.path);
     // A one-off's directory name carries its date; its slug does not.
     let slug = if place.project.is_none() && place.ancestors.is_empty() {
@@ -374,6 +394,7 @@ pub fn plan_with(
         file: file.clone(),
         repositories: repositories.to_vec(),
         layout: layout.clone(),
+        sync: None,
     };
     if file.kind == Kind::Review {
         let url = pull_request_urls(file).into_iter().next().ok_or_else(|| {
@@ -813,6 +834,42 @@ pub struct StartRecord {
     pub skipped: Vec<String>,
 }
 
+/// Why a start did not happen, or was not recorded: its message, and the failure reason a run
+/// records when the branch sync refused it ([`branch_sync::SyncError`]: diverged branches are
+/// [`FailureReason::PushRejected`], a failed fetch an environment reason).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StartRefused {
+    pub message: String,
+    pub reason: Option<FailureReason>,
+}
+
+impl StartRefused {
+    /// The refusal `error` says, with the reason of a sync error inside it.
+    pub fn of(error: &anyhow::Error) -> Self {
+        Self {
+            message: format!("{error:#}"),
+            reason: error.downcast_ref::<SyncError>().map(|sync| sync.reason),
+        }
+    }
+}
+
+impl From<String> for StartRefused {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            reason: None,
+        }
+    }
+}
+
+impl std::fmt::Display for StartRefused {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for StartRefused {}
+
 /// A start that was recorded: the record (its `after_start` still empty) and the start hooks,
 /// already running, which resolve with what a failed hook says.
 #[doc(hidden)]
@@ -826,23 +883,29 @@ pub struct Recorded {
 /// the background executor (a new branch only; a PR's head is one repository's). Resolves as soon
 /// as the start is recorded, with the hooks as a second awaitable. The setup command is the
 /// caller's. Needs no window: `cx` is the context of any entity. Resolves with the
-/// record, or the message of why the start did not happen or was not recorded.
+/// record, or why the start did not happen or was not recorded, with the failure reason when the
+/// branch sync refused it. A request that already names its sync target keeps it.
 #[doc(hidden)]
 pub fn start_planned<T: 'static>(
     request: Request,
     project: Option<ProjectRepo>,
     ctx: model::Context,
     cx: &mut Context<T>,
-) -> gpui::Task<Result<Recorded, String>> {
+) -> gpui::Task<Result<Recorded, StartRefused>> {
     let Some(store) = WorkStore::global(cx) else {
-        return gpui::Task::ready(Err(crate::WriteError::Off.to_string()));
+        return gpui::Task::ready(Err(crate::WriteError::Off.to_string().into()));
     };
     let fs = store.read(cx).fs();
     let start_hooks = TaskStartHooks::registered(cx);
+    let sync = match request.sync.clone() {
+        Some(sync) => Some(sync),
+        None => branch_sync::start_target(&request.repository, project.as_ref(), cx),
+    };
+    let request = Request { sync, ..request };
     // Work starting in an old-format project holds it until the start is recorded, so a
     // conversion cannot run in the middle of it.
     let claim = match request.old_dir.as_deref().map(claim_old_project_start) {
-        Some(Err(error)) => return gpui::Task::ready(Err(error.to_string())),
+        Some(Err(error)) => return gpui::Task::ready(Err(error.to_string().into())),
         Some(Ok(claim)) => Some(claim),
         None => None,
     };
@@ -854,7 +917,7 @@ pub fn start_planned<T: 'static>(
                 async move { make_worktree(fs, &request).await }
             })
             .await
-            .map_err(|error| format!("{error:#}"))?;
+            .map_err(|error| StartRefused::of(&error))?;
         let id = request.id.clone();
         let write = store.update(cx, |store, cx| {
             let started = started.clone();
@@ -893,15 +956,18 @@ pub fn start_planned<T: 'static>(
     })
 }
 
-/// Starts the task `id` with no window, as `task: start` does but with no pick of a PR and no
-/// setup command: the worktree, its record and the start hooks. A babysit task is refused, since
-/// it needs a PR's head chosen. The record says the setup command was not run when the
-/// repository has one.
+/// Starts the task `id` with no window, as `task: start` does but with no pick of a PR: the
+/// worktree, its record and the start hooks. A babysit task is refused, since it needs a PR's
+/// head chosen. Under a runner label the repository's setup command runs once in the new
+/// worktree, and a failure of it is added to `after_start`; elsewhere the record says the setup
+/// command was not run when the repository has one. A refusal of the branch sync carries its
+/// failure reason ([`StartRefused`]).
 pub fn start_task_headless<T: 'static>(
     id: &str,
     ctx: model::Context,
     cx: &mut Context<T>,
-) -> gpui::Task<Result<StartRecord, String>> {
+) -> gpui::Task<Result<StartRecord, StartRefused>> {
+    let refuse = |message: String| gpui::Task::ready(Err(StartRefused::from(message)));
     let state = WorkStore::global(cx).map(|store| {
         let store = store.read(cx);
         (store.is_enabled(), store.snapshot())
@@ -909,18 +975,15 @@ pub fn start_task_headless<T: 'static>(
     let tree = match state {
         Some((true, Some(tree))) => tree,
         Some((true, None)) => {
-            return gpui::Task::ready(Err(
-                "The Work tree is still loading; try again in a moment".to_string()
-            ));
+            return refuse("The Work tree is still loading; try again in a moment".to_string());
         }
-        _ => return gpui::Task::ready(Err(crate::WriteError::Off.to_string())),
+        _ => return refuse(crate::WriteError::Off.to_string()),
     };
     let Some(central) = crate::central_worktrees_dir(cx) else {
-        return gpui::Task::ready(Err(
-            "the central worktree directory is not known".to_string()
-        ));
+        return refuse("the central worktree directory is not known".to_string());
     };
     let settings = WorkSettings::get_global(cx);
+    let repositories = RepositorySource::all(cx);
     let layout = Layout {
         default_root: settings.default_worktree_root.clone(),
         home: util::paths::home_dir().clone(),
@@ -928,32 +991,44 @@ pub fn start_task_headless<T: 'static>(
     };
     let planned = {
         let app: &gpui::App = cx;
-        plan_with(
-            &tree,
-            id,
-            &settings.repositories,
-            &layout,
-            &|project, repo| WorktreeRootResolvers::root(project, repo, app),
-        )
+        plan_with(&tree, id, &repositories, &layout, &|project, repo| {
+            WorktreeRootResolvers::root(project, repo, app)
+        })
     };
     let request = match planned {
         Ok(Plan::Ready(request)) => request,
         Ok(Plan::ChoosePullRequest { request, .. }) => {
-            return gpui::Task::ready(Err(format!(
+            return refuse(format!(
                 "{} is a babysit task, which starts on a PR's head; pass a branch or a base to \
                  start it without a window",
                 request.id
-            )));
+            ));
         }
-        Err(message) => return gpui::Task::ready(Err(message)),
+        Err(message) => return refuse(message),
     };
     let project = project_of(&tree, id, cx);
+    let runner = RepositorySource::runner_label(cx).is_some();
     let started = start_planned(request, project, ctx, cx);
-    cx.spawn(async move |_, _| {
+    cx.spawn(async move |_, cx| {
         let Recorded { mut record, hooks } = started.await?;
         record.after_start = hooks.await;
-        if record.setup_command.is_some() {
-            record.skipped.push("setup command not run".to_string());
+        match record.setup_command.clone() {
+            Some(command) if runner => {
+                let worktree = PathBuf::from(&record.started.worktree);
+                let ran = cx
+                    .background_spawn(async move {
+                        branch_sync::run_setup_once(&command, &worktree).await
+                    })
+                    .await;
+                if let Err(failed) = ran {
+                    record.after_start = Some(match record.after_start.take() {
+                        Some(before) => format!("{before}; {failed}"),
+                        None => failed,
+                    });
+                }
+            }
+            Some(_) => record.skipped.push("setup command not run".to_string()),
+            None => {}
         }
         Ok(record)
     })
@@ -973,6 +1048,8 @@ pub fn started_message(started: &StartedWorktree) -> String {
 /// Creates the worktree `request` asks for, or finds it when an earlier start made it but did
 /// not record it. Refuses a path or branch something else holds. When the planned parent is not
 /// writable and the plan is not already central, the worktree goes to the central path instead.
+/// A request with a sync target fetches its branch first and continues the branch when it is
+/// already here or on the remote ([`branch_sync::prepare_start`]).
 async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWorktree> {
     let planned = request.planned_worktree()?;
     let repository_path = &request.repository_path;
@@ -1027,17 +1104,20 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
         // cut from.
         let (base, base_sha) = match &request.branch {
             Branch::New { base, .. } => {
-                let base = resolve_base(repository.as_ref(), base.clone()).await;
-                let base_sha = match (&git_binary, resolve_sha(repository.as_ref(), &base).await) {
-                    (Some(git_binary), Some(tip)) => run_git(
-                        git_binary,
-                        repository_path,
-                        &["merge-base", &tip, &branch_ref],
-                    )
-                    .await
-                    .log_err(),
-                    _ => None,
-                };
+                let base = resolve_base(
+                    repository.as_ref(),
+                    base.clone(),
+                    request.repository.default_branch.as_deref(),
+                )
+                .await;
+                let base_sha = cut_point(
+                    repository.as_ref(),
+                    git_binary.as_deref(),
+                    repository_path,
+                    &base,
+                    &branch_ref,
+                )
+                .await;
                 (Some(base), base_sha)
             }
             Branch::PullRequest { .. } => (None, None),
@@ -1050,6 +1130,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
             fallback,
         });
     }
+    let synced = synced_cut(repository.as_ref(), request, &branch).await?;
     let exists = repository
         .revparse_batch(vec![branch_ref.clone()])
         .await?
@@ -1063,7 +1144,11 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
             .find(on_branch)
             .map(|worktree| format!(", checked out in {}", worktree.path.display()))
             .unwrap_or_default();
-        if !matches!(request.branch, Branch::PullRequest { .. }) || !place.is_empty() {
+        // A synced branch that is already here is continued.
+        let continued = synced == Some(Cut::Local) && place.is_empty();
+        if !continued
+            && (!matches!(request.branch, Branch::PullRequest { .. }) || !place.is_empty())
+        {
             bail!("The branch {branch} already exists{place}; nothing was created");
         }
     }
@@ -1071,29 +1156,72 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
     let (worktree, fallback) = writable_spot(request, planned_parent)?;
     match &request.branch {
         Branch::New { base, .. } => {
-            let base = resolve_base(repository.as_ref(), base.clone()).await;
-            let base_sha = resolve_sha(repository.as_ref(), &base)
-                .await
-                .ok_or_else(|| {
-                    anyhow!(
-                        "{} has no branch {base} to start from",
-                        request.repository.name
-                    )
-                })?;
-            exclude_for(repository_path, &worktree)?;
-            repository
-                .create_worktree(
+            let base = resolve_base(
+                repository.as_ref(),
+                base.clone(),
+                request.repository.default_branch.as_deref(),
+            )
+            .await;
+            let no_base = || {
+                anyhow!(
+                    "{} has no branch {base} to start from",
+                    request.repository.name
+                )
+            };
+            let (target, base_sha) = match synced {
+                Some(Cut::Local) => (
+                    CreateWorktreeTarget::ExistingBranch {
+                        branch_name: branch.clone(),
+                    },
+                    None,
+                ),
+                Some(Cut::Remote { sha }) => (
                     CreateWorktreeTarget::NewBranch {
                         branch_name: branch.clone(),
-                        base_sha: Some(base_sha.clone()),
+                        base_sha: Some(sha),
                     },
-                    worktree.clone(),
-                )
-                .await?;
+                    None,
+                ),
+                Some(Cut::Fresh { sha: Some(sha) }) => (
+                    CreateWorktreeTarget::NewBranch {
+                        branch_name: branch.clone(),
+                        base_sha: Some(sha.clone()),
+                    },
+                    Some(sha),
+                ),
+                Some(Cut::Fresh { sha: None }) | None => {
+                    let base_sha = resolve_sha(repository.as_ref(), &base)
+                        .await
+                        .ok_or_else(no_base)?;
+                    (
+                        CreateWorktreeTarget::NewBranch {
+                            branch_name: branch.clone(),
+                            base_sha: Some(base_sha.clone()),
+                        },
+                        Some(base_sha),
+                    )
+                }
+            };
+            exclude_for(repository_path, &worktree)?;
+            repository.create_worktree(target, worktree.clone()).await?;
+            // A continued branch was cut where it meets the base.
+            let base_sha = match base_sha {
+                Some(base_sha) => Some(base_sha),
+                None => {
+                    cut_point(
+                        repository.as_ref(),
+                        git_binary.as_deref(),
+                        repository_path,
+                        &base,
+                        &branch_ref,
+                    )
+                    .await
+                }
+            };
             Ok(StartedWorktree {
                 branch,
                 base: Some(base),
-                base_sha: Some(base_sha),
+                base_sha,
                 worktree: worktree.to_string_lossy().into_owned(),
                 fallback,
             })
@@ -1246,20 +1374,17 @@ pub fn plan_branch_start(tree: &WorkTree, id: &str, cx: &gpui::App) -> Result<Br
     let central = crate::central_worktrees_dir(cx)
         .ok_or_else(|| "the central worktree directory is not known".to_string())?;
     let settings = WorkSettings::get_global(cx);
+    let repositories = RepositorySource::all(cx);
     let layout = Layout {
         default_root: settings.default_worktree_root.clone(),
         home: util::paths::home_dir().clone(),
         central,
     };
-    let start = branch_start(plan_with(
-        tree,
-        id,
-        &settings.repositories,
-        &layout,
-        &|_, _| None,
-    ))?;
+    let mut start = branch_start(plan_with(tree, id, &repositories, &layout, &|_, _| None))?;
+    let project = project_of(tree, id, cx);
+    start.request.sync = branch_sync::start_target(&start.request.repository, project.as_ref(), cx);
     Ok(start
-        .with_project(project_of(tree, id, cx))
+        .with_project(project)
         .with_hooks(TaskStartHooks::registered(cx)))
 }
 
@@ -1287,7 +1412,10 @@ pub fn branch_start(planned: Result<Plan, String>) -> Result<BranchStart, String
 
 /// Cuts the branch of `start` from its base with `git branch` in the primary checkout. Nothing
 /// else changes there: no worktree, no checkout, no exclude line. A branch of that name that
-/// already exists is refused and left alone. Then the start hooks run; one that fails leaves the
+/// already exists is refused and left alone, unless the start syncs with the remote
+/// ([`branch_sync::prepare_start`]): then the branch is fetched first, and one already here or on
+/// the remote is continued, and a refusal of the sync is the error's [`SyncError`] (downcast it,
+/// or read it with [`StartRefused::of`]). Then the start hooks run; one that fails leaves the
 /// branch made and its message in [`model::StartedBranch::after_start`].
 pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::StartedBranch> {
     let request = &start.request;
@@ -1300,32 +1428,68 @@ pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::
         .open_repo(&repository_path.join(".git"), Some(&git_binary))
         .with_context(|| format!("{} is not a git repository", repository_path.display()))?;
     let branch_ref = format!("refs/heads/{name}");
+    let synced = synced_cut(repository.as_ref(), request, name).await?;
     let exists = repository
-        .revparse_batch(vec![branch_ref])
+        .revparse_batch(vec![branch_ref.clone()])
         .await?
         .into_iter()
         .next()
         .flatten()
         .is_some();
-    if exists {
+    // A synced branch that is already here is continued.
+    if exists && synced != Some(Cut::Local) {
         bail!("The branch {name} already exists; nothing was created");
     }
-    let base = resolve_base(repository.as_ref(), base.clone()).await;
-    let base_sha = resolve_sha(repository.as_ref(), &base)
-        .await
-        .ok_or_else(|| {
-            anyhow!(
-                "{} has no branch {base} to start from",
-                request.repository.name
-            )
-        })?;
-    run_git(
-        &git_binary,
-        repository_path,
-        &["branch", "--no-track", "--end-of-options", name, &base_sha],
+    let base = resolve_base(
+        repository.as_ref(),
+        base.clone(),
+        request.repository.default_branch.as_deref(),
     )
-    .await
-    .context("nothing was created")?;
+    .await;
+    let no_base = || {
+        anyhow!(
+            "{} has no branch {base} to start from",
+            request.repository.name
+        )
+    };
+    let (cut_at, base_sha) = match synced {
+        Some(Cut::Local) => (None, None),
+        Some(Cut::Remote { sha }) => (Some(sha), None),
+        Some(Cut::Fresh { sha: Some(sha) }) => (Some(sha.clone()), Some(sha)),
+        Some(Cut::Fresh { sha: None }) | None => {
+            let base_sha = resolve_sha(repository.as_ref(), &base)
+                .await
+                .ok_or_else(no_base)?;
+            (Some(base_sha.clone()), Some(base_sha))
+        }
+    };
+    if let Some(cut_at) = &cut_at {
+        run_git(
+            &git_binary,
+            repository_path,
+            &["branch", "--no-track", "--end-of-options", name, cut_at],
+        )
+        .await
+        .context("nothing was created")?;
+    }
+    // A continued branch was cut where it meets the base, else at the base's tip.
+    let base_sha = match base_sha {
+        Some(base_sha) => base_sha,
+        None => {
+            let tip = resolve_sha(repository.as_ref(), &base)
+                .await
+                .ok_or_else(no_base)?;
+            cut_point(
+                repository.as_ref(),
+                Some(&git_binary),
+                repository_path,
+                &base,
+                &branch_ref,
+            )
+            .await
+            .unwrap_or(tip)
+        }
+    };
     let after_start = start
         .hooks
         .clone()
@@ -1388,12 +1552,70 @@ pub fn writable_spot(
     Ok((central, Some(planned_parent())))
 }
 
-/// `base`, else the repository's default branch, else `main`.
-async fn resolve_base(repository: &dyn GitRepository, base: Option<String>) -> String {
+/// `base`, else the default branch the project declares, else the repository's default branch,
+/// else `main`.
+async fn resolve_base(
+    repository: &dyn GitRepository,
+    base: Option<String>,
+    declared: Option<&str>,
+) -> String {
     if let Some(base) = base {
         return base;
     }
+    if let Some(declared) = declared {
+        return declared.to_string();
+    }
     default_or_fallback(repository.default_branch(false).await)
+}
+
+/// Syncs a new branch of `request` with its remote when the request has a sync target
+/// ([`branch_sync::prepare_start`]); `None` without one, or for a PR's head.
+async fn synced_cut(
+    repository: &dyn GitRepository,
+    request: &Request,
+    branch: &str,
+) -> Result<Option<Cut>> {
+    let (Some(target), Branch::New { base, .. }) = (&request.sync, &request.branch) else {
+        return Ok(None);
+    };
+    let default = resolve_base(
+        repository,
+        None,
+        request.repository.default_branch.as_deref(),
+    )
+    .await;
+    let cut = branch_sync::prepare_start(target, branch, &default, base.as_deref()).await?;
+    // A branch made here from `origin/<branch>` starts at the task's pushed snapshot when it
+    // descends from that tip: the work an earlier job left there is continued.
+    if let Cut::Remote { sha } = &cut
+        && let Some(snapshot) = branch_sync::snapshot_from(target, &request.id, sha).await?
+    {
+        log::info!(
+            "branch sync: {branch} of {} starts at its snapshot {snapshot}, on top of {sha}",
+            request.id
+        );
+        return Ok(Some(Cut::Remote { sha: snapshot }));
+    }
+    Ok(Some(cut))
+}
+
+/// Where `branch_ref` meets the tip of `base`: the commit it was cut from.
+async fn cut_point(
+    repository: &dyn GitRepository,
+    git_binary: Option<&Path>,
+    repository_path: &Path,
+    base: &str,
+    branch_ref: &str,
+) -> Option<String> {
+    let tip = resolve_sha(repository, base).await?;
+    let git_binary = git_binary?;
+    run_git(
+        git_binary,
+        repository_path,
+        &["merge-base", &tip, branch_ref],
+    )
+    .await
+    .log_err()
 }
 
 /// The default branch git found, else `main`.

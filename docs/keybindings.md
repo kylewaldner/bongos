@@ -78,6 +78,18 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `diagram::ToggleSuggestions` (`d s`) | `ctrl-c d s` / `ctrl-c d s` | `ctrl-k b d s`, `space d s` / `cmd-k b d s`, `space d s` | `ctrl-k b d s` / `cmd-k b d s` |
 | `diagram::Unpublish` (`d u`) | `ctrl-c d u` / `ctrl-c d u` | `ctrl-k b d u`, `space d u` / `cmd-k b d u`, `space d u` | `ctrl-k b d u` / `cmd-k b d u` |
 
+## github
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `github::CancelRun` (`f shift-g c`) | `ctrl-c f shift-g c` / `ctrl-c f shift-g c` | `ctrl-k b f shift-g c`, `space f shift-g c` / `cmd-k b f shift-g c`, `space f shift-g c` | `ctrl-k b f shift-g c` / `cmd-k b f shift-g c` |
+| `github::RegenerateWorkflows` (`f shift-g w`) | `ctrl-c f shift-g w` / `ctrl-c f shift-g w` | `ctrl-k b f shift-g w`, `space f shift-g w` / `cmd-k b f shift-g w`, `space f shift-g w` | `ctrl-k b f shift-g w` / `cmd-k b f shift-g w` |
+| `github::Requirements` (`f shift-g r`) | `ctrl-c f shift-g r` / `ctrl-c f shift-g r` | `ctrl-k b f shift-g r`, `space f shift-g r` / `cmd-k b f shift-g r`, `space f shift-g r` | `ctrl-k b f shift-g r` / `cmd-k b f shift-g r` |
+| `github::SetUp` (`f shift-g u`) | `ctrl-c f shift-g u` / `ctrl-c f shift-g u` | `ctrl-k b f shift-g u`, `space f shift-g u` / `cmd-k b f shift-g u`, `space f shift-g u` | `ctrl-k b f shift-g u` / `cmd-k b f shift-g u` |
+| `github::Status` (`f shift-g s`) | `ctrl-c f shift-g s` / `ctrl-c f shift-g s` | `ctrl-k b f shift-g s`, `space f shift-g s` / `cmd-k b f shift-g s`, `space f shift-g s` | `ctrl-k b f shift-g s` / `cmd-k b f shift-g s` |
+| `github::Switch` (`f shift-g x`) | `ctrl-c f shift-g x` / `ctrl-c f shift-g x` | `ctrl-k b f shift-g x`, `space f shift-g x` / `cmd-k b f shift-g x`, `space f shift-g x` | `ctrl-k b f shift-g x` / `cmd-k b f shift-g x` |
+| `github::Sync` (`f shift-g f`) | `ctrl-c f shift-g f` / `ctrl-c f shift-g f` | `ctrl-k b f shift-g f`, `space f shift-g f` / `cmd-k b f shift-g f`, `space f shift-g f` | `ctrl-k b f shift-g f` / `cmd-k b f shift-g f` |
+
 ## graph
 
 | Command | Emacs | Vim | VS Code |

@@ -19,24 +19,25 @@ pub use graph::{
     EdgeKind, LiveFacts, OpenTodo, PickEdge, PickGraph, PickTask, Shape, TaskState, from_work_tree,
 };
 pub use picker::{
-    AreaExemption, AssignedWork, Assignment, DryRun, ExtensionTree, InstanceUse, LaneHold,
-    OwnerChange, PickBound, PickOptions, PickOutcome, Refresh, Waiting, area_conflict,
-    claim_candidates, explain, lane_in_table, parallel, pick, table_lanes,
+    AreaExemption, AssignedWork, Assignment, DryRun, ExtensionTree, HOSTED_ENGINE_PREFIX,
+    HostedPick, InstanceUse, LaneHold, OwnerChange, PickBound, PickOptions, PickOutcome, Refresh,
+    Waiting, area_conflict, claim_candidates, explain, lane_in_table, parallel, pick, table_lanes,
 };
 pub use problem::Problem;
 pub use rank::{Chains, RankKey, RankLevel, critical_path};
 pub use stamp::{GraphStamp, STAMP_SCHEMA, StampDiff, StampError, StampFile, StampTask};
 pub use state::{
     AdoptOutcome, AdoptRefusal, AdoptRequest, Author, Bound, CountPlan, JobEnd, JobEndInput,
-    JobRecord, LaneId, LaneRecord, LaneState, LanesState, OwnerRecord, OwnerState, PinTarget,
-    RunSubject, StopCause, TaskId, Transition, WaitReason, adopt, lane_after_retry,
-    owner_adoptable_by, owner_after_job_end, owner_after_stop, reconcile_counts, short_run,
-    stop_at_job_boundary, stop_lane,
+    JobRecord, LaneId, LaneRecord, LaneState, LanesState, NodeProgress, OwnerRecord, OwnerState,
+    PinTarget, Progress, ProgressAttention, ProgressLifecycle, ProgressWait, RunSubject, StopCause,
+    TaskId, Transition, UncountedWait, WaitReason, adopt, lane_after_retry, owner_adoptable_by,
+    owner_after_job_end, owner_after_stop, reconcile_counts, short_run, stop_at_job_boundary,
+    stop_lane,
 };
 pub use table::{
     Binding, Diagnostic, DispatchRule, Exemption, LaneKind, LaneTable, Locations, ParseError, Pin,
-    RawFields, TreeMode, TreeSpec, ValidationContext, names_lane_instance, parse, parse_accepting,
-    prompt_lane_problems, validate_lane_table,
+    RawFields, TreeMode, TreeSpec, ValidationContext, is_runner_label, lane_table_warnings,
+    names_lane_instance, parse, parse_accepting, prompt_lane_problems, validate_lane_table,
 };
 
 #[cfg(test)]

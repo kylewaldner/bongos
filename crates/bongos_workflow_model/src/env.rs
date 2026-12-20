@@ -22,16 +22,28 @@ pub enum EnvEdit {
     },
     SetSecret {
         name: String,
+        /// The name of the secret the value comes from (never the value); empty when a record
+        /// from before it was kept is read.
+        #[serde(default)]
+        secret: String,
         #[serde(skip)]
         value: SecretEnvValue,
+    },
+    /// A variable the profile binds to a secret only the engine may hold (the project token, the
+    /// wake token, the Actions credential). It sets nothing and carries no value; a node that
+    /// would get it is refused.
+    Refused {
+        name: String,
+        secret: String,
     },
 }
 
 impl EnvEdit {
-    /// A `SetSecret` edit holding `value`.
-    pub fn secret(name: String, value: String) -> Self {
+    /// A `SetSecret` edit of variable `name` holding `value` of the secret called `secret`.
+    pub fn secret(name: String, secret: String, value: String) -> Self {
         EnvEdit::SetSecret {
             name,
+            secret,
             value: SecretEnvValue(Some(value)),
         }
     }

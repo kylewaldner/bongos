@@ -386,6 +386,29 @@ fn a_run_ended_trigger_fires_once_per_run(cx: &mut TestAppContext) {
     assert_eq!(keys, [format!("run {run}")]);
 }
 
+// A lane job of a hosted project sweeps no timer and watches no queue, but the `run_ended`
+// triggers of its own runs still fire.
+#[gpui::test]
+fn a_lane_job_still_fires_a_run_ended_trigger(cx: &mut TestAppContext) {
+    let text = file(&[entry(
+        "after-check",
+        "{ run_ended = { workflow = \"check\", result = \"failed\" } }",
+        "{ workflow = \"report\" }",
+        "",
+    )]);
+    let bench = Bench::new("p", &text, cx);
+    bench.triggers.set_hosted_role(crate::HostedRole::Lane);
+    let _book = start(&bench, cx);
+    let run = "0193chek-0000-7000-8000-000000000001";
+    bench.engine.insert_run(run, "check", RunStatus::Running);
+    change(&bench, run, RunStatus::Failed, cx);
+    assert_eq!(bench.engine.requests().len(), 1);
+    assert_eq!(
+        bench.engine.requests()[0].workflow.as_deref(),
+        Some("report")
+    );
+}
+
 /// The pending rows of the project's triggers, by key.
 fn pending_rows(bench: &Bench) -> Vec<String> {
     bench

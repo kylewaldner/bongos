@@ -111,8 +111,13 @@ pub struct PickTask {
     /// The size in jobs; unset counts as 1.
     pub size: Option<u32>,
     pub open_todo: Option<OpenTodo>,
+    /// The names of its todos, in order.
+    pub todos: Vec<String>,
     /// Whether any todo has started.
     pub started: bool,
+    /// Whether a todo that is open has started: work done once and opened again (or under
+    /// way here).
+    pub open_started: bool,
     /// The active run on this task, from the host.
     pub active_run: Option<String>,
     /// Why the task is held, from the host.
@@ -137,7 +142,9 @@ impl PickTask {
             areas: Vec::new(),
             size: None,
             open_todo: None,
+            todos: Vec::new(),
             started: false,
+            open_started: false,
             active_run: None,
             held: None,
             parked: false,
@@ -155,6 +162,12 @@ impl PickTask {
 
     pub fn is_finished(&self) -> bool {
         self.state.is_finished()
+    }
+
+    /// Whether the leaf is not finished and a todo that started is open: a definition that went
+    /// past the work once, unlike one that never showed it.
+    pub fn reopened(&self) -> bool {
+        !self.is_finished() && self.open_started
     }
 }
 
@@ -319,6 +332,38 @@ impl PickGraph {
             // Only the children the walk placed under this task, so a cycle cannot loop.
             if self.parent.get(child) == Some(id) {
                 self.push_leaves(child, out);
+            }
+        }
+    }
+
+    /// Counts each of `leaves` under `task` as done: work an earlier owner finished that the
+    /// task's definition here does not show yet. Each comes with the todo names it had when its
+    /// work finished (`None` when not known). A name that is not a leaf under `task` is ignored,
+    /// and so is a leaf whose definition changed since: its todos are not those it had, or it
+    /// was opened again ([`PickTask::reopened`]).
+    pub fn mark_finished<'a>(
+        &mut self,
+        task: &TaskId,
+        leaves: impl IntoIterator<Item = (&'a str, Option<&'a [String]>)>,
+    ) {
+        let under: BTreeSet<TaskId> = self
+            .leaves_under(task)
+            .iter()
+            .map(|leaf| leaf.id.clone())
+            .collect();
+        for (name, todos) in leaves {
+            let id = TaskId::new(name);
+            if !under.contains(&id) {
+                continue;
+            }
+            if let Some(leaf) = self.tasks.get_mut(&id)
+                && !leaf.is_finished()
+                && !leaf.reopened()
+                && todos.is_none_or(|was| was == leaf.todos.as_slice())
+            {
+                leaf.state = TaskState::Done;
+                leaf.open_todo = None;
+                leaf.active_run = None;
             }
         }
     }
@@ -491,7 +536,12 @@ fn collect(
         areas: file.areas.clone(),
         size: file.size,
         open_todo,
+        todos: file.todos.iter().map(|todo| todo.name.clone()).collect(),
         started: file.todos.iter().any(|todo| todo.started.is_some()),
+        open_started: file
+            .todos
+            .iter()
+            .any(|todo| todo.state == TodoState::Open && todo.started.is_some()),
         active_run: live.active_runs.get(&id).cloned(),
         held: live.held.get(&id).cloned(),
         parked: live.parked.contains(&id),

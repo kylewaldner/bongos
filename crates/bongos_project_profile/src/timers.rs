@@ -19,6 +19,8 @@ use bongos_project_profile_model::scheduler::{Adapter, Slot, shipped};
 use gpui::App;
 use regex::Regex;
 
+use crate::engine_only::EngineOnlySecrets;
+
 pub fn init(_cx: &mut App) {}
 
 /// What a scheduler command did.
@@ -278,8 +280,13 @@ fn lines(text: &str) -> Vec<Line> {
 }
 
 /// The edits of the environment file text of a timer's scope, in file order. `secret` resolves a
-/// secret by name at this moment; a secret that does not resolve sets nothing.
-pub fn env_edits(text: &str, secret: &dyn Fn(&str) -> Option<String>) -> Vec<EnvEdit> {
+/// secret by name at this moment; a secret that does not resolve sets nothing. A secret of
+/// `engine_only` is never resolved: the line gives an [`EnvEdit::Refused`].
+pub fn env_edits(
+    text: &str,
+    secret: &dyn Fn(&str) -> Option<String>,
+    engine_only: &EngineOnlySecrets,
+) -> Vec<EnvEdit> {
     lines(text)
         .into_iter()
         .filter_map(|line| match line {
@@ -287,7 +294,14 @@ pub fn env_edits(text: &str, secret: &dyn Fn(&str) -> Option<String>) -> Vec<Env
             Line::Secret {
                 name,
                 secret: wanted,
-            } => secret(&wanted).map(|value| EnvEdit::secret(name, value)),
+            } if engine_only.contains(&wanted) => Some(EnvEdit::Refused {
+                name,
+                secret: wanted,
+            }),
+            Line::Secret {
+                name,
+                secret: wanted,
+            } => secret(&wanted).map(|value| EnvEdit::secret(name, wanted, value)),
             Line::Prepend { dirs } => Some(EnvEdit::PrependPath { dirs }),
             Line::Unset { name } => Some(EnvEdit::Unset { name }),
         })

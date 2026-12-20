@@ -274,3 +274,41 @@ fn pin_of_ignores_missing_and_malformed_pins() {
     assert_eq!(pin_of("[release]\nversion = \"v1\"\n"), None);
     assert_eq!(pin_of("not = toml = at all"), None);
 }
+
+/// A runner engine's user settings layer is the profile's table: a settings file of the machine
+/// that would turn lanes off is not read (here it is not even readable), and one engine without
+/// a label reads it.
+#[gpui::test]
+fn a_runner_engine_reads_the_profile_table_and_never_the_user_settings_file(
+    cx: &mut TestAppContext,
+) {
+    let temp = tempfile::tempdir().expect("a temporary directory");
+    let user_file = temp.path().join("settings.json");
+    std::fs::write(&user_file, r#"{ "lanes": { "enabled": false } }"#).unwrap();
+    let runner = bongos_engine_host::checkout::RunnerProfile {
+        name: "mac".to_string(),
+        settings_json: r#"{ "lanes": { "enabled": true } }"#.to_string(),
+    };
+    let lanes_on = |cx: &mut App| bongos_lanes::LanesSettings::get_global(cx).enabled;
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        bongos_lanes::LanesSettings::register(cx);
+
+        // Without a label the machine's file is the layer.
+        crate::engine_host::load_user_settings_from(&user_file, cx).unwrap();
+        assert!(!lanes_on(cx));
+
+        // With one the table is, even when the machine's file cannot be read at all.
+        let unreadable = temp.path().join("a-directory");
+        std::fs::create_dir(&unreadable).unwrap();
+        let slack =
+            crate::engine_host::load_settings_layer(Some(&runner), &unreadable, temp.path(), cx)
+                .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(slack).unwrap(),
+            runner.settings_json
+        );
+        assert!(lanes_on(cx));
+    });
+}

@@ -2881,6 +2881,15 @@
     "refresh_interval_seconds": 60,
     "max_writes_per_minute": 6,
   },
+  // GitHub-hosted lanes: lanes that run as workflow jobs on GitHub. While `enabled` is false,
+  // no hosted lane starts and the `github:` commands are hidden. A project's `definitions/github/github.toml` holds the rest.
+  // `pr_poll_seconds` is how often the pull requests of hosted lanes are polled and
+  // `status_refresh_seconds` how often their status is refreshed.
+  "github_lanes": {
+    "enabled": true,
+    "pr_poll_seconds": 120,
+    "status_refresh_seconds": 60,
+  },
   "chats": {
     // Whether chat sessions are on. While they are off, bongos neither indexes
     // chat records nor seeds the session types, and the chat commands are hidden.

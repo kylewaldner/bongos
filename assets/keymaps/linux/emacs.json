@@ -475,6 +475,14 @@
       "ctrl-c f L b": "graph::Rebalance",
       "ctrl-c f L e": "graph::ShowEdits",
       "ctrl-c f L r": "repository::ShowTrees",
+      // GitHub-hosted lanes (C-c f G): requirements, status, sync, set-up, regenerate, switch, cancel.
+      "ctrl-c f G r": "github::Requirements",
+      "ctrl-c f G s": "github::Status",
+      "ctrl-c f G f": "github::Sync",
+      "ctrl-c f G u": "github::SetUp",
+      "ctrl-c f G w": "github::RegenerateWorkflows",
+      "ctrl-c f G x": "github::Switch",
+      "ctrl-c f G c": "github::CancelRun",
       // Rich markdown (C-c M): the commands act on the active markdown editor.
       "ctrl-c M v": "markdown::ToggleLiveView", // toggle the live view
       "ctrl-c M i": "markdown::InsertBlock", // insert a block

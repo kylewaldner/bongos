@@ -5,7 +5,10 @@
 //!   `bongos_engine_cli`, which starts this same executable as the engine host when it needs one;
 //! - `--engine-host <project id>` (with `--probe` or `--read <mode> ...`) and
 //!   `--engine-host --checkout <path>`, the engine host itself;
-//! - `--version`.
+//! - `--version`;
+//! - `--git-credential <NAME> <operation>`, the git credential helper a hosted checkout
+//!   configures, answered from the environment variable `NAME` (see
+//!   `bongos_engine_cli::git_credential`). It runs before everything else.
 //!
 //! The re-entry modes an agent, a hook or another bongos starts this executable in run first, in
 //! the app's order: a workflow's tool-call hook (`--policy-hook`), the Linux sandbox's network
@@ -137,6 +140,13 @@ fn main() -> ExitCode {
     // Taken before anything below sets a variable, so the engine host's shell environment
     // service can tell the variables it was started with from the ones it changes.
     let start_env = StartEnv::capture();
+    // A credential helper git starts answers from its environment and exits before anything
+    // else runs or logs.
+    let args: Vec<String> = std::env::args_os()
+        .skip(1)
+        .map(|argument| argument.to_string_lossy().into_owned())
+        .collect();
+    bongos_engine_cli::git_credential::run_if_invoked(PROGRAM, &args);
     bongos_engine_start::set_build_identity(
         option_env!("ZED_BUILD_ID"),
         option_env!("ZED_COMMIT_SHA"),
@@ -150,10 +160,6 @@ fn main() -> ExitCode {
     run_askpass_if_invoked();
     reentry::run_if_invoked(&start_env);
 
-    let args: Vec<String> = std::env::args_os()
-        .skip(1)
-        .map(|argument| argument.to_string_lossy().into_owned())
-        .collect();
     let decision = dispatch(&args);
 
     // The data directory as the app chooses it: `--user-data-dir`, else `$BONGOS_DATA_DIR`.
@@ -288,7 +294,7 @@ mod tests {
 
     #[test]
     fn dispatch_each_word_takes_the_word_path() {
-        assert_eq!(WORDS.len(), 10);
+        assert_eq!(WORDS.len(), 11);
         for word in WORDS {
             let args = [word, "--project", "p1", "status"];
             assert_eq!(

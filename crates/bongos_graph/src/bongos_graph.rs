@@ -130,10 +130,9 @@ fn register_rebalancer(cx: &mut App) {
 /// The names of this machine's `work.repositories`, following the settings.
 fn machine_repositories(cx: &mut App) -> MachineRepositories {
     fn names(cx: &App) -> Vec<String> {
-        bongos_work_engine::WorkSettings::get_global(cx)
-            .repositories
-            .iter()
-            .map(|repository| repository.name.clone())
+        bongos_work_engine::repositories_engine::RepositorySource::all(cx)
+            .into_iter()
+            .map(|repository| repository.name)
             .collect()
     }
     let machine = MachineRepositories::new(names(cx));

@@ -232,9 +232,32 @@ fn remote_resolves_https_and_scp_style_origins_to_host_and_subdomains() {
         fs::create_dir_all(&dir).unwrap();
         let repo = repository(&dir, Some(url));
         let binding = bound(&dir, &repo);
-        let hosts = task_remote_hosts(&git(&dir), &binding).unwrap();
+        let hosts = task_remote_hosts(&git(&dir), &binding, &[]).unwrap();
         assert_eq!(Some(hosts), github, "{url}");
     }
+}
+
+#[test]
+fn remote_takes_the_hosts_of_the_declared_url_over_a_local_origin() {
+    // `origin` is a local path (git's `insteadOf` gives it for the declared GitHub URL): the
+    // declared repository's URL names the hosts.
+    let root = TempDir::new().unwrap();
+    let repo = repository(root.path(), Some("/srv/git/r.git"));
+    let binding = bound(root.path(), &repo);
+    let declared = [crate::repo_access::RepoAccess {
+        name: "r".to_string(),
+        url: "https://github.com/o/r.git".to_string(),
+        token: "R_TOKEN".to_string(),
+    }];
+    assert_eq!(
+        task_remote_hosts(&git(root.path()), &binding, &declared),
+        Ok(vec!["github.com".to_string(), "*.github.com".to_string()])
+    );
+    // With nothing declared the local origin has no hosts.
+    assert_eq!(
+        task_remote_hosts(&git(root.path()), &binding, &[]),
+        Err(NO_ORIGIN.to_string())
+    );
 }
 
 #[test]
@@ -243,7 +266,7 @@ fn a_task_repository_with_no_origin_fails_the_node() {
     let repo = repository(root.path(), None);
     let binding = bound(root.path(), &repo);
     assert_eq!(
-        task_remote_hosts(&git(root.path()), &binding),
+        task_remote_hosts(&git(root.path()), &binding, &[]),
         Err(NO_ORIGIN.to_string())
     );
     assert_eq!(
@@ -444,6 +467,68 @@ fn a_program_of_a_lane_run_gets_its_variables_and_may_write_its_named_directorie
     assert!(target.join("changed.txt").exists());
     assert!(binding.worktree.path.join("changed.txt").exists());
     assert!(!writes.contains("denied"), "{writes}");
+}
+
+/// A lane run whose environment is `env`, a person's, with the setting allowing a start without
+/// the sandbox.
+fn lane_binding(root: &Path, env: Vec<EnvEdit>) -> RunBinding {
+    let mut binding = binding(root, "plain");
+    fs::create_dir_all(&binding.worktree.path).unwrap();
+    binding.setup = RunSetup {
+        lane: Some(bongos_workflow_model::LaneRef {
+            id: "lane-1".to_string(),
+            kind: "build".to_string(),
+        }),
+        env,
+        facts: RunFacts {
+            unattended: false,
+            started_by: Some(StartedBy::Person),
+            test_mode: false,
+        },
+        ..RunSetup::default()
+    };
+    binding
+}
+
+#[test]
+fn a_variable_bound_to_an_engine_only_secret_fails_the_program_node() {
+    let root = TempDir::new().unwrap();
+    // The check comes before the interpreter is looked at, so no Python is needed.
+    let binding = lane_binding(
+        root.path(),
+        vec![EnvEdit::Refused {
+            name: "PROJECT_PAT".to_string(),
+            secret: "PROJECT_TOKEN".to_string(),
+        }],
+    );
+    let failure = start_probe(&mut kind(), &binding, &RunnerSnapshot::default()).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
+    assert_eq!(failure.node, Some(NodeKey::new("check", 1)));
+    assert!(failure.detail.contains("PROJECT_PAT"), "{}", failure.detail);
+    assert!(
+        failure.detail.contains("PROJECT_TOKEN"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn a_variable_bound_to_a_repository_token_reaches_the_program_node() {
+    let root = TempDir::new().unwrap();
+    let Some(snapshot) = snapshot(root.path()) else {
+        return;
+    };
+    let binding = lane_binding(
+        root.path(),
+        vec![EnvEdit::secret(
+            "REPO_PAT".to_string(),
+            "APP_TOKEN".to_string(),
+            "repo-token-value".to_string(),
+        )],
+    );
+    let (finish, seen, _) = probe(&binding, &snapshot);
+    assert_eq!(finish.outcome, Ok(json!({ "status": "ready" })));
+    assert_eq!(seen["env"]["REPO_PAT"], json!("repo-token-value"));
 }
 
 /// A snapshot whose interpreter does not exist, under `mode`: a start that gets past the sandbox

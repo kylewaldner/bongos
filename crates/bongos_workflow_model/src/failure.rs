@@ -125,10 +125,24 @@ pub enum FailureReason {
     Overrun,
     /// A node that declares `outcome_channel` ended its try without reporting an outcome.
     NoOutcomeReported,
+    /// A hosted job reached the hosting provider's time limit.
+    JobTimeLimit,
+    /// The hosted runner went away before the job finished.
+    RunnerLost,
+    /// The hosting provider's rate limit refused a call.
+    HostingRateLimit,
+    /// A secret the job needs is not available.
+    MissingSecret,
+    /// The hosted repository could not be read or reached.
+    RepositoryUnavailable,
+    /// A push was rejected by the remote.
+    PushRejected,
+    /// A change touched a path the repository protects.
+    ProtectedPath,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 47] = [
+    pub const ALL: [FailureReason; 54] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -176,6 +190,13 @@ impl FailureReason {
         Self::Stalled,
         Self::Overrun,
         Self::NoOutcomeReported,
+        Self::JobTimeLimit,
+        Self::RunnerLost,
+        Self::HostingRateLimit,
+        Self::MissingSecret,
+        Self::RepositoryUnavailable,
+        Self::PushRejected,
+        Self::ProtectedPath,
     ];
 
     /// The text the run view and the run record show.
@@ -228,6 +249,13 @@ impl FailureReason {
             Self::Stalled => "stalled",
             Self::Overrun => "overrun",
             Self::NoOutcomeReported => "no outcome reported",
+            Self::JobTimeLimit => "job time limit reached",
+            Self::RunnerLost => "runner lost",
+            Self::HostingRateLimit => "hosting rate limit reached",
+            Self::MissingSecret => "missing secret",
+            Self::RepositoryUnavailable => "repository unavailable",
+            Self::PushRejected => "push rejected",
+            Self::ProtectedPath => "protected path touched",
         }
     }
 
@@ -277,7 +305,9 @@ impl FailureReason {
             // A declared reason's class comes from its declaration ([`Failure::declared`]); this
             // is only the fallback.
             | Self::ProgramDeclared
-            | Self::NoOutcomeReported => FailureClass::Task,
+            | Self::NoOutcomeReported
+            | Self::PushRejected
+            | Self::ProtectedPath => FailureClass::Task,
             Self::AgentNotInstalledOrLoggedOut
             | Self::ProgramInterpreterMissing
             | Self::McpServerUnavailable
@@ -290,7 +320,12 @@ impl FailureReason {
             | Self::NetworkUnavailable
             | Self::RemoteUnreachable
             | Self::PoolUnavailable
-            | Self::PolicyUnenforced => FailureClass::Environment,
+            | Self::PolicyUnenforced
+            | Self::JobTimeLimit
+            | Self::RunnerLost
+            | Self::HostingRateLimit
+            | Self::MissingSecret
+            | Self::RepositoryUnavailable => FailureClass::Environment,
             // A missing sandbox is the machine, not the definition. Both stay Task even if an
             // environment class appears: an unattended run must end, not wait for the machine.
             Self::SandboxRequired | Self::SandboxRefused => FailureClass::Task,

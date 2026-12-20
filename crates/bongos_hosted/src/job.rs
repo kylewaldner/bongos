@@ -1,0 +1,613 @@
+//! The driver of `github job`: one hosted job, run in the foreground on a runner.
+//!
+//! The driver starts the engine host of the project checkout (its output goes to its log file in
+//! the logs directory, never to the job's log) and waits until it serves, gives back a claim an
+//! earlier run left on this engine's lane, sends `github prepare` (the clones, the credential
+//! helpers and the engine-only secrets), runs the runner preflight (the profile's install actions,
+//! then verify), and starts the one lane of its kind (`lanes start --only-kind <kind>`). It then
+//! polls `lanes status --json` and sends `lanes stop` when the lane has been idle with no job for
+//! `idle_exit_seconds`, as soon as it is halted or paused, or once `stop_new_work_minutes` have
+//! passed since the job started. At `job_minutes - 20` (the deadline) it sets the class
+//! `JobTimeLimit` for the claim's release, cancels the lane's live run through the host and stops
+//! the lane; a run the status shows waiting on a usage limit ([`USAGE_LIMIT_KEY`]) is ended the
+//! same way with `UsageLimit`, and its reset time goes to the give-back, which pauses lane starts
+//! until then. At each tick the driver also asks the host to publish the live run's progress
+//! ([`crate::progress`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
+//! `hosted/cancel-<run id>`; when it is there the run is ended the same way with `Cancelled`, and
+//! the give-back that honors it deletes the record. When the lane is at rest it runs the give-back of [`crate::finish`] (the job's end)
+//! in the host, stops the host and exits.
+//!
+//! Idleness is judged from the lane's status alone: a lane that waits with no job (for a task
+//! held elsewhere, or one that waits on a dependency) counts as idle, so such a task does not keep
+//! the job alive. A lane that holds its task while this runner starts the task's worktree
+//! ([`RUNNER_STARTS_TASK`]) is not idle: its work is about to begin. The dispatcher's own
+//! "nothing left" (`lanes.exit_when_idle`) is not used.
+//!
+//! The job's log holds the driver's phases and the lane's state words only: no task id, goal,
+//! run or answer text of the host reaches it. What the host said when a step failed goes to the
+//! host's detail file through [`JobHost::record`].
+//!
+//! Exit codes: [`EXIT_AT_REST`] when the lane came to rest, [`EXIT_FAILED`] when the lane halted
+//! or a step after the lanes started failed, [`EXIT_NOT_READY`] when the host, the give-back, the
+//! preparation, the preflight or the lane start did not succeed.
+
+use std::time::Duration;
+
+use bongos_hosted_model::note::EndClass;
+use serde_json::Value;
+
+use crate::finish::{Caller, JobOutcome};
+
+/// The key of a lane's entry in `lanes status --json` while its run waits on a usage limit:
+/// `{ "until": <unix seconds or null> }`.
+pub const USAGE_LIMIT_KEY: &str = "usage_limit";
+
+/// The lane came to rest: it stopped (or paused) at a job boundary.
+pub const EXIT_AT_REST: i32 = 0;
+/// The lane halted, or the host could not be read or stopped.
+pub const EXIT_FAILED: i32 = 1;
+/// The job never started working: the host, the give-back, the preparation, the preflight or the
+/// lane start failed.
+pub const EXIT_NOT_READY: i32 = 3;
+
+/// The wait reason of a lane on a runner that holds its task while it starts the task's worktree.
+pub const RUNNER_STARTS_TASK: &str = "starting the task's worktree on this runner";
+
+/// How many status reads in a row may fail before the job gives up.
+pub const STATUS_FAILURES: u32 = 5;
+
+/// How often the driver reads the cancel record (a fetch of the remote's refs): at the first tick
+/// and then once this much time has passed.
+pub const CANCEL_READ_EVERY: Duration = Duration::from_secs(10);
+
+/// How long the driver waits for the host to take work (`lanes start` refused because the host is
+/// not ready yet, as while a restore at its start holds work back).
+pub const READY_WAIT: Duration = Duration::from_secs(120);
+
+/// Why `lanes start` did not start the lane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LanesStartError {
+    /// The host is not ready for work yet; asking again later may start it.
+    NotYet(String),
+    /// Refused for good.
+    Failed(String),
+}
+
+/// The time limits of a job, from the hosted settings' `timing`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JobTiming {
+    /// `idle_exit_seconds`: how long the lane may be idle with no job before it is stopped.
+    pub idle_exit: Duration,
+    /// `stop_new_work_minutes`: when the lane is stopped whatever it does.
+    pub stop_new_work: Duration,
+    /// `job_minutes - 20` (at least a minute): when the job's live run is cancelled and its task
+    /// given back with `JobTimeLimit`.
+    pub deadline: Duration,
+}
+
+/// How long before `job_minutes` the deadline is.
+pub const DEADLINE_MARGIN_MINUTES: u64 = 20;
+
+impl JobTiming {
+    /// The timing of the `timing` table of a `github status --json` document; the defaults of the
+    /// hosted settings for a key it lacks.
+    pub fn from_status(doc: &Value) -> Self {
+        let defaults = bongos_hosted_model::Timing::default();
+        let number = |key: &str, default: u32| {
+            doc["timing"][key]
+                .as_u64()
+                .map_or(u64::from(default), |value| value)
+        };
+        Self {
+            idle_exit: Duration::from_secs(number("idle_exit_seconds", defaults.idle_exit_seconds)),
+            stop_new_work: Duration::from_secs(
+                60 * number("stop_new_work_minutes", defaults.stop_new_work_minutes),
+            ),
+            deadline: Duration::from_secs(
+                60 * number("job_minutes", defaults.job_minutes)
+                    .saturating_sub(DEADLINE_MARGIN_MINUTES)
+                    .max(1),
+            ),
+        }
+    }
+}
+
+/// What the driver asks of the engine host. Every method returns the host's answer text, or the
+/// text of what went wrong; the driver never writes either to the job's log.
+pub trait JobHost {
+    /// Starts the engine host of the checkout and returns once it serves.
+    fn start(&mut self) -> Result<(), String>;
+    /// The `github status --json` document.
+    fn hosted_status(&mut self) -> Result<Value, String>;
+    /// Runs the give-back of [`crate::finish`] for this engine's lane of `kind`: at the job's
+    /// start (a claim an earlier run left) or at its end, with how the job ended and, for a usage
+    /// limit, when it resets (unix seconds), so lane starts are paused until then.
+    fn give_back(
+        &mut self,
+        kind: &str,
+        caller: Caller,
+        outcome: JobOutcome,
+        pause_until: Option<u64>,
+    ) -> Result<String, String>;
+    /// Sets the end class of the claim the lane of `kind` holds, so its release writes the note
+    /// of `class` ([`crate::finish::mark_end`]).
+    fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String>;
+    /// Cancels the workflow run `run`.
+    fn cancel_run(&mut self, run: &str) -> Result<String, String>;
+    /// Asks the host to publish the progress of this engine's live run for `kind`'s lane
+    /// ([`crate::progress`]): it writes at most every `progress_seconds`, only when the progress
+    /// changed, and never waits for the write budget. Answers what it did, for the detail file.
+    fn progress(&mut self, kind: &str) -> Result<String, String>;
+    /// Whether `hosted/cancel-<run id>` exists for the hosted run this job belongs to (a fresh
+    /// read, not the mirror of the last pruning fetch). `false` for a job with no run identity.
+    fn cancel_requested(&mut self) -> Result<bool, String>;
+    /// `github prepare`.
+    fn prepare(&mut self) -> Result<String, String>;
+    /// The runner preflight: the profile's install actions, then verify.
+    fn preflight(&mut self) -> Result<String, String>;
+    /// The trigger job's firing `firing`: claims the record `hosted/firing-<firing>` by a swap
+    /// and fires its trigger once ([`crate::triggers::run_firing`]). Answers what happened; a
+    /// claim another job won is an answer, not an error. Called once, only for a job started with
+    /// a firing, before its lane starts.
+    fn fire_firing(&mut self, firing: &str) -> Result<String, String>;
+    /// `lanes start --only-kind <kind>`.
+    fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError>;
+    /// `lanes status --json`.
+    fn lanes_status(&mut self) -> Result<Value, String>;
+    /// `lanes stop`.
+    fn stop_lanes(&mut self) -> Result<String, String>;
+    /// Stops the engine host at its job boundary.
+    fn stop_host(&mut self) -> Result<String, String>;
+    /// Keeps `text` (what the host said about `step`) in the host's detail file, out of the
+    /// job's log.
+    fn record(&mut self, step: &str, text: &str);
+}
+
+/// The driver's clock.
+pub trait JobClock {
+    /// The time since an arbitrary fixed point.
+    fn now(&self) -> Duration;
+    /// Waits `duration` before the next status read.
+    fn sleep(&self, duration: Duration);
+}
+
+/// The options of one job.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct JobOptions {
+    /// The lane kind this job runs; its lane is `<kind>-1`.
+    pub kind: String,
+    /// The time between two status reads.
+    pub poll: Duration,
+    /// The firing of the scheduled trigger that started this job, when it has one; it is named on
+    /// the job's first log line.
+    pub firing: Option<String>,
+}
+
+/// The state of the job's lane in one status read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaneView {
+    /// It works on a job.
+    Busy,
+    /// It holds its task and waits for this runner to start the task's worktree.
+    Starting,
+    /// It has no job: idle, or waiting with nothing to run.
+    Idle,
+    Paused,
+    Halted,
+    Stopped,
+    /// The status names no such lane, or the dispatcher's run ended.
+    Gone,
+}
+
+impl LaneView {
+    /// The view of lane `lane` in a `lanes status --json` document.
+    pub fn of(doc: &Value, lane: &str) -> Self {
+        let ended = doc["header"]["dispatcher"].as_str() == Some("ended");
+        let Some(entry) = doc["lanes"].as_array().and_then(|lanes| {
+            lanes
+                .iter()
+                .find(|entry| entry["id"].as_str() == Some(lane))
+        }) else {
+            return LaneView::Gone;
+        };
+        let has_job = entry["run"].as_str().is_some_and(|run| !run.is_empty());
+        match entry["state"].as_str().unwrap_or_default() {
+            "halted" => LaneView::Halted,
+            "paused" => LaneView::Paused,
+            "stopped" => LaneView::Stopped,
+            _ if ended => LaneView::Gone,
+            "running" => LaneView::Busy,
+            _ if has_job => LaneView::Busy,
+            "waiting"
+                if entry["task"].as_str().is_some()
+                    && entry["reason"].as_str() == Some(RUNNER_STARTS_TASK) =>
+            {
+                LaneView::Starting
+            }
+            _ => LaneView::Idle,
+        }
+    }
+
+    /// The word the job's log uses for it.
+    fn word(self) -> &'static str {
+        match self {
+            LaneView::Busy => "working",
+            LaneView::Starting => "starting its task",
+            LaneView::Idle => "idle",
+            LaneView::Paused => "paused",
+            LaneView::Halted => "halted",
+            LaneView::Stopped => "stopped",
+            LaneView::Gone => "gone",
+        }
+    }
+}
+
+/// The lane of `kind` on a hosted engine: always its first.
+pub fn lane_of(kind: &str) -> String {
+    format!("{kind}-1")
+}
+
+/// Runs one job over `host` and returns its exit code. `log` receives the lines of the job's log.
+pub fn run_job(
+    host: &mut dyn JobHost,
+    clock: &dyn JobClock,
+    options: &JobOptions,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    let started = clock.now();
+    match &options.firing {
+        Some(firing) => log(&format!(
+            "github job: kind {}, firing {firing}",
+            options.kind
+        )),
+        None => log(&format!("github job: kind {}", options.kind)),
+    }
+    if let Err(text) = host.start() {
+        host.record("start", &text);
+        log(
+            "github job: the engine host did not start; see its log (engine-host-*.log in the logs directory)",
+        );
+        return EXIT_NOT_READY;
+    }
+    log("github job: the engine host serves");
+    let code = run_started(host, clock, options, started, log);
+    match host.stop_host() {
+        Ok(text) => {
+            host.record("host stop", &text);
+            log("github job: the engine host was stopped");
+            code
+        }
+        Err(text) => {
+            host.record("host stop", &text);
+            log("github job: the engine host could not be stopped");
+            if code == EXIT_AT_REST {
+                EXIT_FAILED
+            } else {
+                code
+            }
+        }
+    }
+}
+
+/// Everything between the host's start and its stop.
+fn run_started(
+    host: &mut dyn JobHost,
+    clock: &dyn JobClock,
+    options: &JobOptions,
+    started: Duration,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    let timing = match host.hosted_status() {
+        Ok(doc) => JobTiming::from_status(&doc),
+        Err(text) => {
+            host.record("github status", &text);
+            log("github job: the hosted settings could not be read");
+            return EXIT_NOT_READY;
+        }
+    };
+    let steps: [(
+        &str,
+        &str,
+        fn(&mut dyn JobHost, &str) -> Result<String, String>,
+    ); 3] = [
+        ("give-back", "an earlier run's claim", |host, kind| {
+            host.give_back(kind, Caller::Start, JobOutcome::AtRest, None)
+        }),
+        ("prepare", "the clones and credentials", |host, _| {
+            host.prepare()
+        }),
+        ("preflight", "the runner preflight", |host, _| {
+            host.preflight()
+        }),
+    ];
+    for (step, what, call) in steps {
+        match call(host, &options.kind) {
+            Ok(text) => {
+                host.record(step, &text);
+                log(&format!("github job: {step}: done ({what})"));
+            }
+            Err(text) => {
+                host.record(step, &text);
+                log(&format!(
+                    "github job: {step} failed ({what}); see the detail file in the state directory"
+                ));
+                return EXIT_NOT_READY;
+            }
+        }
+    }
+    if let Some(firing) = &options.firing {
+        match host.fire_firing(firing) {
+            Ok(text) => {
+                host.record("firing", &text);
+                if text.starts_with("not fired") {
+                    log(&format!("github job: firing: {text}"));
+                } else {
+                    log("github job: firing: done (the trigger)");
+                }
+            }
+            Err(text) => {
+                // A claim that was taken is never fired again: the lane goes on.
+                host.record("firing", &text);
+                log(
+                    "github job: firing failed (the trigger); see the detail file in the state directory",
+                );
+            }
+        }
+    }
+    if !start_lanes(host, clock, options, log) {
+        return EXIT_NOT_READY;
+    }
+    let (code, outcome, pause_until) = watch(host, clock, options, &timing, started, log);
+    match host.give_back(&options.kind, Caller::End, outcome, pause_until) {
+        Ok(text) => {
+            host.record("give-back", &text);
+            log("github job: give-back: done (the job's end)");
+            code
+        }
+        Err(text) => {
+            host.record("give-back", &text);
+            log("github job: give-back failed (the job's end); the claim stays for the next job");
+            EXIT_FAILED
+        }
+    }
+}
+
+/// Starts the lane, trying again while the host is not ready for work yet (a restore at its start
+/// holds work back) for up to [`READY_WAIT`]; whether it started.
+fn start_lanes(
+    host: &mut dyn JobHost,
+    clock: &dyn JobClock,
+    options: &JobOptions,
+    log: &mut dyn FnMut(&str),
+) -> bool {
+    let first = clock.now();
+    loop {
+        let (text, not_yet) = match host.start_lanes(&options.kind) {
+            Ok(text) => {
+                host.record("lanes start", &text);
+                log("github job: lanes start: done (the lane)");
+                return true;
+            }
+            Err(LanesStartError::NotYet(text)) => (text, true),
+            Err(LanesStartError::Failed(text)) => (text, false),
+        };
+        host.record("lanes start", &text);
+        if not_yet && clock.now().saturating_sub(first) < READY_WAIT {
+            clock.sleep(options.poll);
+            continue;
+        }
+        log(if not_yet {
+            "github job: lanes start failed: the host was not ready for work in time"
+        } else {
+            "github job: lanes start failed (the lane); see the detail file in the state directory"
+        });
+        // The lanes may have started their dispatcher before the refusal.
+        if let Err(text) = host.stop_lanes() {
+            host.record("lanes stop", &text);
+        }
+        return false;
+    }
+}
+
+/// Polls the lane until it is at rest, stopping it when the rules say so. Answers the exit code
+/// and how the job ended, for its give-back.
+fn watch(
+    host: &mut dyn JobHost,
+    clock: &dyn JobClock,
+    options: &JobOptions,
+    timing: &JobTiming,
+    started: Duration,
+    log: &mut dyn FnMut(&str),
+) -> (i32, JobOutcome, Option<u64>) {
+    let lane = lane_of(&options.kind);
+    let mut idle_since: Option<Duration> = None;
+    let mut stop_sent = false;
+    let mut failures = 0;
+    let mut halted = false;
+    // How the job's work was ended early (the deadline or a usage limit, the first that came),
+    // with a usage limit's reset time.
+    let mut ended: Option<(EndClass, Option<u64>)> = None;
+    let mut last: Option<LaneView> = None;
+    let mut cancel_read_at: Option<Duration> = None;
+    // What the host last said of the progress, recorded when it changes.
+    let mut last_progress: Option<String> = None;
+    let outcome = |code: i32, halted: bool, ended: Option<(EndClass, Option<u64>)>| match ended {
+        Some((class, until)) => (code, JobOutcome::Ended(class), until),
+        None if halted => (code, JobOutcome::Halted, None),
+        None => (code, JobOutcome::AtRest, None),
+    };
+    loop {
+        let (view, doc) = match host.lanes_status() {
+            Ok(doc) => {
+                failures = 0;
+                (LaneView::of(&doc, &lane), doc)
+            }
+            Err(text) => {
+                host.record("lanes status", &text);
+                failures += 1;
+                if failures >= STATUS_FAILURES {
+                    log("github job: the lanes' status could not be read; giving up");
+                    return (EXIT_FAILED, JobOutcome::Ended(EndClass::RunnerLost), None);
+                }
+                clock.sleep(options.poll);
+                continue;
+            }
+        };
+        if last != Some(view) {
+            host.record("lanes status", &doc.to_string());
+            log(&format!("github job: lane {lane} is {}", view.word()));
+            last = Some(view);
+        }
+        let now = clock.now();
+        // The progress of the live run, published by the host when it is due and changed. A
+        // failure is recorded and dropped: the next tick publishes the newer state.
+        let progress = host.progress(&options.kind).unwrap_or_else(|text| text);
+        if last_progress.as_deref() != Some(progress.as_str()) {
+            host.record("progress", &progress);
+            last_progress = Some(progress);
+        }
+        let cancelled = ended.is_none()
+            && cancel_read_at.is_none_or(|at| now.saturating_sub(at) >= CANCEL_READ_EVERY)
+            && {
+                cancel_read_at = Some(now);
+                match host.cancel_requested() {
+                    Ok(found) => found,
+                    Err(text) => {
+                        host.record("cancel record", &text);
+                        false
+                    }
+                }
+            };
+        if ended.is_none() {
+            let limit = lane_entry(&doc, &lane).and_then(|entry| entry.get(USAGE_LIMIT_KEY));
+            let early = if cancelled {
+                log("github job: a cancel record names this run: giving its task back");
+                Some((EndClass::Cancelled, None))
+            } else if let Some(limit) = limit {
+                log("github job: the lane's run reached a usage limit: giving its task back");
+                Some((EndClass::UsageLimit, limit["until"].as_u64()))
+            } else if now.saturating_sub(started) >= timing.deadline {
+                log("github job: the job's time is up (job_minutes - 20): giving its task back");
+                Some((EndClass::JobTimeLimit, None))
+            } else {
+                None
+            };
+            if let Some((class, until)) = early {
+                ended = Some((class, until));
+                end_work(host, options, &doc, &lane, class, stop_sent, log);
+                stop_sent = true;
+            }
+        }
+        let reason = match view {
+            LaneView::Halted => {
+                halted = true;
+                Some("the lane halted")
+            }
+            LaneView::Paused => Some("the lane is paused"),
+            LaneView::Stopped | LaneView::Gone => {
+                if !stop_sent {
+                    // At rest without being asked: stop it anyway, so nothing new starts.
+                    send_stop(host, "the lane is at rest", log);
+                }
+                let code = if halted { EXIT_FAILED } else { EXIT_AT_REST };
+                return outcome(code, halted, ended);
+            }
+            LaneView::Idle => {
+                let since = *idle_since.get_or_insert(now);
+                (now.saturating_sub(since) >= timing.idle_exit).then_some("the lane is idle")
+            }
+            LaneView::Busy | LaneView::Starting => {
+                idle_since = None;
+                None
+            }
+        };
+        let reason = reason.or_else(|| {
+            (now.saturating_sub(started) >= timing.stop_new_work)
+                .then_some("no new work after stop_new_work_minutes")
+        });
+        if let Some(reason) = reason
+            && !stop_sent
+        {
+            stop_sent = true;
+            if !send_stop(host, reason, log) {
+                return outcome(EXIT_FAILED, halted, ended);
+            }
+        }
+        if stop_sent && matches!(view, LaneView::Halted | LaneView::Paused) {
+            // A halted or paused lane keeps its state after the stop: it is at rest.
+            let code = if halted { EXIT_FAILED } else { EXIT_AT_REST };
+            return outcome(code, halted, ended);
+        }
+        clock.sleep(options.poll);
+    }
+}
+
+/// The entry of lane `lane` in a `lanes status --json` document.
+fn lane_entry<'a>(doc: &'a Value, lane: &str) -> Option<&'a Value> {
+    doc["lanes"]
+        .as_array()?
+        .iter()
+        .find(|entry| entry["id"].as_str() == Some(lane))
+}
+
+/// The job's work ended early, at its deadline (`JobTimeLimit`) or at a usage limit of its run
+/// (`UsageLimit`): `class` is set for the claim's release, the lane's live run (as `doc` shows
+/// it) is cancelled and the lane stopped, so it comes to rest and the job's give-back follows. A
+/// step the host refuses is recorded; the give-back still runs.
+fn end_work(
+    host: &mut dyn JobHost,
+    options: &JobOptions,
+    doc: &Value,
+    lane: &str,
+    class: EndClass,
+    stop_sent: bool,
+    log: &mut dyn FnMut(&str),
+) {
+    let (step, stop_reason) = match class {
+        EndClass::UsageLimit => ("usage limit", "the lane's run reached a usage limit"),
+        EndClass::Cancelled => ("cancel request", "a cancel record names this run"),
+        _ => ("time limit", "the job's time is up"),
+    };
+    match host.mark_end(&options.kind, class) {
+        Ok(text) => host.record(step, &text),
+        Err(text) => {
+            host.record(step, &text);
+            log(&format!("github job: the {step} class could not be set"));
+        }
+    }
+    if !stop_sent {
+        send_stop(host, stop_reason, log);
+    }
+    let run = lane_entry(doc, lane)
+        .and_then(|entry| entry["run"].as_str())
+        .filter(|run| !run.is_empty())
+        .map(str::to_string);
+    if let Some(run) = run {
+        match host.cancel_run(&run) {
+            Ok(text) => {
+                host.record("cancel", &text);
+                log("github job: the lane's live run was cancelled");
+            }
+            Err(text) => {
+                host.record("cancel", &text);
+                log("github job: the lane's live run could not be cancelled");
+            }
+        }
+    }
+}
+
+/// Sends `lanes stop`; whether it was taken.
+fn send_stop(host: &mut dyn JobHost, reason: &str, log: &mut dyn FnMut(&str)) -> bool {
+    match host.stop_lanes() {
+        Ok(text) => {
+            host.record("lanes stop", &text);
+            log(&format!("github job: lanes stop sent: {reason}"));
+            true
+        }
+        Err(text) => {
+            host.record("lanes stop", &text);
+            log("github job: lanes stop was refused");
+            false
+        }
+    }
+}

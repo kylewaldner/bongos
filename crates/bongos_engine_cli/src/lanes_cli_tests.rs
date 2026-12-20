@@ -27,6 +27,11 @@ struct Fake {
     pools: bool,
     work: bool,
     repository: bool,
+    github: bool,
+    /// The settings of a runner engine, read instead of the machine's when set.
+    runner: Option<Value>,
+    /// Whether the named checkout's `main` is under the github authority, when it is known.
+    under_github: Option<bool>,
     misses: RefCell<Vec<String>>,
     projects: Vec<ProjectRef>,
     cwd: PathBuf,
@@ -73,6 +78,9 @@ impl Fake {
             pools: true,
             work: true,
             repository: true,
+            github: true,
+            runner: None,
+            under_github: None,
             misses: RefCell::new(Vec::new()),
             projects: vec![project("p1", "/work/one")],
             cwd: PathBuf::from("/elsewhere"),
@@ -186,6 +194,18 @@ impl Env for Fake {
 
     fn project_repository_enabled(&self) -> bool {
         self.repository
+    }
+
+    fn github_lanes_enabled(&self) -> bool {
+        self.github
+    }
+
+    fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
+        self.runner.clone()
+    }
+
+    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+        self.under_github
     }
 
     fn now(&self) -> String {
@@ -720,7 +740,7 @@ fn only_the_lanes_words_are_taken() {
     assert!(is_lanes_word(Some("run")));
     assert!(is_lanes_word(Some("host")));
     for word in [
-        "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
+        "trigger", "queue", "pool", "profile", "wait", "decision", "ledger", "github",
     ] {
         assert!(is_lanes_word(Some(word)), "{word}");
     }
@@ -1894,7 +1914,8 @@ fn the_projects_include_the_engines_started_from_a_checkout() {
                 name: "checkout".into(),
                 folder: "/runner/checkout".into(),
                 state: "/cache/aaaaaaaaaaaa/state".into(),
-                checkout: None,
+                // Its checkout, so a later command reads the runner settings from it.
+                checkout: Some("/runner/checkout".into()),
             },
         ]
     );
@@ -1973,13 +1994,14 @@ fn a_checkout_project_keeps_its_state_in_the_checkout_cache() {
 
     assert_eq!(
         project.state,
-        crate::checkout_cache_dir(Path::new("/state"), Path::new("/code/app"))
+        crate::checkout_cache_dir(Path::new("/state"), Path::new("/code/app")).join("state")
     );
     assert_eq!(
         project.state,
         Path::new("/state")
             .join("engine-checkouts")
             .join(crate::project_hex("/code/app"))
+            .join("state")
     );
 }
 
@@ -2025,4 +2047,402 @@ fn a_start_word_for_a_checkout_starts_a_host() {
         fake.log()[0],
         "start_host app-id bongos lanes start hand_over=false"
     );
+}
+
+const GITHUB_VERBS: [&str; 7] = [
+    "requirements",
+    "status",
+    "dispatch",
+    "job",
+    "finish",
+    "prepare",
+    "verify-job",
+];
+
+#[test]
+fn there_are_eleven_words_and_the_usage_lists_each() {
+    assert_eq!(WORDS.len(), 11);
+    let usage = usage();
+    for word in WORDS {
+        assert!(is_lanes_word(Some(word)), "{word}");
+        assert!(
+            usage
+                .lines()
+                .any(|line| line.trim_start().starts_with(word)),
+            "{word} is not in the usage:\n{usage}"
+        );
+    }
+}
+
+#[test]
+fn the_github_word_is_refused_while_its_setting_is_off() {
+    let mut fake = Fake::new();
+    fake.github = false;
+    for verb in GITHUB_VERBS {
+        let outcome = fake.run(&format!("github {verb}"));
+        assert_eq!(outcome.code, EXIT_REFUSED, "{verb}");
+        assert_eq!(outcome.stderr, format!("{GITHUB_OFF}\n"), "{verb}");
+    }
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+    // The other words do not look at the setting.
+    assert_eq!(fake.run("lanes status").code, EXIT_DONE);
+}
+
+#[test]
+fn the_github_lanes_default_is_the_one_of_default_json() {
+    let defaults: Value =
+        serde_json_lenient::from_str(include_str!("../../../assets/settings/default.json"))
+            .expect("default.json parses");
+    assert_eq!(
+        defaults["github_lanes"]["enabled"].as_bool(),
+        Some(GITHUB_LANES_DEFAULT)
+    );
+}
+
+#[test]
+fn a_runner_engine_reads_its_settings_from_the_runner_settings_not_the_machine() {
+    // The machine's settings file turns hosted lanes off; the profile's runner settings turn them
+    // on, and they win.
+    let mut fake = Fake::new();
+    fake.github = false;
+    fake.runner = Some(json!({ "github_lanes": { "enabled": true } }));
+    assert_eq!(fake.run("github status").code, EXIT_DONE);
+
+    // The other way round: runner settings that turn them off leave them off, whatever the
+    // machine says.
+    let mut fake = Fake::new();
+    fake.runner = Some(json!({ "github_lanes": { "enabled": false } }));
+    let outcome = fake.run("github status");
+    assert_eq!(outcome.code, EXIT_REFUSED);
+    assert_eq!(outcome.stderr, format!("{GITHUB_OFF}\n"));
+
+    // Runner settings that do not name them keep their default, on as in `default.json`, though
+    // the machine has them off.
+    let mut fake = Fake::new();
+    fake.github = false;
+    fake.runner = Some(json!({ "lanes": { "reevaluate_interval": 2 } }));
+    assert_eq!(fake.run("github status").code, EXIT_DONE);
+    // A section they do not name keeps its default: lanes are on.
+    assert_eq!(fake.run("lanes status").code, EXIT_DONE);
+
+    // A section they turn off is off, though the machine has it on.
+    fake.runner = Some(json!({ "lanes": { "enabled": false } }));
+    let outcome = fake.run("lanes status");
+    assert_eq!(outcome.code, EXIT_REFUSED);
+    assert_eq!(outcome.stderr, format!("{LANES_OFF}\n"));
+}
+
+#[test]
+fn the_runner_settings_are_those_of_the_one_profile_listing_the_label() {
+    let profile = |name: &str, labels: &str, settings: &str| {
+        (
+            name.to_string(),
+            format!("schema = 1\nname = \"{name}\"\n\n[runner]\nlabels = [{labels}]\n{settings}"),
+        )
+    };
+    let runner = profile(
+        "runner",
+        "\"gh-linux\"",
+        "\n[runner.settings.github_lanes]\nenabled = true\n\n[runner.settings.lanes]\nreevaluate_interval = 2\n",
+    );
+    let desk = profile("desk", "\"mac\"", "");
+    let broken = (
+        "broken".to_string(),
+        "schema = 1\nname = \"x\"\nspeed = 3\n[runner]\nlabels = [\"gh-linux\"]\n".to_string(),
+    );
+
+    assert_eq!(
+        runner_settings_of("gh-linux", &[desk.clone(), runner.clone(), broken]),
+        Some(json!({ "github_lanes": { "enabled": true }, "lanes": { "reevaluate_interval": 2 } }))
+    );
+    // A label with no settings table: empty settings, every section at its default.
+    assert_eq!(
+        runner_settings_of("mac", &[desk.clone(), runner.clone()]),
+        Some(json!({}))
+    );
+    // No profile, or several, list the label: none.
+    assert_eq!(runner_settings_of("other", &[desk, runner.clone()]), None);
+    let twin = profile("twin", "\"gh-linux\"", "");
+    assert_eq!(runner_settings_of("gh-linux", &[runner, twin]), None);
+    assert_eq!(runner_settings_of("gh-linux", &[]), None);
+}
+
+#[test]
+fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
+    let fake = Fake::new();
+    // `job`, `dispatch`, `verify-job` and `finish` are process modes of their own: they start the
+    // host (see below).
+    let verbs: Vec<&str> = GITHUB_VERBS
+        .into_iter()
+        .filter(|verb| !matches!(*verb, "job" | "dispatch" | "verify-job" | "finish"))
+        .collect();
+    for verb in &verbs {
+        let outcome = fake.run(&format!("github {verb}"));
+        assert_eq!(outcome.code, EXIT_DONE, "{verb}");
+    }
+    assert_eq!(
+        fake.log(),
+        verbs
+            .iter()
+            .map(|verb| format!("read_mode p1 github {verb}"))
+            .collect::<Vec<_>>()
+    );
+    let fake = Fake::new();
+    fake.run("github requirements --json");
+    assert_eq!(fake.log(), ["read_mode p1 github requirements --json"]);
+}
+
+#[test]
+fn github_requirements_and_status_go_to_the_writer_as_the_github_command() {
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("github requirements --json").code, EXIT_DONE);
+    assert_eq!(fake.run("github status").code, EXIT_DONE);
+    assert_eq!(fake.run("github prepare").code, EXIT_DONE);
+    let sent = fake.sent();
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "requirements");
+    assert_eq!(payload["json"], true);
+    assert_eq!(extension_of(&sent[1]).1["verb"], "status");
+    assert_eq!(extension_of(&sent[2]).1["verb"], "prepare");
+}
+
+#[test]
+fn github_dispatch_sends_one_pass_to_a_live_writer_and_leaves_it_running() {
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("github dispatch --report").code, EXIT_DONE);
+    assert_eq!(fake.run("github dispatch").code, EXIT_DONE);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "dispatch");
+    assert_eq!(payload["report"], true);
+    assert_eq!(extension_of(&sent[1]).1["report"], false);
+    assert!(
+        !fake.log().iter().any(|line| line.starts_with("start_host")),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_dispatch_with_no_writer_starts_a_host_for_the_pass() {
+    let fake = Fake::new();
+    fake.run("github dispatch");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github dispatch hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_dispatch_refuses_an_unknown_argument_and_starts_nothing() {
+    let fake = Fake::new();
+    let outcome = fake.run("github dispatch --now");
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(outcome.stderr.contains("--report"), "{}", outcome.stderr);
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+#[test]
+fn github_verify_job_needs_a_nonce_and_starts_nothing_without_one() {
+    let fake = Fake::new();
+    let outcome = fake.run("github verify-job");
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(outcome.stderr.contains("--nonce"), "{}", outcome.stderr);
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+#[test]
+fn github_verify_job_sends_its_nonce_to_a_live_writer() {
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("github verify-job --nonce n65").code, EXIT_DONE);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "verify-job");
+    assert_eq!(payload["nonce"], "n65");
+}
+
+#[test]
+fn github_verify_job_with_no_writer_starts_a_host_for_the_job() {
+    let fake = Fake::new();
+    fake.run("github verify-job --nonce n65");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github verify-job hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_finish_sends_the_give_back_to_a_live_writer_and_leaves_it_running() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("github finish --kind build --class usage-limit --until 1700");
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "give-back");
+    assert_eq!(payload["caller"], "finish");
+    assert_eq!(payload["kind"], "build");
+    assert_eq!(payload["outcome"], "usage-limit");
+    assert_eq!(payload["until"], 1700);
+    assert!(
+        !fake.log().iter().any(|line| line.starts_with("start_host")),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn the_give_back_and_prepare_wait_past_the_write_budget_for_their_answer() {
+    // A give-back's release waits for a slot of the remote's write budget (a sliding minute)
+    // after the job's own writes: the plain answer timeout gave up on it and sent it again.
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("github finish --kind build").code, EXIT_DONE);
+    assert_eq!(fake.run("github prepare").code, EXIT_DONE);
+    assert_eq!(fake.run("github status").code, EXIT_DONE);
+    let sent = fake.sent();
+    assert_eq!(answer_timeout(&sent[0]), SLOW_ANSWER_TIMEOUT);
+    assert_eq!(answer_timeout(&sent[1]), SLOW_ANSWER_TIMEOUT);
+    assert_eq!(answer_timeout(&sent[2]), ANSWER_TIMEOUT);
+    assert!(SLOW_ANSWER_TIMEOUT > std::time::Duration::from_secs(60));
+    assert_eq!(
+        answer_timeout(&json!({ "lanes": { "verb": "status" } })),
+        ANSWER_TIMEOUT
+    );
+}
+
+#[test]
+fn github_finish_with_no_writer_starts_a_host_for_the_give_back() {
+    // The job's own host has stopped when the workflow's finish step runs.
+    let fake = Fake::new();
+    fake.run("github finish");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github finish hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_finish_refuses_an_unknown_class_and_starts_nothing() {
+    let fake = Fake::new();
+    for args in ["--class lost", "--until soon", "--kind", "--now"] {
+        let outcome = fake.run(&format!("github finish {args}"));
+        assert_eq!(outcome.code, EXIT_USAGE, "{args}");
+    }
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+#[test]
+fn github_job_needs_a_kind_and_starts_nothing_without_one() {
+    let fake = Fake::new();
+    let outcome = fake.run("github job");
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(outcome.stderr.contains("--kind"), "{}", outcome.stderr);
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+/// The shapes the generated workflow files call (`github dispatch --project`, `github job
+/// --project --kind [--firing]` and a bare `github finish`) are all accepted by the word.
+#[test]
+fn the_generated_workflows_command_shapes_parse() {
+    let parse = |line: &str| {
+        let args = std::iter::once("bongos").chain(line.split_whitespace());
+        LanesCli::try_parse_from(args).map_err(|error| error.to_string())
+    };
+    let job = parse("github job --project /p --kind implement").unwrap();
+    assert_eq!(job.project.as_deref(), Some("/p"));
+    let fired = parse("github job --project /p --kind implement --firing f1").unwrap();
+    let Word::Github {
+        verb: GithubWord::Job { kind, firing },
+    } = fired.word
+    else {
+        panic!("not a job");
+    };
+    assert_eq!(kind.as_deref(), Some("implement"));
+    assert_eq!(firing.as_deref(), Some("f1"));
+    let dispatch = parse("github dispatch --project /p").unwrap();
+    assert_eq!(dispatch.project.as_deref(), Some("/p"));
+    let Word::Github {
+        verb: GithubWord::Dispatch { args },
+    } = dispatch.word
+    else {
+        panic!("not a dispatch");
+    };
+    assert!(args.is_empty(), "--project is not swallowed: {args:?}");
+    let verify = parse("github verify-job --project /p --nonce n1").unwrap();
+    assert_eq!(verify.project.as_deref(), Some("/p"));
+    let Word::Github {
+        verb: GithubWord::VerifyJob { args },
+    } = verify.word
+    else {
+        panic!("not a verify job");
+    };
+    assert_eq!(args, ["--nonce", "n1"]);
+    let finish = parse("github finish").unwrap();
+    assert!(matches!(
+        finish.word,
+        Word::Github {
+            verb: GithubWord::Finish { .. }
+        }
+    ));
+}
+
+#[test]
+fn a_hosted_process_on_a_checkout_under_local_authority_is_refused_before_any_host_starts() {
+    for words in [
+        "github job --kind build",
+        "github dispatch",
+        "github verify-job --nonce n",
+        "github finish",
+    ] {
+        let mut fake = Fake::new();
+        fake.under_github = Some(false);
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_REFUSED, "{words}");
+        assert_eq!(
+            outcome.stderr,
+            format!("{}\n", bongos_hosted::github_words::AUTHORITY_REFUSAL),
+            "{words}"
+        );
+        assert!(fake.log().is_empty(), "{words}: {:?}", fake.log());
+    }
+}
+
+#[test]
+fn the_authority_of_a_project_toml_is_read_from_its_authority_table() {
+    assert_eq!(
+        names_github_authority("schema = 1\n[authority]\nsystem = \"github\"\nhandoff = 1\n"),
+        Some(true)
+    );
+    // A GitHub URL elsewhere in the file is not the authority.
+    assert_eq!(
+        names_github_authority("[code_repository.demo]\nurl = \"https://github.com/o/r.git\"\n"),
+        Some(false)
+    );
+    assert_eq!(names_github_authority("not = [toml"), None);
+}
+
+#[test]
+fn github_generate_files_prints_each_written_path_and_needs_no_project() {
+    let directory = tempfile::tempdir().unwrap();
+    let fake = Fake::new();
+    let outcome = fake.run(&format!(
+        "github generate-files owner/name {}",
+        directory.path().display()
+    ));
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    let paths: Vec<&str> = outcome.stdout.lines().collect();
+    assert!(!paths.is_empty());
+    for path in paths {
+        assert!(std::path::Path::new(path).is_file(), "{path}");
+    }
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
 }

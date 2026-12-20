@@ -4,6 +4,7 @@
 //! task start hooks and the wait arrival lookups. Nothing here depends on a UI crate.
 
 pub mod blockers_engine;
+pub mod branch_sync;
 pub mod changes_engine;
 pub mod code_root;
 pub mod engine;
@@ -11,6 +12,7 @@ pub mod move_commands_engine;
 pub mod oneoffs_engine;
 pub mod opening;
 pub mod overview;
+pub mod pr_watch;
 pub mod project_repos;
 pub mod projects_engine;
 pub mod rebase_engine;
@@ -28,6 +30,8 @@ pub mod worktrees_engine;
 
 #[cfg(test)]
 mod headless_tests;
+#[cfg(test)]
+mod pr_watch_tests;
 
 use std::sync::Arc;
 
@@ -56,6 +60,13 @@ pub use worktrees_engine::start_task_headless;
 /// so the projects it opens see them.
 pub fn init(fs: Arc<dyn Fs>, dirs: WorkDirs, cx: &mut App) {
     WorkSettings::register(cx);
+    cx.set_global(repositories_engine::RepositorySource::new(
+        std::env::var("BONGOS_RUNNER_LABEL")
+            .ok()
+            .map(|label| label.trim().to_string())
+            .filter(|label| !label.is_empty()),
+        paths::state_dir().clone(),
+    ));
     bongos_project_repo::init(cx);
     root_engine::clean_stale_conversions(dirs.projects.clone(), cx);
     project_repos::follow_authority(cx);

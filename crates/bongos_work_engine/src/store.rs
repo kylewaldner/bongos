@@ -515,7 +515,7 @@ impl WorkStore {
         }
         let settings = WorkSettings::get_global(cx);
         let current = (
-            settings.repositories.clone(),
+            crate::repositories_engine::RepositorySource::checked_out(cx),
             settings.default_worktree_root.clone(),
         );
         if self.overview_settings.as_ref() != Some(&current) {
@@ -535,12 +535,11 @@ impl WorkStore {
             return;
         }
         let settings = WorkSettings::get_global(cx);
-        self.overview_settings = Some((
-            settings.repositories.clone(),
-            settings.default_worktree_root.clone(),
-        ));
+        let repositories = crate::repositories_engine::RepositorySource::checked_out(cx);
+        self.overview_settings =
+            Some((repositories.clone(), settings.default_worktree_root.clone()));
         let inputs = Inputs {
-            repositories: settings.repositories.clone(),
+            repositories: repositories.clone(),
             layout: Layout {
                 default_root: settings.default_worktree_root.clone(),
                 home: util::paths::home_dir().clone(),
@@ -549,8 +548,7 @@ impl WorkStore {
             tree: self.snapshot(),
             known: self.git_dirs.clone(),
             poll_decider: self.poll_decider,
-            layers: settings
-                .repositories
+            layers: repositories
                 .iter()
                 .map(|repository| overview::RootLayers::decided(&repository.name, cx))
                 .collect(),

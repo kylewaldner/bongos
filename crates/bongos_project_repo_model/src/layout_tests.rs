@@ -27,3 +27,10 @@ fn working_copies_never_sit_inside_the_repository() {
     assert!(!DEFAULT_WORKING_COPIES_TEMPLATE.starts_with(DEFAULT_REPOSITORY_TEMPLATE));
     assert_eq!(GITATTRIBUTES_CONTENTS, "* text=auto\n");
 }
+
+#[test]
+fn a_hosted_workflow_file_needs_a_name() {
+    assert!(is_hosted_workflow_file(".github/workflows/bongos-a.yml"));
+    assert!(!is_hosted_workflow_file(".github/workflows/bongos-.yml"));
+    assert!(!is_hosted_workflow_file(".github/workflows/bongos-a/b.yml"));
+}

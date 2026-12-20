@@ -17,7 +17,8 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::definitions::{
-    DefinitionError, SHIPPED_FILES, materialize, new_definition_from, validate_definitions,
+    DefinitionError, SHIPPED_FILES, definition_hash, materialize, new_definition_from,
+    shipped_definition_hash, shipped_definition_text, validate_definitions,
 };
 use crate::shipped::{
     DISPATCHERS, FILES, HEAL, INVESTIGATE_THROUGHPUT, LANDING_WORKFLOWS, PROGRESS_REPORT,
@@ -456,9 +457,13 @@ fn implement_tasks_is_one_agent_node() {
     assert_eq!(run.started.len(), 1);
 }
 
+/// The pull request `publish` hands on in the scripted runs.
+const SHIPPED_PR: &str = "https://github.com/acme/widgets/pull/7";
+
 fn ship_pr_run() -> FakeRunner {
     let mut run = runner("ship-pr");
-    run.script("rebase", [ok(json!({ "result": "unchanged" }))])
+    run.script("publish", [ok(json!({ "pr": SHIPPED_PR }))])
+        .script("rebase", [ok(json!({ "result": "unchanged" }))])
         .script("resolve", [ok(json!({ "summary": "resolved" }))])
         .script("push", [ok(json!({ "result": "pushed" }))])
         .script("ci", [ok(json!({ "result": "green" }))])
@@ -474,7 +479,7 @@ fn ship_pr_merges_a_green_pr_and_waits_for_the_deploy() {
     let state = run.run();
     assert_succeeded(&state);
     let order: Vec<_> = run.started.iter().map(|key| key.node.as_str()).collect();
-    assert_eq!(order, ["rebase", "ci", "merge", "deploy"]);
+    assert_eq!(order, ["publish", "rebase", "ci", "merge", "deploy"]);
     assert!(
         definition("ship-pr")
             .node("merge")
@@ -521,7 +526,9 @@ fn ship_pr_fixes_a_red_check_pushes_and_checks_again() {
     let order: Vec<_> = run.started.iter().map(|key| key.node.as_str()).collect();
     assert_eq!(
         order,
-        ["rebase", "ci", "fix", "push", "ci", "merge", "deploy"]
+        [
+            "publish", "rebase", "ci", "fix", "push", "ci", "merge", "deploy"
+        ]
     );
 }
 
@@ -533,7 +540,9 @@ fn ship_pr_resolves_a_rebase_conflict_with_an_agent() {
     let order: Vec<_> = run.started.iter().map(|key| key.node.as_str()).collect();
     assert_eq!(
         order,
-        ["rebase", "resolve", "push", "ci", "merge", "deploy"]
+        [
+            "publish", "rebase", "resolve", "push", "ci", "merge", "deploy"
+        ]
     );
 }
 
@@ -559,9 +568,59 @@ fn ship_pr_fails_when_the_push_is_rejected_or_the_merge_is_blocked() {
     assert!(failed_end(&run.run()).contains("could not be merged"));
 }
 
+/// `ship PR` and `babysit PR` start with `publish`, whose `pr` is the task's pull request; no
+/// node, script or prompt reads `inputs.pr` (empty for a task whose pull request publish opened),
+/// and the merge takes the method the task's repository declares.
+#[test]
+fn ship_and_babysit_start_with_publish_and_read_its_pull_request() {
+    for dir in ["ship-pr", "babysit-pr"] {
+        let definition = definition(dir);
+        assert_eq!(definition.start_node(), "publish", "{dir}");
+        let publish = definition.node("publish").unwrap();
+        assert_eq!(publish.use_node.as_ref().unwrap().value, "publish");
+        let pr = publish.output.iter().find(|field| field.name == "pr");
+        assert!(pr.is_some_and(|field| !field.optional), "{dir}");
+        assert!(
+            contents(dir, DEFINITION_FILE).contains("outcome = \"pr\""),
+            "{dir}"
+        );
+        for (relative, text) in files_of(template(dir).unwrap()) {
+            assert!(!text.contains("inputs.pr"), "{dir}/{relative}");
+            assert!(!text.contains("[\"inputs\"]"), "{dir}/{relative}");
+        }
+        for node in definition
+            .nodes
+            .iter()
+            .filter(|node| node.name != "publish")
+        {
+            if node.script.is_some() || node.use_node.is_some() {
+                assert_eq!(
+                    node.with.get("pr").and_then(toml::Value::as_str),
+                    Some("{{nodes.publish.pr}}"),
+                    "{dir}/{}",
+                    node.name
+                );
+            }
+        }
+        let merge = definition.node("merge").unwrap();
+        assert_eq!(
+            merge.with.get("method").and_then(toml::Value::as_str),
+            Some("{{inputs.merge_method}}")
+        );
+        assert!(
+            definition
+                .inputs
+                .iter()
+                .any(|input| input.name == "merge_method" && input.from == "task.merge_method"),
+            "{dir}"
+        );
+    }
+}
+
 fn babysit_run() -> FakeRunner {
     let mut run = runner("babysit-pr");
-    run.script("check", [ok(json!({ "result": "green" }))])
+    run.script("publish", [ok(json!({ "pr": SHIPPED_PR }))])
+        .script("check", [ok(json!({ "result": "green" }))])
         .script("fix", [ok(json!({ "summary": "fixed" }))])
         .script("push", [ok(json!({ "result": "pushed" }))])
         .script("merge", [ok(json!({ "result": "merged" }))]);
@@ -1078,4 +1137,36 @@ fn no_shipped_definition_turns_healing_on() {
         checked += 1;
     }
     assert!(checked >= 10, "{checked}");
+}
+
+/// The hash of a shipped definition by its name is the hash a run copied from its folder records,
+/// and the text by name and hash is its `workflow.toml`; a name bongos does not ship has neither.
+#[test]
+fn the_shipped_hash_of_each_definition_is_the_hash_of_its_folder() {
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let shipped = dirs.shipped.unwrap();
+    let mut folders: Vec<&str> = SHIPPED_FILES
+        .iter()
+        .filter_map(|file| file.path.split_once('/').map(|(dir, _)| dir))
+        .collect();
+    folders.sort_unstable();
+    folders.dedup();
+    let mut checked = 0;
+    for folder in folders {
+        let Some(text) = FILES
+            .iter()
+            .find(|file| file.path == format!("{folder}/{DEFINITION_FILE}"))
+            .map(|file| file.contents)
+        else {
+            continue;
+        };
+        let name = parse(text).unwrap().name;
+        let hash = definition_hash(&shipped.join(folder));
+        assert_eq!(shipped_definition_hash(&name), Some(hash.clone()), "{name}");
+        assert_eq!(shipped_definition_text(&name, &hash), Some(text), "{name}");
+        assert_eq!(shipped_definition_text(&name, "fnv1a64:0"), None, "{name}");
+        checked += 1;
+    }
+    assert!(checked >= 5, "{checked}");
+    assert_eq!(shipped_definition_hash("not-shipped"), None);
 }

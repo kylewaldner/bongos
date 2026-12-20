@@ -530,6 +530,10 @@ impl PoolsParticipant {
                 )));
             }
             triggers.set_conditions(crate::trigger_conditions::ConditionDecls::global());
+            // Under a hosted job only the dispatcher pass sweeps the timers.
+            triggers.set_hosted_role(crate::HostedRole::from_value(
+                std::env::var(crate::HOSTED_ROLE_VARIABLE).ok().as_deref(),
+            ));
             triggers
         });
         Some((book, make))

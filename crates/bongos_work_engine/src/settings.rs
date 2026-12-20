@@ -42,6 +42,22 @@ pub struct Repository {
     /// The worktree root template of the repository's tasks; `None` uses
     /// [`WorkSettings::default_worktree_root`].
     pub worktree_root: Option<String>,
+    /// The clone URL the project declares for the repository; `None` for a machine entry the
+    /// project does not declare.
+    pub url: Option<String>,
+    /// The default branch the project declares, read before the checkout's `origin/HEAD`.
+    pub default_branch: Option<String>,
+    /// The merge method the project declares (`squash`, `merge` or `rebase`).
+    pub merge_method: Option<String>,
+    /// The token name the project declares for pushing and merging.
+    pub token: Option<String>,
+}
+
+impl Repository {
+    /// Whether the repository has a checkout path on this machine.
+    pub fn has_path(&self) -> bool {
+        !self.path.trim().is_empty()
+    }
 }
 
 impl From<&WorkRepositoryContent> for Repository {
@@ -57,6 +73,10 @@ impl From<&WorkRepositoryContent> for Repository {
                 .clone()
                 .unwrap_or_else(|| DEFAULT_BRANCH_TEMPLATE.to_string()),
             worktree_root: template(content.worktree_root.as_deref()),
+            url: None,
+            default_branch: None,
+            merge_method: None,
+            token: None,
         }
     }
 }

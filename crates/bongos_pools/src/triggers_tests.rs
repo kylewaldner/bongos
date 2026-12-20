@@ -288,6 +288,10 @@ pub(crate) struct TestTriggerHost {
     pub(crate) lanes_hold: RefCell<Option<oneshot::Receiver<Result<(), String>>>>,
     /// What was sent to the writer of the moment, when this process no longer wrote.
     pub(crate) sent: RefCell<Vec<TriggersCommand>>,
+    /// Where each declared repository's branch tips are asked for, by repository name.
+    pub(crate) push_remotes: RefCell<BTreeMap<String, crate::trigger_push::PushRemote>>,
+    /// How many times a push trigger asked for a repository's remote.
+    pub(crate) push_asked: Cell<u32>,
 }
 
 impl TestTriggerHost {
@@ -300,6 +304,8 @@ impl TestTriggerHost {
             lanes_refusal: RefCell::default(),
             lanes_hold: RefCell::default(),
             sent: RefCell::default(),
+            push_remotes: RefCell::default(),
+            push_asked: Cell::new(0),
         }
     }
 }
@@ -314,6 +320,11 @@ impl TriggerHost for TestTriggerHost {
 
     fn project_unattended(&self, _cx: &App) -> bool {
         self.unattended.get()
+    }
+
+    fn push_remote(&self, repository: &str, _cx: &App) -> Option<crate::trigger_push::PushRemote> {
+        self.push_asked.set(self.push_asked.get() + 1);
+        self.push_remotes.borrow().get(repository).cloned()
     }
 
     fn start_lanes(
@@ -815,6 +826,8 @@ fn a_firing_marker_counts_as_active(cx: &mut TestAppContext) {
                 key: None,
                 pending: None,
                 previous_copied: None,
+                tip: None,
+                previous_tip: None,
             });
             put_record(tx, "nightly", &record)
         })

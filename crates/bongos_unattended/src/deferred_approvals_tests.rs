@@ -916,3 +916,41 @@ fn the_engine_hook_refuses_only_a_run_halted_for_a_deferred_approval(cx: &mut Te
         assert!(DeferredApprovalHook::refuse("r1", None, cx).is_ok());
     });
 }
+
+// Under a project whose approvals are given elsewhere, a gate a project rule closed in the same
+// write it opened replays as closed and does not halt the run; a gate left open halts it as
+// before.
+#[test]
+fn a_gate_closed_by_project_policy_does_not_halt_and_an_open_one_does() {
+    let github = FakeSystem::github();
+    let review = NodeKey::new("review", 1);
+    let opened = bongos_workflow_model::Event::GateOpened {
+        key: review.clone(),
+        question: "Ship it?".to_string(),
+        person_only: false,
+    };
+    let closed = bongos_workflow_model::Event::GateClosed {
+        key: review,
+        by: bongos_workflow::gate_policy::BY_POLICY.to_string(),
+        edit: None,
+        comment: Some("[[gates]] workflow = ship".to_string()),
+    };
+    let created = bongos_workflow_model::Event::Created;
+
+    let matched_dir = TempDir::new().unwrap();
+    let matched = DeferredLog::of_run_dir(matched_dir.path());
+    let mut halts = FakeHalts::default();
+    let state = bongos_workflow_model::replay(&[created.clone(), opened.clone(), closed]);
+    assert!(state.open_gates.is_empty());
+    let shown = on_change(&github, "r1", &matched, &state, &[], &mut halts, at()).unwrap();
+    assert!(shown.is_none(), "{shown:?}");
+    assert!(halts.halts.is_empty());
+    assert!(matched.entries().unwrap().is_empty());
+
+    let asked_dir = TempDir::new().unwrap();
+    let asked = DeferredLog::of_run_dir(asked_dir.path());
+    let state = bongos_workflow_model::replay(&[created, opened]);
+    let shown = needs_you(on_change(&github, "r2", &asked, &state, &[], &mut halts, at()).unwrap());
+    assert!(shown.contains("gate at review: Ship it?"), "{shown}");
+    assert_eq!(halts.halts, ["r2"]);
+}

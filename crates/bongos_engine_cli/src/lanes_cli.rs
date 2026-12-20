@@ -1,6 +1,6 @@
 //! The command line of the lanes: `bongos lanes ...`, `bongos run` and `bongos host ...`, and the
 //! words of the features built on them: `bongos trigger`, `bongos queue`, `bongos pool`,
-//! `bongos profile`, `bongos wait`, `bongos decision` and `bongos ledger`.
+//! `bongos profile`, `bongos wait`, `bongos decision`, `bongos ledger` and `bongos github`.
 //!
 //! Each command reaches the process that holds the project's state writer, whatever it is (a
 //! window or an engine host process), over the project's socket. With no writer, `lanes start`,
@@ -25,12 +25,19 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR, STATE_DIR};
 use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
+#[path = "github_dispatch.rs"]
+mod github_dispatch;
+#[path = "github_job.rs"]
+mod github_job;
+
 /// The first words that make `bongos` run this module instead of opening paths.
-pub const WORDS: [&str; 10] = [
+pub const WORDS: [&str; 11] = [
     "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
+    "github",
 ];
 
 /// What the engine host answers a request with when the writer moves to another process.
@@ -41,6 +48,12 @@ pub const LANES_OFF: &str = "lanes are off (lanes.enabled); open the project in 
 
 /// The text of the refusal when `pools.enabled` is off.
 pub const POOLS_OFF: &str = "pools are off (pools.enabled)";
+
+/// The text of the refusal when `github_lanes.enabled` is off.
+pub const GITHUB_OFF: &str = "GitHub-hosted lanes are off (github_lanes.enabled)";
+
+/// `github_lanes.enabled` when the settings do not name it: the value of `default.json`.
+pub const GITHUB_LANES_DEFAULT: bool = true;
 
 /// The text of the refusal when `work.enabled` is off.
 pub const WORK_OFF: &str = "work is off (work.enabled)";
@@ -149,6 +162,119 @@ enum Word {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// GitHub-hosted lanes: what they need, their switches and caps, and their jobs.
+    Github {
+        #[command(subcommand)]
+        verb: GithubWord,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum GithubWord {
+    /// What the hosted lanes need on GitHub and whether each is there.
+    Requirements {
+        #[arg(long)]
+        json: bool,
+    },
+    /// The switches and caps of the hosted settings.
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Start a hosted job by dispatching its workflow.
+    Dispatch {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Run one hosted job of a lane kind in the foreground: start the engine host of the
+    /// checkout, prepare it, run its lane until it is at rest, stop the host.
+    Job {
+        /// The hosted lane kind; the job runs its lane `<kind>-1`.
+        #[arg(long)]
+        kind: Option<String>,
+        /// The firing a scheduled trigger's workflow run carries (the generated workflow passes
+        /// it when its `FIRING` input is set); the dispatcher's record names it.
+        #[arg(long)]
+        firing: Option<String>,
+    },
+    /// Give back the hosted job's work and claim: push the lane's task branch, then release
+    /// the claim the engine still holds (`--kind`, `--class <end class>`, `--until <unix>`).
+    Finish {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+    /// Clone the repositories and set the credentials a hosted job needs.
+    Prepare,
+    /// Write the workflow files set up proposes for the private project repository `owner/name`
+    /// of an example project whose workflows another repository hosts (no project is read) into
+    /// a directory, one written path per line.
+    GenerateFiles {
+        /// The project repository, `owner/name`.
+        repository: String,
+        /// The directory the files are written under.
+        directory: String,
+        /// The definitions commit written in each file's header; git's null id when not given.
+        #[arg(long)]
+        definitions_commit: Option<String>,
+    },
+    /// Verify a hosted runner and the workflow files on the host, and record the result for the
+    /// window that asked (`--nonce <nonce>`).
+    VerifyJob {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
+}
+
+impl GithubWord {
+    /// The verb as typed, and the arguments after it as the read mode of the word takes them.
+    fn mode_args(&self) -> Vec<String> {
+        let (verb, rest): (&str, Vec<String>) =
+            match self {
+                GithubWord::Requirements { json } | GithubWord::Status { json } => {
+                    let verb = if matches!(self, GithubWord::Requirements { .. }) {
+                        "requirements"
+                    } else {
+                        "status"
+                    };
+                    (
+                        verb,
+                        json.then(|| "--json".to_string()).into_iter().collect(),
+                    )
+                }
+                GithubWord::Dispatch { args } => ("dispatch", args.clone()),
+                GithubWord::Job { kind, firing } => (
+                    "job",
+                    kind.iter()
+                        .flat_map(|kind| ["--kind".to_string(), kind.clone()])
+                        .chain(
+                            firing
+                                .iter()
+                                .flat_map(|firing| ["--firing".to_string(), firing.clone()]),
+                        )
+                        .collect(),
+                ),
+                GithubWord::Finish { args } => ("finish", args.clone()),
+                GithubWord::Prepare => ("prepare", Vec::new()),
+                GithubWord::GenerateFiles {
+                    repository,
+                    directory,
+                    definitions_commit,
+                } => (
+                    "generate-files",
+                    [repository.clone(), directory.clone()]
+                        .into_iter()
+                        .chain(definitions_commit.iter().flat_map(|commit| {
+                            ["--definitions-commit".to_string(), commit.clone()]
+                        }))
+                        .collect(),
+                ),
+                GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
+            };
+        std::iter::once("github".to_string())
+            .chain(std::iter::once(verb.to_string()))
+            .chain(rest)
+            .collect()
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -289,6 +415,9 @@ enum LanesWord {
         within: Option<String>,
         #[arg(long, value_enum)]
         unattended: Option<OnOff>,
+        /// Run only this lane kind (its lane `<kind>-1`); a hosted runner must name one.
+        #[arg(long)]
+        only_kind: Option<String>,
     },
     /// Stop one lane, or every lane, at its job boundary.
     Stop {
@@ -442,10 +571,36 @@ pub trait Env {
     fn work_enabled(&self) -> bool;
     /// `project_repository.enabled` of the user settings.
     fn project_repository_enabled(&self) -> bool;
+    /// `github_lanes.enabled` of the user settings; on unless the settings turn it off, as
+    /// `default.json` has it.
+    fn github_lanes_enabled(&self) -> bool {
+        GITHUB_LANES_DEFAULT
+    }
+    /// Under a runner label, the user settings of the checkout `project`'s engine: the
+    /// `[runner.settings]` of the profile on its `main` whose `[runner] labels` holds the label
+    /// (see [`runner_settings_of`]). They stand in for the machine's settings file, as they do for
+    /// the engine host. `None` elsewhere, or when no single profile lists the label.
+    fn runner_settings(&self, project: &ProjectRef) -> Option<Value> {
+        let _ = project;
+        None
+    }
+    /// For a project named by its checkout (`--project <path>`): whether the `project.toml` on
+    /// the checkout's `main` names the `github` authority. `None` for a registered project, or
+    /// when the file cannot be read.
+    fn checkout_under_github(&self, project: &ProjectRef) -> Option<bool> {
+        let _ = project;
+        None
+    }
     /// The time now as RFC 3339 text; the one clock of the commands.
     fn now(&self) -> String;
     /// Appends `line` (one JSON document, no newline) to [`MISSES_FILE`] in the state folder.
     fn record_miss(&self, line: &str) -> Result<(), String>;
+    /// Waits, for up to `limit`, until the project has no live writer: a host asked to stop is
+    /// gone before the next command starts one. Whether it is gone.
+    fn wait_writer_gone(&self, project: &ProjectRef, limit: std::time::Duration) -> bool {
+        let _ = limit;
+        self.writer(project).is_none()
+    }
 }
 
 /// What a command printed and how it ended.
@@ -539,10 +694,39 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     if let Err(text) = check_lanes(&parsed.word).and_then(|()| check_fields(&parsed.word)) {
         return Outcome::fail(EXIT_USAGE, text);
     }
-    if let Some(text) = setting_off(&parsed.word, env) {
+    // Writes files and needs no project, host or setting.
+    if let Word::Github {
+        verb:
+            GithubWord::GenerateFiles {
+                repository,
+                directory,
+                definitions_commit,
+            },
+    } = &parsed.word
+    {
+        return match bongos_hosted::generate_files::generate_files(
+            repository,
+            std::path::Path::new(directory),
+            definitions_commit.as_deref(),
+        ) {
+            Ok(paths) => Outcome::done(
+                paths
+                    .iter()
+                    .map(|path| format!("{}\n", path.display()))
+                    .collect::<String>(),
+            ),
+            Err(text) => Outcome::fail(EXIT_USAGE, format!("github generate-files: {text}")),
+        };
+    }
+    let project = select_project(parsed.project.as_deref(), env);
+    let runner = project
+        .as_ref()
+        .ok()
+        .and_then(|project| env.runner_settings(project));
+    if let Some(text) = setting_off(&parsed.word, env, runner.as_ref()) {
         return Outcome::fail(EXIT_REFUSED, text);
     }
-    let project = match select_project(parsed.project.as_deref(), env) {
+    let project = match project {
         Ok(project) => project,
         Err(text) => {
             return match scheduled_firing(&parsed.word) {
@@ -551,29 +735,124 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             };
         }
     };
+    // The process modes of the word start the checkout's engine host, which cannot run a project
+    // under local authority that this machine has not added: they refuse first, as every verb does.
+    if let Word::Github {
+        verb:
+            GithubWord::Job { .. }
+            | GithubWord::Dispatch { .. }
+            | GithubWord::VerifyJob { .. }
+            | GithubWord::Finish { .. },
+    } = &parsed.word
+        && env.checkout_under_github(&project) == Some(false)
+    {
+        return Outcome::fail(EXIT_REFUSED, bongos_hosted::github_words::AUTHORITY_REFUSAL);
+    }
+    if let Word::Github {
+        verb: GithubWord::Job { kind, firing },
+    } = &parsed.word
+    {
+        return match kind {
+            Some(kind) => github_job::run(&project, kind, firing.as_deref(), env),
+            None => Outcome::fail(EXIT_USAGE, "github job needs --kind <hosted lane kind>"),
+        };
+    }
+    if let Word::Github {
+        verb: GithubWord::Dispatch { args },
+    } = &parsed.word
+    {
+        return github_dispatch::run(&project, args, env);
+    }
+    if let Word::Github {
+        verb: GithubWord::VerifyJob { args },
+    } = &parsed.word
+    {
+        return match bongos_hosted::verify_job::parse_nonce(args) {
+            Ok(nonce) => github_dispatch::in_host(
+                &project,
+                env,
+                "bongos github verify-job",
+                "verify-job",
+                json!({ "nonce": nonce }),
+            ),
+            Err(text) => Outcome::fail(EXIT_USAGE, text),
+        };
+    }
+    if let Word::Github {
+        verb: GithubWord::Finish { args },
+    } = &parsed.word
+    {
+        return github_dispatch::finish(&project, args, env);
+    }
     let command = command_of(&parsed.word);
     run_command(&project, command, env)
 }
 
-/// The text naming the first setting the word needs that is off.
-fn setting_off(word: &Word, env: &dyn Env) -> Option<&'static str> {
+/// The text naming the first setting the word needs that is off. `runner` is the settings of a
+/// runner engine ([`Env::runner_settings`]): when given they are read instead of the machine's,
+/// with the same defaults.
+fn setting_off(word: &Word, env: &dyn Env, runner: Option<&Value>) -> Option<&'static str> {
+    let on = |section: &str, default: bool, machine: &dyn Fn() -> bool| match runner {
+        Some(settings) => settings[section]["enabled"].as_bool().unwrap_or(default),
+        None => machine(),
+    };
+    if matches!(word, Word::Github { .. })
+        && !on("github_lanes", GITHUB_LANES_DEFAULT, &|| {
+            env.github_lanes_enabled()
+        })
+    {
+        return Some(GITHUB_OFF);
+    }
     if matches!(word, Word::Profile { .. }) {
-        return if !env.work_enabled() {
+        return if !on("work", true, &|| env.work_enabled()) {
             Some(WORK_OFF)
-        } else if !env.project_repository_enabled() {
+        } else if !on("project_repository", true, &|| {
+            env.project_repository_enabled()
+        }) {
             Some(PROJECT_REPOSITORY_OFF)
         } else {
             None
         };
     }
-    if !env.lanes_enabled() {
+    if !on("lanes", true, &|| env.lanes_enabled()) {
         return Some(LANES_OFF);
     }
     let needs_pools = matches!(
         word,
         Word::Trigger { .. } | Word::Queue { .. } | Word::Pool { .. }
     );
-    (needs_pools && !env.pools_enabled()).then_some(POOLS_OFF)
+    (needs_pools && !on("pools", true, &|| env.pools_enabled())).then_some(POOLS_OFF)
+}
+
+/// Whether the text of a `project.toml` names the `github` authority (`[authority] system`);
+/// `None` when it does not parse.
+pub fn names_github_authority(project_toml: &str) -> Option<bool> {
+    let table: toml::Table = toml::from_str(project_toml).ok()?;
+    Some(
+        table
+            .get("authority")
+            .and_then(|authority| authority.get("system"))
+            .and_then(toml::Value::as_str)
+            == Some("github"),
+    )
+}
+
+/// The `[runner.settings]` of the one profile among `profiles` (folder name and text of each
+/// `profile.toml` on `main`) whose `[runner] labels` holds `label`, as JSON user settings, as the
+/// engine host selects it. `None` when no profile or several list the label (the engine host
+/// refuses to start then, and says why). A profile that does not parse lists no label.
+pub fn runner_settings_of(label: &str, profiles: &[(String, String)]) -> Option<Value> {
+    let mut matching = profiles.iter().filter_map(|(name, text)| {
+        let file = format!("{DEFINITIONS_DIR}/{PROFILES_DIR}/{name}/profile.toml");
+        bongos_project_profile_model::parse_profile(&file, text)
+            .ok()
+            .filter(|profile| profile.runner.labels.iter().any(|known| known == label))
+    });
+    let profile = matching.next()?;
+    if matching.next().is_some() {
+        return None;
+    }
+    serde_json::to_value(&profile.runner.settings).ok()
 }
 
 /// The name of the trigger a timer fires, for a scheduled word.
@@ -708,6 +987,8 @@ enum Command {
     },
     /// A read mode of the app binary, whatever holds the writer.
     Read(Vec<String>),
+    /// Cancels a workflow run in the live writer; with none, nothing is changed.
+    CancelRun(String),
 }
 
 /// What an extension command does with no process holding the writer.
@@ -764,11 +1045,13 @@ fn command_of(word: &Word) -> Command {
                 max_jobs,
                 within,
                 unattended,
+                only_kind,
             } => Command::Start(json!({
                 "until": until,
                 "max_jobs": max_jobs,
                 "within": within,
                 "unattended": unattended.map(OnOff::text),
+                "only_kind": only_kind,
             })),
             LanesWord::Stop { lane } => lane_verb("stop", lane.clone(), false),
             LanesWord::Pause { lane } => lane_verb("pause", Some(lane.clone()), false),
@@ -853,6 +1136,36 @@ fn command_of(word: &Word) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
+        // `job`, `dispatch`, `verify-job` and `finish` are process modes of their own
+        // (`github_job`, `github_dispatch`), taken before this. The others answer through the
+        // read mode, which asks the project's
+        // authority first. `requirements`, `status` and `prepare` are the host commands of the
+        // word: the writer serves them when there is one.
+        Word::Github { verb } => {
+            let args = verb.mode_args();
+            match verb {
+                GithubWord::Requirements { json } | GithubWord::Status { json } => {
+                    let name = if matches!(verb, GithubWord::Requirements { .. }) {
+                        "requirements"
+                    } else {
+                        "status"
+                    };
+                    let mut command = extension("github", name, json!({ "json": json }));
+                    if let Command::Extension { no_writer, .. } = &mut command {
+                        *no_writer = NoWriter::Read(args);
+                    }
+                    command
+                }
+                GithubWord::Prepare => {
+                    let mut command = extension("github", "prepare", json!({}));
+                    if let Command::Extension { no_writer, .. } = &mut command {
+                        *no_writer = NoWriter::Read(args);
+                    }
+                    command
+                }
+                _ => Command::Read(args),
+            }
+        }
         Word::Wait {
             verb: WaitWord::Probe { run, lane, trigger },
         } => {
@@ -986,7 +1299,8 @@ fn registered_match(named: &str, projects: &[ProjectRef], env: &dyn Env) -> bool
     })
 }
 
-/// The project of the checkout `info`: its state is the checkout's cache directory.
+/// The project of the checkout `info`: its state is the `state` folder of the checkout's cache
+/// directory.
 fn checkout_project(info: &CheckoutInfo, env: &dyn Env) -> ProjectRef {
     ProjectRef {
         id: info.id.clone(),
@@ -995,7 +1309,9 @@ fn checkout_project(info: &CheckoutInfo, env: &dyn Env) -> ProjectRef {
             |name| name.to_string_lossy().into_owned(),
         ),
         folder: info.path.clone(),
-        state: crate::checkout_cache_dir(&env.state_dir(), &info.path),
+        // The engine of a checkout keeps its state (and its `host.json`) in the cache's `state`
+        // folder, as the cache's record of locations says.
+        state: crate::checkout_cache_dir(&env.state_dir(), &info.path).join(STATE_DIR),
         checkout: Some(info.path.clone()),
     }
 }
@@ -1192,6 +1508,21 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             )
         }
         Command::Read(args) => read_outcome(env, project, &args),
+        Command::CancelRun(run) => match writer {
+            Some(writer) => send(
+                env,
+                &writer,
+                host_command("workflow", "cancel", json!({ "run": run })),
+                |reply| message_of(&reply),
+            ),
+            None => Outcome::fail(
+                EXIT_REFUSED,
+                format!(
+                    "no process holds the writer of {}, so no run was cancelled",
+                    project.name
+                ),
+            ),
+        },
         Command::LaneVerb {
             verb,
             lane,
@@ -1282,6 +1613,34 @@ fn start_failed(failure: &StartFailure) -> Outcome {
 /// `{ "<kind>": { "verb": ..., "payload": ... } }` as the wire's `HostCommand`.
 fn host_command(kind: &str, verb: &str, payload: Value) -> Value {
     json!({ kind: { "verb": verb, "payload": payload } })
+}
+
+/// How long a request waits for the writer's answer.
+#[cfg_attr(not(unix), allow(dead_code))]
+const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// How long a hosted job's `github give-back` or `github prepare` waits for its answer: each
+/// pushes with git and writes the remote's shared state, and a write there waits for a slot of
+/// the write budget (a sliding minute) behind the job's own queued writes, its ledger appends
+/// among them, which takes minutes rather than [`ANSWER_TIMEOUT`]. A job's deadline leaves its
+/// give-back 20 minutes.
+#[cfg_attr(not(unix), allow(dead_code))]
+const SLOW_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The answer timeout of `command` (a `HostCommand` as JSON).
+#[cfg_attr(not(unix), allow(dead_code))]
+fn answer_timeout(command: &Value) -> std::time::Duration {
+    let extension = &command["extension"];
+    let slow = extension["namespace"] == "github"
+        && matches!(
+            extension["payload"]["verb"].as_str(),
+            Some("give-back" | "prepare")
+        );
+    if slow {
+        SLOW_ANSWER_TIMEOUT
+    } else {
+        ANSWER_TIMEOUT
+    }
 }
 
 /// Sends `command` to `writer` and renders the answer with `render`.
@@ -1643,13 +2002,15 @@ pub(crate) mod real {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
+    use bongos_hosted_model::generate::RUNNER_LABEL_ENV;
+    use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR};
+
     use super::{
-        CheckoutInfo, Env, MOVING_REFUSAL, ProjectRef, ReadOutput, RequestError, Session,
-        StartFailure, WriterInfo,
+        ANSWER_TIMEOUT, CheckoutInfo, Env, GITHUB_LANES_DEFAULT, MOVING_REFUSAL, ProjectRef,
+        ReadOutput, RequestError, Session, StartFailure, WriterInfo, answer_timeout,
     };
 
     const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
-    const ANSWER_TIMEOUT: Duration = Duration::from_secs(10);
     const POLL: Duration = Duration::from_millis(25);
     const MOVING_RETRY: Duration = Duration::from_millis(50);
     /// How long a caller waits for the writer that refused a started host to announce itself.
@@ -1714,8 +2075,9 @@ pub(crate) mod real {
     }
 
     /// The projects of this machine under `state_dir`: those of its record of locations, then
-    /// those of the engines started from a checkout (`engine-checkouts/<hex>/`), whose state lives
-    /// in their cache, so a command reaches a checkout engine's writer as any other. A project the
+    /// those of the engines started from a checkout (`engine-checkouts/<hex>/`, each with its
+    /// checkout), whose state lives in their cache, so a command reaches a checkout engine's writer
+    /// as any other. A project the
     /// machine's record already lists keeps that record's entry; an unreadable checkout record is
     /// skipped.
     pub(crate) fn machine_projects(state_dir: &Path) -> Result<Vec<ProjectRef>, String> {
@@ -1731,8 +2093,11 @@ pub(crate) mod real {
             let Ok(found) = recorded_projects(&cache.join(LOCATIONS_FILE)) else {
                 continue;
             };
-            for project in found {
+            for mut project in found {
                 if !projects.iter().any(|known| known.id == project.id) {
+                    // An engine started from a checkout: a later command names that checkout,
+                    // and reads its runner settings and starts its host from it as the first did.
+                    project.checkout = Some(project.folder.clone());
                     projects.push(project);
                 }
             }
@@ -1817,10 +2182,39 @@ pub(crate) mod real {
             user_settings()["work"]["enabled"].as_bool().unwrap_or(true)
         }
 
+        fn github_lanes_enabled(&self) -> bool {
+            user_settings()["github_lanes"]["enabled"]
+                .as_bool()
+                .unwrap_or(GITHUB_LANES_DEFAULT)
+        }
+
         fn project_repository_enabled(&self) -> bool {
             user_settings()["project_repository"]["enabled"]
                 .as_bool()
                 .unwrap_or(true)
+        }
+
+        fn runner_settings(&self, project: &ProjectRef) -> Option<Value> {
+            let label = std::env::var(RUNNER_LABEL_ENV)
+                .ok()
+                .filter(|label| !label.trim().is_empty())?;
+            let checkout = project.checkout.as_deref()?;
+            super::runner_settings_of(&label, &main_profile_files(checkout))
+        }
+
+        // One short `git show` before the word's process starts, as `main_profile_files` reads.
+        #[allow(clippy::disallowed_methods)]
+        fn checkout_under_github(&self, project: &ProjectRef) -> Option<bool> {
+            let checkout = project.checkout.as_deref()?;
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(checkout)
+                .args(["show", &format!("main:{DEFINITIONS_DIR}/project.toml")])
+                .stdin(Stdio::null())
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            super::names_github_authority(&String::from_utf8_lossy(&output.stdout))
         }
 
         fn now(&self) -> String {
@@ -1835,6 +2229,19 @@ pub(crate) mod real {
 
         fn projects(&self) -> Result<Vec<ProjectRef>, String> {
             machine_projects(paths::state_dir())
+        }
+
+        fn wait_writer_gone(&self, project: &ProjectRef, limit: std::time::Duration) -> bool {
+            let deadline = std::time::Instant::now() + limit;
+            loop {
+                if self.writer(project).is_none() {
+                    return true;
+                }
+                if std::time::Instant::now() >= deadline {
+                    return false;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
         }
 
         fn state_dir(&self) -> PathBuf {
@@ -1919,6 +2326,38 @@ pub(crate) mod real {
             None => args.push((&project.id).into()),
         }
         args
+    }
+
+    /// The folder name and text of each `profile.toml` of `definitions/profiles` on the `main` of
+    /// `checkout`, read with git; none when git cannot list the folder.
+    #[allow(clippy::disallowed_methods)]
+    fn main_profile_files(checkout: &Path) -> Vec<(String, String)> {
+        let git = |args: &[&str]| {
+            std::process::Command::new("git")
+                .arg("-C")
+                .arg(checkout)
+                .args(args)
+                .stdin(Stdio::null())
+                .output()
+                .ok()
+                .filter(|output| output.status.success())
+                .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+        };
+        let tree = format!("main:{DEFINITIONS_DIR}/{PROFILES_DIR}");
+        let Some(listing) = git(&["ls-tree", "-r", "--name-only", &tree]) else {
+            return Vec::new();
+        };
+        listing
+            .lines()
+            .filter_map(|line| {
+                let (folder, file) = line.trim().split_once('/')?;
+                if file != "profile.toml" {
+                    return None;
+                }
+                let text = git(&["show", &format!("{tree}/{folder}/{file}")])?;
+                Some((folder.to_string(), text))
+            })
+            .collect()
     }
 
     /// The checkout at `dir`: its real path and the project id in `definitions/project.toml` on
@@ -2095,6 +2534,10 @@ pub(crate) mod real {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let (reader, writer) = &mut *guard;
+            reader
+                .get_ref()
+                .set_read_timeout(Some(answer_timeout(command)))
+                .ok();
             let request = json!({ "message": "request", "id": id, "command": command });
             writeln!(writer, "{request}")
                 .map_err(|error| RequestError::Unreachable(error.to_string()))?;

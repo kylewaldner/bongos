@@ -488,6 +488,11 @@ pub trait StartChecks {
     fn mcp_exclude(&self) -> Vec<String> {
         Vec::new()
     }
+    /// The merge method the repository of task `task_id` declares (`task.merge_method`); `None`
+    /// when it declares none, which reads as `squash`.
+    fn merge_method(&self, _tree: &WorkTree, _task_id: &str) -> Option<String> {
+        None
+    }
 }
 
 /// Makes run worktrees. [`GitWorktrees`] in the app; tests may use their own.
@@ -999,7 +1004,19 @@ impl RunEntry {
                     missing: false,
                 })
                 .collect(),
-            setup: self.setup.clone(),
+            setup: RunSetup {
+                gate: Some(crate::gate_policy::GateFacts {
+                    workflow: self.record.workflow.clone(),
+                    layer: self.record.layer.clone(),
+                    definition_hash: self
+                        .record
+                        .current_attempt()
+                        .map(|attempt| attempt.definition_hash.clone())
+                        .unwrap_or_default(),
+                    repository: self.setup.repositories.first().cloned(),
+                }),
+                ..self.setup.clone()
+            },
         }
     }
 }
@@ -1065,6 +1082,7 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
             .map(bongos_graph_model::repos::task_repositories)
             .unwrap_or_default(),
         repos: record.repos.clone(),
+        gate: None,
     }
 }
 
@@ -2379,6 +2397,7 @@ impl<R: Runner> Lifecycle<R> {
             tree,
             Some(todo_index),
             &request.overrides,
+            context.checks.merge_method(tree, &task_id).as_deref(),
         )?;
         check_machine(&definition, context.checks)?;
         let project = project_of(tree, &task_id);
@@ -3134,7 +3153,15 @@ impl<R: Runner> Lifecycle<R> {
                 "Pick a workflow with no merge node.",
             ));
         }
-        let inputs = start_inputs(&name, &definition, None, tree, None, &request.overrides)?;
+        let inputs = start_inputs(
+            &name,
+            &definition,
+            None,
+            tree,
+            None,
+            &request.overrides,
+            None,
+        )?;
         check_machine(&definition, context.checks)?;
         let slug = project.slug.clone();
         let held_back = self.check_instances(&name, &definition, Some(&slug), &request)?;
@@ -4958,16 +4985,23 @@ fn start_inputs(
     tree: &WorkTree,
     todo: Option<usize>,
     overrides: &BTreeMap<String, InputValue>,
+    merge_method: Option<&str>,
 ) -> Result<Vec<bongos_workflow_model::inputs::Input>, Refusal> {
-    let inputs = bongos_workflow_model::resolve(definition, task, tree, todo, overrides).map_err(
-        |error| {
-            Refusal::new(
-                RefusalKind::NeedsTask,
-                error.to_string(),
-                "Start it on a task, or pick a workflow that does not read one.",
-            )
-        },
-    )?;
+    let inputs = bongos_workflow_model::resolve_declared(
+        definition,
+        task,
+        tree,
+        todo,
+        overrides,
+        merge_method,
+    )
+    .map_err(|error| {
+        Refusal::new(
+            RefusalKind::NeedsTask,
+            error.to_string(),
+            "Start it on a task, or pick a workflow that does not read one.",
+        )
+    })?;
     if let Some(missing) = inputs.iter().find(|input| input.missing) {
         let fix = if task.is_some() {
             "Fill it in on the task, or give it when starting."
@@ -5188,7 +5222,10 @@ pub fn prompt_with_revision(state: &RunState, key: &NodeKey, base: &str) -> Stri
         .iter()
         .rev()
         .find(|gate| &gate.key == key);
-    match last_gate.and_then(|gate| gate.comment.as_deref()) {
+    match last_gate
+        .filter(|gate| gate.revises())
+        .and_then(|gate| gate.comment.as_deref())
+    {
         Some(comment) => {
             let previous = state
                 .finished

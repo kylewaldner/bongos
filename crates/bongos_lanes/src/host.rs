@@ -22,11 +22,12 @@ use bongos_lanes_model::{
 };
 use bongos_project_repo::{
     AuthoritySettings, AuthoritySystems, ChangeFilter, ChangeState, LandingEvent, LandingResult,
-    PeerIdentity, PersonClaim, ProjectRepo, RepoEvent, SnapshotReason,
+    PeerIdentity, PersonClaim, ProjectRepo, RepoEvent, SharedWrites, SnapshotReason,
 };
 use bongos_project_repo_model::authority::{EngineId, LOCAL};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_work_engine::WorkStore;
+use bongos_work_engine::branch_sync;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::store::WorkTree;
 use bongos_workflow::worktrees::{Git, run_branch_name};
@@ -48,7 +49,7 @@ use crate::dispatcher::{
     LanesParts, StartLanes,
 };
 use crate::job_trees::{
-    JobRepositories, JobRepository, LaneJobRequest, forbidden_for, prepare_lane_job,
+    JobRepositories, JobRepository, LaneJobRequest, RunSync, forbidden_for, prepare_lane_job,
 };
 use crate::lane_control::{LaneTarget, LanesStatus};
 use crate::lane_tree::{LastEnd, LastRun, ResetRequest, git_tree_maker};
@@ -87,6 +88,9 @@ pub struct LanesPayload {
     /// `"off"`; unset leaves it to the lane kind or the project.
     #[serde(default, deserialize_with = "on_off")]
     pub unattended: Option<bool>,
+    /// A start limited to this lane kind (`--only-kind`): its lane `<kind>-1` runs and no other.
+    #[serde(default)]
+    pub only_kind: Option<String>,
     /// The person at the sending window's keyboard. The writer takes it as the author only from a
     /// window of its own executable; a command-line peer's is ignored.
     pub person: Option<String>,
@@ -135,6 +139,7 @@ pub(crate) fn start_request(payload: &LanesPayload, by: Author) -> Result<StartL
         bound: start_bound(payload)?,
         max_jobs: payload.max_jobs,
         unattended: payload.unattended,
+        only_kind: payload.only_kind.clone(),
         by,
     })
 }
@@ -355,7 +360,7 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
         .and_then(|store| store.read(cx).snapshot())
         .and_then(|tree| from_work_tree(&tree, &project, &live_facts(&tree, cx)));
     let engine = cx.try_global::<WorkflowEngine>().cloned();
-    crate::status_doc::status_doc_with_arrivals(
+    let mut doc = crate::status_doc::status_doc_with_arrivals(
         status,
         &crate::status_doc::StatusFacts {
             project: &project,
@@ -377,7 +382,13 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
         },
         &crate::wait_text::WaitTextFormatters::global(cx),
         &|task| bongos_work_engine::wait_arrival::task_arrival(&project, &task.0, cx),
-    )
+    );
+    // A hosted job ends its lane's work at a usage limit and pauses lane starts until it resets.
+    crate::status_doc::add_usage_limits(&mut doc, &|run| {
+        let state = engine.as_ref()?.lifecycle().state(run)?;
+        crate::status_doc::usage_limit_of(&state)
+    });
+    doc
 }
 
 fn status_text(status: &LanesStatus) -> String {
@@ -576,6 +587,13 @@ pub fn window_lanes(cx: &mut App) -> Result<Rc<Lanes>> {
     )?;
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
+    }
+    if let Some(remote) = project_host
+        .authority
+        .as_ref()
+        .and_then(LanesAuthority::remote)
+    {
+        crate::remote_claims::follow_results(remote, cx);
     }
     let host: Rc<dyn LanesHost> = Rc::new(project_host);
     let engine: Rc<dyn JobEngine> = Rc::new(engine);
@@ -1079,6 +1097,20 @@ impl LanesHost for ProjectLanesHost {
         })
         .detach();
     }
+
+    /// The hosted settings' `timing.push_interval_minutes` at the verified commit; their default
+    /// when there is no such file, or it cannot be read.
+    fn snapshot_interval(&self, cx: &mut App) -> Task<std::time::Duration> {
+        let repo = self.repo.clone();
+        let verified = self.verified_commit();
+        cx.background_spawn(async move {
+            let minutes = match verified {
+                Some(commit) => crate::github_host::push_interval_minutes(&repo, &commit).await,
+                None => bongos_hosted_model::Timing::default().push_interval_minutes,
+            };
+            crate::dispatcher::push_interval(minutes)
+        })
+    }
 }
 
 /// What one landing event of a change an ahead run waits on says: `None` while it is landing.
@@ -1176,7 +1208,9 @@ impl ProjectLanesHost {
             .lane_table(commit)
             .map_err(|error| WaitReason::Environment(format!("the lane table: {error}")))?;
         let profile = LaneProfiles::source(cx);
-        let table_lanes = crate::locations::table_lane_ids(&table, &project, profile.as_deref());
+        let scope = crate::EngineScope::current(cx);
+        let table_lanes =
+            crate::locations::table_lane_ids(&table, &project, profile.as_deref(), &scope);
         let state = self
             .repo
             .state()
@@ -1248,6 +1282,7 @@ impl ProjectLanesHost {
         let leases = LaneTaskTrees::global(cx)
             .map(|trees| trees.leases())
             .unwrap_or_default();
+        let sync = primary.as_ref().and_then(|_| self.run_sync(job, cx));
         Ok(LaneJobRequest {
             prepare: PrepareRequest {
                 inputs,
@@ -1268,6 +1303,25 @@ impl ProjectLanesHost {
             forbidden,
             git: Git::new("git"),
             leases,
+            sync,
+        })
+    }
+
+    /// The branch sync of `job`'s task at its start, when it applies: under a remote authority
+    /// with `github_lanes.enabled` on, for a task with a branch in a repository with a URL
+    /// ([`branch_sync::task_target`]).
+    fn run_sync(&self, job: &JobRecord, cx: &App) -> Option<RunSync> {
+        let RunSubject::Task(task) = &job.subject else {
+            return None;
+        };
+        let remote = self
+            .authority
+            .as_ref()
+            .is_some_and(|authority| matches!(authority.system.shared(), SharedWrites::Remote(_)));
+        let (target, _) = branch_sync::task_target(&task.0, remote, cx)?;
+        Some(RunSync {
+            target,
+            task_id: task.0.clone(),
         })
     }
 
@@ -1290,7 +1344,13 @@ impl ProjectLanesHost {
         let verified = self.verified_commit()?;
         let table = self.lane_table(&verified).ok()?;
         let profile = LaneProfiles::source(cx);
-        let ids = crate::locations::table_lane_ids(&table, &self.project_id(), profile.as_deref());
+        let scope = crate::EngineScope::current(cx);
+        let ids = crate::locations::table_lane_ids(
+            &table,
+            &self.project_id(),
+            profile.as_deref(),
+            &scope,
+        );
         let all = check_lanes(&inputs, &table, &ids, profile.as_deref()).ok()?;
         let locations = all
             .iter()

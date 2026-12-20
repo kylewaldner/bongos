@@ -989,7 +989,7 @@ impl<'a> Walk<'a> {
                     Status::NeedsGate
                 };
             };
-            if close.comment.is_some() {
+            if close.revises() {
                 return Status::Ready;
             }
             if let (Some(Value::Object(edit)), Value::Object(result)) = (&close.edit, &mut value) {

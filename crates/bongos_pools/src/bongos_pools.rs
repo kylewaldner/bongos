@@ -36,6 +36,7 @@ mod guards;
 pub mod hooks;
 mod hooks_system;
 pub mod host_commands;
+pub mod hosted_pass;
 pub mod lanes;
 pub mod lanes_sections;
 mod machine_store;
@@ -62,6 +63,7 @@ pub mod store_test_support;
 pub mod test_support;
 pub mod trigger_conditions;
 pub mod trigger_items;
+pub mod trigger_push;
 pub mod trigger_scheduler;
 pub mod triggers;
 mod triggers_exporter;
@@ -148,7 +150,9 @@ pub use remote_pools::{
 pub use remote_queues::{
     ItemView, QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView, SecondsClock, queue_key,
 };
-pub use remote_triggers::{MarkOutcome, RemoteFire, RemoteTriggerMarks, TriggerMark, trigger_key};
+pub use remote_triggers::{
+    MarkOutcome, PendingTip, RemoteFire, RemoteTriggerMarks, TipOutcome, TriggerMark, trigger_key,
+};
 pub use run_release::{HoldLevel, ReleaseFilter, ReleasedHold, reacquire_run, release_run};
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
 pub use shows::{
@@ -159,12 +163,12 @@ pub use store::{PoolStore, ProcessProbe, StoreContext, Transacted, system_now, t
 pub use trigger_scheduler::{TriggerBook, WAKE_AT_MOST, Zone, slot_after, slot_label};
 pub use triggers::{
     AppTriggerHost, FIRING_IN_PROGRESS, FireOutcome, FiredItem, Firing, FiringKind, FiringMarker,
-    FiringResult, HANDED_BACK_WHY, HistoryEntry, InFlightStart, InFlightStarts, LanesStarter,
-    OUTSIDE_SLOT, PreflightCheck, RecordResult, SettledMarkers, TRIGGERS_COMMANDS,
-    TRIGGERS_NAMESPACE, TriggerClock, TriggerEvent, TriggerEvents, TriggerHost, TriggerLimits,
-    TriggerPreflight, TriggerQueues, TriggerRecord, Triggers, TriggersCommand, TriggersParts,
-    consumer_unattended, preflight_refusal_text, preflight_timeout_text, push_fields, read_trigger,
-    source_text, system_trigger_clock, trigger_overrides,
+    FiringResult, HANDED_BACK_WHY, HOSTED_ROLE_VARIABLE, HistoryEntry, HostedRole, InFlightStart,
+    InFlightStarts, LanesStarter, OUTSIDE_SLOT, PreflightCheck, RecordResult, SettledMarkers,
+    TRIGGERS_COMMANDS, TRIGGERS_NAMESPACE, TriggerClock, TriggerEvent, TriggerEvents, TriggerHost,
+    TriggerLimits, TriggerPreflight, TriggerQueues, TriggerRecord, Triggers, TriggersCommand,
+    TriggersParts, consumer_unattended, preflight_refusal_text, preflight_timeout_text,
+    push_fields, read_trigger, source_text, system_trigger_clock, trigger_overrides,
 };
 pub use triggers_exporter::{TRIGGERS_EXPORT_NAMESPACE, TRIGGERS_STATE_FILE, TriggersExporter};
 
@@ -223,6 +227,7 @@ pub fn init(cx: &mut App) {
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
     wait_graph_source::register(cx);
+    hosted_pass::install(cx);
     // A trigger's lanes start works with no window; the views' half may install its own.
     LanesStarter::install_engine(cx);
 }
@@ -345,7 +350,7 @@ pub fn register_host_busy(book: TriggerBook, cx: &mut App) {
     HostBusySources::register_keep_alive(
         Rc::new(move |cx| {
             TriggersSettings::try_get(cx).is_some_and(|settings| settings.keep_host_alive)
-                && book.has_scheduled_timer()
+                && book.has_scheduled_timer(cx)
         }),
         cx,
     );
@@ -623,6 +628,8 @@ mod hooks_tests;
 #[cfg(test)]
 mod host_commands_tests;
 #[cfg(test)]
+mod hosted_pass_tests;
+#[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]
 mod machine_store_tests;
@@ -666,6 +673,8 @@ mod trigger_items_tests;
 mod trigger_preflight_tests;
 #[cfg(test)]
 mod trigger_prop_tests;
+#[cfg(test)]
+mod trigger_push_tests;
 #[cfg(test)]
 mod trigger_scheduler_tests;
 #[cfg(test)]

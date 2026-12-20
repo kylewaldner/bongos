@@ -1,0 +1,825 @@
+//! The settings of GitHub-hosted lanes: `definitions/github/github.toml` parsed with line numbers,
+//! and their validation.
+//!
+//! [`HostedSettings::parse`] reads the text, refuses unknown keys, wrong types and negative or
+//! oversized numbers, then runs [`HostedSettings::validate`], so a successful parse is a valid
+//! value. `validate` can be called on its own for a value built or edited in code.
+//!
+//! Every provider limit is a value of the file (`provider_job_limit_minutes`, `account_jobs`);
+//! this crate only holds their defaults. Nothing here defaults a name: the workflow host, the
+//! release source and every token (secret) name stay `None` until the file sets them.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use toml_edit::{ImDocument, Item, TableLike};
+
+pub mod actions;
+pub mod dispatch;
+pub mod generate;
+pub mod note;
+pub mod plan;
+pub mod requirements;
+
+#[cfg(test)]
+mod requirements_tests;
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// The value of `tokens.actions` that means the job's own token.
+pub const JOB_TOKEN: &str = "job";
+
+const TOP_LEVEL_KEYS: &[&str] = &[
+    "schema",
+    "workflow_host",
+    "release_source",
+    "trigger_kind",
+    "switches",
+    "caps",
+    "tokens",
+    "timing",
+];
+const SWITCH_KEYS: &[&str] = &[
+    "dispatch",
+    "health_actions",
+    "two_lanes",
+    "stacking",
+    "cancel",
+];
+const CAPS_KEYS: &[&str] = &["account_jobs", "reserve_jobs", "total", "kind"];
+const TOKEN_KEYS: &[&str] = &["project", "project_repository", "actions", "wake", "agent"];
+const TIMING_KEYS: &[&str] = &[
+    "timer_minutes",
+    "provider_job_limit_minutes",
+    "job_minutes",
+    "stop_new_work_minutes",
+    "push_interval_minutes",
+    "progress_seconds",
+    "unknown_run_grace_minutes",
+    "start_grace_minutes",
+    "queued_grace_minutes",
+    "idle_exit_seconds",
+    "max_pause_minutes",
+    "max_attempts",
+];
+
+/// A problem with a line (1-based; 1 when the file gives none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub line: usize,
+    pub message: String,
+}
+
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+
+/// The five feature switches; all off when the file says nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Switches {
+    pub dispatch: bool,
+    pub health_actions: bool,
+    pub two_lanes: bool,
+    pub stacking: bool,
+    pub cancel: bool,
+}
+
+/// How many jobs may run at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caps {
+    /// The concurrent jobs the account's plan allows.
+    pub account_jobs: u32,
+    /// Jobs of the account kept free for other work.
+    pub reserve_jobs: u32,
+    /// The most jobs of this project at once; with `reserve_jobs` it fits in `account_jobs`.
+    pub total: u32,
+    /// The cap of each hosted kind, by kind name.
+    pub kinds: BTreeMap<String, u32>,
+}
+
+impl Caps {
+    pub const DEFAULT_ACCOUNT_JOBS: u32 = 20;
+    pub const DEFAULT_RESERVE_JOBS: u32 = 4;
+    pub const DEFAULT_TOTAL: u32 = 16;
+    pub const DEFAULT_KIND_CAP: u32 = 1;
+
+    /// The cap of a hosted kind: its entry, else 1.
+    pub fn kind_cap(&self, name: &str) -> u32 {
+        self.kinds
+            .get(name)
+            .copied()
+            .unwrap_or(Self::DEFAULT_KIND_CAP)
+    }
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        Self {
+            account_jobs: Self::DEFAULT_ACCOUNT_JOBS,
+            reserve_jobs: Self::DEFAULT_RESERVE_JOBS,
+            total: Self::DEFAULT_TOTAL,
+            kinds: BTreeMap::new(),
+        }
+    }
+}
+
+/// The names of the secrets, never their values. No name has a default.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Tokens {
+    pub project: Option<String>,
+    pub project_repository: Option<String>,
+    /// A secret name, or [`JOB_TOKEN`] for the job's own token.
+    pub actions: Option<String>,
+    pub wake: Option<String>,
+    pub agent: Option<String>,
+}
+
+impl Tokens {
+    pub fn actions_uses_job_token(&self) -> bool {
+        self.actions.as_deref() == Some(JOB_TOKEN)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Timing {
+    pub timer_minutes: u32,
+    /// The longest a job may run on the provider (a value, not a code constant).
+    pub provider_job_limit_minutes: u32,
+    pub job_minutes: u32,
+    pub stop_new_work_minutes: u32,
+    pub push_interval_minutes: u32,
+    pub progress_seconds: u32,
+    pub unknown_run_grace_minutes: u32,
+    pub start_grace_minutes: u32,
+    pub queued_grace_minutes: u32,
+    pub idle_exit_seconds: u32,
+    pub max_pause_minutes: u32,
+    pub max_attempts: u32,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            timer_minutes: 10,
+            // GitHub-hosted jobs stop after 6 hours.
+            provider_job_limit_minutes: 360,
+            job_minutes: 330,
+            stop_new_work_minutes: 210,
+            push_interval_minutes: 15,
+            progress_seconds: 300,
+            unknown_run_grace_minutes: 60,
+            start_grace_minutes: 10,
+            queued_grace_minutes: 30,
+            idle_exit_seconds: 120,
+            max_pause_minutes: 360,
+            max_attempts: 3,
+        }
+    }
+}
+
+/// Lines of the keys the file wrote, by path (`timing.job_minutes`). Never part of equality.
+#[derive(Debug, Clone, Default)]
+struct KeyLines(BTreeMap<String, usize>);
+
+impl PartialEq for KeyLines {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for KeyLines {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedSettings {
+    pub schema: u32,
+    pub workflow_host: Option<String>,
+    pub release_source: Option<String>,
+    pub trigger_kind: Option<String>,
+    pub switches: Switches,
+    pub caps: Caps,
+    pub tokens: Tokens,
+    pub timing: Timing,
+    lines: KeyLines,
+}
+
+impl Default for HostedSettings {
+    fn default() -> Self {
+        Self {
+            schema: SCHEMA_VERSION,
+            workflow_host: None,
+            release_source: None,
+            trigger_kind: None,
+            switches: Switches::default(),
+            caps: Caps::default(),
+            tokens: Tokens::default(),
+            timing: Timing::default(),
+            lines: KeyLines::default(),
+        }
+    }
+}
+
+struct LineIndex {
+    newlines: Vec<usize>,
+}
+
+impl LineIndex {
+    fn new(text: &str) -> Self {
+        let newlines = text
+            .bytes()
+            .enumerate()
+            .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
+            .collect();
+        Self { newlines }
+    }
+
+    fn line(&self, offset: usize) -> usize {
+        self.newlines.partition_point(|&newline| newline < offset) + 1
+    }
+
+    fn of(&self, span: Option<Range<usize>>) -> usize {
+        span.map_or(1, |span| self.line(span.start))
+    }
+}
+
+struct Reader<'a> {
+    index: &'a LineIndex,
+    diagnostics: Vec<Diagnostic>,
+    positions: BTreeMap<String, usize>,
+}
+
+impl Reader<'_> {
+    fn report(&mut self, line: usize, message: String) {
+        self.diagnostics.push(Diagnostic { line, message });
+    }
+
+    fn check_keys(&mut self, table: &dyn TableLike, known: &[&str], place: &str) {
+        for (key, item) in table.iter() {
+            if known.contains(&key) {
+                continue;
+            }
+            let span = table
+                .get_key_value(key)
+                .and_then(|(key, _)| key.span())
+                .or_else(|| item.span());
+            let line = self.index.of(span);
+            self.report(line, format!("unknown key \"{key}\" in {place}"));
+        }
+    }
+
+    /// The table `name` of `parent`, if written; wrong type is reported.
+    fn section<'t>(&mut self, parent: &'t dyn TableLike, name: &str) -> Option<&'t dyn TableLike> {
+        let item = parent.get(name)?;
+        let table = item.as_table_like();
+        if table.is_none() {
+            let line = self.index.of(item.span());
+            self.report(line, format!("wrong type: [{name}] must be a table"));
+        }
+        table
+    }
+
+    fn string(&mut self, path: &str, key: &str, item: &Item) -> Option<String> {
+        let line = self.index.of(item.span());
+        self.positions.insert(path.to_string(), line);
+        match item.as_str() {
+            Some("") => {
+                self.report(line, format!("{key} must not be empty"));
+                None
+            }
+            Some(text) => Some(text.to_string()),
+            None => {
+                self.report(line, format!("wrong type: {key} must be a string"));
+                None
+            }
+        }
+    }
+
+    fn number(&mut self, path: &str, key: &str, item: &Item) -> Option<u32> {
+        let line = self.index.of(item.span());
+        self.positions.insert(path.to_string(), line);
+        let Some(value) = item.as_integer() else {
+            self.report(line, format!("wrong type: {key} must be a whole number"));
+            return None;
+        };
+        match u32::try_from(value) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                self.report(
+                    line,
+                    format!("{key} is out of range: {value} (0 to {})", u32::MAX),
+                );
+                None
+            }
+        }
+    }
+
+    fn boolean(&mut self, path: &str, key: &str, item: &Item) -> Option<bool> {
+        let line = self.index.of(item.span());
+        self.positions.insert(path.to_string(), line);
+        let value = item.as_bool();
+        if value.is_none() {
+            self.report(line, format!("wrong type: {key} must be true or false"));
+        }
+        value
+    }
+}
+
+impl HostedSettings {
+    /// Parses and validates `github.toml`. Every problem found comes back, in line order.
+    pub fn parse(text: &str) -> Result<HostedSettings, Vec<Diagnostic>> {
+        let index = LineIndex::new(text);
+        let document = match ImDocument::parse(text) {
+            Ok(document) => document,
+            Err(error) => {
+                return Err(vec![Diagnostic {
+                    line: index.of(error.span()),
+                    message: error.message().to_string(),
+                }]);
+            }
+        };
+        let mut reader = Reader {
+            index: &index,
+            diagnostics: Vec::new(),
+            positions: BTreeMap::new(),
+        };
+        let mut settings = HostedSettings::default();
+        let root = document.as_table();
+        reader.check_keys(root, TOP_LEVEL_KEYS, "the hosted settings");
+
+        match root.get("schema") {
+            None => reader.report(1, "missing key \"schema\"".to_string()),
+            Some(item) => {
+                if let Some(schema) = reader.number("schema", "schema", item) {
+                    if schema != SCHEMA_VERSION {
+                        let line = index.of(item.span());
+                        reader.report(
+                            line,
+                            format!(
+                                "unsupported schema {schema}; this version reads schema {SCHEMA_VERSION}"
+                            ),
+                        );
+                    }
+                    settings.schema = schema;
+                }
+            }
+        }
+
+        for (key, slot) in [
+            ("workflow_host", &mut settings.workflow_host),
+            ("release_source", &mut settings.release_source),
+            ("trigger_kind", &mut settings.trigger_kind),
+        ] {
+            if let Some(item) = root.get(key) {
+                *slot = reader.string(key, key, item);
+            }
+        }
+
+        if let Some(table) = reader.section(root, "switches") {
+            reader.check_keys(table, SWITCH_KEYS, "[switches]");
+            let switches = &mut settings.switches;
+            for (key, slot) in [
+                ("dispatch", &mut switches.dispatch),
+                ("health_actions", &mut switches.health_actions),
+                ("two_lanes", &mut switches.two_lanes),
+                ("stacking", &mut switches.stacking),
+                ("cancel", &mut switches.cancel),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("switches.{key}");
+                    *slot = reader.boolean(&path, key, item).unwrap_or(false);
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "caps") {
+            reader.check_keys(table, CAPS_KEYS, "[caps]");
+            let caps = &mut settings.caps;
+            for (key, slot) in [
+                ("account_jobs", &mut caps.account_jobs),
+                ("reserve_jobs", &mut caps.reserve_jobs),
+                ("total", &mut caps.total),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("caps.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = value;
+                    }
+                }
+            }
+            if let Some(kinds) = reader.section(table, "kind") {
+                for (name, item) in kinds.iter() {
+                    let path = format!("caps.kind.{name}");
+                    if let Some(value) = reader.number(&path, name, item) {
+                        caps.kinds.insert(name.to_string(), value);
+                    }
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "tokens") {
+            reader.check_keys(table, TOKEN_KEYS, "[tokens]");
+            let tokens = &mut settings.tokens;
+            for (key, slot) in [
+                ("project", &mut tokens.project),
+                ("project_repository", &mut tokens.project_repository),
+                ("actions", &mut tokens.actions),
+                ("wake", &mut tokens.wake),
+                ("agent", &mut tokens.agent),
+            ] {
+                if let Some(item) = table.get(key) {
+                    *slot = reader.string(&format!("tokens.{key}"), key, item);
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "timing") {
+            reader.check_keys(table, TIMING_KEYS, "[timing]");
+            let timing = &mut settings.timing;
+            for (key, slot) in [
+                ("timer_minutes", &mut timing.timer_minutes),
+                (
+                    "provider_job_limit_minutes",
+                    &mut timing.provider_job_limit_minutes,
+                ),
+                ("job_minutes", &mut timing.job_minutes),
+                ("stop_new_work_minutes", &mut timing.stop_new_work_minutes),
+                ("push_interval_minutes", &mut timing.push_interval_minutes),
+                ("progress_seconds", &mut timing.progress_seconds),
+                (
+                    "unknown_run_grace_minutes",
+                    &mut timing.unknown_run_grace_minutes,
+                ),
+                ("start_grace_minutes", &mut timing.start_grace_minutes),
+                ("queued_grace_minutes", &mut timing.queued_grace_minutes),
+                ("idle_exit_seconds", &mut timing.idle_exit_seconds),
+                ("max_pause_minutes", &mut timing.max_pause_minutes),
+                ("max_attempts", &mut timing.max_attempts),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("timing.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = value;
+                    }
+                }
+            }
+        }
+
+        settings.lines = KeyLines(std::mem::take(&mut reader.positions));
+        let mut diagnostics = std::mem::take(&mut reader.diagnostics);
+        // Problems of the values themselves come first; judging values that failed to read
+        // against each other would only add noise.
+        if diagnostics.is_empty() {
+            diagnostics = settings.validate();
+        }
+        if diagnostics.is_empty() {
+            Ok(settings)
+        } else {
+            diagnostics.sort_by_key(|diagnostic| diagnostic.line);
+            Err(diagnostics)
+        }
+    }
+
+    /// Checks the values against each other and their ranges: positive durations and counts,
+    /// `job_minutes` within `provider_job_limit_minutes`, `stop_new_work_minutes` before
+    /// `job_minutes`, and `total + reserve_jobs` within `account_jobs`. Lines are those of the
+    /// text this value was parsed from (1 for a value set in code).
+    pub fn validate(&self) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        let mut problem = |paths: &[&str], message: String| {
+            let line = paths
+                .iter()
+                .find_map(|path| self.lines.0.get(*path).copied())
+                .unwrap_or(1);
+            out.push(Diagnostic { line, message });
+        };
+
+        if self.schema != SCHEMA_VERSION {
+            problem(
+                &["schema"],
+                format!(
+                    "unsupported schema {}; this version reads schema {SCHEMA_VERSION}",
+                    self.schema
+                ),
+            );
+        }
+
+        let timing = &self.timing;
+        for (key, value) in [
+            ("timer_minutes", timing.timer_minutes),
+            (
+                "provider_job_limit_minutes",
+                timing.provider_job_limit_minutes,
+            ),
+            ("job_minutes", timing.job_minutes),
+            ("stop_new_work_minutes", timing.stop_new_work_minutes),
+            ("push_interval_minutes", timing.push_interval_minutes),
+            ("progress_seconds", timing.progress_seconds),
+            (
+                "unknown_run_grace_minutes",
+                timing.unknown_run_grace_minutes,
+            ),
+            ("start_grace_minutes", timing.start_grace_minutes),
+            ("queued_grace_minutes", timing.queued_grace_minutes),
+            ("idle_exit_seconds", timing.idle_exit_seconds),
+            ("max_pause_minutes", timing.max_pause_minutes),
+            ("max_attempts", timing.max_attempts),
+        ] {
+            if value == 0 {
+                problem(
+                    &[&format!("timing.{key}")],
+                    format!("{key} is out of range: it must be at least 1"),
+                );
+            }
+        }
+        if timing.job_minutes > timing.provider_job_limit_minutes {
+            problem(
+                &["timing.job_minutes", "timing.provider_job_limit_minutes"],
+                format!(
+                    "job_minutes ({}) is above provider_job_limit_minutes ({})",
+                    timing.job_minutes, timing.provider_job_limit_minutes
+                ),
+            );
+        }
+        if timing.stop_new_work_minutes >= timing.job_minutes {
+            problem(
+                &["timing.stop_new_work_minutes"],
+                format!(
+                    "stop_new_work_minutes ({}) must be below job_minutes ({})",
+                    timing.stop_new_work_minutes, timing.job_minutes
+                ),
+            );
+        }
+
+        let caps = &self.caps;
+        for (key, value) in [("account_jobs", caps.account_jobs), ("total", caps.total)] {
+            if value == 0 {
+                problem(
+                    &[&format!("caps.{key}")],
+                    format!("{key} is out of range: it must be at least 1"),
+                );
+            }
+        }
+        if u64::from(caps.total) + u64::from(caps.reserve_jobs) > u64::from(caps.account_jobs) {
+            problem(
+                &["caps.total", "caps.reserve_jobs", "caps.account_jobs"],
+                format!(
+                    "total ({}) plus reserve_jobs ({}) is above account_jobs ({})",
+                    caps.total, caps.reserve_jobs, caps.account_jobs
+                ),
+            );
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = r#"schema = 1
+workflow_host = "app"
+release_source = "https://example.com/owner/repo/releases"
+trigger_kind = "implement"
+
+[switches]
+dispatch = true
+health_actions = true
+two_lanes = false
+stacking = true
+cancel = true
+
+[caps]
+account_jobs = 20
+reserve_jobs = 4
+total = 16
+kind = { implement = 8, finish = 2 }
+
+[tokens]
+project = "PROJECT_TOKEN"
+project_repository = "PROJECT_REPOSITORY"
+actions = "job"
+wake = "WAKE_TOKEN"
+agent = "AGENT_TOKEN"
+
+[timing]
+timer_minutes = 10
+provider_job_limit_minutes = 360
+job_minutes = 330
+stop_new_work_minutes = 210
+push_interval_minutes = 15
+progress_seconds = 300
+unknown_run_grace_minutes = 60
+start_grace_minutes = 10
+queued_grace_minutes = 30
+idle_exit_seconds = 120
+max_pause_minutes = 360
+max_attempts = 3
+"#;
+
+    fn errors(text: &str) -> Vec<Diagnostic> {
+        HostedSettings::parse(text).expect_err("the text should be refused")
+    }
+
+    fn assert_error_at(text: &str, line: usize, needle: &str) {
+        let found = errors(text);
+        assert!(
+            found
+                .iter()
+                .any(|d| d.line == line && d.message.contains(needle)),
+            "no error at line {line} containing {needle:?} in {found:?}"
+        );
+    }
+
+    #[test]
+    fn hosted_the_example_parses_to_the_expected_value() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        let expected = HostedSettings {
+            schema: 1,
+            workflow_host: Some("app".into()),
+            release_source: Some("https://example.com/owner/repo/releases".into()),
+            trigger_kind: Some("implement".into()),
+            switches: Switches {
+                dispatch: true,
+                health_actions: true,
+                two_lanes: false,
+                stacking: true,
+                cancel: true,
+            },
+            caps: Caps {
+                account_jobs: 20,
+                reserve_jobs: 4,
+                total: 16,
+                kinds: BTreeMap::from([("implement".to_string(), 8), ("finish".to_string(), 2)]),
+            },
+            tokens: Tokens {
+                project: Some("PROJECT_TOKEN".into()),
+                project_repository: Some("PROJECT_REPOSITORY".into()),
+                actions: Some("job".into()),
+                wake: Some("WAKE_TOKEN".into()),
+                agent: Some("AGENT_TOKEN".into()),
+            },
+            timing: Timing::default(),
+            lines: KeyLines::default(),
+        };
+        assert_eq!(parsed, expected);
+        assert!(parsed.tokens.actions_uses_job_token());
+        assert_eq!(parsed.caps.kind_cap("implement"), 8);
+        assert_eq!(parsed.caps.kind_cap("finish"), 2);
+        assert_eq!(parsed.caps.kind_cap("anything"), 1);
+        assert!(parsed.validate().is_empty());
+    }
+
+    #[test]
+    fn hosted_an_empty_file_with_the_schema_has_the_defaults_and_no_names() {
+        let parsed = HostedSettings::parse("schema = 1\n").unwrap();
+        assert_eq!(parsed, HostedSettings::default());
+        assert_eq!(parsed.switches, Switches::default());
+        assert_eq!(parsed.timing.job_minutes, 330);
+        assert_eq!(parsed.caps.account_jobs, 20);
+        assert_eq!(parsed.workflow_host, None);
+        assert_eq!(parsed.release_source, None);
+        assert_eq!(parsed.tokens, Tokens::default());
+    }
+
+    #[test]
+    fn hosted_absent_switches_are_all_false() {
+        let parsed = HostedSettings::parse("schema = 1\n[caps]\ntotal = 2\n").unwrap();
+        assert_eq!(
+            parsed.switches,
+            Switches {
+                dispatch: false,
+                health_actions: false,
+                two_lanes: false,
+                stacking: false,
+                cancel: false,
+            }
+        );
+    }
+
+    #[test]
+    fn hosted_unknown_keys_name_their_line_at_every_level() {
+        assert_error_at("schema = 1\nbogus = 1\n", 2, "unknown key \"bogus\"");
+        assert_error_at(
+            "schema = 1\n\n[switches]\ndispatch = true\nbogus = true\n",
+            5,
+            "[switches]",
+        );
+        assert_error_at("schema = 1\n[caps]\ntotal = 4\nbogus = 1\n", 4, "[caps]");
+        assert_error_at("schema = 1\n[tokens]\n\nbogus = \"X\"\n", 4, "[tokens]");
+        assert_error_at("schema = 1\n[timing]\nbogus = 1\n", 3, "[timing]");
+    }
+
+    #[test]
+    fn hosted_wrong_types_name_their_line() {
+        assert_error_at("schema = \"1\"\n", 1, "wrong type");
+        assert_error_at("schema = 1\nworkflow_host = 4\n", 2, "must be a string");
+        assert_error_at(
+            "schema = 1\n[switches]\n\ncancel = \"yes\"\n",
+            4,
+            "true or false",
+        );
+        assert_error_at("schema = 1\n[caps]\ntotal = \"x\"\n", 3, "whole number");
+        assert_error_at(
+            "schema = 1\n[caps]\nkind = { implement = \"x\" }\n",
+            3,
+            "whole number",
+        );
+        assert_error_at("schema = 1\n[tokens]\nwake = true\n", 3, "string");
+        assert_error_at(
+            "schema = 1\n[timing]\n\ntimer_minutes = 1.5\n",
+            4,
+            "whole number",
+        );
+        assert_error_at("schema = 1\ntiming = 3\n", 2, "must be a table");
+    }
+
+    #[test]
+    fn hosted_out_of_range_numbers_name_their_line() {
+        assert_error_at("schema = 1\n[timing]\ntimer_minutes = 0\n", 3, "at least 1");
+        assert_error_at("schema = 1\n[timing]\n\njob_minutes = 0\n", 4, "at least 1");
+        assert_error_at("schema = 1\n[timing]\nmax_attempts = 0\n", 3, "at least 1");
+        assert_error_at(
+            "schema = 1\n[timing]\npush_interval_minutes = 0\n",
+            3,
+            "at least 1",
+        );
+        assert_error_at(
+            "schema = 1\n[timing]\n\nprogress_seconds = 0\n",
+            4,
+            "at least 1",
+        );
+        assert_error_at(
+            "schema = 1\n[timing]\nprogress_seconds = -5\n",
+            3,
+            "out of range",
+        );
+        assert_error_at(
+            "schema = 1\n[timing]\nmax_attempts = 99999999999\n",
+            3,
+            "out of range",
+        );
+        assert_error_at("schema = 1\n[caps]\ntotal = 0\n", 3, "at least 1");
+        assert_error_at(
+            "schema = 1\n[caps]\nkind = { implement = -1 }\n",
+            3,
+            "out of range",
+        );
+    }
+
+    #[test]
+    fn hosted_an_empty_name_is_refused() {
+        assert_error_at("schema = 1\n[tokens]\nagent = \"\"\n", 3, "empty");
+    }
+
+    #[test]
+    fn hosted_a_job_longer_than_the_provider_limit_is_refused() {
+        let text = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 121\nstop_new_work_minutes = 60\n";
+        assert_error_at(text, 4, "above provider_job_limit_minutes");
+        let ok = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 120\nstop_new_work_minutes = 60\n";
+        assert!(HostedSettings::parse(ok).is_ok());
+        // The default job length is above a smaller declared limit.
+        assert_error_at(
+            "schema = 1\n[timing]\nprovider_job_limit_minutes = 100\n",
+            3,
+            "provider_job_limit_minutes",
+        );
+    }
+
+    #[test]
+    fn hosted_a_total_above_the_account_less_the_reserve_is_refused() {
+        let over = "schema = 1\n[caps]\naccount_jobs = 10\nreserve_jobs = 4\ntotal = 7\n";
+        assert_error_at(over, 5, "above account_jobs");
+        let exact = "schema = 1\n[caps]\naccount_jobs = 10\nreserve_jobs = 4\ntotal = 6\n";
+        assert!(HostedSettings::parse(exact).is_ok());
+    }
+
+    #[test]
+    fn hosted_stop_new_work_must_be_before_the_job_ends() {
+        let equal = "schema = 1\n[timing]\njob_minutes = 100\nstop_new_work_minutes = 100\n";
+        assert_error_at(equal, 4, "must be below job_minutes");
+        let above = "schema = 1\n[timing]\njob_minutes = 100\nstop_new_work_minutes = 150\n";
+        assert_error_at(above, 4, "must be below job_minutes");
+        let below = "schema = 1\n[timing]\njob_minutes = 100\nstop_new_work_minutes = 99\n";
+        assert!(HostedSettings::parse(below).is_ok());
+    }
+
+    #[test]
+    fn hosted_the_schema_must_be_present_and_one() {
+        assert_error_at("", 1, "missing key \"schema\"");
+        assert_error_at("workflow_host = \"app\"\n", 1, "missing key \"schema\"");
+        assert_error_at("\nschema = 2\n", 2, "unsupported schema 2");
+    }
+
+    #[test]
+    fn hosted_a_syntax_error_names_its_line() {
+        assert_error_at("schema = 1\n[timing\n", 2, "");
+    }
+
+    #[test]
+    fn hosted_validate_checks_a_value_built_in_code() {
+        let mut settings = HostedSettings::default();
+        assert!(settings.validate().is_empty());
+        settings.timing.job_minutes = 400;
+        assert_eq!(settings.validate().len(), 1);
+    }
+}

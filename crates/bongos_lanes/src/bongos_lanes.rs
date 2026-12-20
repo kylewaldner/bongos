@@ -28,11 +28,14 @@ mod dispatch_job;
 mod dispatcher;
 mod done_owners;
 mod dry_run;
+mod engine_scope;
 mod env;
 mod exporter;
 mod gate_notify;
+pub mod github_host;
 mod hooks;
 mod host;
+mod hosted_progress;
 mod job_trees;
 mod lane_control;
 mod lane_git;
@@ -74,7 +77,7 @@ pub use adopt::{AdoptRequest, Adopted, LeftWork};
 /// The writers' participants live in the engine host, which drains them at a handover; lanes
 /// and other features register theirs here.
 pub use bongos_engine_host::{WriterParticipant, WriterParticipants};
-pub use bongos_lanes_model::{AssignedWork, Assignment, EnvEdit, Problem, StopCause};
+pub use bongos_lanes_model::{AssignedWork, Assignment, EnvEdit, LaneId, Problem, StopCause};
 pub use bongos_workflow::ProjectUnattended;
 pub use create::{CreateError, check_root, create_below_existing, lexical};
 pub use definitions::{
@@ -91,10 +94,11 @@ pub use dispatcher::{
 };
 pub use done_owners::CLEARED_NO_CHECKS;
 pub use dry_run::{
-    Arrivals, DryRunInputs, dry_run_buffer, dry_run_buffer_in, dry_run_buffer_with, dry_run_text,
-    dry_run_text_with, idle_reasons, idle_reasons_with, no_arrivals, nothing_reason,
-    nothing_reason_with,
+    Arrivals, DryRunInputs, HostedWait, HostedWaits, dry_run_buffer, dry_run_buffer_in,
+    dry_run_buffer_with, dry_run_text, dry_run_text_with, idle_reasons, idle_reasons_with,
+    no_arrivals, nothing_reason, nothing_reason_with,
 };
+pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV, runs_on_label};
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
 pub use gate_notify::{notify_open_gates, observe_gates};
@@ -108,7 +112,7 @@ pub use host::{
 };
 pub use job_trees::{
     CurrentJobTrees, ExtraRepositories, JobRepositories, JobRepository, JobStart, JobTrees,
-    LaneJobRequest, StartedTrees, forbidden_for, prepare_lane_job, start_job_trees,
+    LaneJobRequest, RunSync, StartedTrees, forbidden_for, prepare_lane_job, start_job_trees,
 };
 pub use lane_control::{
     BOUND_REASON, DispatcherPhase, LaneEvent, LaneEvents, LaneStatus, LaneTarget, LanesStatus,
@@ -124,8 +128,9 @@ pub use lane_waits::{
     read_asks, register_needs_you,
 };
 pub use lanes_rows::{
-    LaneRow, LanesViewRows, NeedsYouRow, RowFacts, lanes_view_rows, lanes_view_rows_with,
-    run_lifecycle_text, runs_on_text, time_in_job,
+    CapUsage, HOSTED_PLACE, HostedCapUsage, HostedLaneFacts, HostedReadProvenance, HostedRow,
+    LaneRow, LanesViewRows, NeedsYouRow, RowFacts, caps_line, hosted_rows, hosted_rows_of_status,
+    lanes_view_rows, lanes_view_rows_with, run_lifecycle_text, runs_on_text, time_in_job,
 };
 pub use locations::{
     Fallback, LaneLocation, LaneLocations, Layer, LocationInputs, Place, RepositoryPlace,
@@ -146,7 +151,8 @@ pub use recovery::{
     interruption_policy, read_interruption, recover,
 };
 pub use remote_claims::{
-    ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority, RemoteAuthority,
+    ClaimClass, ClaimNotes, ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority,
+    RemoteAuthority, TreeOf,
 };
 pub use roots::{LaneRootResolver, LaneTables};
 pub use runs::{LaneActivity, LaneLiveSource, LaneRuns, OwnedScope, SOURCE_NAME};
@@ -213,6 +219,7 @@ pub fn init(cx: &mut App) {
     register_needs_you(cx);
     register_host(cx);
     read_modes::register(cx);
+    github_host::register(cx);
     observe_gates(notify::GateNotifier::system(), cx);
     WriterParticipants::register(Rc::new(recovery::LanesRecovery), cx);
     wait_graph_source::init(cx);
@@ -226,17 +233,27 @@ mod blocker_source_tests;
 mod create_tests;
 #[cfg(test)]
 mod definitions_tests;
+#[cfg(test)]
+mod dispatch_job_tests;
+#[cfg(test)]
+mod dispatch_sync_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(unused))]
 mod dispatcher_tests;
 #[cfg(test)]
 mod done_owners_tests;
 #[cfg(test)]
+mod engine_scope_tests;
+#[cfg(test)]
 mod env_tests;
 #[cfg(test)]
 mod exporter_tests;
 #[cfg(test)]
+mod github_host_tests;
+#[cfg(test)]
 mod host_tests;
+#[cfg(test)]
+mod hosted_progress_tests;
 #[cfg(test)]
 mod job_trees_tests;
 #[cfg(test)]
@@ -249,6 +266,8 @@ mod lane_tree_tests;
 mod locations_tests;
 #[cfg(test)]
 mod prepare_tests;
+#[cfg(test)]
+mod progress_write_tests;
 #[cfg(test)]
 mod remote_claims_tests;
 #[cfg(test)]
