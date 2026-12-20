@@ -164,6 +164,20 @@ pub struct TaskClaim {
     pub finished_todos: BTreeMap<String, Vec<String>>,
 }
 
+/// The held tasks the task-graph section of the Lanes view marks: each task's name and the owner
+/// of its ref, set by whatever reads the task refs.
+#[derive(Default, Clone)]
+pub struct HeldTasks(pub Vec<(String, TaskClaim)>);
+
+impl gpui::Global for HeldTasks {}
+
+impl HeldTasks {
+    /// Records `held` as the tasks to mark.
+    pub fn set(held: Vec<(String, TaskClaim)>, cx: &mut gpui::App) {
+        cx.set_global(Self(held));
+    }
+}
+
 /// Who owns a task on the remote: a lane of an engine. The same lane name on two engines is two
 /// owners. `engine` is `None` only for a record written before the engine was recorded.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

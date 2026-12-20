@@ -1834,6 +1834,8 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 found: merged_found.clone(),
             },
         };
+        let view_settings = loaded.hosted.clone();
+        let view_kinds = kinds.clone();
         let explain = hosted_explain(
             lanes,
             tree,
@@ -1888,8 +1890,128 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             let written = cx.update(|cx| pr_watch::apply(merged, cx)).await;
             log::info!("github dispatch: {written} pull request result(s) written");
         }
+        let view = hosted_view(&report, &view_settings, &view_kinds);
+        cx.update(|cx| publish_hosted_view(view, cx));
         Ok(json!({ "message": report.text() }))
     })
+}
+
+/// What the views of the hosted lanes read after a pass: live jobs per cap, why hosted lanes take
+/// nothing, the held tasks, and the hosted runs.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(crate) struct HostedView {
+    pub caps: Vec<crate::lanes_rows::CapUsage>,
+    pub waits: Vec<crate::dry_run::HostedWait>,
+    pub held: Vec<(String, crate::remote_claims::TaskClaim)>,
+    pub runs: BTreeMap<String, (String, Option<String>)>,
+}
+
+/// The view of one pass, from what the pass saw: its records and the lane runs it listed.
+pub(crate) fn hosted_view(
+    report: &bongos_hosted::dispatch::PassReport,
+    settings: &HostedSettings,
+    kinds: &[String],
+) -> HostedView {
+    use crate::dry_run::HostedWait;
+    use crate::lanes_rows::{CapUsage, HOSTED_PLACE};
+
+    let live: Vec<&bongos_forge::RunInfo> = report
+        .lane_runs
+        .iter()
+        .filter(|run| run.status != "completed")
+        .collect();
+    let live_of = |kind: &str| {
+        let prefix = format!("bongos {kind}-");
+        live.iter()
+            .filter(|run| {
+                run.name
+                    .strip_prefix(&prefix)
+                    .is_some_and(|slot| slot.parse::<u32>().is_ok())
+            })
+            .count() as u32
+    };
+    let mut caps = Vec::new();
+    let mut waits = Vec::new();
+    let total = CapUsage {
+        name: "total".into(),
+        live: kinds.iter().map(|kind| live_of(kind)).sum(),
+        cap: settings.caps.total,
+    };
+    if total.live >= total.cap {
+        waits.push(HostedWait::CapFull {
+            name: total.name.clone(),
+        });
+    }
+    caps.push(total);
+    for kind in kinds {
+        let usage = CapUsage {
+            name: kind.clone(),
+            live: live_of(kind),
+            cap: settings.caps.kind_cap(kind),
+        };
+        if usage.live >= usage.cap {
+            waits.push(HostedWait::CapFull {
+                name: usage.name.clone(),
+            });
+        }
+        caps.push(usage);
+    }
+    if !settings.switches.dispatch {
+        waits.push(HostedWait::SwitchOff {
+            name: "dispatch".into(),
+        });
+    }
+    if !settings.switches.health_actions {
+        waits.push(HostedWait::SwitchOff {
+            name: "health_actions".into(),
+        });
+    }
+
+    let mut held = Vec::new();
+    for (key, stored) in &report.records {
+        let RecordKey::Task(task) = key else {
+            continue;
+        };
+        let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(&stored.body) else {
+            continue;
+        };
+        if claim.lane.is_some() {
+            let engine = claim.engine.as_ref().map_or("an engine", |e| e.as_str());
+            waits.push(HostedWait::RemoteClaim {
+                engine: engine.to_string(),
+            });
+            held.push((task.clone(), claim));
+        } else if claim.state == Some(bongos_lanes_model::OwnerState::Halted) {
+            waits.push(HostedWait::Halted);
+        } else if claim.released_done(None) {
+            waits.push(HostedWait::FinishedWaitingToMerge);
+        }
+    }
+    held.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let runs = live
+        .iter()
+        .map(|run| {
+            (
+                run.id.to_string(),
+                (HOSTED_PLACE.to_string(), Some(run.url.clone())),
+            )
+        })
+        .collect();
+    HostedView {
+        caps,
+        waits,
+        held,
+        runs,
+    }
+}
+
+/// Sets the globals the Lanes view, the dry run, the worked-on section and the Runs panel read.
+pub(crate) fn publish_hosted_view(view: HostedView, cx: &mut App) {
+    crate::lanes_rows::HostedCapUsage::set(view.caps, cx);
+    crate::dry_run::HostedWaits::set(view.waits, cx);
+    crate::remote_claims::HeldTasks::set(view.held, cx);
+    bongos_workflow::runs_panel::HostedRunInfos::set(view.runs, cx);
 }
 
 /// How long the verify job waits for the agent's health to be read.

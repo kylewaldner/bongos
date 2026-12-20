@@ -27,9 +27,9 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    HostWatch, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain, preflight,
-    prepare, profiles_at, project_workflow_hashes, set_runner_preflight, task_facts,
-    watcher_files_at, watchers_step,
+    HostWatch, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain, hosted_view,
+    preflight, prepare, profiles_at, project_workflow_hashes, publish_hosted_view,
+    set_runner_preflight, task_facts, watcher_files_at, watchers_step,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -474,4 +474,113 @@ async fn preflight_runs_the_runner_preflight_that_was_set(cx: &mut TestAppContex
     cx.update(|cx| set_runner_preflight(fails, cx));
     let refused = cx.update(|cx| preflight(repo.clone(), cx)).await;
     assert_eq!(refused.unwrap_err().to_string(), "gh is not installed");
+}
+
+/// A store of fixed records for a pass that writes nothing it reads back.
+struct Held(Records);
+
+impl bongos_hosted::dispatch::PassStore for Held {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        Ok(keys
+            .iter()
+            .filter_map(|key| Some((key.clone(), self.0.get(key)?.clone())))
+            .collect())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn swap(&self, _writes: Vec<bongos_hosted::dispatch::PassWrite>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[gpui::test]
+fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
+    let stored = |body: &str| Stored {
+        version: "v".into(),
+        body: body.into(),
+    };
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::Task("t1".into()),
+        stored(
+            "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
+             [run]\nrun_id = \"77\"\nattempt = 1\nurl = \"https://example.invalid/runs/77\"\n",
+        ),
+    );
+    records.insert(
+        RecordKey::Task("t2".into()),
+        stored("state = \"halted\"\n"),
+    );
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 4;
+    settings.caps.kinds.insert("build".into(), 1);
+    let kinds = vec!["build".to_string()];
+    let forge = FakeForge::new();
+    forge.default_runs_list(Ok(vec![bongos_forge::RunInfo {
+        id: 77,
+        status: "in_progress".into(),
+        conclusion: None,
+        attempt: 1,
+        workflow: "bongos-lane-build.yml".into(),
+        url: "https://example.invalid/runs/77".into(),
+        created_at: "2027-01-15T08:00:00Z".into(),
+        name: "bongos build-1".into(),
+    }]));
+    let options = bongos_hosted::dispatch::PassOptions {
+        engine: DISPATCHER_ENGINE.into(),
+        report_only: true,
+        now: 1_800_000_000,
+        settings: settings.clone(),
+        kinds: kinds.clone(),
+        task_ids: vec!["t1".into(), "t2".into()],
+        repo: RepoRef::parse("owner/project").unwrap(),
+        git_ref: "main".into(),
+        call: CallOptions::default(),
+    };
+    let report = bongos_hosted::dispatch::run_pass(
+        &Held(records),
+        &*forge,
+        &mut bongos_hosted::dispatch::EmptySeams,
+        &|_| Default::default(),
+        &options,
+    )
+    .unwrap();
+
+    cx.update(|cx| publish_hosted_view(hosted_view(&report, &settings, &kinds), cx));
+
+    cx.update(|cx| {
+        use crate::dry_run::{HostedWait, HostedWaits};
+        use crate::lanes_rows::{CapUsage, HostedCapUsage};
+        let usage = |name: &str, live, cap| CapUsage {
+            name: name.into(),
+            live,
+            cap,
+        };
+        assert_eq!(
+            HostedCapUsage::get(cx),
+            vec![usage("total", 1, 4), usage("build", 1, 1)]
+        );
+        let waits = HostedWaits::get(cx);
+        assert!(waits.contains(&HostedWait::CapFull {
+            name: "build".into()
+        }));
+        assert!(waits.contains(&HostedWait::Halted));
+        assert!(waits.contains(&HostedWait::RemoteClaim {
+            engine: "hosted-build-1".into()
+        }));
+        let held = cx.global::<crate::remote_claims::HeldTasks>();
+        assert_eq!(held.0.len(), 1);
+        assert_eq!(held.0[0].0, "t1");
+        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        assert_eq!(
+            infos.0.get("77"),
+            Some(&(
+                "github".to_string(),
+                Some("https://example.invalid/runs/77".to_string())
+            ))
+        );
+    });
 }

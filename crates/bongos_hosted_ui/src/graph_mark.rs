@@ -35,19 +35,7 @@ pub fn worked_on(owner: Option<&TaskClaim>) -> Option<WorkedOn> {
     })
 }
 
-/// The held tasks the task-graph section of the Lanes view marks: each task's name and the owner
-/// of its ref, set by whatever reads the task refs.
-#[derive(Default, Clone)]
-pub struct HeldTasks(pub Vec<(String, TaskClaim)>);
-
-impl gpui::Global for HeldTasks {}
-
-impl HeldTasks {
-    /// Records `held` as the tasks to mark.
-    pub fn set(held: Vec<(String, TaskClaim)>, cx: &mut gpui::App) {
-        cx.set_global(Self(held));
-    }
-}
+pub use bongos_lanes::remote_claims::HeldTasks;
 
 /// The lines of the marks of `held`: "task-7: worked on by build-2 (github)". A task nobody
 /// holds has none.
