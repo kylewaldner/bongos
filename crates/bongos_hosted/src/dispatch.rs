@@ -811,6 +811,9 @@ pub fn run_pass(
         pause,
         // `--report` plans as a pass would, to say what it would start; nothing is dispatched.
         report_only: rate_limited,
+        fans: Vec::new(),
+        fan_live: 0,
+        fan_cap: 0,
     };
     let mut planned = if rate_limited {
         Plan::default()
