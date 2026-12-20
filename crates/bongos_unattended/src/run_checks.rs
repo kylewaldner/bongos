@@ -9,7 +9,8 @@
 //! 2. Promised documents: every `document` outcome is in the run's final tree, else
 //!    `OutcomePromisedNotDelivered`.
 //! 3. Progress: the digest of what the attempt started from (`StartFingerprint`, recorded at its
-//!    start) equal to the digest at its end is `NoProgress`.
+//!    start) equal to the digest at its end is `NoProgress`, unless the run claims a merge (check 1
+//!    confirmed it), which is progress made on the repository host.
 //! 4. (below, after the advance)
 //! 5. Unfinished work: a Task-tool child started in an agent's session with no result when the
 //!    session ended is `UnfinishedWork`. Background shells are not checked: no shape of theirs
@@ -512,6 +513,11 @@ impl RunEndCheck for ProgressCheck {
     }
 
     fn check(&self, run: &RunRef, state: &RunState, cx: &mut App) -> Task<VerifyStep> {
+        // A run that claims a merge (check 1 has confirmed it merged) made progress, though the
+        // merge happened on the repository host and left the task's tree as it was.
+        if !run.claims.merged_prs.is_empty() {
+            return Task::ready(VerifyStep::Pass);
+        }
         let start = state.start_fingerprint.clone();
         let end = self.fingerprints.parts(run, cx);
         cx.background_spawn(async move {

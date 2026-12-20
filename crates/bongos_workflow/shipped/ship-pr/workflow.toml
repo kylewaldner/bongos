@@ -109,7 +109,7 @@ language = "python"
 gate = { when = "before", question = "CI is green. Merge this pull request?" }
 permissions = { commands = ["gh"], network = ["@remote"], mcp = [] }
 with = { pr = "{{nodes.publish.pr}}", method = "{{inputs.merge_method}}" }
-output = { result = { type = "choice", values = ["merged", "blocked"] } }
+output = { result = { type = "choice", values = ["merged", "blocked"] }, merged = { type = "text", optional = true, outcome = "merged_pr" } }
 routes = [
   { when = { result = "merged" }, to = "deploy" },
   { when = { result = "blocked" }, to = "blocked" },

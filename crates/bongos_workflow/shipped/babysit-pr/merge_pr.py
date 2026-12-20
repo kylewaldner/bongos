@@ -25,8 +25,10 @@ def main():
         stderr=subprocess.PIPE,
         text=True,
     )
+    # A merge is claimed (`merged`), so the run's end checks it and counts it as progress.
+    result = {"result": "merged", "merged": pr} if merged.returncode == 0 else {"result": "blocked"}
     with open(os.environ["BONGOS_RESULT"], "w") as out:
-        json.dump({"result": "merged" if merged.returncode == 0 else "blocked"}, out)
+        json.dump(result, out)
 
 
 main()
