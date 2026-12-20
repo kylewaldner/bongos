@@ -248,7 +248,9 @@ impl<'a> Driver<'a> {
             let request = match parse_stored(&requests, &request_record(id), FanRequest::parse) {
                 Some(Ok(request)) => request,
                 Some(Err(error)) => {
-                    report.problems.push(format!("request {id}: unreadable: {error}"));
+                    report
+                        .problems
+                        .push(format!("request {id}: unreadable: {error}"));
                     continue;
                 }
                 None => {

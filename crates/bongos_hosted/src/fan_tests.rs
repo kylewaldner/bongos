@@ -296,7 +296,11 @@ fn fan_place_adopts_the_same_request_without_writing_it() {
     fake.now.set(NOW + 500);
     let mut restarted = driver(&fake);
     assert_eq!(placed(&mut restarted, 3), id);
-    let swaps = fake.log().iter().filter(|line| line.starts_with("swap")).count();
+    let swaps = fake
+        .log()
+        .iter()
+        .filter(|line| line.starts_with("swap"))
+        .count();
     assert_eq!(swaps, 1);
     assert_eq!(fake.records.borrow()[&request_record(&id)], before);
 }
