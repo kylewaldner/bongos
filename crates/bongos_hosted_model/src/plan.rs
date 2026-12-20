@@ -24,7 +24,7 @@ use bongos_project_profile_model::format::CacheSave;
 use bongos_project_repo_model::{DeclaredRepository, GateRule, declared_repositories, gate_rules};
 use bongos_work_model::ProjectFile;
 
-use crate::{Caps, HostedSettings, Switches, Timing, Tokens};
+use crate::{Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
 
 /// What a token of the project repository should be able to do.
 pub const SCOPE_PROJECT_TOKEN: &str =
@@ -185,6 +185,8 @@ pub struct HostedPlan {
     pub switches: Switches,
     pub caps: Caps,
     pub timing: Timing,
+    /// The `[fan]` table: the branch jobs' length and cache.
+    pub fan: FanSettings,
     /// The secret names, as set (`actions` may be [`crate::JOB_TOKEN`]).
     pub tokens: Tokens,
     /// The gate rules that do not ask (`ask = false`): the ones that let work through.
@@ -266,6 +268,11 @@ impl HostedPlan {
     /// Whether the project has no hosted kind: no lane or wake file is generated and nothing is required.
     pub fn is_empty(&self) -> bool {
         self.kinds.is_empty()
+    }
+
+    /// Whether the generator writes the fan workflow: a hosted kind and a `caps.fan_out` above 0.
+    pub fn has_fan_file(&self) -> bool {
+        !self.is_empty() && self.caps.fan_out > 0
     }
 
     /// The names the lane workflow maps into `env`, sorted and without repeats.
@@ -398,6 +405,7 @@ impl HostedPlan {
             switches: hosted.switches,
             caps: hosted.caps.clone(),
             timing: hosted.timing.clone(),
+            fan: hosted.fan.clone(),
             tokens: hosted.tokens.clone(),
             gates_not_asked: gate_rules(project)
                 .into_iter()

@@ -1,6 +1,6 @@
 use super::*;
 use crate::actions::is_pinned;
-use crate::plan::fixtures::{host_is_project, private_with_host};
+use crate::plan::fixtures::{Fixture, host_is_project, private_with_host};
 
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const SOLO_URL: &str = "https://example.com/solo-org/solo-definitions.git";
@@ -12,20 +12,39 @@ fn options() -> GenerateOptions {
     }
 }
 
-fn solo() -> (HostedPlan, Vec<GeneratedFile>) {
-    let plan = host_is_project().build().unwrap();
+/// A fixture's plan with `caps.fan_out` set, and its files.
+fn with_fan_out(fixture: Fixture, fan_out: u32) -> (HostedPlan, Vec<GeneratedFile>) {
+    let mut fixture = fixture;
+    fixture.hosted.caps.fan_out = fan_out;
+    let plan = fixture.build().unwrap();
     let files = generate(&plan, &options());
     (plan, files)
 }
 
+/// The fixtures with no fan file (`caps.fan_out = 0`): the plain golden files.
+fn solo() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(host_is_project(), 0)
+}
+
 fn private() -> (HostedPlan, Vec<GeneratedFile>) {
-    let plan = private_with_host().build().unwrap();
-    let files = generate(&plan, &options());
-    (plan, files)
+    with_fan_out(private_with_host(), 0)
 }
 
 fn both() -> Vec<(HostedPlan, Vec<GeneratedFile>)> {
     vec![solo(), private()]
+}
+
+/// The fixtures with a fan cap, so the fan file is generated.
+fn solo_fan() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(host_is_project(), 3)
+}
+
+fn private_fan() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(private_with_host(), 5)
+}
+
+fn both_fan() -> Vec<(HostedPlan, Vec<GeneratedFile>)> {
+    vec![solo_fan(), private_fan()]
 }
 
 fn get<'a>(files: &'a [GeneratedFile], path: &str) -> &'a GeneratedFile {
@@ -423,10 +442,7 @@ fn generate_dispatch_wakes_on_a_push_to_the_watched_branch_of_the_host() {
 
 #[test]
 fn generate_dispatch_ignores_push_branches_when_the_project_repository_hosts() {
-    let plan = host_is_project()
-        .build()
-        .unwrap()
-        .with_push_branches([watching("app", "main")]);
+    let plan = solo().0.with_push_branches([watching("app", "main")]);
     let files = generate(&plan, &options());
     let (_, plain) = solo();
     assert_eq!(
@@ -927,4 +943,377 @@ fn generate_refuses_an_expression_in_any_written_string() {
             "https://example.com/o/{bad}"
         )))
     );
+}
+
+// ---- the fan file ----
+
+const FAN_PATH: &str = ".github/workflows/bongos-fan.yml";
+
+const GOLDEN_SOLO_FAN: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/host_is_project_fan/bongos-dispatch.yml"),
+    ),
+    (
+        FAN_PATH,
+        include_str!("golden/host_is_project_fan/bongos-fan.yml"),
+    ),
+];
+
+const GOLDEN_PRIVATE_FAN: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/private_with_host_fan/bongos-dispatch.yml"),
+    ),
+    (
+        FAN_PATH,
+        include_str!("golden/private_with_host_fan/bongos-fan.yml"),
+    ),
+];
+
+/// The files with a fan cap are the plain ones with the fan file after the lane files, and only
+/// the dispatcher and the fan file differ from the plain golden files.
+fn assert_fan_golden(files: &[GeneratedFile], plain: &[(&str, &str)], golden: &[(&str, &str)]) {
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let mut expected: Vec<&str> = plain
+        .iter()
+        .map(|(path, _)| *path)
+        .filter(|path| *path != WAKE_FILE)
+        .collect();
+    expected.push(FAN_PATH);
+    if plain.iter().any(|(path, _)| *path == WAKE_FILE) {
+        expected.push(WAKE_FILE);
+    }
+    assert_eq!(paths, expected);
+    for file in files {
+        let content = golden
+            .iter()
+            .chain(plain)
+            .find(|(path, _)| *path == file.path)
+            .map(|(_, content)| *content)
+            .unwrap();
+        assert_eq!(
+            file.content, content,
+            "{} differs from its golden file",
+            file.path
+        );
+    }
+}
+
+#[test]
+fn generate_fan_golden_files_of_a_project_that_hosts_its_workflows() {
+    assert_eq!(fan_file(), FAN_PATH);
+    let (_, files) = solo_fan();
+    assert_fan_golden(&files, GOLDEN_SOLO, GOLDEN_SOLO_FAN);
+    assert_eq!(get(&files, FAN_PATH).target, FileTarget::WorkflowHost);
+}
+
+#[test]
+fn generate_fan_golden_files_of_a_private_project_with_a_declared_host() {
+    let (_, files) = private_fan();
+    assert_fan_golden(&files, GOLDEN_PRIVATE, GOLDEN_PRIVATE_FAN);
+    assert_eq!(get(&files, FAN_PATH).target, FileTarget::WorkflowHost);
+}
+
+#[test]
+fn generate_no_fan_file_without_a_fan_cap_or_a_hosted_kind() {
+    for (plan, files) in both() {
+        assert!(!plan.has_fan_file());
+        assert!(files.iter().all(|file| file.path != FAN_PATH));
+    }
+    // The default cap with no hosted kind: still no fan file.
+    let plan = HostedPlan::default();
+    assert!(plan.caps.fan_out > 0);
+    assert!(!plan.has_fan_file());
+    assert!(
+        generate(&plan, &options())
+            .iter()
+            .all(|file| file.path != FAN_PATH)
+    );
+    for (plan, files) in both_fan() {
+        assert!(plan.has_fan_file());
+        assert_eq!(files.iter().filter(|f| f.path == FAN_PATH).count(), 1);
+    }
+}
+
+#[test]
+fn generate_fan_env_is_exactly_the_branch_secrets_and_no_node_variable() {
+    let expected: [&[&str]; 2] = [
+        &[
+            "AGENT_TOKEN",
+            "APP_TOKEN",
+            "PROJECT_REPOSITORY",
+            "PROJECT_TOKEN",
+        ],
+        &[
+            "APP_TOKEN",
+            "HOST_TOKEN",
+            "PROJECT_REPOSITORY",
+            "PROJECT_TOKEN",
+        ],
+    ];
+    for ((_, files), secrets) in both_fan().into_iter().zip(expected) {
+        let fan = &get(&files, FAN_PATH).content;
+        let mut names: Vec<String> = secrets.iter().map(|name| name.to_string()).collect();
+        names.extend(HOSTED_ENV_NAMES.iter().map(|name| name.to_string()));
+        assert_eq!(job_env(fan), names);
+        for name in secrets {
+            assert!(fan.contains(&format!("      {name}: ${{{{ secrets.{name} }}}}\n")));
+        }
+        // No node variable, Actions credential, read token or wake token.
+        for absent in [
+            "GH_TOKEN",
+            "DEPLOY_KEY",
+            "DEPLOY_TOKEN",
+            "ACTIONS_TOKEN",
+            "APP_READ_TOKEN",
+            "WAKE_TOKEN",
+            "github.token",
+            ACTIONS_API_ENV,
+            GITHUB_TOKEN_ENV,
+        ] {
+            assert!(!fan.contains(absent), "{absent}");
+        }
+        assert!(fan.contains(
+            "      BONGOS_ENGINE_ID: hosted-branch-${{ inputs.request }}-${{ matrix.index }}\n"
+        ));
+        assert!(fan.contains("      BONGOS_HOSTED_ROLE: branch\n"));
+        assert_env_keys_unique(get(&files, FAN_PATH));
+    }
+}
+
+#[test]
+fn generate_fan_label_is_a_choice_of_the_hosted_labels() {
+    let expected: [&[&str]; 2] = [&["ubuntu-24.04"], &["ubuntu-24.04", "ubuntu-latest"]];
+    for ((plan, files), labels) in both_fan().into_iter().zip(expected) {
+        let fan = &get(&files, FAN_PATH).content;
+        let options: String = labels
+            .iter()
+            .map(|label| format!("          - {label}\n"))
+            .collect();
+        assert!(fan.contains(&format!(
+            "      label:\n        description: The runner label of the branch jobs\n        required: true\n        type: choice\n        options:\n{options}permissions:\n"
+        )));
+        let lane_labels: BTreeSet<&str> = plan.kinds.iter().map(|k| k.label.as_str()).collect();
+        assert_eq!(lane_labels, labels.iter().copied().collect());
+        assert!(fan.contains("    runs-on: '${{ inputs.label }}'\n"));
+    }
+    // Two kinds on one label list it once.
+    let (mut plan, _) = private_fan();
+    plan.kinds[1].label = plan.kinds[0].label.clone();
+    assert_eq!(hosted_labels(&plan), ["ubuntu-24.04"]);
+}
+
+#[test]
+fn generate_fan_inputs_and_run_name_carry_only_ids() {
+    for (_, files) in both_fan() {
+        let fan = &get(&files, FAN_PATH).content;
+        assert!(
+            fan.contains("\nrun-name: bongos fan ${{ inputs.request }} r${{ inputs.round }}\n")
+        );
+        // Every input is an id, a number or a label; none is task or node text.
+        let inputs: BTreeSet<&str> = fan
+            .lines()
+            .skip_while(|line| *line != "    inputs:")
+            .skip(1)
+            .take_while(|line| line.starts_with("      "))
+            .filter(|line| !line.starts_with("       "))
+            .map(|line| line.trim().trim_end_matches(':'))
+            .collect();
+        assert_eq!(
+            inputs,
+            ["indexes", "label", "request", "round"]
+                .into_iter()
+                .collect()
+        );
+        for (index, _) in fan.match_indices("${{ inputs.") {
+            let rest = &fan[index + "${{ inputs.".len()..];
+            let name = rest.split(' ').next().unwrap();
+            assert!(
+                ["request", "round", "indexes", "label"].contains(&name),
+                "{name}"
+            );
+        }
+        // Inputs reach the script through env, never interpolated.
+        let run = fan.find("        run: |\n          '/tmp/bongos-hosted/headless/bin/bongos-headless' github branch").unwrap();
+        let script_line = fan[run..].lines().nth(1).unwrap();
+        assert!(!script_line.contains("${{"), "{script_line}");
+        assert!(script_line.contains(
+            "github branch --project '/tmp/bongos-hosted/project' --request \"$FAN_REQUEST\" --round \"$FAN_ROUND\" --index \"$FAN_INDEX\""
+        ));
+    }
+}
+
+#[test]
+fn generate_fan_job_has_no_concurrency_and_reads_only_contents() {
+    for (plan, files) in both_fan() {
+        let fan = &get(&files, FAN_PATH).content;
+        assert!(!fan.contains("concurrency"));
+        assert_eq!(top_level_permissions(fan), "permissions:\n  contents: read");
+        assert!(fan.contains(&format!(
+            "  branch:\n    name: 'branch ${{{{ matrix.index }}}}'\n    runs-on: '${{{{ inputs.label }}}}'\n    strategy:\n      fail-fast: false\n      max-parallel: {}\n      matrix:\n        index: ${{{{ fromJSON(inputs.indexes) }}}}\n    timeout-minutes: {}\n",
+            plan.caps.fan_out, plan.fan.job_minutes
+        )));
+        assert_eq!(fan.matches("  branch:\n").count(), 1);
+    }
+}
+
+#[test]
+fn generate_fan_steps_come_in_order_and_never_save_a_cache() {
+    for (_, files) in both_fan() {
+        let fan = &get(&files, FAN_PATH).content;
+        let order = [
+            "Mask the project repository",
+            "Restore cache ci/",
+            "Install bongos-headless",
+            "Clone the project repository",
+            "id: bongos-branch",
+        ];
+        let positions: Vec<usize> = order
+            .iter()
+            .map(|needle| fan.find(needle).unwrap_or_else(|| panic!("no {needle}")))
+            .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "{positions:?}"
+        );
+        assert!(!fan.contains("Save cache"));
+        assert!(!fan.contains(CACHE_SAVE.action));
+        assert!(fan.contains(&CACHE_RESTORE.uses()));
+        assert!(!fan.contains("Cache key"));
+    }
+    // A cache restores only on a label whose kinds use it.
+    let (_, files) = private_fan();
+    let fan = &get(&files, FAN_PATH).content;
+    assert!(fan.contains(
+        "        if: inputs.label == 'ubuntu-24.04' || inputs.label == 'ubuntu-latest'\n"
+    ));
+}
+
+#[test]
+fn generate_fan_cache_none_restores_nothing() {
+    for fixture in [host_is_project(), private_with_host()] {
+        let mut fixture = fixture;
+        fixture.hosted.fan.cache = crate::FanCache::None;
+        let (plan, files) = with_fan_out(fixture, 2);
+        assert!(!plan.caches.is_empty());
+        let fan = &get(&files, FAN_PATH).content;
+        assert!(!fan.contains("Restore cache"));
+        assert!(!fan.contains("actions/cache"));
+        assert!(!fan.contains("uses:"));
+        assert!(fan.contains("id: bongos-branch"));
+    }
+}
+
+#[test]
+fn generate_fan_every_uses_is_pinned_and_the_file_is_clean() {
+    let mut seen = 0;
+    for (_, files) in both_fan() {
+        for file in &files {
+            assert!(!is_edited(&file.content), "{}", file.path);
+            assert_eq!(credential_urls(&file.content), Vec::<&str>::new());
+            assert_env_keys_unique(file);
+            for banned in ["upload-artifact", "pull_request", "workflow_run"] {
+                assert!(!file.content.contains(banned), "{} has {banned}", file.path);
+            }
+        }
+        let fan = &get(&files, FAN_PATH).content;
+        for line in fan.lines() {
+            if let Some(uses) = line.trim_start().strip_prefix("uses:") {
+                seen += 1;
+                assert!(is_pinned(uses.trim()), "{line}");
+            }
+        }
+        // Every step-level variable is one the generator reserves.
+        let mut in_step_env = false;
+        for line in fan.lines() {
+            if line == "        env:" {
+                in_step_env = true;
+                continue;
+            }
+            if in_step_env && line.starts_with("          ") && !line.starts_with("           ") {
+                let name = line.trim().split(':').next().unwrap();
+                assert!(STEP_ENV_NAMES.contains(&name), "{name}");
+            } else {
+                in_step_env = false;
+            }
+        }
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn generate_fan_without_its_branch_step_is_detected() {
+    for (_, files) in both_fan() {
+        let fan = &get(&files, FAN_PATH).content;
+        assert!(fan_safety_steps(fan).is_empty());
+        let removed = fan.replace("id: bongos-branch", "id: something-else");
+        assert_eq!(fan_safety_steps(&removed), [BRANCH_STEP]);
+        let commented = fan.replace("        id: bongos-branch", "#        id: bongos-branch");
+        assert_eq!(fan_safety_steps(&commented), [BRANCH_STEP]);
+        // The lane rule does not take the fan file for a lane file, nor the reverse.
+        assert_eq!(safety_steps(fan), SAFETY_STEPS);
+    }
+    assert_eq!(fan_safety_steps(""), FAN_SAFETY_STEPS);
+    let (_, files) = solo_fan();
+    assert_eq!(
+        fan_safety_steps(&get(&files, &lane_file("implement")).content),
+        FAN_SAFETY_STEPS
+    );
+    // A step in another job does not count.
+    let other = "jobs:\n  other:\n    steps:\n      - id: bongos-branch\n  branch:\n    steps:\n      - id: x\n";
+    assert_eq!(fan_safety_steps(other), FAN_SAFETY_STEPS);
+}
+
+#[test]
+fn generate_fan_private_names_are_absent_and_found_when_inserted() {
+    for ((plan, mut files), url) in both_fan().into_iter().zip([SOLO_URL, PRIVATE_URL]) {
+        let project = ProjectIdentity::from_url(url).unwrap();
+        assert_eq!(private_names(&files, &plan, &project), []);
+        let fan = files.iter_mut().find(|f| f.path == FAN_PATH).unwrap();
+        fan.content.push_str(&format!("# {}\n", project.name));
+        let lines = fan.content.lines().count();
+        assert_eq!(
+            private_names(&files, &plan, &project),
+            [PrivateName {
+                path: FAN_PATH.into(),
+                line: lines,
+                part: RepositoryPart::Name,
+            }]
+        );
+    }
+}
+
+/// The keys of the dispatch job's `env`.
+fn dispatch_env(files: &[GeneratedFile]) -> Vec<String> {
+    job_env(&get(files, DISPATCH_FILE).content)
+}
+
+#[test]
+fn generate_dispatcher_env_gains_the_code_repository_tokens_only_with_a_fan_cap() {
+    let gained: [&[&str]; 2] = [&["APP_TOKEN"], &["APP_TOKEN", "HOST_TOKEN"]];
+    for (((_, plain), (_, fan)), gained) in both().into_iter().zip(both_fan()).zip(gained) {
+        let before = dispatch_env(&plain);
+        let after = dispatch_env(&fan);
+        for name in gained {
+            assert!(!before.iter().any(|n| n == name), "{name}");
+            assert!(after.iter().any(|n| n == name), "{name}");
+        }
+        let mut added: Vec<&str> = after
+            .iter()
+            .filter(|name| !before.contains(name))
+            .map(String::as_str)
+            .collect();
+        added.sort_unstable();
+        assert_eq!(added, gained);
+        // Read tokens, profile secrets and the wake token never.
+        for absent in [
+            "APP_READ_TOKEN",
+            "DEPLOY_TOKEN",
+            "WAKE_TOKEN",
+            "AGENT_TOKEN",
+        ] {
+            assert!(!after.iter().any(|n| n == absent), "{absent}");
+        }
+    }
 }

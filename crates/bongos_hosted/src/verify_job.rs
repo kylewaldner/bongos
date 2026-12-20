@@ -20,7 +20,8 @@ use std::time::Duration;
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef};
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GeneratedFile, ProjectIdentity, RepositoryPart, TIMER_FILE,
-    VERIFY_FILE, content_hash, header_hash, is_edited, lane_file, private_names, safety_steps,
+    VERIFY_FILE, content_hash, fan_file, fan_safety_steps, header_hash, is_edited, lane_file,
+    private_names, safety_steps,
 };
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_repo_model::authority::RecordKey;
@@ -92,6 +93,9 @@ pub fn host_paths(plan: &HostedPlan) -> Vec<String> {
         VERIFY_FILE.to_string(),
     ];
     paths.extend(plan.kinds.iter().map(|kind| lane_file(&kind.name)));
+    if plan.has_fan_file() {
+        paths.push(fan_file());
+    }
     paths
 }
 
@@ -194,6 +198,9 @@ fn file_checks(
         .iter()
         .map(|kind| lane_file(&kind.name))
         .collect();
+    // The fan file is kept like a lane file: edited, it must still hold its safety step.
+    let fan_path = input.plan.has_fan_file().then(fan_file);
+    let guarded = |path: &String| lane_paths.contains(path) || fan_path.as_ref() == Some(path);
 
     // Edited: a file without a header hash cannot be verified at all; an edited lane file is kept
     // only with its safety steps, which the next check reads; an edited other file fails.
@@ -207,7 +214,7 @@ fn file_checks(
             if header_hash(&file.content).is_none() {
                 problems.push(format!("{} has no bongos-generated header", file.path));
             } else if is_edited(&file.content) {
-                if lane_paths.contains(&file.path) {
+                if guarded(&file.path) {
                     kept.push(file.path.clone());
                 } else {
                     problems.push(format!("{} was edited by hand", file.path));
@@ -233,15 +240,24 @@ fn file_checks(
         }
         let missing: Vec<String> = files
             .iter()
-            .filter(|file| lane_paths.contains(&file.path))
+            .filter(|file| guarded(&file.path))
             .filter_map(|file| {
-                let steps = safety_steps(&file.content);
+                let steps = if fan_path.as_ref() == Some(&file.path) {
+                    fan_safety_steps(&file.content)
+                } else {
+                    safety_steps(&file.content)
+                };
                 (!steps.is_empty()).then(|| format!("{} lacks {}", file.path, steps.join(", ")))
             })
             .collect();
         if missing.is_empty() {
+            let fan = if fan_path.is_some() {
+                ", and the fan file its bongos-branch step"
+            } else {
+                ""
+            };
             Ok(format!(
-                "every lane file has its bongos-job and bongos-finish (if: always()) steps ({})",
+                "every lane file has its bongos-job and bongos-finish (if: always()) steps ({}){fan}",
                 lane_paths.len()
             ))
         } else {
