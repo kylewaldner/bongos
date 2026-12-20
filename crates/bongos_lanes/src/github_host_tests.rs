@@ -663,3 +663,178 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[test]
+fn a_hosted_file_that_does_not_parse_is_unreadable_and_no_file_is_none() {
+    use crate::github_host::settings_of_file;
+    assert_eq!(settings_of_file(None), Some(None));
+    assert_eq!(settings_of_file(Some("schema = [[[")), None);
+    assert_eq!(settings_of_file(Some("schema = 99\n")), None);
+    assert!(matches!(
+        settings_of_file(Some("schema = 1\n")),
+        Some(Some(_))
+    ));
+}
+
+#[gpui::test]
+fn an_unreadable_hosted_file_keeps_the_last_good_settings(cx: &mut TestAppContext) {
+    use crate::github_host::{hosted_settings_read_kept, on_hosted_settings};
+    let told: Rc<std::cell::RefCell<Vec<Option<HostedSettings>>>> = Rc::default();
+    let seen = told.clone();
+    cx.update(|cx| {
+        on_hosted_settings(
+            Rc::new(move |settings, _cx| seen.borrow_mut().push(settings.cloned())),
+            cx,
+        );
+        let good = HostedSettings::parse("schema = 1\n").unwrap();
+        hosted_settings_read_kept("project-kept", Some(Some(good.clone())), cx);
+        // A failed read tells the observers nothing, so they keep the good settings.
+        hosted_settings_read_kept("project-kept", None, cx);
+        assert_eq!(*told.borrow(), [Some(good)]);
+        // A project with no file is told so.
+        hosted_settings_read_kept("project-kept", Some(None), cx);
+        assert_eq!(told.borrow().last(), Some(&None));
+    });
+}
+
+fn lane_run(id: u64, name: &str, status: &str) -> bongos_forge::RunInfo {
+    bongos_forge::RunInfo {
+        id,
+        status: status.into(),
+        conclusion: None,
+        attempt: 1,
+        workflow: "bongos-lane-build.yml".into(),
+        url: format!("https://example.invalid/runs/{id}"),
+        created_at: "2027-01-15T08:00:00Z".into(),
+        name: name.into(),
+    }
+}
+
+const HELD_T1: &str = "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
+     [run]\nrun_id = \"77\"\nattempt = 1\nurl = \"https://example.invalid/runs/77\"\n";
+
+#[gpui::test]
+fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut TestAppContext) {
+    use crate::github_host::{desktop_hosted_view, lane_runs_listed};
+    use crate::lane_control::{LaneStatus, LanesStatus};
+    use bongos_lanes_model::{LaneId, LaneState};
+    use bongos_project_repo_model::authority::Provenance;
+
+    let t1 = RecordKey::Task("t1".into());
+    let records = [(&t1, HELD_T1)];
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 4;
+    settings.caps.kinds.insert("build".into(), 2);
+    let kinds = vec!["build".to_string()];
+    let forge = FakeForge::new();
+    forge.default_runs_list(Ok(vec![
+        lane_run(77, "bongos build-1", "in_progress"),
+        lane_run(70, "bongos build-2", "completed"),
+    ]));
+    let slug = RepoRef::parse("owner/project").unwrap();
+    let runs = lane_runs_listed(&*forge, &CallOptions::default(), &slug, &kinds);
+    // The lane workflow of each kind is the one listed.
+    let listed: Vec<Vec<String>> = forge
+        .calls()
+        .iter()
+        .filter(|call| call.method == "runs_list")
+        .map(|call| call.args.clone())
+        .collect();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        listed[0].iter().any(|arg| arg == "bongos-lane-build.yml"),
+        "{listed:?}"
+    );
+    let read_at = 1_800_000_000;
+    let view = desktop_hosted_view(
+        records,
+        runs,
+        &settings,
+        &kinds,
+        Provenance::Remote { at: read_at },
+    );
+
+    cx.update(|cx| publish_hosted_view(view, cx));
+
+    cx.update(|cx| {
+        use crate::lanes_rows::{CapUsage, HostedCapUsage, HostedReadProvenance};
+        let usage = |name: &str, live, cap| CapUsage {
+            name: name.into(),
+            live,
+            cap,
+        };
+        // The caps line, the worked-on marks and the Runs panel's link, as a pass sets them.
+        assert_eq!(
+            HostedCapUsage::get(cx),
+            vec![usage("total", 1, 4), usage("build", 1, 2)]
+        );
+        let held = cx.global::<crate::remote_claims::HeldTasks>().0.clone();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, "t1");
+        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        assert_eq!(
+            infos.0.get("77"),
+            Some(&(
+                "github".to_string(),
+                Some("https://example.invalid/runs/77".to_string())
+            ))
+        );
+        assert_eq!(infos.0.get("70"), None, "a completed run has no live link");
+        let provenance = HostedReadProvenance::get(cx);
+        assert_eq!(provenance, Provenance::Remote { at: read_at });
+
+        let lane = |index, task: &str| LaneStatus {
+            id: LaneId::new("build", index),
+            state: LaneState::Running,
+            reason: None,
+            task: Some(TaskId::new(task)),
+            pause_requested: false,
+            stop_requested: false,
+            asked: None,
+            job: None,
+            jobs_done: 0,
+            runs_on: Some(crate::lanes_rows::HOSTED_PLACE.to_string()),
+        };
+        let status = LanesStatus {
+            phase: None,
+            table_commit: None,
+            table_wait: None,
+            // build-2 holds a task whose record names another lane: no run of build-1's shows.
+            lanes: vec![lane(1, "t1"), lane(2, "t1")],
+        };
+        let now = chrono::DateTime::from_timestamp(read_at as i64 + 4, 0).unwrap();
+        let rows =
+            crate::lanes_rows::hosted_rows_of_status(&status, &held, &provenance, now, read_at + 4);
+        assert_eq!(
+            rows[0].run_url.as_deref(),
+            Some("https://example.invalid/runs/77")
+        );
+        assert!(!rows[0].provenance.is_empty());
+        assert_eq!(rows[0].provenance, provenance.label(read_at + 4));
+        assert_eq!(rows[1].run_url, None);
+    });
+}
+
+#[test]
+fn a_runs_listing_that_fails_leaves_the_caps_out_and_keeps_the_held_tasks() {
+    use crate::github_host::desktop_hosted_view;
+    use bongos_project_repo_model::authority::Provenance;
+    let t1 = RecordKey::Task("t1".into());
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 0;
+    let view = desktop_hosted_view(
+        [(&t1, HELD_T1)],
+        Err("offline".into()),
+        &settings,
+        &["build".to_string()],
+        Provenance::Live,
+    );
+    assert!(view.caps.is_empty());
+    assert!(
+        !view
+            .waits
+            .iter()
+            .any(|wait| matches!(wait, crate::dry_run::HostedWait::CapFull { .. }))
+    );
+    assert_eq!(view.held.len(), 1);
+}

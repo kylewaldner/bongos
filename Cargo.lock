@@ -2960,6 +2960,7 @@ dependencies = [
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_work",
+ "bongos_workflow_ui",
  "command_palette_hooks",
  "gpui",
  "project",

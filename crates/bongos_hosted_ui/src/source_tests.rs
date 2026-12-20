@@ -7,13 +7,17 @@ use bongos_hosted_model::HostedSettings;
 use bongos_project_repo_model::authority::Provenance;
 
 use crate::render::{StatusData, SyncData};
-use crate::source::{Command, HostedSource, RequirementsData, produce};
+use bongos_lanes::github_host::HostedView;
+
+use crate::source::{Command, HostedSource, RequirementsData, produce, produce_with_view};
 
 const NOW: u64 = 1_000_000;
 
 struct Fake {
     local: bool,
     reads: Cell<u32>,
+    /// The order of the reads, by name.
+    order: std::cell::RefCell<Vec<&'static str>>,
 }
 
 impl Fake {
@@ -21,6 +25,7 @@ impl Fake {
         Self {
             local,
             reads: Cell::new(0),
+            order: Default::default(),
         }
     }
 }
@@ -51,7 +56,13 @@ impl HostedSource for Fake {
 
     fn sync(&self) -> Result<SyncData, String> {
         self.reads.set(self.reads.get() + 1);
+        self.order.borrow_mut().push("sync");
         Err("the remote said no".to_string())
+    }
+
+    fn hosted_view(&self) -> Result<HostedView, String> {
+        self.order.borrow_mut().push("view");
+        Ok(HostedView::default())
     }
 }
 
@@ -95,4 +106,37 @@ fn a_read_that_fails_shows_its_error() {
     let buffer = produce(Command::Sync, &Fake::new(false), NOW);
     assert_eq!(buffer.title, "GitHub sync");
     assert_eq!(buffer.text, "the remote said no\n");
+}
+
+#[test]
+fn status_and_sync_read_the_hosted_view_for_the_views_after_their_own_read() {
+    for command in [Command::Status, Command::Sync] {
+        let source = Fake::new(false);
+        let (buffer, view) = produce_with_view(command, &source, NOW);
+        assert_eq!(
+            buffer,
+            produce(command, &Fake::new(false), NOW),
+            "{command:?}"
+        );
+        assert_eq!(view, Some(Ok(HostedView::default())), "{command:?}");
+        assert_eq!(source.order.borrow().last(), Some(&"view"), "{command:?}");
+    }
+    // A sync refreshes the shared state before the view is read.
+    let source = Fake::new(false);
+    produce_with_view(Command::Sync, &source, NOW);
+    assert_eq!(*source.order.borrow(), ["sync", "view"]);
+}
+
+#[test]
+fn requirements_and_local_authority_read_no_hosted_view() {
+    let source = Fake::new(false);
+    let (_, view) = produce_with_view(Command::Requirements, &source, NOW);
+    assert_eq!(view, None);
+    for command in COMMANDS {
+        let source = Fake::new(true);
+        let (buffer, view) = produce_with_view(command, &source, NOW);
+        assert_eq!(buffer.text, format!("{AUTHORITY_REFUSAL}\n"));
+        assert_eq!(view, None, "{command:?}");
+        assert!(source.order.borrow().is_empty(), "{command:?}");
+    }
 }

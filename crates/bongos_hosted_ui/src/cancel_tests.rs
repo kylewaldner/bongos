@@ -115,3 +115,88 @@ fn the_offer_calls_run_cancel_once() {
     assert_eq!(calls.len(), 1);
     assert_eq!(calls[0].method, "run_cancel");
 }
+
+fn run(id: u64, name: &str, status: &str) -> bongos_forge::RunInfo {
+    bongos_forge::RunInfo {
+        id,
+        status: status.into(),
+        conclusion: None,
+        attempt: 1,
+        workflow: String::new(),
+        url: format!("https://example.invalid/runs/{id}"),
+        created_at: "2027-01-15T08:00:00Z".into(),
+        name: name.into(),
+    }
+}
+
+fn live(id: u64, kind: &str) -> crate::cancel::LiveRun {
+    crate::cancel::LiveRun {
+        run_id: id,
+        name: format!("bongos {kind}-1"),
+        kind: kind.into(),
+        cap: 2,
+    }
+}
+
+#[test]
+fn every_live_run_of_every_lane_workflow_is_listed() {
+    use crate::cancel::live_runs;
+    let forge = FakeForge::new();
+    forge.push_runs_list(Ok(vec![
+        run(9, "bongos build-1", "in_progress"),
+        run(8, "bongos build-2", "queued"),
+        run(7, "bongos build-1", "completed"),
+    ]));
+    forge.push_runs_list(Ok(vec![run(5, "bongos docs-1", "in_progress")]));
+    let host = RepoRef::parse("owner/host").unwrap();
+    let kinds = [("build".to_string(), 2), ("docs".to_string(), 1)];
+    let found = live_runs(&*forge, &CallOptions::default(), &host, &kinds).unwrap();
+    let ids: Vec<(u64, &str)> = found
+        .iter()
+        .map(|run| (run.run_id, run.kind.as_str()))
+        .collect();
+    assert_eq!(ids, [(9, "build"), (8, "build"), (5, "docs")]);
+    let listed: Vec<String> = forge
+        .calls()
+        .iter()
+        .filter(|call| call.method == "runs_list")
+        .filter_map(|call| {
+            call.args
+                .iter()
+                .find(|arg| arg.starts_with("bongos-lane-"))
+                .cloned()
+        })
+        .collect();
+    assert_eq!(listed, ["bongos-lane-build.yml", "bongos-lane-docs.yml"]);
+}
+
+#[test]
+fn cancel_takes_the_selected_run_and_asks_among_several_live_ones() {
+    use crate::cancel::{CancelChoice, choose_run};
+    let runs = vec![live(9, "build"), live(8, "build"), live(5, "docs")];
+    // The run selected in the Runs panel, even when it is not the first.
+    assert_eq!(
+        choose_run(runs.clone(), Some("5")),
+        CancelChoice::Run(live(5, "docs"))
+    );
+    // Several live and none selected (or the selection is not a live lane run): a pick of all.
+    assert_eq!(
+        choose_run(runs.clone(), None),
+        CancelChoice::Pick(runs.clone())
+    );
+    assert_eq!(
+        choose_run(runs.clone(), Some("local-run-3")),
+        CancelChoice::Pick(runs.clone())
+    );
+    assert_eq!(
+        choose_run(runs.clone(), Some("4")),
+        CancelChoice::Pick(runs)
+    );
+    // One live run is the target with no question.
+    assert_eq!(
+        choose_run(vec![live(9, "build")], None),
+        CancelChoice::Run(live(9, "build"))
+    );
+    assert_eq!(choose_run(Vec::new(), Some("9")), CancelChoice::Nothing);
+    assert_eq!(live(9, "build").label(), "run 9 (bongos build-1)");
+}

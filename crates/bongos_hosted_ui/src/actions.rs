@@ -15,7 +15,7 @@ use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
 use crate::repo_source::RepoSource;
-use crate::source::{Command, produce};
+use crate::source::{Command, produce_with_view};
 
 /// The actions, in the `github` namespace.
 pub mod github {
@@ -133,16 +133,23 @@ fn run(
     };
     let repo = project.repo().clone();
     cx.spawn_in(window, async move |workspace, cx| {
-        let buffer = cx
+        let (buffer, view) = cx
             .background_spawn(async move {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_secs());
-                produce(command, &RepoSource::new(repo), now)
+                produce_with_view(command, &RepoSource::new(repo), now)
             })
             .await;
         workspace
             .update_in(cx, |workspace, window, cx| {
+                match view {
+                    Some(Ok(view)) => bongos_lanes::github_host::publish_hosted_view(view, cx),
+                    Some(Err(error)) => {
+                        show_toast(workspace, &format!("the hosted lanes: {error}"), cx)
+                    }
+                    None => {}
+                }
                 open_text_buffer(buffer.title, buffer.text, workspace, window, cx)
             })
             .ok();
@@ -430,6 +437,10 @@ fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         return;
     };
     let repo = project.repo().clone();
+    // The run selected in the Runs panel, when the panel shows one.
+    let selected = workspace
+        .panel::<bongos_workflow_ui::RunsPanel>(cx)
+        .and_then(|panel| panel.read(cx).selected(cx));
     cx.spawn_in(window, async move |workspace, cx| {
         let open = |text: String, cx: &mut gpui::AsyncWindowContext| {
             workspace
@@ -444,9 +455,50 @@ fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                 })
                 .ok();
         };
+        let for_live = repo.clone();
+        let read = cx
+            .background_spawn(async move { crate::cancel::read_live(&for_live) })
+            .await;
+        let read = match read {
+            Ok(read) => read,
+            Err(text) => {
+                open(text, cx);
+                return;
+            }
+        };
+        let run = match crate::cancel::choose_run(read.live.clone(), selected.as_deref()) {
+            crate::cancel::CancelChoice::Run(run) => run,
+            crate::cancel::CancelChoice::Nothing => {
+                open(
+                    "no hosted lane run is live; nothing to cancel\n".to_string(),
+                    cx,
+                );
+                return;
+            }
+            crate::cancel::CancelChoice::Pick(runs) => {
+                let mut labels: Vec<String> = runs.iter().map(|run| run.label()).collect();
+                labels.push("Keep".to_string());
+                let buttons: Vec<&str> = labels.iter().map(String::as_str).collect();
+                let picked = workspace.update_in(cx, |_, window, cx| {
+                    window.prompt(
+                        gpui::PromptLevel::Info,
+                        "Which run should cancel?",
+                        None,
+                        &buttons,
+                        cx,
+                    )
+                });
+                let Ok(picked) = picked else { return };
+                let Ok(index) = picked.await else { return };
+                let Some(run) = runs.get(index).cloned() else {
+                    return;
+                };
+                run
+            }
+        };
         let for_target = repo.clone();
         let target = cx
-            .background_spawn(async move { crate::cancel::read_target(&for_target) })
+            .background_spawn(async move { crate::cancel::read_target(&for_target, &read, &run) })
             .await;
         let target = match target {
             Ok(target) => target,

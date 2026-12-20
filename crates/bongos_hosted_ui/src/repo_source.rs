@@ -8,7 +8,9 @@ use bongos_hosted::dispatch::{
 };
 use bongos_hosted::github_words::requirements_list;
 use bongos_hosted_model::dispatch::workflow_file;
-use bongos_lanes::github_host::{actions_call, in_transaction, load, workflow_repository};
+use bongos_lanes::github_host::{
+    HostedView, actions_call, in_transaction, load, read_hosted_view, workflow_repository,
+};
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::{Provenance, RecordKey};
 
@@ -100,6 +102,10 @@ impl HostedSource for RepoSource {
                 .and_then(|stored| toml::from_str::<VerifyRecord>(&stored.body).ok()),
             provenance: self.provenance(),
         })
+    }
+
+    fn hosted_view(&self) -> Result<HostedView, String> {
+        smol::block_on(read_hosted_view(&self.repo)).map_err(|error| format!("{error:#}"))
     }
 
     fn sync(&self) -> Result<SyncData, String> {

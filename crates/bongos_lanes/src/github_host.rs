@@ -55,7 +55,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::Problem;
 use bongos_project_repo_model::authority::{
-    AuthorityRecord, EngineId, LOCAL, RecordKey, RecordKind, RetryPolicy,
+    AuthorityRecord, EngineId, LOCAL, Provenance, RecordKey, RecordKind, RetryPolicy,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_supervision_model::pass::Thresholds;
@@ -366,8 +366,8 @@ fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
     cx.spawn(async move |cx| {
         use futures::StreamExt as _;
         while events.next().await.is_some() {
-            let settings = hosted_settings_shown(&repo).await;
-            cx.update(|cx| hosted_settings_read(&project, settings, cx));
+            let read = hosted_settings_readable(&repo).await;
+            cx.update(|cx| hosted_settings_read_kept(&project, read, cx));
         }
     })
     .detach();
@@ -376,10 +376,38 @@ fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
 /// The hosted settings of `repo` at the commit it shows; `None` when there are none or they
 /// cannot be read.
 async fn hosted_settings_shown(repo: &ProjectRepo) -> Option<HostedSettings> {
+    hosted_settings_readable(repo).await.flatten()
+}
+
+/// The hosted settings of `repo` at the commit it shows: `Some(None)` when the project has none,
+/// and `None` when they cannot be read (no commit, a failed read, a file that does not parse), so
+/// the observers keep the last good settings rather than lose the engine-only secrets.
+async fn hosted_settings_readable(repo: &ProjectRepo) -> Option<Option<HostedSettings>> {
     let commit = repo.shown_commit().await.ok()?.0;
     let path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
-    let text = file_at(repo, &commit, &path).await.ok()??;
-    HostedSettings::parse(&text).ok()
+    let text = file_at(repo, &commit, &path).await.ok()?;
+    settings_of_file(text.as_deref())
+}
+
+/// The settings of the hosted file's text (`None` when there is no file): `Some(None)` for no
+/// file, `None` for a file that does not parse.
+pub(crate) fn settings_of_file(text: Option<&str>) -> Option<Option<HostedSettings>> {
+    match text {
+        None => Some(None),
+        Some(text) => HostedSettings::parse(text).ok().map(Some),
+    }
+}
+
+/// Tells the observers what a read gave, unless it failed: a failed read keeps the last good
+/// settings (an unreadable `github.toml` never empties the engine-only secrets).
+pub(crate) fn hosted_settings_read_kept(
+    project: &str,
+    read: Option<Option<HostedSettings>>,
+    cx: &mut App,
+) {
+    if let Some(settings) = read {
+        hosted_settings_read(project, settings, cx);
+    }
 }
 
 /// The file of the triggers, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
@@ -477,9 +505,9 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             bail!(AUTHORITY_REFUSAL);
         }
         let project = repo.location().id.clone();
-        let settings = hosted_settings_shown(&repo).await;
+        let read = hosted_settings_readable(&repo).await;
         cx.update(|cx| {
-            hosted_settings_read(&project, settings, cx);
+            hosted_settings_read_kept(&project, read, cx);
             watch_hosted_settings(&repo, cx);
         });
         let loaded = load(&repo, true).await?;
@@ -1977,14 +2005,16 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
     })
 }
 
-/// What the views of the hosted lanes read after a pass: live jobs per cap, why hosted lanes take
-/// nothing, the held tasks, and the hosted runs.
+/// What the views of the hosted lanes read after a pass or a desktop read: live jobs per cap, why
+/// hosted lanes take nothing, the held tasks, the hosted runs, and where it was read.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub(crate) struct HostedView {
-    pub caps: Vec<crate::lanes_rows::CapUsage>,
-    pub waits: Vec<crate::dry_run::HostedWait>,
-    pub held: Vec<(String, crate::remote_claims::TaskClaim)>,
-    pub runs: BTreeMap<String, (String, Option<String>)>,
+pub struct HostedView {
+    pub(crate) caps: Vec<crate::lanes_rows::CapUsage>,
+    pub(crate) waits: Vec<crate::dry_run::HostedWait>,
+    pub(crate) held: Vec<(String, crate::remote_claims::TaskClaim)>,
+    pub(crate) runs: BTreeMap<String, (String, Option<String>)>,
+    /// Where the records were read; `None` for a pass, which reads them live.
+    pub(crate) provenance: Option<Provenance>,
 }
 
 /// The view of one pass, from what the pass saw: its records and the lane runs it listed.
@@ -1993,11 +2023,112 @@ pub(crate) fn hosted_view(
     settings: &HostedSettings,
     kinds: &[String],
 ) -> HostedView {
+    hosted_view_of(
+        report
+            .records
+            .iter()
+            .map(|(key, stored)| (key, stored.body.as_str())),
+        &report.lane_runs,
+        settings,
+        kinds,
+    )
+}
+
+/// How many runs of one lane workflow a desktop read lists.
+const DESKTOP_RUNS_LIMIT: u32 = 50;
+
+/// The runs of every hosted kind's lane workflow on `slug`, or the first listing's error.
+pub(crate) fn lane_runs_listed(
+    forge: &dyn bongos_forge::Forge,
+    call: &CallOptions,
+    slug: &RepoRef,
+    kinds: &[String],
+) -> Result<Vec<bongos_forge::RunInfo>, String> {
+    let mut runs = Vec::new();
+    for kind in kinds {
+        let workflow = bongos_hosted_model::dispatch::workflow_file(kind);
+        let listed = forge
+            .runs_list(call, slug, &workflow, DESKTOP_RUNS_LIMIT)
+            .map_err(|error| format!("listing the runs of {workflow}: {error}"))?;
+        runs.extend(listed);
+    }
+    Ok(runs)
+}
+
+/// The view a desktop shows from a fresh remote read: the tasks' records, the lane workflows'
+/// runs (or why they could not be listed, which leaves the caps unknown and names no full cap),
+/// and where the records were read.
+pub(crate) fn desktop_hosted_view<'a>(
+    records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
+    runs: Result<Vec<bongos_forge::RunInfo>, String>,
+    settings: &HostedSettings,
+    kinds: &[String],
+    provenance: Provenance,
+) -> HostedView {
+    let listed = runs.as_ref().ok().cloned().unwrap_or_default();
+    let mut view = hosted_view_of(records, &listed, settings, kinds);
+    if let Err(error) = runs {
+        log::warn!("github: {error}; the caps line is left out");
+        view.caps.clear();
+        view.waits
+            .retain(|wait| !matches!(wait, crate::dry_run::HostedWait::CapFull { .. }));
+    }
+    view.provenance = Some(provenance);
+    view
+}
+
+/// Reads what the hosted views show from the remote, for the desktop's `github: status` and
+/// `github: sync` (on a runner only the dispatcher pass fills them): the remote records of the
+/// project's tasks and the runs of the lane workflows. Its forge calls block, so it runs on a
+/// background thread.
+pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
+    let loaded = load(repo, true).await?;
+    let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
+    let keys: Vec<RecordKey> = lanes
+        .graph
+        .walk()
+        .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
+        .collect();
+    let fresh = repo
+        .read_fresh(&keys)
+        .await
+        .context("reading the tasks' shared state")?;
+    let kinds: Vec<String> = loaded
+        .plan
+        .kinds
+        .iter()
+        .map(|kind| kind.name.clone())
+        .collect();
+    let runs = match workflow_repository(&loaded) {
+        Some(slug) => lane_runs_listed(&GhForge::new(), &actions_call(), &slug, &kinds),
+        None => Err("the repository the workflows run in is not known".to_string()),
+    };
+    let provenance = repo
+        .opened_authority()
+        .map_or(Provenance::Live, |system| system.provenance("hosted"));
+    Ok(desktop_hosted_view(
+        fresh
+            .records
+            .iter()
+            .map(|(key, record)| (key, record.body.as_str())),
+        runs,
+        &loaded.hosted,
+        &kinds,
+        provenance,
+    ))
+}
+
+/// The view of `records` (each key with its body) and the lane runs `lane_runs`.
+pub(crate) fn hosted_view_of<'a>(
+    records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
+    lane_runs: &[bongos_forge::RunInfo],
+    settings: &HostedSettings,
+    kinds: &[String],
+) -> HostedView {
     use crate::dry_run::HostedWait;
     use crate::lanes_rows::{CapUsage, HOSTED_PLACE};
 
-    let live: Vec<&bongos_forge::RunInfo> = report
-        .lane_runs
+    let live: Vec<&bongos_forge::RunInfo> = lane_runs
         .iter()
         .filter(|run| run.status != "completed")
         .collect();
@@ -2049,11 +2180,11 @@ pub(crate) fn hosted_view(
     }
 
     let mut held = Vec::new();
-    for (key, stored) in &report.records {
+    for (key, body) in records {
         let RecordKey::Task(task) = key else {
             continue;
         };
-        let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(&stored.body) else {
+        let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(body) else {
             continue;
         };
         if claim.lane.is_some() {
@@ -2084,11 +2215,13 @@ pub(crate) fn hosted_view(
         waits,
         held,
         runs,
+        provenance: None,
     }
 }
 
 /// Sets the globals the Lanes view, the dry run, the worked-on section and the Runs panel read.
-pub(crate) fn publish_hosted_view(view: HostedView, cx: &mut App) {
+pub fn publish_hosted_view(view: HostedView, cx: &mut App) {
+    crate::lanes_rows::HostedReadProvenance::set(view.provenance.unwrap_or(Provenance::Live), cx);
     crate::lanes_rows::HostedCapUsage::set(view.caps, cx);
     crate::dry_run::HostedWaits::set(view.waits, cx);
     crate::remote_claims::HeldTasks::set(view.held, cx);

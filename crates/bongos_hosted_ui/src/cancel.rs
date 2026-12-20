@@ -156,34 +156,127 @@ pub struct CancelTarget {
     pub lane_holds_task: bool,
 }
 
-/// Finds the newest live run of a lane workflow and whether a lane ref holds a task. Blocks; use
-/// it off the main thread. `Err` is the text to show.
-pub fn read_target(repo: &ProjectRepo) -> Result<CancelTarget, String> {
+/// One live run of a lane workflow.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveRun {
+    pub run_id: u64,
+    /// The run's name (`bongos <kind>-<slot>`).
+    pub name: String,
+    /// The hosted kind whose lane workflow runs it, and its cap.
+    pub kind: String,
+    pub cap: u32,
+}
+
+impl LiveRun {
+    /// The line a picker shows for the run.
+    pub fn label(&self) -> String {
+        if self.name.is_empty() {
+            format!("run {}", self.run_id)
+        } else {
+            format!("run {} ({})", self.run_id, self.name)
+        }
+    }
+}
+
+/// How many runs of one lane workflow are listed to find the live ones.
+const RUNS_LISTED: u32 = 20;
+
+/// Every live run of the lane workflows of `kinds` (each kind with its cap) on `host`, newest
+/// first within a kind. `Err` is the text to show.
+pub fn live_runs(
+    forge: &dyn Forge,
+    call: &CallOptions,
+    host: &RepoRef,
+    kinds: &[(String, u32)],
+) -> Result<Vec<LiveRun>, String> {
+    let mut live = Vec::new();
+    for (kind, cap) in kinds {
+        let name = bongos_hosted_model::dispatch::workflow_file(kind);
+        let runs = forge
+            .runs_list(call, host, &name, RUNS_LISTED)
+            .map_err(|error| format!("listing the runs of {name}: {error}\n"))?;
+        live.extend(
+            runs.into_iter()
+                .filter(|run| run.status != "completed")
+                .map(|run| LiveRun {
+                    run_id: run.id,
+                    name: run.name,
+                    kind: kind.clone(),
+                    cap: *cap,
+                }),
+        );
+    }
+    Ok(live)
+}
+
+/// Which run a cancel is for.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CancelChoice {
+    /// This run: the one selected in the Runs panel, or the only live one.
+    Run(LiveRun),
+    /// Several runs are live and none is selected: the person picks one.
+    Pick(Vec<LiveRun>),
+    /// No lane run is live.
+    Nothing,
+}
+
+/// The run to cancel: the run `selected` in the Runs panel when it is live, else the only live
+/// run, else a pick among the live ones. Never the first of several silently.
+pub fn choose_run(live: Vec<LiveRun>, selected: Option<&str>) -> CancelChoice {
+    if let Some(run) = selected
+        .and_then(|selected| selected.trim().parse::<u64>().ok())
+        .and_then(|id| live.iter().find(|run| run.run_id == id))
+    {
+        return CancelChoice::Run(run.clone());
+    }
+    match live.len() {
+        0 => CancelChoice::Nothing,
+        1 => CancelChoice::Run(live.into_iter().next().expect("one run")),
+        _ => CancelChoice::Pick(live),
+    }
+}
+
+/// What the cancel reads before it asks: the live runs and where the offer goes.
+pub struct CancelRead {
+    pub live: Vec<LiveRun>,
+    pub host: RepoRef,
+    pub call: CallOptions,
+    pub progress_seconds: u32,
+}
+
+/// Lists the live runs of the lane workflows. Blocks; use it off the main thread. `Err` is the
+/// text to show.
+pub fn read_live(repo: &ProjectRepo) -> Result<CancelRead, String> {
     use bongos_forge::GhForge;
-    use bongos_hosted::dispatch::lane_key;
-    use bongos_hosted_model::generate::lane_file;
     use bongos_lanes::github_host::actions_call;
 
     let proposal = crate::set_up::proposal_for(repo)?;
-    let forge = GhForge::new();
     let call = actions_call();
-    let mut found = None;
-    for kind in &proposal.plan.kinds {
-        let file = lane_file(&kind.name);
-        let name = file.rsplit('/').next().unwrap_or(&file).to_string();
-        let runs = forge
-            .runs_list(&call, &proposal.host, &name, 5)
-            .map_err(|error| format!("listing the runs of {name}: {error}\n"))?;
-        if let Some(run) = runs.into_iter().find(|run| run.status != "completed") {
-            found = Some((run.id, kind.name.clone(), kind.cap));
-            break;
-        }
-    }
-    let Some((run_id, kind, cap)) = found else {
-        return Err("no hosted lane run is live; nothing to cancel\n".to_string());
-    };
-    let keys: Vec<RecordKey> = (1..=cap.max(1))
-        .filter_map(|slot| lane_key(&kind, slot))
+    let kinds: Vec<(String, u32)> = proposal
+        .plan
+        .kinds
+        .iter()
+        .map(|kind| (kind.name.clone(), kind.cap))
+        .collect();
+    let live = live_runs(&GhForge::new(), &call, &proposal.host, &kinds)?;
+    Ok(CancelRead {
+        live,
+        host: proposal.host.clone(),
+        call,
+        progress_seconds: proposal.plan.timing.progress_seconds,
+    })
+}
+
+/// The target of cancelling `run`: whether a lane ref of its kind holds a task. Blocks.
+pub fn read_target(
+    repo: &ProjectRepo,
+    read: &CancelRead,
+    run: &LiveRun,
+) -> Result<CancelTarget, String> {
+    use bongos_hosted::dispatch::lane_key;
+
+    let keys: Vec<RecordKey> = (1..=run.cap.max(1))
+        .filter_map(|slot| lane_key(&run.kind, slot))
         .collect();
     let fresh = smol::block_on(repo.read_fresh(&keys))
         .map_err(|error| format!("reading the lane refs: {error:#}\n"))?;
@@ -192,10 +285,10 @@ pub fn read_target(repo: &ProjectRepo) -> Result<CancelTarget, String> {
         .values()
         .any(|record| lane_body_holds_task(&record.body));
     Ok(CancelTarget {
-        run_id,
-        host: proposal.host.clone(),
-        call,
-        progress_seconds: proposal.plan.timing.progress_seconds,
+        run_id: run.run_id,
+        host: read.host.clone(),
+        call: read.call.clone(),
+        progress_seconds: read.progress_seconds,
         lane_holds_task,
     })
 }

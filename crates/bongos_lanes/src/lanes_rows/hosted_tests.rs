@@ -122,7 +122,7 @@ fn only_github_lanes_holding_a_task_get_a_hosted_row() {
             lane(3, None, Some("github")),
         ],
     };
-    let rows = super::hosted_rows_of_status(&status, clock(), 0);
+    let rows = super::hosted_rows_of_status(&status, &[], &Provenance::Live, clock(), 0);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].text(), "build-1  github  running  task-7");
 }
