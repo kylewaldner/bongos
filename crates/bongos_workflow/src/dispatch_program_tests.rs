@@ -232,9 +232,32 @@ fn remote_resolves_https_and_scp_style_origins_to_host_and_subdomains() {
         fs::create_dir_all(&dir).unwrap();
         let repo = repository(&dir, Some(url));
         let binding = bound(&dir, &repo);
-        let hosts = task_remote_hosts(&git(&dir), &binding).unwrap();
+        let hosts = task_remote_hosts(&git(&dir), &binding, &[]).unwrap();
         assert_eq!(Some(hosts), github, "{url}");
     }
+}
+
+#[test]
+fn remote_takes_the_hosts_of_the_declared_url_over_a_local_origin() {
+    // `origin` is a local path (git's `insteadOf` gives it for the declared GitHub URL): the
+    // declared repository's URL names the hosts.
+    let root = TempDir::new().unwrap();
+    let repo = repository(root.path(), Some("/srv/git/r.git"));
+    let binding = bound(root.path(), &repo);
+    let declared = [crate::repo_access::RepoAccess {
+        name: "r".to_string(),
+        url: "https://github.com/o/r.git".to_string(),
+        token: "R_TOKEN".to_string(),
+    }];
+    assert_eq!(
+        task_remote_hosts(&git(root.path()), &binding, &declared),
+        Ok(vec!["github.com".to_string(), "*.github.com".to_string()])
+    );
+    // With nothing declared the local origin has no hosts.
+    assert_eq!(
+        task_remote_hosts(&git(root.path()), &binding, &[]),
+        Err(NO_ORIGIN.to_string())
+    );
 }
 
 #[test]
@@ -243,7 +266,7 @@ fn a_task_repository_with_no_origin_fails_the_node() {
     let repo = repository(root.path(), None);
     let binding = bound(root.path(), &repo);
     assert_eq!(
-        task_remote_hosts(&git(root.path()), &binding),
+        task_remote_hosts(&git(root.path()), &binding, &[]),
         Err(NO_ORIGIN.to_string())
     );
     assert_eq!(

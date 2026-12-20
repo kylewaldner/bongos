@@ -182,7 +182,11 @@ impl NodeKind for ProgramNodes {
         {
             let hosts = match inputs.remote_hosts.get(node.run) {
                 Some(hosts) => hosts.clone(),
-                None => task_remote_hosts(&Git::new("git"), binding)
+                None => task_remote_hosts(
+                    &Git::new("git"),
+                    binding,
+                    &crate::repo_access::declared(),
+                )
                     .map_err(|detail| fail(FailureReason::PermissionDenied, detail))?,
             };
             permissions.network = expand_remote(&permissions.network, &hosts);
@@ -472,10 +476,19 @@ pub(crate) fn scratch_dir(binding: &RunBinding, key: &NodeKey, try_number: u32) 
         .join(format!("{}-{try_number}", key.pass))
 }
 
-/// The hosts of the task repository's push remote, or [`NO_ORIGIN`].
-pub(crate) fn task_remote_hosts(git: &Git, binding: &RunBinding) -> Result<Vec<String>, String> {
-    let url = task_remote_url(git, binding).ok_or_else(|| NO_ORIGIN.to_string())?;
-    remote_hosts(&url).ok_or_else(|| NO_ORIGIN.to_string())
+/// The hosts of the task repository's remote, or [`NO_ORIGIN`]: those of the URL `declared` gives
+/// the task's repository (under GitHub authority the branch is pushed there, whatever `origin`, which
+/// git's `insteadOf` may rewrite, says), else those of `origin`'s push URL.
+pub(crate) fn task_remote_hosts(
+    git: &Git,
+    binding: &RunBinding,
+    declared: &[crate::repo_access::RepoAccess],
+) -> Result<Vec<String>, String> {
+    let remote = || task_remote_url(git, binding);
+    crate::repo_access::task_access(declared, &binding.setup.repositories, &remote)
+        .and_then(|access| remote_hosts(&access.url))
+        .or_else(|| remote().as_deref().and_then(remote_hosts))
+        .ok_or_else(|| NO_ORIGIN.to_string())
 }
 
 /// The push URL of the task repository's `origin` remote, if it has one. The repository comes

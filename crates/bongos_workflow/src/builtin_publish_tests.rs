@@ -638,6 +638,46 @@ fn under_github_authority_the_push_and_the_forge_calls_carry_the_repositorys_tok
     assert!(plain.forge.calls().iter().all(|call| !call.had_token));
 }
 
+#[test]
+fn under_github_authority_the_pull_request_is_opened_in_the_declared_repository() {
+    // `origin` is the bare repository, as git's `insteadOf` gives it for the declared GitHub URL
+    // (a runner that reaches the URL elsewhere): the slug comes from the declared URL, where the
+    // branch is pushed, with no `with.repo`.
+    let case = case();
+    let declared_url = "https://github.com/acme/widgets.git";
+    let bare = case.world.remote.to_string_lossy().into_owned();
+    case.world.git(
+        &case.world.dir,
+        &["config", &format!("url.{bare}.insteadOf"), declared_url],
+    );
+    let access = RepoAccess {
+        name: "widgets".to_string(),
+        url: declared_url.to_string(),
+        token: "WIDGETS_TOKEN".to_string(),
+    };
+    let node = PublishNode::new(case.forge.clone())
+        .with_git(test_git(&case.world.home))
+        .with_declared(vec![access])
+        .with_vars(Arc::new(|_| None));
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    let result = case
+        .try_publish_with(&node, "{}", vec![goal("g")], None)
+        .unwrap();
+    assert_eq!(result["pr"], PR_URL);
+    assert!(case.world.pushed());
+    let calls = case.forge.calls();
+    let find = calls.iter().find(|call| call.method == "pr_find").unwrap();
+    assert_eq!(find.args[0], REPO);
+    // Without the declaration a local `origin` names no GitHub repository.
+    let plain = self::case();
+    let failure = plain.try_publish("{}", vec![goal("g")]).unwrap_err();
+    assert!(
+        failure.detail.contains("cannot tell which repository"),
+        "{failure:?}"
+    );
+}
+
 /// The shipped `ship PR` definition.
 fn ship_pr() -> bongos_workflow_model::Definition {
     let file = crate::shipped::FILES

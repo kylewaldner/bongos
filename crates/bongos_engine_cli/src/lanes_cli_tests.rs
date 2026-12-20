@@ -30,6 +30,8 @@ struct Fake {
     github: bool,
     /// The settings of a runner engine, read instead of the machine's when set.
     runner: Option<Value>,
+    /// Whether the named checkout's `main` is under the github authority, when it is known.
+    under_github: Option<bool>,
     misses: RefCell<Vec<String>>,
     projects: Vec<ProjectRef>,
     cwd: PathBuf,
@@ -78,6 +80,7 @@ impl Fake {
             repository: true,
             github: true,
             runner: None,
+            under_github: None,
             misses: RefCell::new(Vec::new()),
             projects: vec![project("p1", "/work/one")],
             cwd: PathBuf::from("/elsewhere"),
@@ -199,6 +202,10 @@ impl Env for Fake {
 
     fn runner_settings(&self, _project: &ProjectRef) -> Option<Value> {
         self.runner.clone()
+    }
+
+    fn checkout_under_github(&self, _project: &ProjectRef) -> Option<bool> {
+        self.under_github
     }
 
     fn now(&self) -> String {
@@ -2082,6 +2089,18 @@ fn the_github_word_is_refused_while_its_setting_is_off() {
 }
 
 #[test]
+fn the_github_lanes_default_is_the_one_of_default_json() {
+    let defaults: Value = serde_json_lenient::from_str(include_str!(
+        "../../../assets/settings/default.json"
+    ))
+    .expect("default.json parses");
+    assert_eq!(
+        defaults["github_lanes"]["enabled"].as_bool(),
+        Some(GITHUB_LANES_DEFAULT)
+    );
+}
+
+#[test]
 fn a_runner_engine_reads_its_settings_from_the_runner_settings_not_the_machine() {
     // The machine's settings file turns hosted lanes off; the profile's runner settings turn them
     // on, and they win.
@@ -2090,13 +2109,20 @@ fn a_runner_engine_reads_its_settings_from_the_runner_settings_not_the_machine()
     fake.runner = Some(json!({ "github_lanes": { "enabled": true } }));
     assert_eq!(fake.run("github status").code, EXIT_DONE);
 
-    // The other way round: runner settings that do not turn them on leave them off (their
-    // default), whatever the machine says.
+    // The other way round: runner settings that turn them off leave them off, whatever the
+    // machine says.
     let mut fake = Fake::new();
-    fake.runner = Some(json!({ "lanes": { "reevaluate_interval": 2 } }));
+    fake.runner = Some(json!({ "github_lanes": { "enabled": false } }));
     let outcome = fake.run("github status");
     assert_eq!(outcome.code, EXIT_REFUSED);
     assert_eq!(outcome.stderr, format!("{GITHUB_OFF}\n"));
+
+    // Runner settings that do not name them keep their default, on as in `default.json`, though
+    // the machine has them off.
+    let mut fake = Fake::new();
+    fake.github = false;
+    fake.runner = Some(json!({ "lanes": { "reevaluate_interval": 2 } }));
+    assert_eq!(fake.run("github status").code, EXIT_DONE);
     // A section they do not name keeps its default: lanes are on.
     assert_eq!(fake.run("lanes status").code, EXIT_DONE);
 
@@ -2368,4 +2394,39 @@ fn the_generated_workflows_command_shapes_parse() {
             verb: GithubWord::Finish { .. }
         }
     ));
+}
+
+#[test]
+fn a_hosted_process_on_a_checkout_under_local_authority_is_refused_before_any_host_starts() {
+    for words in [
+        "github job --kind build",
+        "github dispatch",
+        "github verify-job --nonce n",
+        "github finish",
+    ] {
+        let mut fake = Fake::new();
+        fake.under_github = Some(false);
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_REFUSED, "{words}");
+        assert_eq!(
+            outcome.stderr,
+            format!("{}\n", bongos_hosted::github_words::AUTHORITY_REFUSAL),
+            "{words}"
+        );
+        assert!(fake.log().is_empty(), "{words}: {:?}", fake.log());
+    }
+}
+
+#[test]
+fn the_authority_of_a_project_toml_is_read_from_its_authority_table() {
+    assert_eq!(
+        names_github_authority("schema = 1\n[authority]\nsystem = \"github\"\nhandoff = 1\n"),
+        Some(true)
+    );
+    // A GitHub URL elsewhere in the file is not the authority.
+    assert_eq!(
+        names_github_authority("[code_repository.demo]\nurl = \"https://github.com/o/r.git\"\n"),
+        Some(false)
+    );
+    assert_eq!(names_github_authority("not = [toml"), None);
 }

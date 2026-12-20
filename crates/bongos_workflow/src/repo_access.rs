@@ -9,7 +9,7 @@
 
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::RwLock;
+use std::sync::{Arc, RwLock};
 
 use bongos_workflow_model::EnvEdit;
 
@@ -38,14 +38,99 @@ pub struct GitCredential {
 
 static DECLARED: RwLock<Vec<RepoAccess>> = RwLock::new(Vec::new());
 
-/// Replaces the declared repositories that have a token.
+/// What the open projects declare now, read at each [`declared`].
+type OpenDeclared = Arc<dyn Fn() -> Vec<RepoAccess> + Send + Sync>;
+
+static OPEN_DECLARED: RwLock<Option<OpenDeclared>> = RwLock::new(None);
+
+/// Replaces the declared repositories that have a token, as the settings had them.
 pub fn set_declared(declared: Vec<RepoAccess>) {
     *DECLARED.write().unwrap_or_else(|e| e.into_inner()) = declared;
 }
 
-/// The declared repositories that have a token.
+/// Sets where [`declared`] reads the repositories the open projects declare. A project opens (or
+/// its verified definitions change) after the settings were last read, as in an engine host that
+/// opens its project once at start, so a snapshot taken with the settings would miss them.
+pub fn set_open_declared(read: impl Fn() -> Vec<RepoAccess> + Send + Sync + 'static) {
+    *OPEN_DECLARED.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
+}
+
+/// The declared repositories that have a token: those the open projects declare now, then those
+/// of the settings with another name.
 pub fn declared() -> Vec<RepoAccess> {
-    DECLARED.read().unwrap_or_else(|e| e.into_inner()).clone()
+    let open = OPEN_DECLARED
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let snapshot = DECLARED.read().unwrap_or_else(|e| e.into_inner()).clone();
+    merge_declared(open.map(|read| read()).unwrap_or_default(), snapshot)
+}
+
+/// `open` with every entry of `snapshot` whose name it does not have: a project's declaration
+/// gives a repository's URL and token over the settings' entry of the same name.
+pub(crate) fn merge_declared(open: Vec<RepoAccess>, snapshot: Vec<RepoAccess>) -> Vec<RepoAccess> {
+    let mut merged = open;
+    for access in snapshot {
+        if !merged.iter().any(|known| known.name == access.name) {
+            merged.push(access);
+        }
+    }
+    merged
+}
+
+/// Whether merging a pull request ships its task, by repository name.
+type Ships = Vec<(String, bool)>;
+
+static SHIPS: RwLock<Ships> = RwLock::new(Vec::new());
+
+static OPEN_SHIPS: RwLock<Option<Arc<dyn Fn() -> Ships + Send + Sync>>> = RwLock::new(None);
+
+/// Replaces each repository's `merge_is_ship` as the settings have it.
+pub fn set_ships(ships: Ships) {
+    *SHIPS.write().unwrap_or_else(|e| e.into_inner()) = ships;
+}
+
+/// Sets where [`merge_is_ship`] reads the `merge_is_ship` the open projects declare, read at each
+/// call for the reason [`set_open_declared`] gives.
+pub fn set_open_ships(read: impl Fn() -> Ships + Send + Sync + 'static) {
+    *OPEN_SHIPS.write().unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(read));
+}
+
+/// Whether merging the pull request of a task whose repositories are `repositories` ships it:
+/// `own` (the task's own `merge_is_ship`) when set, else its repository's, as the open projects
+/// declare it or else the settings have it.
+pub fn merge_is_ship(repositories: &[String], own: Option<bool>) -> bool {
+    let open = OPEN_SHIPS
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone();
+    let mut known = open.map(|read| read()).unwrap_or_default();
+    for entry in SHIPS.read().unwrap_or_else(|e| e.into_inner()).iter() {
+        if !known.iter().any(|(name, _)| *name == entry.0) {
+            known.push(entry.clone());
+        }
+    }
+    ships_on_merge(&known, repositories, own)
+}
+
+/// [`merge_is_ship`] over `known`: the task's repository is the first of `repositories`, else the
+/// only one known; one that is not known ships on merge, the repositories' default.
+pub(crate) fn ships_on_merge(
+    known: &[(String, bool)],
+    repositories: &[String],
+    own: Option<bool>,
+) -> bool {
+    if let Some(own) = own {
+        return own;
+    }
+    let entry = match repositories.first() {
+        Some(name) => known.iter().find(|(known, _)| known == name),
+        None => match known {
+            [only] => Some(only),
+            _ => None,
+        },
+    };
+    entry.is_none_or(|(_, ships)| *ships)
 }
 
 /// The repository of a task: the first of the task's `repositories` when it names any, else the

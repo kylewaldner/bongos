@@ -3,8 +3,9 @@
 # the proxy and the helpers of lib.sh. Debug builds only. Modelled on scenarios 85 and 86.
 #
 # Setup: a project, Hosted Demo, with one hosted lane kind `build` (runner label bongos-smoke), its
-# hosted settings (definitions/github/github.toml), a runner profile whose [runner.settings] turn the
-# lanes, authority and hosted lanes on, one declared code repository `demo` whose URL git maps to a
+# hosted settings (definitions/github/github.toml), a runner profile whose [runner.settings] tune the
+# lanes and turn authority on (hosted lanes are on by default), a `[[gates]]` rule for the merge gate
+# of the shipped ship PR, one declared code repository `demo` whose GitHub URL git maps to a
 # local bare repository ($CODE_BARE, through `url.<path>.insteadOf` in the runner's git configuration),
 # a program-node workflow "fake job" that commits a note and merges its run into the task branch, and
 # one task. The lane kind is attended: the smoke sandbox has no working OS sandbox, and an unattended
@@ -59,10 +60,29 @@
 #      claims the record by swap and fires the trigger once before its lane starts. The record
 #      carries the claim, the job's log says the firing was done, and a second job with the same
 #      firing id fires nothing.
-# The stages that follow are not built yet; the scenario prints one `stage-pending <name> (step N)`
-# line for each and returns 0 after the passing stages. Each later step that passes a stage adds it
-# above and removes its line:
-#   merged (27), publish, flag, keys and gate not asked (39).
+#   8. publish: a task of the kind the lane kind's `ship` rule gives to the shipped ship PR is
+#      landed, and a `github job` (run 6520, a fresh runner) ships it with the fake `gh` (which
+#      keeps pull requests, passes their checks and accepts their merge) first on PATH. Its publish
+#      node pushes the task's branch to the code remote, looks for the branch's pull request, finds
+#      none and opens one, in the declared repository ($CODE_URL is a GitHub URL) against main; the
+#      run delivers it as the task's result, whose URL the job's work state holds.
+#   9. gate not asked: the same run reads the checks (green), passes its merge gate closed by the
+#      project's `[[gates]]` rule (the shipped hash) with nobody asked and no inbox item on the
+#      remote, merges through the fake (squash, the declared method), and the deploy is satisfied
+#      by the merge (merge_is_ship); the task's result ends merged.
+#  10. flag: no settings name github_lanes (the runner profile has no [runner.settings.github_lanes]
+#      and every runner stage above ran without it); in a window, `github: status` from the command
+#      palette shows the status buffer.
+#  11. keys: C-c f G r, s and y show the requirements, status and sync buffers (read back through
+#      the clipboard). C-c f G u, w, t and k open a confirmation whose answer writes to GitHub,
+#      which the harness cannot read back: their rows are asserted in both Emacs keymap files.
+#  12. refusal under local authority: `github job` on a checkout of the project as it was before its
+#      hand over (local authority) exits non-zero with the authority refusal and writes nothing.
+#  13. no leak: the project repository has an invented name, found in none of the job and pass
+#      outputs, the jobs' detail files, the fake gh's calls and the pull request it opened.
+# The stage that follows is not built yet; the scenario prints a `stage-pending <name>` line for it
+# and returns 0 after the passing stages:
+#   merged (the results the jobs deliver are not shared with the hosted dispatcher).
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -88,12 +108,16 @@ CONFIG_DIR="$HOME_ONE/$BONGOS_CONFIG_PATH"
 SETTINGS_FILE="$CONFIG_DIR/settings.json"
 LOGS_DIR="$HOME_ONE/${BONGOS_LOG_PATH%/*}"
 DATA_DIR="${LOGS_DIR%/logs}"
-PROJ="$DATA_DIR/projects/hosted-demo"
 SEED="$RUN/seed-65"
-BARE="$RUN/remote-65/hosted-demo.git"
+# The project repository has an invented name the no-leak stage looks for in what reached the host.
+PROJECT_NAME=quillmoor-ledger
+BARE="$RUN/remote-65/$PROJECT_NAME.git"
 CODE_BARE="$RUN/remote-65/demo.git"
 CODE="$RUN/code-65/demo"
-CODE_URL="https://example.invalid/bongos/demo.git"
+# A GitHub URL, so the pull requests of the ship stages are opened in its repository; git reaches it
+# through the bare repository ($CODE_BARE, by `url.<path>.insteadOf`) and never the network.
+CODE_SLUG=bongos-smoke/demo
+CODE_URL="https://github.com/$CODE_SLUG.git"
 CHECKOUT="$RUN/checkout-65"
 NOTE="$HOME_ONE/note.txt"
 # Once this file exists, the fake job of a slow task finishes.
@@ -161,6 +185,26 @@ task_branches() { git -C "$CODE_BARE" for-each-ref --format='%(refname:short)' r
 
 # --- The project ---------------------------------------------------------------------------------
 
+# The definition hash a run records for the shipped workflow in directory <dir> of the source tree:
+# FNV-1a over each file's relative path and contents, in path order, as bongos hashes a definition.
+shipped_hash() {
+  python3 -I - "$BONGOS_ROOT/crates/bongos_workflow/shipped/$1" <<'PY'
+import os, sys
+root = sys.argv[1]
+value = 0xCBF29CE484222325
+def feed(data):
+    global value
+    for byte in data:
+        value ^= byte
+        value = (value * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+for name in sorted(os.listdir(root)):
+    feed(name.encode() + b"\0")
+    with open(os.path.join(root, name), "rb") as file:
+        feed(file.read() + b"\0")
+print("fnv1a64:%016x" % value)
+PY
+}
+
 build_seed() {
   rm -rf "$SEED"
   mkdir -p "$SEED/definitions/lanes" "$SEED/definitions/github" "$SEED/definitions/profiles/runner" \
@@ -182,6 +226,14 @@ on_landing = false
 [code_repository.demo]
 url = "$CODE_URL"
 token = "DEMO_TOKEN"
+merge_is_ship = true
+
+# The merge gate of the shipped ship PR, at the hash bongos ships it with, is not asked.
+[[gates]]
+workflow = "ship PR"
+layer = "shipped"
+node = "merge"
+hash = "$(shipped_hash ship-pr)"
 TOML
   cat >"$SEED/definitions/task.toml" <<TOML
 schema = 1
@@ -212,13 +264,19 @@ owner = "top"
 name = "build"
 runner = "$LABEL"
 areas = false
-rules = ["prepare"]
+rules = ["prepare", "ship"]
 unattended = false
 
 [rules.prepare]
 work_kind = "docs"
 state = ["ready", "in-progress"]
 workflow = "fake job"
+
+# No task is of this kind until the ship stage adds one.
+[rules.ship]
+work_kind = "ship"
+state = ["ready", "in-progress"]
+workflow = "ship PR"
 TOML
   cat >"$SEED/definitions/github/github.toml" <<'TOML'
 schema = 1
@@ -258,9 +316,6 @@ refresh_interval_seconds = 5
 # The remote is a local bare repository: GitHub's six pushes a minute would hold each job's ledger
 # rows and its end's give-back behind whole minutes of the write budget.
 max_writes_per_minute = 600
-
-[runner.settings.github_lanes]
-enabled = true
 TOML
   cat >"$SEED/definitions/workflows/fake-job/workflow.toml" <<'TOML'
 schema = 1
@@ -377,7 +432,8 @@ launch_drawn
 focus_center
 wkeys g a
 choose "$BARE"
-poll 90 "the clone in $PROJ" test -d "$PROJ/repository/.git"
+project_cloned() { compgen -G "$DATA_DIR/projects/*/repository/.git" >/dev/null; }
+poll 90 "the project's clone under $DATA_DIR/projects" project_cloned
 poll 30 "the project list" test -s "$HOME_ONE/.local/state/bongos/project-repositories.toml"
 quit_app
 launch_drawn "$NOTE"
@@ -389,7 +445,7 @@ wait_for_settled
 click_confirm
 act type_text Confirm
 keys Return
-poll 120 "the remote's main to name github" main_names 'github' || fail "the hand over did not reach the remote: $(git -C "$BARE" show main:definitions/project.toml)"
+poll 120 "the remote's main to name the github authority" main_names '^system = "github"$' || fail "the hand over did not reach the remote: $(git -C "$BARE" show main:definitions/project.toml)"
 poll 60 "shared state on the remote" has_state || fail "no refs/bongos/state on the remote after the hand over"
 quit_app
 cp "$RUN/config-backup/settings-65.json" "$SETTINGS_FILE"
@@ -411,9 +467,11 @@ cat >"$FAKE_GH_DIR/gh" <<'PY'
 #!/usr/bin/env python3
 import base64, hashlib, json, os, sys, urllib.parse
 args = sys.argv[1:]
-with open(os.environ["FAKE_GH_LOG"], "a") as log:
+# A program node runs with PATH, HOME and LANG alone: the log's path is written in as well.
+LOG = os.environ.get("FAKE_GH_LOG") or "@FAKE_GH_LOG@"
+with open(LOG, "a") as log:
     log.write(" ".join(args) + "\n")
-runs = os.environ["FAKE_GH_LOG"] + ".runs"
+runs = LOG + ".runs"
 if args[:2] == ["run", "list"]:
     print("[]")
 elif args[:1] == ["api"] and len(args) > 1 and "/actions/runs/" in args[1]:
@@ -434,10 +492,51 @@ elif args[:1] == ["api"] and len(args) > 1 and "/contents/" in args[1]:
         body += "      - name: Finish\n        id: bongos-finish\n        if: always()\n        run: 'true'\n"
     text = "# Generated by bongos.\n# bongos-generated: sha256=" + hashlib.sha256(body.encode()).hexdigest() + "\n" + body
     print(json.dumps({"content": base64.b64encode(text.encode()).decode(), "sha": "0"}))
+elif args[:1] == ["pr"] and len(args) > 1:
+    # Pull requests, one file each in <log>.prs; their checks always pass and a merge is accepted.
+    prs = LOG + ".prs"
+    os.makedirs(prs, exist_ok=True)
+    def flag(name):
+        return args[args.index(name) + 1] if name in args else ""
+    def stored():
+        return [json.load(open(os.path.join(prs, name))) for name in sorted(os.listdir(prs))]
+    def find(target):
+        number = target.rstrip("/").rsplit("/", 1)[-1]
+        found = [pr for pr in stored() if str(pr["number"]) == number and (flag("--repo") in ("", pr["repo"]))]
+        if not found:
+            sys.stderr.write("GraphQL: Could not resolve to a PullRequest (HTTP 404)\n")
+            sys.exit(1)
+        return found[0]
+    def save(pr):
+        with open(os.path.join(prs, "%d.json" % pr["number"]), "w") as out:
+            json.dump(pr, out)
+    if args[1] == "list":
+        print(json.dumps([pr for pr in stored() if pr["repo"] == flag("--repo") and pr["headRefName"] == flag("--head")][:1]))
+    elif args[1] == "create":
+        number = len(stored()) + 1
+        pr = {"number": number, "url": "https://github.com/%s/pull/%d" % (flag("--repo"), number), "state": "OPEN",
+              "headRefName": flag("--head"), "baseRefName": flag("--base"), "repo": flag("--repo"), "title": flag("--title")}
+        save(pr)
+        print(pr["url"])
+    elif args[1] == "view":
+        print(json.dumps(find(args[2])))
+    elif args[1] == "checks":
+        find(args[2])
+        print(json.dumps([{"bucket": "pass", "name": "ci"}]))
+    elif args[1] == "merge":
+        pr = find(args[2])
+        pr["state"] = "MERGED"
+        save(pr)
+    else:
+        sys.stderr.write("fake gh: not scripted: " + " ".join(args) + "\n")
+        sys.exit(1)
+elif args[:2] == ["repo", "view"]:
+    print(json.dumps({"defaultBranchRef": {"name": "main"}}))
 else:
     sys.stderr.write("fake gh: not scripted: " + " ".join(args) + "\n")
     sys.exit(1)
 PY
+sed -i "s|@FAKE_GH_LOG@|$FAKE_GH_LOG|" "$FAKE_GH_DIR/gh"
 chmod +x "$FAKE_GH_DIR/gh"
 # The runner's agent CLI: a version, every flag the runner needs, no auth subcommand.
 cat >"$FAKE_RUNNER_DIR/claude" <<'SH'
@@ -551,7 +650,8 @@ say "smoke: github dispatch started bongos-lane-build.yml slot 1 and the timer o
 step "job: the runner runs github job; the task is claimed, worked and its branch pushed"
 git clone -q "$BARE" "$CHECKOUT"
 # The runner has no settings file: under the runner label both the command line and the engine host
-# read github_lanes.enabled (and every other setting) from the profile's [runner.settings].
+# read every setting from the profile's [runner.settings], which do not name github_lanes, so it is
+# on by its default (the flag stage).
 [ ! -e "$HOME_TWO/$BONGOS_CONFIG_PATH/settings.json" ] || fail "the runner's home has a settings file"
 [ -z "$(task_owner "$TASK_ID")" ] || fail "the task had an owner before the job started: $(task_owner "$TASK_ID")"
 env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_TWO" \
@@ -1061,8 +1161,249 @@ DETAILS=$(find "$HOME_TWO_REAL" -name hosted-job-build.log -print)
 say "smoke: the trigger job claimed firing $FIRING_ID and fired once; a second job with the same id fired nothing"
 
 # ---------------------------------------------------------------------------------------------
-# The stages that are not built yet, each with the step that passes it.
-for pending in "merged (step 27: waits for results shared with the hosted dispatcher)" \
-  "publish, flag, keys and gate not asked (step 39)"; do
-  say "stage-pending $pending"
+step "publish: ship PR pushes a task's branch and opens its pull request through the fake gh"
+SHIP_GOAL="Ship the hosted note"
+SHIP_ID=$(new_id)
+SHIP_CHECKOUT="$RUN/checkout-65-ship"
+SHIP_OUT="$RUN/job-65-ship.out"
+SHIP_ERR="$RUN/job-65-ship.err"
+HOME_SHIP=/tmp/h5
+mkdir -p "$RUN/home5-65"
+ln -sfn "$RUN/home5-65" "$HOME_SHIP"
+cp "$HOME_TWO/.gitconfig" "$HOME_SHIP/.gitconfig"
+# The agent CLI of the workflow's defaults (no agent node runs: CI is green at once).
+FAKE_CLAUDE_DIR="$RUN/fake-claude-65"
+mkdir -p "$FAKE_CLAUDE_DIR"
+cp "$FAKE_RUNNER_DIR/claude" "$FAKE_CLAUDE_DIR/claude"
+# The ship task, of the kind the lane kind's `ship` rule gives to ship PR, landed as a person's commit.
+git -C "$EDIT" fetch -q origin "$PROJECT_BRANCH"
+git -C "$EDIT" checkout -q --detach FETCH_HEAD
+mkdir -p "$EDIT/definitions/tasks/ship-note"
+cat >"$EDIT/definitions/tasks/ship-note/task.toml" <<TOML
+schema = 1
+id = "$SHIP_ID"
+goal = "$SHIP_GOAL"
+kind = "pr-ship"
+created = $(iso_now)
+work_kind = "ship"
+
+[[todos]]
+id = "$(new_id)"
+name = "implement"
+TOML
+git -C "$EDIT" add definitions/tasks/ship-note/task.toml
+git -C "$EDIT" "${GIT_ID[@]}" commit -qm "a task to ship"
+git -C "$EDIT" push -q origin "HEAD:refs/heads/$PROJECT_BRANCH"
+inbox_refs() { git -C "$BARE" for-each-ref --format='%(refname)' 'refs/bongos/state/v1/inbox/' | sort; }
+INBOX_BEFORE=$(inbox_refs)
+: >"$FAKE_GH_LOG"
+rm -rf "$FAKE_GH_LOG.prs"
+git clone -q "$BARE" "$SHIP_CHECKOUT"
+SHIP_REAL=$(cd "$SHIP_CHECKOUT" && pwd -P)
+env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_SHIP" PATH="$FAKE_CLAUDE_DIR:$FAKE_GH_DIR:$PATH" \
+  BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" FAKE_GH_LOG="$FAKE_GH_LOG" \
+  BONGOS_HOSTED_RUN_ID=6520 BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL=https://example.invalid/runs/6520 \
+  DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" \
+  timeout 420 "$HEADLESS" github job --project "$SHIP_CHECKOUT" --kind build >"$SHIP_OUT" 2>"$SHIP_ERR" </dev/null &
+SHIP_PID=$!
+ship_done() { ! kill -0 "$SHIP_PID" 2>/dev/null; }
+ship_story() { printf 'job: %s %s | gh: %s' "$(tail -n 40 "$SHIP_OUT" | tr '\n' '|')" "$(tail -n 20 "$SHIP_ERR" | tr '\n' '|')" "$(tr '\n' '|' <"$FAKE_GH_LOG")"; }
+poll 360 "the ship job to ship its task and exit" ship_done || fail "the ship job did not exit: $(ship_story)"
+SHIP_CODE=0
+wait "$SHIP_PID" || SHIP_CODE=$?
+[ "$SHIP_CODE" = 0 ] || fail "the ship job exited $SHIP_CODE: $(ship_story)"
+poll 120 "the ship job's engine host to exit" hosts_of_gone "$SHIP_REAL" || fail "the ship job's engine host still runs"
+# The pull request the publish node opened: the branch's was looked for first, none was found, and
+# one was opened in the declared repository for the branch, which is on the code remote.
+SHIP_PR=$(python3 -I - "$FAKE_GH_LOG.prs" <<'PY'
+import json, os, sys
+names = sorted(os.listdir(sys.argv[1])) if os.path.isdir(sys.argv[1]) else []
+for name in names:
+    pr = json.load(open(os.path.join(sys.argv[1], name)))
+    print(pr["number"], pr["url"], pr["headRefName"], pr["baseRefName"], pr["state"])
+PY
+)
+[ "$(wc -l <<<"$SHIP_PR")" = 1 ] && [ -n "$SHIP_PR" ] || fail "the fake gh holds no single pull request: '$SHIP_PR' ($(ship_story))"
+read -r SHIP_NUMBER SHIP_URL SHIP_BRANCH SHIP_BASE SHIP_STATE <<<"$SHIP_PR"
+[ "$SHIP_URL" = "https://github.com/$CODE_SLUG/pull/1" ] && [ "$SHIP_BASE" = main ] ||
+  fail "the pull request is not one of $CODE_SLUG against main: $SHIP_PR"
+FIND_LINE=$(grep -nxF -m1 "pr list --repo $CODE_SLUG --head $SHIP_BRANCH --state all --limit 1 --json number,url,state,headRefName" "$FAKE_GH_LOG" | cut -d: -f1)
+CREATE_LINE=$(grep -n -m1 "^pr create --repo $CODE_SLUG --head $SHIP_BRANCH --base main " "$FAKE_GH_LOG" | cut -d: -f1)
+[ -n "$FIND_LINE" ] && [ -n "$CREATE_LINE" ] && [ "$FIND_LINE" -lt "$CREATE_LINE" ] ||
+  fail "the branch's pull request was not looked for before one was opened: $(tr '\n' '|' <"$FAKE_GH_LOG")"
+[ "$(grep -c '^pr create ' "$FAKE_GH_LOG")" = 1 ] || fail "more than one pull request was opened: $(tr '\n' '|' <"$FAKE_GH_LOG")"
+git -C "$CODE_BARE" rev-parse -q --verify "refs/heads/$SHIP_BRANCH" >/dev/null ||
+  fail "the branch $SHIP_BRANCH of the pull request is not on the code remote (branches: $(task_branches | tr '\n' ' '))"
+# The run delivered the pull request as the task's result (kind pr, state open, written when the
+# run ends): its outcomes file names the URL.
+SHIP_HOME_REAL=$(cd "$HOME_SHIP" && pwd -P)
+DELIVERED=$(grep -rlF --include=outcomes.json "$SHIP_URL" "$SHIP_HOME_REAL" 2>/dev/null | head -n1 || true)
+[ -n "$DELIVERED" ] || fail "no run of the ship job delivered $SHIP_URL as an outcome ($(ship_story))"
+# The task's result in the job's work state: the URL, with its state.
+task_result() {
+  python3 -I - "$SHIP_HOME_REAL" "$SHIP_URL" <<'PY'
+import os, re, sqlite3, sys
+root, url = sys.argv[1], sys.argv[2]
+for folder, _, files in os.walk(root):
+    for name in files:
+        if not name.endswith(".db"):
+            continue
+        try:
+            db = sqlite3.connect("file:%s?mode=ro" % os.path.join(folder, name), uri=True)
+            tables = [row[0] for row in db.execute("select name from sqlite_master where type = 'table'")]
+            for table in tables:
+                for row in db.execute('select * from "%s"' % table):
+                    text = " ".join(str(cell) for cell in row)
+                    if url not in text:
+                        continue
+                    if "[result]" in text:
+                        state = re.search(r'^state = "([a-z]+)"', text[text.index("[result]"):], re.M)
+                    else:
+                        state = re.search(r'"state"\s*:\s*"([a-z]+)"', text[max(0, text.index(url) - 400):])
+                    print(state.group(1) if state else "unread: " + text[:400].replace("\n", "|"))
+                    sys.exit(0)
+        except sqlite3.Error:
+            continue
+PY
+}
+RESULT_STATE=$(task_result)
+[ -n "$RESULT_STATE" ] || fail "the job's work state holds no task result with $SHIP_URL"
+say "smoke: publish pushed $SHIP_BRANCH and opened $SHIP_URL (looked for first, opened once); delivered in $DELIVERED"
+
+# ---------------------------------------------------------------------------------------------
+step "gate not asked: the merge gate closed by the project's gate rule; the task ends merged"
+# CI green, the merge through the fake (with the declared method) and the deploy satisfied by the merge.
+grep -qxF "pr checks $SHIP_URL --json bucket" "$FAKE_GH_LOG" || fail "the ship run did not read the checks: $(tr '\n' '|' <"$FAKE_GH_LOG")"
+grep -qxF "pr merge $SHIP_URL --squash" "$FAKE_GH_LOG" || fail "the ship run did not merge the pull request: $(tr '\n' '|' <"$FAKE_GH_LOG")"
+[ "$SHIP_STATE" = MERGED ] || fail "the pull request is $SHIP_STATE, not merged"
+# Nobody was asked: the gate was closed by the project's policy, with the rule, and no inbox item
+# reached the remote.
+POLICY_FILES=$(grep -rlF "project policy" "$SHIP_HOME_REAL" 2>/dev/null | grep -v '\.log$' || true)
+[ -n "$POLICY_FILES" ] || fail "no run record of the ship job holds a gate closed by the project policy ($(ship_story))"
+grep -qF 'workflow = ship PR, layer = shipped, node = merge' $POLICY_FILES </dev/null ||
+  fail "the policy close does not name the rule: $POLICY_FILES"
+[ "$(inbox_refs)" = "$INBOX_BEFORE" ] || fail "the ship job published inbox items: $(inbox_refs | tr '\n' ' ')"
+! grep -qiF -e "Merge this pull request?" -e "Confirm deploy" "$SHIP_OUT" "$SHIP_ERR" || fail "the ship job asked a gate: $(ship_story)"
+# The end of the run reads the pull request once and records it merged.
+RESULT_STATE=$(task_result)
+[ "$RESULT_STATE" = merged ] || fail "the ship task's result is '$RESULT_STATE', not merged"
+say "smoke: ship PR merged $SHIP_URL with its merge gate closed by policy and nothing asked; the task's result is merged"
+
+# ---------------------------------------------------------------------------------------------
+step "flag: github lanes are on by the settings default; the github actions are in the palette"
+# The runner profile has no [runner.settings.github_lanes] (every runner stage above ran on the
+# default), and the window's settings do not name github_lanes either.
+! git -C "$BARE" show main:definitions/profiles/runner/profile.toml | grep -qF github_lanes ||
+  fail "the runner profile names github_lanes"
+write_settings "$SETTINGS_FILE"
+! grep -qF github_lanes "$SETTINGS_FILE" || fail "the window's settings name github_lanes"
+palette() {
+  act keys ctrl+shift+p
+  choose "$1"
+}
+# read_buffer <name>: the active buffer's text, through the clipboard and a scratch buffer saved
+# to $RUN/buffer-65-<name>.txt.
+read_buffer() {
+  local file="$RUN/buffer-65-$1.txt"
+  rm -f "$file"
+  palette "editor: select all"
+  palette "editor: copy"
+  palette "buffer: new scratch"
+  act keys Return
+  palette "editor: paste"
+  act keys ctrl+x ctrl+s
+  act type_text "$file"
+  act keys Return
+  assert_file "$file" || fail "the $1 buffer was not saved to $file"
+}
+: >"$FAKE_GH_LOG"
+PATH="$FAKE_GH_DIR:$PATH" FAKE_GH_LOG="$FAKE_GH_LOG" launch_drawn "$NOTE"
+focus_center
+palette "github: status"
+read_buffer palette-status
+[ "$(head -n1 "$RUN/buffer-65-palette-status.txt")" = caps ] ||
+  fail "github: status from the palette did not show the status: $(cat "$RUN/buffer-65-palette-status.txt")"
+say "smoke: github: status from the palette showed the status (caps, switches) with github_lanes unset"
+
+# ---------------------------------------------------------------------------------------------
+step "keys: the C-c f G rows dispatch their github actions"
+# The three that show a buffer are pressed in the app and their buffers read back.
+act keys ctrl+c f shift+g r
+read_buffer key-requirements
+grep -qF "    purpose: " "$RUN/buffer-65-key-requirements.txt" ||
+  fail "C-c f G r did not show the requirements: $(cat "$RUN/buffer-65-key-requirements.txt")"
+act keys ctrl+c f shift+g s
+read_buffer key-status
+[ "$(head -n1 "$RUN/buffer-65-key-status.txt")" = caps ] ||
+  fail "C-c f G s did not show the status: $(cat "$RUN/buffer-65-key-status.txt")"
+act keys ctrl+c f shift+g y
+read_buffer key-sync
+grep -qx "runs" "$RUN/buffer-65-key-sync.txt" ||
+  fail "C-c f G y did not show the sync: $(cat "$RUN/buffer-65-key-sync.txt")"
+quit_app
+cp "$RUN/config-backup/settings-65.json" "$SETTINGS_FILE"
+# The other four (set up, regenerate, switch, cancel run) open a confirmation whose answer writes
+# to GitHub, which the harness cannot read back, so their rows are asserted in the keymap files.
+for keymap in linux macos; do
+  python3 -I - "$BONGOS_ROOT/assets/keymaps/$keymap/emacs.json" <<'PY' || fail "the $keymap Emacs keymap lacks a C-c f G row"
+import re, sys
+text = open(sys.argv[1]).read()
+rows = dict(re.findall(r'"ctrl-c f G ([a-z])": "(github::[A-Za-z]+)"', text))
+want = {"r": "github::Requirements", "s": "github::Status", "y": "github::Sync", "u": "github::SetUp",
+        "w": "github::RegenerateWorkflows", "t": "github::Switch", "k": "github::CancelRun"}
+missing = {key: action for key, action in want.items() if rows.get(key) != action}
+if missing:
+    sys.exit("missing: %s (found %s)" % (missing, rows))
+PY
 done
+say "smoke: C-c f G r, s and y showed the requirements, status and sync buffers; u, w, t and k are bound in both Emacs keymaps"
+
+# ---------------------------------------------------------------------------------------------
+step "refusal under local authority: the same job on a project under local authority is refused"
+LOCAL_CHECKOUT="$RUN/checkout-65-local"
+HOME_LOCAL=/tmp/h6
+mkdir -p "$RUN/home6-65"
+ln -sfn "$RUN/home6-65" "$HOME_LOCAL"
+cp "$HOME_TWO/.gitconfig" "$HOME_LOCAL/.gitconfig"
+# The seed is the project as it was before its hand over: under local authority.
+git clone -q "$SEED" "$LOCAL_CHECKOUT"
+! grep -qx 'system = "github"' "$LOCAL_CHECKOUT/definitions/project.toml" || fail "the seed's project.toml names the github authority"
+LOCAL_REAL=$(cd "$LOCAL_CHECKOUT" && pwd -P)
+LOCAL_OUT="$RUN/job-65-local.out"
+LOCAL_CODE=0
+env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$HOME_LOCAL" PATH="$FAKE_GH_DIR:$PATH" \
+  BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" FAKE_GH_LOG="$FAKE_GH_LOG" \
+  BONGOS_HOSTED_RUN_ID=6530 BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL=https://example.invalid/runs/6530 \
+  DEMO_TOKEN="$DEMO_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" \
+  timeout 240 "$HEADLESS" github job --project "$LOCAL_CHECKOUT" --kind build >"$LOCAL_OUT" 2>&1 </dev/null || LOCAL_CODE=$?
+[ "$LOCAL_CODE" != 0 ] && [ "$LOCAL_CODE" != 124 ] || fail "github job under local authority exited $LOCAL_CODE: $(cat "$LOCAL_OUT")"
+grep -qF "hosted lanes need GitHub authority; run project: hand over authority first" "$LOCAL_OUT" ||
+  fail "github job under local authority did not say why it is refused: $(cat "$LOCAL_OUT")"
+poll 120 "the refused job's engine host to exit" hosts_of_gone "$LOCAL_REAL" || fail "the refused job's engine host still runs"
+[ -z "$(git -C "$SEED" for-each-ref 'refs/bongos/')" ] || fail "the refused job wrote shared state to the local project"
+say "smoke: github job under local authority exited $LOCAL_CODE: $(tr '\n' '|' <"$LOCAL_OUT")"
+
+# ---------------------------------------------------------------------------------------------
+step "no leak: nothing that reached the host names the project repository"
+# What reached the host: every job's and pass's output (the job's log), the detail files, and every
+# call to the fake gh with the pull request it opened. The project repository's URL ends in its
+# invented name.
+LEAK_TEXTS="$RUN/leak-65"
+mkdir -p "$LEAK_TEXTS"
+printf '%s\n' "$BAD_OUT" "$VERIFY_OUT" "$REPORT_OUT" "$PASS_OUT" "$AGAIN_OUT" "$HEALTH_OUT" >"$LEAK_TEXTS/passes.txt"
+LEAK_FILES=("$LEAK_TEXTS/passes.txt" "$FAKE_GH_LOG" "$FAKE_GH_LOG.prs")
+for file in "$RUN"/job-65*.out "$RUN"/job-65*.err "$FINISH_OUT"; do
+  [ -f "$file" ] && LEAK_FILES+=("$file")
+done
+for home in "$HOME_TWO" "$HOME_DEAD" "$HOME_NEXT" "$HOME_SHIP"; do
+  while IFS= read -r file; do LEAK_FILES+=("$file"); done < <(find "$(cd "$home" && pwd -P)" -name 'hosted-job-*.log')
+done
+[ "${#LEAK_FILES[@]}" -gt 10 ] || fail "too few outputs to search: ${LEAK_FILES[*]}"
+LEAKS=$(grep -rliF -- "$PROJECT_NAME" "${LEAK_FILES[@]}" 2>/dev/null || true)
+[ -z "$LEAKS" ] || fail "the project repository's name is in what reached the host: $LEAKS: $(grep -rhiF -m3 -- "$PROJECT_NAME" $LEAKS </dev/null | cut -c1-300)"
+say "smoke: the project repository's name is in none of ${#LEAK_FILES[@]} outputs, detail files and gh calls"
+
+# ---------------------------------------------------------------------------------------------
+# The stage that is not built yet. The pull request results a job delivers live in its own work
+# state, which the dispatcher's pass does not read, so its merged-pull-request step finds nothing.
+say "stage-pending merged (waits for results shared with the hosted dispatcher)"

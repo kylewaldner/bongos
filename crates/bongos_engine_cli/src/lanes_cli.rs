@@ -52,6 +52,9 @@ pub const POOLS_OFF: &str = "pools are off (pools.enabled)";
 /// The text of the refusal when `github_lanes.enabled` is off.
 pub const GITHUB_OFF: &str = "GitHub-hosted lanes are off (github_lanes.enabled)";
 
+/// `github_lanes.enabled` when the settings do not name it: the value of `default.json`.
+pub const GITHUB_LANES_DEFAULT: bool = true;
+
 /// The text of the refusal when `work.enabled` is off.
 pub const WORK_OFF: &str = "work is off (work.enabled)";
 
@@ -542,15 +545,23 @@ pub trait Env {
     fn work_enabled(&self) -> bool;
     /// `project_repository.enabled` of the user settings.
     fn project_repository_enabled(&self) -> bool;
-    /// `github_lanes.enabled` of the user settings; off unless the settings turn it on.
+    /// `github_lanes.enabled` of the user settings; on unless the settings turn it off, as
+    /// `default.json` has it.
     fn github_lanes_enabled(&self) -> bool {
-        false
+        GITHUB_LANES_DEFAULT
     }
     /// Under a runner label, the user settings of the checkout `project`'s engine: the
     /// `[runner.settings]` of the profile on its `main` whose `[runner] labels` holds the label
     /// (see [`runner_settings_of`]). They stand in for the machine's settings file, as they do for
     /// the engine host. `None` elsewhere, or when no single profile lists the label.
     fn runner_settings(&self, project: &ProjectRef) -> Option<Value> {
+        let _ = project;
+        None
+    }
+    /// For a project named by its checkout (`--project <path>`): whether the `project.toml` on
+    /// the checkout's `main` names the `github` authority. `None` for a registered project, or
+    /// when the file cannot be read.
+    fn checkout_under_github(&self, project: &ProjectRef) -> Option<bool> {
         let _ = project;
         None
     }
@@ -674,6 +685,22 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             };
         }
     };
+    // The process modes of the word start the checkout's engine host, which cannot run a project
+    // under local authority that this machine has not added: they refuse first, as every verb does.
+    if let Word::Github {
+        verb:
+            GithubWord::Job { .. }
+            | GithubWord::Dispatch { .. }
+            | GithubWord::VerifyJob { .. }
+            | GithubWord::Finish { .. },
+    } = &parsed.word
+        && env.checkout_under_github(&project) == Some(false)
+    {
+        return Outcome::fail(
+            EXIT_REFUSED,
+            bongos_hosted::github_words::AUTHORITY_REFUSAL,
+        );
+    }
     if let Word::Github {
         verb: GithubWord::Job { kind, firing },
     } = &parsed.word
@@ -723,7 +750,9 @@ fn setting_off(word: &Word, env: &dyn Env, runner: Option<&Value>) -> Option<&'s
         None => machine(),
     };
     if matches!(word, Word::Github { .. })
-        && !on("github_lanes", false, &|| env.github_lanes_enabled())
+        && !on("github_lanes", GITHUB_LANES_DEFAULT, &|| {
+            env.github_lanes_enabled()
+        })
     {
         return Some(GITHUB_OFF);
     }
@@ -746,6 +775,19 @@ fn setting_off(word: &Word, env: &dyn Env, runner: Option<&Value>) -> Option<&'s
         Word::Trigger { .. } | Word::Queue { .. } | Word::Pool { .. }
     );
     (needs_pools && !on("pools", true, &|| env.pools_enabled())).then_some(POOLS_OFF)
+}
+
+/// Whether the text of a `project.toml` names the `github` authority (`[authority] system`);
+/// `None` when it does not parse.
+pub fn names_github_authority(project_toml: &str) -> Option<bool> {
+    let table: toml::Table = toml::from_str(project_toml).ok()?;
+    Some(
+        table
+            .get("authority")
+            .and_then(|authority| authority.get("system"))
+            .and_then(toml::Value::as_str)
+            == Some("github"),
+    )
 }
 
 /// The `[runner.settings]` of the one profile among `profiles` (folder name and text of each
@@ -1917,8 +1959,8 @@ pub(crate) mod real {
     use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR};
 
     use super::{
-        ANSWER_TIMEOUT, CheckoutInfo, Env, MOVING_REFUSAL, ProjectRef, ReadOutput, RequestError,
-        Session, StartFailure, WriterInfo, answer_timeout,
+        ANSWER_TIMEOUT, CheckoutInfo, Env, GITHUB_LANES_DEFAULT, MOVING_REFUSAL, ProjectRef,
+        ReadOutput, RequestError, Session, StartFailure, WriterInfo, answer_timeout,
     };
 
     const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -2096,7 +2138,7 @@ pub(crate) mod real {
         fn github_lanes_enabled(&self) -> bool {
             user_settings()["github_lanes"]["enabled"]
                 .as_bool()
-                .unwrap_or(false)
+                .unwrap_or(GITHUB_LANES_DEFAULT)
         }
 
         fn project_repository_enabled(&self) -> bool {
@@ -2111,6 +2153,19 @@ pub(crate) mod real {
                 .filter(|label| !label.trim().is_empty())?;
             let checkout = project.checkout.as_deref()?;
             super::runner_settings_of(&label, &main_profile_files(checkout))
+        }
+
+        fn checkout_under_github(&self, project: &ProjectRef) -> Option<bool> {
+            let checkout = project.checkout.as_deref()?;
+            let output = std::process::Command::new("git")
+                .arg("-C")
+                .arg(checkout)
+                .args(["show", &format!("main:{DEFINITIONS_DIR}/project.toml")])
+                .stdin(Stdio::null())
+                .output()
+                .ok()
+                .filter(|output| output.status.success())?;
+            super::names_github_authority(&String::from_utf8_lossy(&output.stdout))
         }
 
         fn now(&self) -> String {
