@@ -16,11 +16,14 @@ use toml_edit::{ImDocument, Item, TableLike};
 
 pub mod actions;
 pub mod dispatch;
+pub mod fan;
 pub mod generate;
 pub mod note;
 pub mod plan;
 pub mod requirements;
 
+#[cfg(test)]
+mod fan_tests;
 #[cfg(test)]
 mod requirements_tests;
 
