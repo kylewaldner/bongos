@@ -244,6 +244,7 @@ impl Settings for WorkflowsSettings {
                 retries: workflows.retries.unwrap_or(defaults.retries),
                 loop_bound: workflows.loop_bound.unwrap_or(defaults.loop_bound),
                 run_max_cost_usd: workflows.run_max_cost_usd.filter(|cap| *cap > 0.0),
+                place_spread: false,
             },
             programs: ProgramSettings {
                 allow_network: programs
