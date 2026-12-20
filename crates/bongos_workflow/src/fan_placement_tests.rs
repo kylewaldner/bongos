@@ -1,0 +1,602 @@
+//! Tests of placing a spreading fan-out through the runtime's placement seam, with a fake seam:
+//! a kept fan runs as a plain one, a placed fan is one `FanPlaced`, its news finishes or returns
+//! its keys, and a reload, a quit, a drain and a cancel treat placed keys as running elsewhere.
+
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use bongos_workflow_model::record::{EndState, Lifecycle};
+use bongos_workflow_model::{Event, Limits, NodeKey, SpreadLimit, parse, replay};
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+use crate::fan_placement::{
+    self, FanNews, FanPlacement, FanSpec, Placed, set_spread_limit, spread_limit, static_check,
+};
+use crate::runtime::fake::FakeRunner;
+use crate::runtime::{RunSpec, Runtime};
+
+/// `split` lists three items; `each` runs once per item as a spread, and `gather` joins them.
+const SPREAD: &str = r#"
+schema = 1
+name = "spread"
+start = "split"
+
+[nodes.split]
+kind = "agent"
+output = { items = { type = "list", of = "text" } }
+routes = [{ fan_out = { over = "items", to = "each", spread = true } }]
+
+[nodes.each]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "gather" }]
+
+[nodes.gather]
+kind = "agent"
+join = { wait = "all" }
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+/// What the fake seam was asked and what it answers.
+#[derive(Default)]
+struct Seam {
+    /// The answer to every `place`; a request `req-<n>` when `None`.
+    answer: Option<Placed>,
+    /// `place` panics.
+    panics: bool,
+    specs: Vec<FanSpec>,
+    news: Vec<FanNews>,
+    cancelled: Vec<String>,
+}
+
+#[derive(Clone, Default)]
+struct FakePlacement(Arc<Mutex<Seam>>);
+
+impl FakePlacement {
+    fn seam(&self) -> std::sync::MutexGuard<'_, Seam> {
+        self.0.lock().unwrap()
+    }
+
+    fn tell(&self, news: FanNews) {
+        self.seam().news.push(news);
+    }
+}
+
+impl FanPlacement for FakePlacement {
+    fn place(&mut self, spec: FanSpec) -> Placed {
+        let mut seam = self.seam();
+        if seam.panics {
+            drop(seam);
+            panic!("the fake placement failed");
+        }
+        seam.specs.push(spec);
+        let count = seam.specs.len();
+        seam.answer
+            .clone()
+            .unwrap_or_else(|| Placed::Request(format!("req-{count}")))
+    }
+
+    fn news(&mut self) -> Vec<FanNews> {
+        std::mem::take(&mut self.seam().news)
+    }
+
+    fn cancel(&mut self, run: &str) {
+        self.seam().cancelled.push(run.to_string());
+    }
+}
+
+const RUN: &str = "01890a5d-ac96-774b-bcce-b30200000001";
+
+fn spec(root: &Path, text: &str) -> RunSpec {
+    RunSpec {
+        id: RUN.to_string(),
+        definition: parse(text).unwrap(),
+        attempt_dir: root.join(format!("runs/{RUN}/attempts/1")),
+        loop_bound: 5,
+    }
+}
+
+fn runner() -> FakeRunner {
+    let mut runner = FakeRunner::new();
+    runner.auto_finish = true;
+    runner
+        .script("split", json!({ "items": ["a", "b", "c"] }))
+        .script("each", json!({ "summary": "did it" }))
+        .script("gather", json!({ "summary": "joined" }));
+    runner
+}
+
+/// A runtime running `text` as run [`RUN`], with `placement` when given.
+fn runtime(root: &Path, text: &str, placement: Option<&FakePlacement>) -> Runtime<FakeRunner> {
+    let mut runtime = Runtime::new(Limits::default(), runner());
+    if let Some(placement) = placement {
+        runtime.set_fan_placement(Box::new(placement.clone()));
+    }
+    runtime.add(spec(root, text)).unwrap();
+    runtime
+}
+
+/// Ticks `runtime` as often as a run of [`SPREAD`] needs to settle.
+fn settle(runtime: &mut Runtime<FakeRunner>) {
+    for _ in 0..8 {
+        runtime.tick();
+    }
+}
+
+fn events(runtime: &Runtime<FakeRunner>) -> Vec<Event> {
+    runtime.events(RUN).unwrap().to_vec()
+}
+
+fn each(index: u32) -> NodeKey {
+    NodeKey::new("each", 1).in_branch("split", index)
+}
+
+fn keys() -> Vec<NodeKey> {
+    (0..3).map(each).collect()
+}
+
+fn placed_count(events: &[Event]) -> usize {
+    events
+        .iter()
+        .filter(|event| matches!(event, Event::FanPlaced { .. }))
+        .count()
+}
+
+fn kept_reason(events: &[Event]) -> Option<String> {
+    events.iter().find_map(|event| match event {
+        Event::FanKept { reason, .. } => Some(reason.clone()),
+        _ => None,
+    })
+}
+
+fn started_each(runtime: &Runtime<FakeRunner>) -> Vec<NodeKey> {
+    runtime
+        .runner()
+        .started
+        .iter()
+        .map(|(_, key)| key.clone())
+        .filter(|key| key.node == "each")
+        .collect()
+}
+
+fn finished(key: NodeKey, summary: &str) -> FanNews {
+    FanNews::Finished {
+        run: RUN.to_string(),
+        key,
+        outcome: Ok(json!({ "summary": summary })),
+        cost_usd: 0.0,
+        elapsed_ms: 0,
+    }
+}
+
+/// The run's merges in order, and its finishes by key with their results.
+fn tree(events: &[Event]) -> (Vec<Event>, Vec<(NodeKey, Option<Value>)>) {
+    let merges = events
+        .iter()
+        .filter(|event| matches!(event, Event::BranchMerged { .. }))
+        .cloned()
+        .collect();
+    let mut finishes: Vec<(NodeKey, Option<Value>)> = replay(events)
+        .finished
+        .into_iter()
+        .map(|finished| (finished.key, finished.result))
+        .collect();
+    finishes.sort_by(|a, b| a.0.cmp(&b.0));
+    (merges, finishes)
+}
+
+#[test]
+fn a_kept_fan_runs_as_a_plain_one() {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().answer = Some(Placed::Kept("no runner is free".to_string()));
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    assert_eq!(kept_reason(&events).as_deref(), Some("no runner is free"));
+    assert_eq!(placed_count(&events), 0);
+    assert_eq!(started_each(&runtime), keys());
+    assert_eq!(
+        runtime.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+}
+
+#[test]
+fn a_request_appends_exactly_one_fan_placed() {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    assert_eq!(placed_count(&events), 1);
+    assert!(events.contains(&Event::FanPlaced {
+        fan: NodeKey::new("split", 1),
+        request: "req-1".to_string(),
+        keys: keys(),
+    }));
+    assert_eq!(kept_reason(&events), None);
+    assert!(
+        started_each(&runtime).is_empty(),
+        "no placed key starts here"
+    );
+    let seam = placement.seam();
+    assert_eq!(seam.specs.len(), 1);
+    let spec = &seam.specs[0];
+    assert_eq!(spec.run, RUN);
+    assert_eq!(spec.workflow, "spread");
+    assert_eq!(spec.node, "each");
+    assert_eq!(spec.keys, keys());
+    assert_eq!(spec.items, vec![json!("a"), json!("b"), json!("c")]);
+    let state = runtime.state(RUN).unwrap();
+    assert_eq!(state.placed.len(), 3);
+    assert_eq!(state.lifecycle(), Lifecycle::Running);
+}
+
+#[test]
+fn finished_news_joins_in_branch_order_with_the_tree_of_a_local_run() {
+    let temp = TempDir::new().unwrap();
+    let mut local = runtime(temp.path(), SPREAD, None);
+    settle(&mut local);
+    assert_eq!(
+        local.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+    assert_eq!(placed_count(&events(&local)), 0);
+
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    // The branches finish elsewhere in reverse order; the join still merges in branch order.
+    for index in (0..3).rev() {
+        placement.tell(finished(each(index), "did it"));
+    }
+    settle(&mut runtime);
+
+    assert_eq!(
+        runtime.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+    assert!(started_each(&runtime).is_empty());
+    assert_eq!(tree(&events(&runtime)), tree(&events(&local)));
+    let merged: Vec<u32> = runtime
+        .runner()
+        .merges
+        .iter()
+        .map(|(_, _, branch)| branch[0].1)
+        .collect();
+    assert_eq!(merged, vec![0, 1, 2]);
+}
+
+#[test]
+fn returned_news_appends_only_fan_returned_and_the_key_restarts_at_try_one() {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    let before = events(&runtime).len();
+    placement.tell(FanNews::Returned {
+        run: RUN.to_string(),
+        key: each(1),
+        reason: "the job was cancelled".to_string(),
+        lost: true,
+    });
+    runtime.tick();
+
+    let after = events(&runtime);
+    assert_eq!(
+        after[before],
+        Event::FanReturned {
+            key: each(1),
+            reason: "the job was cancelled".to_string(),
+            lost: true,
+        }
+    );
+    assert!(
+        matches!(&after[before + 1], Event::NodeStarted { key, try_number: 1, .. } if *key == each(1)),
+        "the scheduler restarts the key as a first try, got {:?}",
+        &after[before + 1..]
+    );
+    assert_eq!(started_each(&runtime), vec![each(1)]);
+    let state = runtime.state(RUN).unwrap();
+    assert!(!state.placed.contains_key(&each(1)));
+    assert_eq!(state.placed.len(), 2);
+}
+
+#[test]
+fn a_node_reading_a_run_value_is_kept_naming_why() {
+    let temp = TempDir::new().unwrap();
+    let text = SPREAD.replace(
+        "[nodes.each]\nkind = \"agent\"\n",
+        "[nodes.each]\nkind = \"program\"\nwith = { title = \"{{run.id}}\" }\n",
+    );
+    assert_ne!(text, SPREAD);
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("node 'each' reads run.id, which is not frozen into the request")
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
+}
+
+#[test]
+fn the_static_check_freezes_upstream_results_and_keeps_a_node_not_upstream() {
+    let mut node = parse(SPREAD).unwrap().node("each").unwrap().clone();
+    let split = NodeKey::new("split", 1);
+    let state = replay(&[
+        Event::Created,
+        Event::NodeStarted {
+            key: split.clone(),
+            try_number: 1,
+            pid: 0,
+            pid_start_time: 0,
+        },
+        Event::NodeFinished {
+            key: split.clone(),
+            try_number: 1,
+            result: Some(json!({ "items": ["a"] })),
+            failure: None,
+            cost_usd: 0.0,
+            turns: None,
+            elapsed_ms: 0,
+            session_id: None,
+            confinement_refusals: Vec::new(),
+            tokens: None,
+            stop: Default::default(),
+        },
+    ]);
+    let keys = vec![each(0)];
+    let frozen = static_check(
+        &node,
+        &state,
+        &split,
+        &keys,
+        &[],
+        Some("{{item}} of {{nodes.split.items}}"),
+    )
+    .unwrap();
+    assert_eq!(
+        frozen.upstream.get("split#1"),
+        Some(&json!({ "items": ["a"] }))
+    );
+    let kept = static_check(
+        &node,
+        &state,
+        &split,
+        &keys,
+        &[],
+        Some("{{nodes.gather.summary}}"),
+    );
+    assert_eq!(
+        kept,
+        Err(
+            "node 'each' reads nodes.gather.summary, a result of no key upstream of the fan"
+                .to_string()
+        )
+    );
+    let kept = static_check(&node, &state, &split, &keys, &[], Some("{{inputs.goal}}"));
+    assert_eq!(
+        kept,
+        Err(
+            "node 'each' reads inputs.goal, which has no value to freeze into the request"
+                .to_string()
+        )
+    );
+    node.needs = Some(bongos_workflow_model::definition::Located {
+        value: toml::Value::String("gpu".to_string()),
+        line: 1,
+    });
+    let kept = static_check(&node, &state, &split, &keys, &[], None);
+    assert_eq!(kept, Err("node 'each' waits for a pool".to_string()));
+}
+
+/// Serializes the tests that set the process-wide spread limit, and lifts it again after each.
+static LIMIT_LOCK: Mutex<()> = Mutex::new(());
+
+struct LimitGuard(
+    #[allow(dead_code)] std::sync::MutexGuard<'static, ()>,
+    Option<SpreadLimit>,
+);
+
+impl LimitGuard {
+    fn set(limit: SpreadLimit) -> Self {
+        let lock = LIMIT_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let earlier = spread_limit();
+        set_spread_limit(Some(limit));
+        Self(lock, earlier)
+    }
+}
+
+impl Drop for LimitGuard {
+    fn drop(&mut self) {
+        set_spread_limit(self.1.take());
+    }
+}
+
+#[test]
+fn a_fan_over_the_limit_inside_is_kept_naming_the_setting() {
+    let _limit = LimitGuard::set(SpreadLimit {
+        max_branches: 2,
+        setting: "fan.max_branches".to_string(),
+    });
+    let temp = TempDir::new().unwrap();
+    let text = SPREAD.replace("spread = true", "spread = true, over_limit = \"inside\"");
+    assert_ne!(text, SPREAD);
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("wider than fan.max_branches (3 branches, the limit is 2)")
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(
+        runtime.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+}
+
+#[test]
+fn no_limit_means_no_size_check() {
+    assert_eq!(fan_placement::size_check(1_000, None), Ok(()));
+    let limit = SpreadLimit {
+        max_branches: 3,
+        setting: "caps.fan_out".to_string(),
+    };
+    assert_eq!(fan_placement::size_check(3, Some(&limit)), Ok(()));
+    assert!(fan_placement::size_check(4, Some(&limit)).is_err());
+}
+
+#[test]
+fn news_of_a_key_not_placed_changes_nothing() {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    let before = events(&runtime);
+    placement.tell(finished(each(7), "stray"));
+    placement.tell(FanNews::Returned {
+        run: RUN.to_string(),
+        key: NodeKey::new("gather", 1),
+        reason: "stray".to_string(),
+        lost: false,
+    });
+    placement.tell(finished(each(0).in_branch("other", 0), "stray"));
+    placement.tell(FanNews::Finished {
+        run: "another run".to_string(),
+        key: each(0),
+        outcome: Ok(json!({ "summary": "stray" })),
+        cost_usd: 0.0,
+        elapsed_ms: 0,
+    });
+    settle(&mut runtime);
+
+    assert_eq!(events(&runtime), before);
+}
+
+#[test]
+fn a_reloaded_run_with_placed_keys_is_not_interrupted() {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    runtime.quit();
+    let quit = events(&runtime);
+    assert!(
+        !quit
+            .iter()
+            .any(|event| matches!(event, Event::Interrupted { .. })),
+        "a quit interrupts no placed key"
+    );
+    drop(runtime);
+
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    reloaded.set_fan_placement(Box::new(placement.clone()));
+    reloaded.load(spec(temp.path(), SPREAD)).unwrap();
+    settle(&mut reloaded);
+
+    let events = events(&reloaded);
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::Interrupted { .. }))
+    );
+    let state = reloaded.state(RUN).unwrap();
+    assert_eq!(state.placed.len(), 3);
+    assert_eq!(state.lifecycle(), Lifecycle::Running);
+    assert!(started_each(&reloaded).is_empty());
+    assert_eq!(
+        placement.seam().specs.len(),
+        1,
+        "a placed fan is never offered again"
+    );
+}
+
+#[test]
+fn a_draining_runtime_places_nothing_and_starts_nothing() {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    // `split` starts, then the drain comes before its finish is taken.
+    runtime.tick();
+    let _drained = runtime.drain();
+    settle(&mut runtime);
+
+    let events_drained = events(&runtime);
+    assert_eq!(placed_count(&events_drained), 0);
+    assert_eq!(kept_reason(&events_drained), None);
+    assert!(placement.seam().specs.is_empty());
+    assert!(started_each(&runtime).is_empty());
+
+    runtime.undrain();
+    settle(&mut runtime);
+    assert_eq!(placed_count(&events(&runtime)), 1);
+}
+
+#[test]
+fn a_cancel_tells_the_seam() {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    runtime.cancel(RUN).unwrap();
+
+    assert_eq!(placement.seam().cancelled, vec![RUN.to_string()]);
+    // What comes back of a cancelled run's placed keys is dropped.
+    let before = events(&runtime);
+    placement.tell(finished(each(0), "late"));
+    settle(&mut runtime);
+    assert_eq!(events(&runtime), before);
+}
+
+#[test]
+fn a_placement_that_fails_keeps_the_fan_and_its_keys_start_here() {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().panics = true;
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    assert_eq!(
+        kept_reason(&events).as_deref(),
+        Some("the placement failed")
+    );
+    assert_eq!(placed_count(&events), 0);
+    assert_eq!(started_each(&runtime), keys());
+    assert_eq!(
+        runtime.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+}
+
+#[test]
+fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(temp.path(), SPREAD, None);
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    assert_eq!(placed_count(&events), 0);
+    assert_eq!(kept_reason(&events), None);
+    assert_eq!(started_each(&runtime), keys());
+    assert_eq!(
+        runtime.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+}

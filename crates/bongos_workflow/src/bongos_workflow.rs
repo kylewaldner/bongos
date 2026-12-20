@@ -174,6 +174,8 @@ mod env_waits_tests;
 #[cfg(test)]
 mod extra_policy_tests;
 #[cfg(test)]
+mod fan_placement_tests;
+#[cfg(test)]
 mod gate_policy_tests;
 #[cfg(test)]
 mod graph_edits_tests;

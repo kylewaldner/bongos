@@ -535,14 +535,15 @@ pub fn plan(definition: &Definition, state: &RunState, limits: &Limits) -> Plan 
 
 /// The keys a resume reruns, each as a new try that does not count against `retries`: every key
 /// interrupted, still recorded running (a halt) or held. Other completed keys are never in it,
-/// and a key waiting on an open gate stays a gate.
+/// a key waiting on an open gate stays a gate, and a key placed elsewhere (`FanPlaced`) runs
+/// there still, so it is never rerun here.
 pub fn resume_set(state: &RunState) -> Vec<NodeKey> {
     let keys: BTreeSet<&NodeKey> = state
         .running
         .keys()
         .chain(state.interrupted.keys())
         .chain(state.held.keys())
-        .filter(|key| !state.open_gates.contains_key(*key))
+        .filter(|key| !state.open_gates.contains_key(*key) && !state.placed.contains_key(*key))
         .collect();
     keys.into_iter().cloned().collect()
 }
