@@ -189,6 +189,7 @@ impl Fixture {
                 test_mode: false,
             },
             resume_session: None,
+            deadline: None,
         }
     }
 
@@ -305,4 +306,93 @@ fn detached_worktree_holds_only_the_given_commit() {
     assert!(!tree.join("untracked.txt").exists(), "uncommitted file");
     assert!(!tree.join("later.txt").exists(), "a later commit's file");
     assert!(fixture.repo.join("untracked.txt").exists());
+}
+
+fn assert_nothing_left(fixture: &Fixture, name: &str) {
+    let home = fixture.root.path();
+    let branches = run_git(
+        home,
+        &fixture.repo,
+        &["branch", "--list", &format!("fan/{name}")],
+    );
+    assert_eq!(branches, "");
+    let trees = run_git(home, &fixture.repo, &["worktree", "list"]);
+    assert_eq!(trees.lines().count(), 1, "{trees}");
+}
+
+#[test]
+fn detached_item_holding_braces_is_unavailable_for_a_program_with() {
+    let Some(fixture) = Fixture::new(COMMITTING) else {
+        return;
+    };
+    let mut request = fixture.request("braces_with");
+    request.item = Some("{{inputs.x}}".to_string());
+    match fixture.run(request) {
+        DetachedOutcome::Unavailable { reason } => assert!(reason.contains("{{"), "{reason}"),
+        other => panic!("expected unavailable, got {other:?}"),
+    }
+    assert_nothing_left(&fixture, "braces_with");
+}
+
+const AGENT_FLOW: &str = r#"
+schema = 1
+name = "flow"
+start = "check"
+
+[nodes.check]
+kind = "agent"
+prompt = "ask.md"
+output = { status = { type = "choice", values = ["ready"] } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+#[test]
+fn detached_item_holding_braces_is_unavailable_for_an_agent_prompt() {
+    let Some(fixture) = Fixture::new(COMMITTING) else {
+        return;
+    };
+    let home = fixture.root.path();
+    fs::write(fixture.repo.join("flow/ask.md"), "Look at {{item}}.").unwrap();
+    run_git(home, &fixture.repo, &["add", "flow/ask.md"]);
+    run_git(
+        home,
+        &fixture.repo,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.org",
+            "commit",
+            "-q",
+            "-m",
+            "prompt",
+        ],
+    );
+    let mut request = fixture.request("braces_prompt");
+    request.commit = run_git(home, &fixture.repo, &["rev-parse", "HEAD"]);
+    request.definition = parse(AGENT_FLOW).unwrap();
+    request.item = Some("${{ secrets.x }}".to_string());
+    match fixture.run(request) {
+        DetachedOutcome::Unavailable { reason } => assert!(reason.contains("{{"), "{reason}"),
+        other => panic!("expected unavailable, got {other:?}"),
+    }
+    assert_nothing_left(&fixture, "braces_prompt");
+}
+
+#[test]
+fn detached_node_that_outlives_its_deadline_fails_with_the_time_cap() {
+    let Some(fixture) = Fixture::new(COMMITTING) else {
+        return;
+    };
+    let mut request = fixture.request("deadline");
+    request.deadline = Some(std::time::Duration::ZERO);
+    let finish = finished(fixture.run(request));
+    let failure = finish.failure.expect("the deadline failed the node");
+    assert_eq!(
+        failure.reason,
+        bongos_workflow_model::FailureReason::TimeCapHit
+    );
 }

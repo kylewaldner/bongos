@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bongos_workflow_model::definition::NodeKind as DefinitionKind;
 use bongos_workflow_model::inputs::Input;
@@ -27,6 +27,9 @@ const RUN: &str = "detached";
 
 /// How long to wait between looks at the running try.
 const POLL_PAUSE: Duration = Duration::from_millis(10);
+
+/// How long a detached node may run when the caller gives no deadline.
+pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(3600);
 
 /// What a detached node is run with.
 pub struct DetachedNode {
@@ -57,6 +60,8 @@ pub struct DetachedNode {
     pub facts: RunFacts,
     /// An agent session of an earlier try to resume; a detached node has none to give.
     pub resume_session: Option<String>,
+    /// How long to wait for the node in all; `None` is [`DEFAULT_DEADLINE`].
+    pub deadline: Option<Duration>,
 }
 
 /// What a detached node did.
@@ -130,6 +135,20 @@ fn scope_of(request: &DetachedNode) -> Scope {
     scope
 }
 
+/// Whether a rendered value holds `{{`: the node runners render a value again, so a value that
+/// brings its own `{{name}}` would be read as a template there.
+fn holds_reference(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::String(text) => text.contains("{{"),
+        toml::Value::Array(items) => items.iter().any(holds_reference),
+        toml::Value::Table(table) => table.values().any(holds_reference),
+        _ => false,
+    }
+}
+
+const BRACES_REASON: &str =
+    "a value given to the node holds '{{', which the node would read as a template";
+
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
     fs::create_dir_all(to)?;
     for entry in fs::read_dir(from)? {
@@ -161,7 +180,7 @@ fn failed(key: &NodeKey, reason: FailureReason, detail: String) -> DetachedOutco
 }
 
 /// Takes the worktree and its branch away again, for a node that did not run.
-fn discard(request: &DetachedNode, tree: &RunWorktree) {
+fn discard(request: &DetachedNode, path: &Path) {
     let remove = futures::executor::block_on(request.git.run(
         &request.repository,
         &[
@@ -169,16 +188,19 @@ fn discard(request: &DetachedNode, tree: &RunWorktree) {
             "remove",
             "--force",
             "--end-of-options",
-            &tree.path.to_string_lossy(),
+            &path.to_string_lossy(),
         ],
     ));
-    if remove.is_ok() {
-        futures::executor::block_on(request.git.run(
-            &request.repository,
-            &["branch", "-D", "--end-of-options", &request.branch],
-        ))
-        .ok();
+    // The branch goes even when the worktree would not; a stale registration is pruned.
+    if remove.is_err() {
+        futures::executor::block_on(request.git.run(&request.repository, &["worktree", "prune"]))
+            .ok();
     }
+    futures::executor::block_on(request.git.run(
+        &request.repository,
+        &["branch", "-D", "--end-of-options", &request.branch],
+    ))
+    .ok();
 }
 
 /// Runs the node through `runner`, blocking until it ends. The worktree and branch stay for a node
@@ -203,7 +225,14 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
         .find(|node| node.name == request.node)
         .expect("the node was found above");
     match expand_with(&node.with, &scope, true) {
-        Ok(with) => node.with = with,
+        Ok(with) => {
+            if with.values().any(holds_reference) {
+                return DetachedOutcome::Unavailable {
+                    reason: BRACES_REASON.to_string(),
+                };
+            }
+            node.with = with;
+        }
         Err(reason) => return DetachedOutcome::Unavailable { reason },
     }
     let is_agent = node.kind.value == DefinitionKind::Agent;
@@ -230,7 +259,10 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
     }
     let git_dir = match futures::executor::block_on(read_git_dir(&request.git, &path)) {
         Ok(git_dir) => git_dir,
-        Err(error) => return setup_failure(error.to_string()),
+        Err(error) => {
+            discard(&request, &path);
+            return setup_failure(error.to_string());
+        }
     };
     let tree = RunWorktree {
         run_dir: run_dir.clone(),
@@ -242,7 +274,7 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
     let attempt_dir = run_dir.join("attempt");
     let copy = definition_copy_dir(&attempt_dir, 0);
     if let Err(error) = copy_dir(&path.join(&request.definition_dir), &copy) {
-        discard(&request, &tree);
+        discard(&request, &path);
         return setup_failure(format!("the definition's files at the commit: {error}"));
     }
     if let (true, Some(prompt)) = (is_agent, prompt) {
@@ -252,19 +284,25 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
             .map(|text| template::render(&text, &scope));
         match rendered {
             Ok(Ok(text)) => {
+                if text.contains("{{") {
+                    discard(&request, &path);
+                    return DetachedOutcome::Unavailable {
+                        reason: BRACES_REASON.to_string(),
+                    };
+                }
                 if let Err(error) = fs::write(&file, text) {
-                    discard(&request, &tree);
+                    discard(&request, &path);
                     return setup_failure(error.to_string());
                 }
             }
             Ok(Err(error)) => {
-                discard(&request, &tree);
+                discard(&request, &path);
                 return DetachedOutcome::Unavailable {
                     reason: error.to_string(),
                 };
             }
             Err(error) => {
-                discard(&request, &tree);
+                discard(&request, &path);
                 return setup_failure(error);
             }
         }
@@ -290,6 +328,8 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
         },
     };
     let state = RunState::default();
+    let started_at = Instant::now();
+    let deadline = request.deadline.unwrap_or(DEFAULT_DEADLINE);
     let started = runner.start_node(NodeStart {
         run: RUN,
         definition: &definition,
@@ -303,9 +343,23 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
         reply: None,
         routed: None,
     });
+    if let Err(failure) = &started {
+        // Nothing started (no interpreter or sandbox): the caller runs the node some other way.
+        let reason = failure.detail.clone();
+        discard(&request, &binding.worktree.path);
+        return DetachedOutcome::Unavailable { reason };
+    }
     let finish = match started {
         Err(failure) => Err(failure),
         Ok(_) => loop {
+            if started_at.elapsed() >= deadline {
+                runner.stop(&[(RUN.to_string(), key.clone())]);
+                break Err(Failure::new(
+                    FailureReason::TimeCapHit,
+                    Some(key.clone()),
+                    format!("the node did not end within {} seconds", deadline.as_secs()),
+                ));
+            }
             let finishes = runner.poll();
             if let Some(finish) = finishes.into_iter().find(|finish| finish.key == key) {
                 break Ok(finish);
