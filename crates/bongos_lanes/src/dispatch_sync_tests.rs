@@ -440,3 +440,110 @@ async fn a_job_in_no_tree_takes_no_snapshot(cx: &mut TestAppContext) {
     let lane = LaneId::new("build", 1);
     assert_eq!(cx.update(|cx| crate::job_trees::job_work(&lane, cx)), None);
 }
+
+#[gpui::test]
+async fn the_push_lands_before_the_release_so_a_job_that_dies_between_leaves_the_claim_held(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    set_sync(true, cx);
+    let repo = Repo::new();
+    let remote = Arc::new(FakeRemote::default());
+    let harness = synced_harness(&remote, &repo);
+    let _started = start(&harness, start_request(), cx).await;
+    std::fs::write(repo.tree.join("c.txt"), "work\n").unwrap();
+    // What the remote shows the moment the push answered, before the dispatcher goes on to the
+    // release: all a process that dies there leaves behind.
+    let seen: std::rc::Rc<std::cell::RefCell<Vec<(Option<String>, Option<String>)>>> =
+        Default::default();
+    {
+        let seen = seen.clone();
+        let remote = remote.clone();
+        let origin = repo.origin.clone();
+        *harness.host.on_given_back.borrow_mut() = Some(Box::new(move || {
+            let owner = task_claim(&remote, "a")
+                .and_then(|claim| claim.owner())
+                .map(|owner| owner.lane.to_string());
+            seen.borrow_mut()
+                .push((tip(&origin, "refs/heads/t1"), owner));
+        }));
+    }
+
+    harness.update_graph(|tasks| finish(tasks, "a"));
+    harness.set_run("a", RunStatus::Succeeded, cx);
+    given_back(&harness, 1).await;
+    cx.run_until_parked();
+
+    let pushed = tip(&repo.checkout, "refs/heads/t1");
+    assert!(pushed.is_some());
+    assert_eq!(
+        *seen.borrow(),
+        [(pushed.clone(), Some("build-1".to_string()))],
+        "the work is on the remote and the lane still holds the task"
+    );
+    // The dispatcher that lived on released it after the push.
+    assert_eq!(
+        task_claim(&remote, "a").and_then(|claim| claim.owner()),
+        None
+    );
+    assert_eq!(repo.origin_tip("refs/heads/t1"), pushed);
+}
+
+#[gpui::test]
+async fn one_lane_holds_the_task_and_its_snapshot_ref(cx: &mut TestAppContext) {
+    use crate::remote_claims::{ClaimOutcome, ClaimRequest, claim};
+    cx.executor().allow_parking();
+    set_sync(true, cx);
+    let repo = Repo::new();
+    let remote = Arc::new(FakeRemote::default());
+    let harness = synced_harness(&remote, &repo);
+    let started = start(&harness, start_request(), cx).await;
+    let dispatcher = started.dispatcher.as_ref().unwrap();
+    let gate = snapshot_gate(dispatcher, &harness.run_of("a")).unwrap();
+    std::fs::write(repo.tree.join("c.txt"), "timed\n").unwrap();
+    cx.executor().advance_clock(SNAPSHOT_INTERVAL);
+    gate.close().await;
+    let snapshot = repo
+        .snapshot()
+        .expect("the holding lane's snapshot is pushed");
+
+    // A lane of another engine asks for the same task while it is held: it is not given it.
+    let other = ClaimRequest {
+        engine: bongos_project_repo_model::authority::EngineId::new("desk").unwrap(),
+        lane: LaneId::new("build", 1),
+        candidates: vec![TaskId::new("a")],
+        runs_on: Some("desk".to_string()),
+        replaces_previous: false,
+        at: Some(0),
+        runner: None,
+        run: None,
+        leaves: Default::default(),
+        previous_kept: Default::default(),
+        by_person: None,
+    };
+    let policy = bongos_project_repo_model::authority::RetryPolicy {
+        max: 3,
+        base_delay: std::time::Duration::from_millis(10),
+        max_delay: std::time::Duration::from_millis(40),
+    };
+    let outcome = claim(
+        remote.clone(),
+        &other,
+        policy,
+        &crate::test_support::InstantWaiter::default(),
+    )
+    .await;
+    assert!(
+        !matches!(outcome, ClaimOutcome::Claimed { .. }),
+        "{outcome:?}"
+    );
+    let holder = task_claim(&remote, "a").and_then(|claim| claim.owner());
+    assert_eq!(
+        holder.map(|owner| owner.lane.to_string()),
+        Some("build-1".to_string())
+    );
+    // One job's timer writes the task's snapshot ref, and the ref is that job's work.
+    assert_eq!(dispatcher.0.snapshots.borrow().len(), 1);
+    assert_eq!(repo.snapshot(), Some(snapshot.clone()));
+    assert_eq!(repo.show(&snapshot, "c.txt"), "timed");
+}

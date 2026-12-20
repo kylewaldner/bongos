@@ -654,3 +654,55 @@ fn dispatch_a_pause_holds_until_it_ends() {
     assert!(report.started.is_empty());
     assert_eq!(store.pass_record().unwrap().pause_seen.unwrap().at, NOW);
 }
+
+/// A store whose reads answer what was there before another pass wrote: the second of two
+/// dispatchers that read at once. Its writes go to the shared store, which checks versions.
+struct ReadBefore<'a> {
+    shared: &'a FakeStore,
+    snapshot: Records,
+}
+
+impl PassStore for ReadBefore<'_> {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        Ok(keys
+            .iter()
+            .filter_map(|key| Some((key.clone(), self.snapshot.get(key)?.clone())))
+            .collect())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        self.shared.list_hosted()
+    }
+
+    fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        self.shared.swap(writes)
+    }
+}
+
+#[test]
+fn dispatch_of_two_passes_that_read_at_once_only_one_starts_jobs() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    store.put(RecordKey::Hosted(PASS_RECORD.into()), "at = 1\n");
+    let opts = options(settings(&[("build", 2)], true), &["build"]);
+    let explain = ready(&[("build", 2)]);
+    // Both passes read the same pass record; the first one's swap lands.
+    let snapshot = store.records.borrow().clone();
+    let first = pass(&store, &forge, &explain, &opts).unwrap();
+    assert_eq!(first.started.len(), 2);
+    let after_first = lane_dispatches(&forge);
+    let second = run_pass(
+        &ReadBefore {
+            shared: &store,
+            snapshot,
+        },
+        &*forge,
+        &mut EmptySeams,
+        &explain,
+        &opts,
+    );
+    // The second's swap names the version both read, which is gone: it starts nothing.
+    assert!(matches!(second, Err(PassError::State(_))), "{second:?}");
+    assert_eq!(lane_dispatches(&forge), after_first);
+    assert_eq!(store.swaps.borrow().len(), 1);
+}
