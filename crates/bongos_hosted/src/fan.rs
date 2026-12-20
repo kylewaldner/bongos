@@ -523,9 +523,8 @@ impl<'a> Driver<'a> {
             };
             if let RunSeen::Listed(run) = &run {
                 fan.runs.insert(round.round, run.clone());
-                let jobs: Option<Vec<JobInfo>> = if run.status == "completed" {
-                    None
-                } else {
+                // A completed run is read once more per poll, so its jobs end final.
+                let jobs: Option<Vec<JobInfo>> =
                     match self
                         .host
                         .forge
@@ -539,8 +538,7 @@ impl<'a> Driver<'a> {
                             ));
                             None
                         }
-                    }
-                };
+                    };
                 for &index in &live {
                     let job_name = branch_job_name(index);
                     let job = jobs
@@ -558,7 +556,7 @@ impl<'a> Driver<'a> {
                             );
                         }
                         // A job not listed yet shows its run; when the jobs were not read (an
-                        // error, or a completed run) an index keeps its last answer.
+                        // error) an index keeps its last answer.
                         None => {
                             if jobs.is_some() || !fan.progress.contains_key(&index) {
                                 fan.progress.insert(
@@ -940,8 +938,8 @@ impl<'a> Driver<'a> {
     }
 
     /// Ends the fan `id` early: swaps its request to `canceled`, cancels each round's run that
-    /// has not completed, then deletes its refs, results and request. What failed is returned;
-    /// calling again picks up where it stopped. An empty answer means all is gone.
+    /// has not completed, then deletes its refs, results and request. What failed is returned
+    /// (when a run is not canceled nothing is deleted); calling again picks up where it stopped. An empty answer means all is gone.
     pub fn cancel(&mut self, id: &str) -> Vec<String> {
         self.end(id, true)
     }
@@ -971,6 +969,11 @@ impl<'a> Driver<'a> {
         let mut problems = Vec::new();
         if cancel_runs && let Some(request) = &request {
             problems.extend(self.cancel_round_runs(id, request, &known_runs));
+            // Live runs not canceled: keep the request (already `canceled`) so the next call
+            // finds it and cancels them again.
+            if !problems.is_empty() {
+                return problems;
+            }
         }
         let refs = match self.git.list_refs(&ref_prefix(id)) {
             Ok(refs) => refs,

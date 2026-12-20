@@ -858,6 +858,71 @@ fn fan_cancel_cancels_live_rounds_and_retries_nothing() {
 }
 
 #[test]
+fn fan_cancel_with_a_failed_run_cancel_deletes_nothing_and_the_next_cancel_retries() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.runs(vec![run(&id, 1, 802, "in_progress", None)]);
+    fake.forge.default_run_cancel(Err(ForgeError::Offline));
+    let problems = driver.cancel(&id);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(fake.records.borrow().contains_key(&request_record(&id)));
+    assert!(fake.refs.borrow().contains_key(&head_ref(&id)));
+    fake.forge.default_run_cancel(Ok(()));
+    assert_eq!(driver.cancel(&id), Vec::<String>::new());
+    assert_eq!(
+        fake.canceled_runs(),
+        vec!["802".to_string(), "802".to_string()]
+    );
+    assert!(fake.records.borrow().is_empty());
+    assert!(!fake.refs.borrow().contains_key(&head_ref(&id)));
+}
+
+#[test]
+fn fan_cancel_with_a_failed_runs_list_deletes_nothing_and_the_next_cancel_retries() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.forge.default_runs_list(Err(ForgeError::Offline));
+    assert_eq!(driver.cancel(&id).len(), 1);
+    assert!(fake.records.borrow().contains_key(&request_record(&id)));
+    fake.runs(vec![run(&id, 1, 803, "in_progress", None)]);
+    assert_eq!(driver.cancel(&id), Vec::<String>::new());
+    assert_eq!(fake.canceled_runs(), vec!["803".to_string()]);
+    assert!(fake.records.borrow().is_empty());
+}
+
+#[test]
+fn fan_completed_run_reads_its_jobs_so_progress_ends_final() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.runs(vec![run(&id, 1, 9, "completed", Some("success"))]);
+    fake.forge.set_run_jobs(
+        9,
+        Ok(vec![JobInfo {
+            name: "branch 0".to_string(),
+            status: "completed".to_string(),
+            conclusion: Some("success".to_string()),
+            url: "https://example.invalid/jobs/90".to_string(),
+            started_at: Some("2027-01-15T08:00:00Z".to_string()),
+        }]),
+    );
+    driver.poll();
+    assert_eq!(
+        driver.progress(&id)[&0],
+        BranchProgress {
+            status: "success".to_string(),
+            started_at: Some("2027-01-15T08:00:00Z".to_string()),
+            url: "https://example.invalid/jobs/90".to_string(),
+        }
+    );
+}
+
+#[test]
 fn fan_run_named_by_a_cancel_record_is_cancelled_not_retried() {
     let fake = Fake::new();
     let mut driver = driver(&fake);
