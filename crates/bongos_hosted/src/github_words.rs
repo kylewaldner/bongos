@@ -39,12 +39,15 @@ pub const VERIFY_JOB_PROCESS: &str =
 pub const FINISH_PROCESS: &str =
     "runs as bongos-headless github finish --project <checkout> [--kind <kind>] [--class <class>]";
 
+/// What `branch` says when it reaches the read mode: it is a process mode of its own.
+pub const BRANCH_PROCESS: &str = "runs as bongos-headless github branch --project <checkout> --request <id> --round <round> --index <index>";
+
 /// The note on the timer environment: its protection rules cannot be read.
 pub const ENVIRONMENT_NOTE: &str =
     "not checked: bongos does not read the protection rules of an environment";
 
 /// The verbs of the word.
-pub const VERBS: [&str; 7] = [
+pub const VERBS: [&str; 8] = [
     "requirements",
     "status",
     "dispatch",
@@ -52,6 +55,7 @@ pub const VERBS: [&str; 7] = [
     "finish",
     "prepare",
     "verify-job",
+    "branch",
 ];
 
 /// A verb that did not answer: the text for standard error and the exit code.
@@ -124,6 +128,7 @@ pub fn answer(
             "github verify-job {VERIFY_JOB_PROCESS}"
         ))),
         "finish" => Err(Refusal::refused(format!("github finish {FINISH_PROCESS}"))),
+        "branch" => Err(Refusal::refused(format!("github branch {BRANCH_PROCESS}"))),
         other => Err(Refusal::usage(format!(
             "github {other} is not a verb; try {}",
             VERBS.join(", ")

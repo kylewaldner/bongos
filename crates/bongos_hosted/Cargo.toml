@@ -19,6 +19,7 @@ bongos_forge.workspace = true
 bongos_hosted_model.workspace = true
 bongos_inbox_model.workspace = true
 bongos_lanes_model.workspace = true
+bongos_project_profile_model.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_supervision_model.workspace = true
 bongos_workflow_model.workspace = true

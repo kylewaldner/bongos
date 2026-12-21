@@ -334,6 +334,121 @@ async fn run(git: &SafeGit, args: &[&str]) -> Result<Output, String> {
     }
 }
 
+/// The clone of `repository` that [`prepare`] makes under `state_dir`.
+pub fn clone_path(state_dir: &Path, repository: &Repository) -> PathBuf {
+    state_dir.join(REPOSITORIES_DIR).join(&repository.name)
+}
+
+/// What a create-only push of a ref found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefPushed {
+    /// The remote ref is at the commit: it was created, or was there at that commit already.
+    At,
+    /// The remote ref is at another commit; nothing was changed.
+    Taken,
+}
+
+/// Fetches the remote ref `ref_name` of `repository` into the ref of the same name in its clone
+/// (made by [`prepare`]), with its token from this process's environment. The commit it is at,
+/// or `None` when the remote has no such ref.
+pub async fn fetch_ref(
+    state_dir: &Path,
+    repository: &Repository,
+    ref_name: &str,
+) -> Result<Option<String>, CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    fetch_ref_with(state_dir, repository, ref_name, &GitSetup::new(&lookup)).await
+}
+
+/// Creates the remote ref `ref_name` of `repository` at `commit` (which its clone holds),
+/// create-only (`--force-with-lease=<ref>:`): a ref already at `commit` is [`RefPushed::At`], one
+/// at another commit [`RefPushed::Taken`].
+pub async fn push_ref_create(
+    state_dir: &Path,
+    repository: &Repository,
+    ref_name: &str,
+    commit: &str,
+) -> Result<RefPushed, CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    push_ref_create_with(state_dir, repository, ref_name, commit, &GitSetup::new(&lookup)).await
+}
+
+/// The git of the clone of `repository`, with its token set for this command alone.
+fn clone_git(state_dir: &Path, repository: &Repository, setup: &GitSetup<'_>) -> SafeGit {
+    let clone = clone_path(state_dir, repository);
+    let git = setup.git(SafeGit::new(clone.join(".git"), &clone));
+    match (setup.lookup)(&repository.token_variable).filter(|token| !token.is_empty()) {
+        Some(token) => git.token_variable(&repository.token_variable, token),
+        None => git,
+    }
+}
+
+/// The commit the remote ref `ref_name` is at, `None` when there is none.
+async fn remote_ref(git: &SafeGit, ref_name: &str) -> Result<Option<String>, String> {
+    let output = run(git, &["ls-remote", "--refs", "origin", ref_name]).await?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(text.lines().find_map(|line| {
+        let (commit, name) = line.split_once('\t')?;
+        (name.trim() == ref_name).then(|| commit.trim().to_string())
+    }))
+}
+
+pub(crate) async fn fetch_ref_with(
+    state_dir: &Path,
+    repository: &Repository,
+    ref_name: &str,
+    setup: &GitSetup<'_>,
+) -> Result<Option<String>, CheckoutError> {
+    let failed = |stderr: String| {
+        CheckoutError::new(repository, classify_git_failure(&stderr), stderr)
+    };
+    let git = clone_git(state_dir, repository, setup);
+    if remote_ref(&git, ref_name).await.map_err(failed)?.is_none() {
+        return Ok(None);
+    }
+    let refspec = format!("+{ref_name}:{ref_name}");
+    run(&git, &["fetch", "--quiet", "--no-tags", "origin", &refspec])
+        .await
+        .map_err(failed)?;
+    let output = run(
+        &git,
+        &["rev-parse", "--verify", "--quiet", &format!("{ref_name}^{{commit}}")],
+    )
+    .await
+    .map_err(failed)?;
+    Ok(Some(String::from_utf8_lossy(&output.stdout).trim().to_string()))
+}
+
+pub(crate) async fn push_ref_create_with(
+    state_dir: &Path,
+    repository: &Repository,
+    ref_name: &str,
+    commit: &str,
+    setup: &GitSetup<'_>,
+) -> Result<RefPushed, CheckoutError> {
+    let failed = |stderr: String| {
+        CheckoutError::new(repository, classify_git_failure(&stderr), stderr)
+    };
+    let git = clone_git(state_dir, repository, setup);
+    let lease = format!("--force-with-lease={ref_name}:");
+    let refspec = format!("{commit}:{ref_name}");
+    let pushed = run(&git, &["push", "--quiet", &lease, "origin", &refspec]).await;
+    // A refused push is read back: the ref may be there already, at this commit or another.
+    match remote_ref(&git, ref_name).await {
+        Ok(Some(at)) if at == commit => Ok(RefPushed::At),
+        Ok(Some(_)) => Ok(RefPushed::Taken),
+        Ok(None) => Err(failed(
+            pushed
+                .err()
+                .unwrap_or_else(|| format!("{ref_name} is not on the remote after the push")),
+        )),
+        Err(error) => match pushed {
+            Ok(_) => Ok(RefPushed::At),
+            Err(push_error) => Err(failed(format!("{push_error}; {error}"))),
+        },
+    }
+}
+
 /// Refuses a repository name that is not one plain folder name.
 fn check_name(name: &str) -> Result<(), String> {
     let mut components = Path::new(name).components();

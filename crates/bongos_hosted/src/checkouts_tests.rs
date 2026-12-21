@@ -358,3 +358,56 @@ fn classify_git_failure_finds_rate_limits() {
         );
     }
 }
+
+#[test]
+fn a_ref_is_fetched_when_there_and_pushed_create_only() {
+    use crate::checkouts::{RefPushed, fetch_ref_with, push_ref_create_with};
+
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    let repository = fixture.repository("app", &url);
+    fixture.prepare(std::slice::from_ref(&repository)).unwrap();
+    let lookup = |name: &str| (name == SECRET).then(|| OsString::from(TOKEN));
+    let mut setup = GitSetup::new(&lookup);
+    setup.envs = fixture.envs();
+    let state = fixture.state_dir();
+    let head = "refs/bongos/fan/f0123456789abcdef0123/head";
+
+    // No such ref on the remote: none, and nothing fails.
+    assert_eq!(
+        smol::block_on(fetch_ref_with(&state, &repository, head, &setup)).unwrap(),
+        None
+    );
+
+    // The driver pushed the head: it is fetched into the clone at its commit.
+    let first = fixture.git(&source, &["rev-parse", "HEAD"]);
+    fixture.git(
+        &source,
+        &[
+            "push",
+            "-q",
+            fixture.base.join("app.git").to_str().unwrap(),
+            &format!("HEAD:{head}"),
+        ],
+    );
+    assert_eq!(
+        smol::block_on(fetch_ref_with(&state, &repository, head, &setup)).unwrap(),
+        Some(first.clone())
+    );
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    assert_eq!(fixture.git(&clone, &["rev-parse", head]), first);
+
+    // A new commit in the clone is pushed create-only; again at the same commit is no change.
+    fixture.git(&clone, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    let second = fixture.git(&clone, &["rev-parse", "HEAD"]);
+    let branch = "refs/bongos/fan/f0123456789abcdef0123/branch-0-r1";
+    let push = |commit: &str| {
+        smol::block_on(push_ref_create_with(&state, &repository, branch, commit, &setup)).unwrap()
+    };
+    assert_eq!(push(&second), RefPushed::At);
+    assert_eq!(push(&second), RefPushed::At);
+    // Another commit finds the ref taken and leaves it where it is.
+    assert_eq!(push(&first), RefPushed::Taken);
+    let bare = fixture.base.join("app.git");
+    assert_eq!(fixture.git(&bare, &["rev-parse", branch]), second);
+}

@@ -3,7 +3,7 @@ use bongos_hosted_model::plan::fixtures::host_is_project;
 use bongos_hosted_model::requirements::{Kind, Presence};
 
 use crate::github_words::{
-    AUTHORITY_REFUSAL, ENVIRONMENT_NOTE, FINISH_PROCESS, HOST_ONLY, JOB_PROCESS, Loaded, VERBS,
+    AUTHORITY_REFUSAL, BRANCH_PROCESS, ENVIRONMENT_NOTE, FINISH_PROCESS, HOST_ONLY, JOB_PROCESS, Loaded, VERBS,
     VERIFY_JOB_PROCESS, answer, requirements_list,
 };
 use crate::requirements::PresenceOptions;
@@ -137,6 +137,16 @@ fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
     }
     let refusal = answer("job", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
     assert_eq!(refusal.message, format!("github job {JOB_PROCESS}"));
+}
+
+#[test]
+fn branch_is_a_verb_and_says_where_it_runs_without_a_host() {
+    assert!(VERBS.contains(&"branch"));
+    let forge = FakeForge::new();
+    let refusal = answer("branch", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert_eq!(refusal.message, format!("github branch {BRANCH_PROCESS}"));
+    assert!(BRANCH_PROCESS.contains("--request <id> --round <round> --index <index>"));
 }
 
 #[test]

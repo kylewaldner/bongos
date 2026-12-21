@@ -1,0 +1,416 @@
+//! The branch job of a fan-out spread over hosted jobs: `github branch --request <id> --round
+//! <r> --index <i>`, one matrix job of the fan workflow, run by the engine host of the job's
+//! checkout.
+//!
+//! [`run_branch`] reads the request `hosted/fan-<id>` and refuses one whose recorded
+//! `branch_list` or `definition_commit` differs from what this job computes, before it reads
+//! anything else ("request f... mismatch: branch_list"). It skips (exit 0) a request or index that
+//! is not there and an index whose state is not `dispatched` in this round (a `local`, `canceled`,
+//! `retry` or `requested` index, or one dispatched to another round). It then fetches the fan's
+//! `head` ref from the task's code repository, refuses a head that is not the recorded one, and
+//! only then reads the index's result record: an index that has a result is skipped. The node
+//! runs detached ([`BranchHost::run_node`]) with the profile's environment less every variable
+//! [`fan::branch_dropped`] drops ([`branch_env`]), so the node holds no repository token, project
+//! token, wake token or Actions credential, whatever the profile binds. A node that finished is
+//! pushed to `branch-<i>-r<round>` create-only, and only then is the result written create-only,
+//! so a result always names a ref that exists.
+//!
+//! A fetch, push or read that fails writes no result: the driver's loss rule runs the index
+//! again. A head ref that is not there is no transient failure: its result is the failure
+//! `RepositoryUnavailable`. Of two jobs of one index one stands: a ref another job pushed at
+//! another commit, or a result another job wrote, makes this one change nothing and exit 0.
+
+use std::collections::BTreeSet;
+
+use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::fan::{
+    self, Failure, FanRequest, FanResult, IndexState, branch_ref, head_ref, request_record,
+    result_record,
+};
+use bongos_hosted_model::plan::{HostedPlan, SecretRole};
+use bongos_project_profile_model::format::Variable;
+use bongos_project_repo_model::DeclaredRepository;
+use bongos_project_repo_model::authority::RecordKey;
+use bongos_workflow_model::{EnvEdit, FailureReason};
+use serde_json::Value;
+
+use crate::dispatch::{PassWrite, Records};
+use crate::fan::FanStore;
+
+/// The job ran its node and wrote its result, or had nothing to do.
+pub const EXIT_DONE: i32 = 0;
+/// The job wrote no result: a read, fetch, push or write failed, or the request was refused.
+pub const EXIT_FAILED: i32 = 1;
+
+/// Which branch of which request this job runs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BranchJob {
+    pub request: String,
+    pub round: u32,
+    pub index: u32,
+}
+
+/// What a create-only push of the branch ref did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pushed {
+    /// The ref is at the commit now (it was created, or was already there at that commit).
+    At,
+    /// Another job's push holds the ref at another commit: that job stands.
+    Taken,
+}
+
+/// The one branch the node runs as: everything [`BranchHost::run_node`] needs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BranchRun {
+    pub request: FanRequest,
+    pub id: String,
+    pub index: u32,
+    pub round: u32,
+    /// The head commit, fetched into the task repository's clone.
+    pub head: String,
+    /// The item of this index.
+    pub item: Value,
+    /// The local branch the node's work lands on.
+    pub branch: String,
+    /// The node's environment edits: the profile's, less what [`branch_env`] drops.
+    pub env: Vec<EnvEdit>,
+}
+
+/// What the node did.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NodeOutcome {
+    Finished {
+        result: Option<Value>,
+        failure: Option<Failure>,
+        cost_usd: f64,
+        elapsed_ms: u64,
+        /// The commit the node's branch is at; `None` when git could not say.
+        branch_tip: Option<String>,
+    },
+    /// The node needs what a branch job does not have; the starting job runs it.
+    Unavailable(String),
+}
+
+/// The engine host as the branch job uses it: the shared state ([`FanStore`]), the definitions,
+/// the task's code repository and the node runner. Every method blocks.
+pub trait BranchHost: FanStore {
+    /// The commit this job reads the request's workflow definition at.
+    fn definition_commit(&self, request: &FanRequest) -> Result<String, String>;
+    /// Fetches `ref_name` from the request's code repository; the commit it is at, or `None`
+    /// when the repository has no such ref.
+    fn fetch_head(&self, request: &FanRequest, ref_name: &str) -> Result<Option<String>, String>;
+    /// The environment edits the profile gives a lane job of the request's runner label.
+    fn profile_env(&self, request: &FanRequest) -> Vec<EnvEdit>;
+    /// Runs the node, blocking until it ends.
+    fn run_node(&self, run: &BranchRun) -> NodeOutcome;
+    /// Creates `ref_name` at `commit` on the request's code repository, create-only.
+    fn push_create(
+        &self,
+        request: &FanRequest,
+        ref_name: &str,
+        commit: &str,
+    ) -> Result<Pushed, String>;
+}
+
+/// What the job did, with the line its log gets.
+#[derive(Clone, Debug, PartialEq)]
+pub enum BranchEnd {
+    /// Nothing to do, or another job stands; nothing was written.
+    Skipped(String),
+    /// The result was written.
+    Wrote(FanResult),
+    /// The request is not the one this job computes; nothing was read past it.
+    Refused(String),
+    /// A call failed; no result was written.
+    Failed(String),
+}
+
+impl BranchEnd {
+    pub fn code(&self) -> i32 {
+        match self {
+            BranchEnd::Skipped(_) | BranchEnd::Wrote(_) => EXIT_DONE,
+            BranchEnd::Refused(_) | BranchEnd::Failed(_) => EXIT_FAILED,
+        }
+    }
+
+    /// The line for the job's log: ids, indexes and reasons, never node or task text.
+    pub fn text(&self) -> String {
+        match self {
+            BranchEnd::Skipped(why) => format!("skipped: {why}"),
+            BranchEnd::Wrote(result) => {
+                let what = if result.unavailable.is_some() {
+                    "unavailable here".to_string()
+                } else if let Some(failure) = &result.failure {
+                    format!("failed ({})", failure.reason)
+                } else {
+                    "finished".to_string()
+                };
+                format!(
+                    "request {} index {} round {}: {what}; the result is written",
+                    result.request, result.index, result.round
+                )
+            }
+            BranchEnd::Refused(why) => format!("refused: {why}"),
+            BranchEnd::Failed(why) => format!("failed, no result written: {why}"),
+        }
+    }
+}
+
+/// The local branch the node of `index` works on in `round`.
+pub fn local_branch(id: &str, index: u32, round: u32) -> String {
+    format!("bongos-fan/{id}/branch-{index}-r{round}")
+}
+
+/// The secret names a branch job's engine reads for the request on `repository`: the project
+/// token and the project repository's URL (the records) and that code repository's token (the
+/// head fetch and the branch push). Exactly what a lane job's engine holds for one task (65), and
+/// no Actions credential, wake token, read token or profile secret.
+pub fn engine_secrets(plan: &HostedPlan, repository: &str) -> BTreeSet<String> {
+    let token = plan
+        .repositories
+        .iter()
+        .find(|declared| declared.name == repository)
+        .map(|declared| declared.token.as_str());
+    plan.secrets
+        .iter()
+        .filter(|secret| secret.in_lane_env)
+        .filter(|secret| match secret.role {
+            SecretRole::ProjectToken | SecretRole::ProjectRepository => true,
+            SecretRole::RepositoryToken => Some(secret.name.as_str()) == token,
+            _ => false,
+        })
+        .map(|secret| secret.name.clone())
+        .collect()
+}
+
+/// The profile variable an environment edit stands for, as [`fan::branch_dropped`] reads it.
+fn variable_of(edit: &EnvEdit) -> Option<Variable> {
+    let (name, secret) = match edit {
+        EnvEdit::SetSecret { name, secret, .. } | EnvEdit::Refused { name, secret } => {
+            (name, Some(secret.clone()))
+        }
+        EnvEdit::Set { name, .. } | EnvEdit::Unset { name } => (name, None),
+        EnvEdit::PrependPath { .. } => return None,
+    };
+    Some(Variable {
+        name: name.clone(),
+        secret,
+        ..Variable::default()
+    })
+}
+
+/// The node's environment of a branch job: `edits` (the profile's) less every edit of a variable
+/// [`fan::branch_dropped`] drops, by name, so no scope sets it again. Answers the kept edits and
+/// the dropped names.
+pub fn branch_env(
+    settings: &HostedSettings,
+    repositories: &[DeclaredRepository],
+    edits: Vec<EnvEdit>,
+) -> (Vec<EnvEdit>, BTreeSet<String>) {
+    let variables: Vec<Variable> = edits.iter().filter_map(variable_of).collect();
+    let split = fan::branch_dropped(settings, repositories, &variables);
+    let dropped: BTreeSet<String> = split.dropped.into_iter().map(|v| v.name).collect();
+    let kept = edits
+        .into_iter()
+        .filter(|edit| match edit {
+            EnvEdit::Set { name, .. }
+            | EnvEdit::Unset { name }
+            | EnvEdit::SetSecret { name, .. }
+            | EnvEdit::Refused { name, .. } => !dropped.contains(name),
+            EnvEdit::PrependPath { .. } => true,
+        })
+        .collect();
+    (kept, dropped)
+}
+
+/// What the branch job reads besides the request: the hosted settings and the declared code
+/// repositories ([`fan::branch_dropped`]'s inputs).
+pub struct BranchContext<'a> {
+    pub settings: &'a HostedSettings,
+    pub repositories: &'a [DeclaredRepository],
+}
+
+/// The job: read, check, fetch, run, push, then write. See the module's documentation.
+pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContext) -> BranchEnd {
+    let id = job.request.as_str();
+    let index = job.index;
+    let round = job.round;
+    let key = request_record(id);
+    let records = match host.read_fresh(std::slice::from_ref(&key)) {
+        Ok(records) => records,
+        Err(error) => return BranchEnd::Failed(format!("request {id}: not read: {error}")),
+    };
+    let Some(stored) = records.get(&key) else {
+        return BranchEnd::Skipped(format!("request {id} is not there"));
+    };
+    let request = match FanRequest::parse(&stored.body) {
+        Ok(request) => request,
+        Err(error) => return BranchEnd::Failed(format!("request {id}: unreadable: {error}")),
+    };
+    if request.id() != id {
+        return BranchEnd::Refused(format!("request {id} mismatch: id"));
+    }
+    let definition_commit = match host.definition_commit(&request) {
+        Ok(commit) => commit,
+        Err(error) => {
+            return BranchEnd::Failed(format!("request {id}: the definition is not read: {error}"));
+        }
+    };
+    let items = fan::branch_list(&request.items);
+    if let Some(text) = fan::mismatch(&request, &request.head, &items, &definition_commit) {
+        return BranchEnd::Refused(text);
+    }
+    let Some(state) = request.indexes.get(index as usize).copied() else {
+        return BranchEnd::Skipped(format!("request {id} has no index {index}"));
+    };
+    if state != IndexState::Dispatched(round) {
+        return BranchEnd::Skipped(format!(
+            "request {id} index {index} is {state}, not dispatched-{round}"
+        ));
+    }
+    let Some(item) = request.items.get(index as usize).cloned() else {
+        return BranchEnd::Skipped(format!("request {id} has no item {index}"));
+    };
+    let head = match host.fetch_head(&request, &head_ref(id)) {
+        Ok(Some(head)) => head,
+        Ok(None) => {
+            let failure = Failure {
+                reason: format!("{:?}", FailureReason::RepositoryUnavailable),
+                detail: format!("the head ref {} is not on the code repository", head_ref(id)),
+            };
+            let result = FanResult {
+                failure: Some(failure),
+                ..empty_result(id, index, round)
+            };
+            return finish(host, job, result);
+        }
+        Err(error) => {
+            return BranchEnd::Failed(format!(
+                "request {id}: the head was not fetched: {error}"
+            ));
+        }
+    };
+    if let Some(text) = fan::mismatch(&request, &head, &items, &definition_commit) {
+        return BranchEnd::Refused(text);
+    }
+    match existing_result(host, id, index) {
+        Ok(None) => {}
+        Ok(Some(_)) => {
+            return BranchEnd::Skipped(format!("request {id} index {index} has a result"));
+        }
+        Err(error) => return BranchEnd::Failed(error),
+    }
+    let (env, _) = branch_env(
+        context.settings,
+        context.repositories,
+        host.profile_env(&request),
+    );
+    let run = BranchRun {
+        id: id.to_string(),
+        index,
+        round,
+        head,
+        item,
+        branch: local_branch(id, index, round),
+        env,
+        request,
+    };
+    let result = match host.run_node(&run) {
+        NodeOutcome::Unavailable(reason) => FanResult {
+            unavailable: Some(reason),
+            ..empty_result(id, index, round)
+        },
+        NodeOutcome::Finished {
+            result,
+            failure,
+            cost_usd,
+            elapsed_ms,
+            branch_tip,
+        } => {
+            let mut done = FanResult {
+                result,
+                failure,
+                cost_usd,
+                elapsed_ms,
+                ..empty_result(id, index, round)
+            };
+            // Only a branch that finished brings its work back; a failure is run again by the
+            // starting job from the head, as on a PC.
+            if done.failure.is_none() {
+                let Some(tip) = branch_tip else {
+                    return BranchEnd::Failed(format!(
+                        "request {id} index {index}: the node's branch tip is not known"
+                    ));
+                };
+                let name = branch_ref(id, index, round);
+                match host.push_create(&run.request, &name, &tip) {
+                    Ok(Pushed::At) => {}
+                    Ok(Pushed::Taken) => {
+                        return BranchEnd::Skipped(format!(
+                            "request {id} index {index}: another job pushed {name}"
+                        ));
+                    }
+                    Err(error) => {
+                        return BranchEnd::Failed(format!(
+                            "request {id} index {index}: {name} was not pushed: {error}"
+                        ));
+                    }
+                }
+                done.branch_ref = Some(name);
+                done.branch_sha = Some(tip);
+            }
+            done
+        }
+    };
+    finish(host, job, result)
+}
+
+fn empty_result(id: &str, index: u32, round: u32) -> FanResult {
+    FanResult {
+        request: id.to_string(),
+        index,
+        round,
+        result: None,
+        unavailable: None,
+        branch_ref: None,
+        branch_sha: None,
+        cost_usd: 0.0,
+        elapsed_ms: 0,
+        failure: None,
+    }
+}
+
+/// The result record of `index` as it stands, `None` when there is none.
+fn existing_result(host: &dyn BranchHost, id: &str, index: u32) -> Result<Option<String>, String> {
+    let key = result_record(id, index);
+    let records: Records = host
+        .read_fresh(std::slice::from_ref(&key))
+        .map_err(|error| format!("request {id} index {index}: the result is not read: {error}"))?;
+    Ok(records.get(&key).map(|stored| stored.body.clone()))
+}
+
+/// Writes `result` create-only. A write that errs is read back: our own record (the answer was
+/// lost) is written, another job's means that job stands.
+fn finish(host: &dyn BranchHost, job: &BranchJob, result: FanResult) -> BranchEnd {
+    let key: RecordKey = result_record(&job.request, job.index);
+    let body = result.to_toml_string();
+    let written = host.swap(vec![PassWrite {
+        key,
+        expected: None,
+        body: body.clone(),
+    }]);
+    let Err(error) = written else {
+        return BranchEnd::Wrote(result);
+    };
+    match existing_result(host, &job.request, job.index) {
+        Ok(Some(stored)) if stored == body => BranchEnd::Wrote(result),
+        Ok(Some(_)) => BranchEnd::Skipped(format!(
+            "request {} index {}: another job's result stands",
+            job.request, job.index
+        )),
+        Ok(None) | Err(_) => BranchEnd::Failed(format!(
+            "request {} index {}: the result was not written: {error}",
+            job.request, job.index
+        )),
+    }
+}
