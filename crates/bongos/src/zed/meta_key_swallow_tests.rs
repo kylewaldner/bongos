@@ -37,15 +37,6 @@ const STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full extension=md"],
     &["Workspace", "Pane", "Editor mode=full extension=svg"],
     &PANE_TERMINAL,
-    &["Workspace", "Dock", "AgentPanel"],
-    &["Workspace", "Dock", "AgentPanel", "AcpThread"],
-    &[
-        "Workspace",
-        "Dock",
-        "AgentPanel",
-        "AcpThread",
-        "Editor mode=full",
-    ],
     &[
         "Workspace",
         "Pane",
@@ -703,8 +694,7 @@ async fn swallow_rule_keys_exist_only_under_command_as_meta(cx: &mut TestAppCont
         Some("emacs::CopyFromAbove")
     );
     const SETTINGS_MENU: [&str; 2] = ["SettingsWindow", "menu"];
-    const SURFACE_MENUS: [[&str; 2]; 6] = [
-        ["AcpThread", "menu"],
+    const SURFACE_MENUS: [[&str; 2]; 5] = [
         ["ProjectSearchBar", "menu"],
         ["ProjectSearchView", "menu"],
         ["ImageViewer", "menu"],

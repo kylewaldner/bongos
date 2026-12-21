@@ -629,3 +629,43 @@ async fn vscode_binds_the_same_commands_on_both_platforms(cx: &mut TestAppContex
         }
     }
 }
+
+#[gpui::test]
+async fn no_bundled_keymap_names_a_removed_action_or_context(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    // The agent panel, inline assist, agent diff, threads sidebar and ACP logs are gone, so no
+    // bundled keymap may bind their actions or name their contexts.
+    const REMOVED: &[&str] = &[
+        "agent::",
+        "agents_sidebar::",
+        "inline_assistant::",
+        "assistant::InlineAssist",
+        "acp::",
+        "AgentPanel",
+        "AcpThread",
+        "ThreadsSidebar",
+        "ThreadsArchiveView",
+        "ThreadSwitcher",
+        "ThreadHistory",
+        "AgentDiff",
+        "AgentConfiguration",
+        "AgentFeedbackMessageEditor",
+        "InlineAssistant",
+        "MessageEditor",
+        "agent_diff",
+    ];
+    for path in [
+        "keymaps/default-linux.json",
+        "keymaps/default-macos.json",
+        "keymaps/default-windows.json",
+        "keymaps/vim.json",
+        "keymaps/linux/emacs.json",
+        "keymaps/macos/emacs.json",
+        "keymaps/macos/emacs-command-meta.json",
+    ] {
+        let text = asset_text(path);
+        for name in REMOVED {
+            assert!(!text.contains(name), "{path} still names {name}");
+        }
+    }
+}
