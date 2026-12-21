@@ -2015,6 +2015,48 @@ fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Resul
     })
 }
 
+/// Reads `hosted/evidence-<run>` fresh from the remote: its text, or `None` when no engine
+/// pushed one.
+pub(crate) async fn read_evidence(
+    state: &dyn bongos_project_repo::SharedState,
+    run: &str,
+) -> Result<Option<String>, String> {
+    bongos_hosted::evidence::check_run_id(run)?;
+    let key = RecordKey::Hosted(evidence_name(run));
+    let fresh = state
+        .read_fresh(std::slice::from_ref(&key))
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(fresh.get(&key).map(|held| held.body.clone()))
+}
+
+/// `github evidence`: the evidence record of the payload's `run`, read fresh from the remote
+/// whichever engine wrote it. The answer's message is `{"found": <bool>, "record": <text>}`.
+fn evidence_read(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let run = payload["run"].as_str().map(str::to_string);
+    cx.spawn(async move |_| {
+        let run = run.ok_or_else(|| anyhow!("github evidence names no run"))?;
+        bongos_hosted::evidence::check_run_id(&run).map_err(|error| anyhow!(error))?;
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let remote = remote?.ok_or_else(|| anyhow!(AUTHORITY_REFUSAL))?;
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            tx.send(smol::block_on(read_evidence(remote.state.as_ref(), &run)))
+                .ok();
+        });
+        let record = rx
+            .await
+            .map_err(|_| anyhow!("the evidence read ended without an answer"))?
+            .map_err(|error| anyhow!(error))?;
+        Ok(json!({
+            "message": json!({ "found": record.is_some(), "record": record }).to_string()
+        }))
+    })
+}
+
 /// `github cancel-check`: whether `hosted/cancel-<run id>` of this job's hosted run exists, read
 /// fresh from the remote. The answer's message is `{"cancel": <bool>}`. When it exists, the fans
 /// this job placed are ended too ([`crate::fan_seam::FanSeam::cancel_all_now`]); what of that
@@ -3693,6 +3735,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "give-back" => return give_back(repo, payload, cx),
         "progress" => return progress(repo, payload, cx),
         "evidence-write" => return evidence_write(repo, payload, cx),
+        "evidence" => return evidence_read(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
         "branch" => return crate::github_branch::branch(repo, payload, cx),

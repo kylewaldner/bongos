@@ -2627,3 +2627,68 @@ fn github_generate_files_prints_each_written_path_and_needs_no_project() {
     }
     assert!(fake.log().is_empty(), "{:?}", fake.log());
 }
+
+/// A fake host answering `github evidence` from `remote`, the records one remote holds by run id.
+fn evidence_host(remote: Rc<RefCell<std::collections::BTreeMap<String, String>>>) -> Fake {
+    Fake::new().with_writer(host_writer()).replying(move |command| {
+        let payload = &command["extension"]["payload"];
+        let run = payload["run"].as_str().unwrap_or_default();
+        let held = remote.borrow().get(run).cloned();
+        let answer = json!({ "found": held.is_some(), "record": held });
+        Ok(json!({ "message": answer.to_string() }))
+    })
+}
+
+#[test]
+fn github_evidence_prints_a_record_another_engine_wrote() {
+    let remote = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+    let record = "[run]\nid = \"run-7\"\nreason = \"node failed\"\n";
+    // One engine's host wrote it; a second engine's host, sharing the remote, serves the read.
+    remote
+        .borrow_mut()
+        .insert("run-7".to_string(), record.to_string());
+    let reader = evidence_host(remote.clone());
+    let outcome = reader.run("github evidence run-7");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(outcome.stdout, record);
+    let sent = reader.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["extension"]["payload"]["verb"], "evidence");
+}
+
+#[test]
+fn github_evidence_of_a_run_with_no_record_says_so_and_exits_one() {
+    let remote = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+    let fake = evidence_host(remote);
+    let outcome = fake.run("github evidence run-8");
+    assert_eq!(outcome.code, 1, "{outcome:?}");
+    assert_eq!(outcome.stderr, "no evidence was pushed for run run-8\n");
+    assert!(outcome.stdout.is_empty());
+}
+
+#[test]
+fn github_evidence_refuses_a_bad_run_id_without_asking_the_remote() {
+    let remote = Rc::new(RefCell::new(std::collections::BTreeMap::new()));
+    for bad in ["", "a/b", "../x", "a..b", "a\tb", "a b", "a\nb"] {
+        let fake = evidence_host(remote.clone());
+        let args = ["github".to_string(), "evidence".to_string(), bad.to_string()];
+        let outcome = execute(&args, &fake);
+        assert_eq!(outcome.code, EXIT_USAGE, "{bad:?}: {outcome:?}");
+        assert!(outcome.stderr.contains("github evidence"), "{outcome:?}");
+        assert!(fake.log().is_empty(), "{bad:?}: {:?}", fake.log());
+        assert!(fake.sent().is_empty(), "{bad:?}");
+    }
+}
+
+#[test]
+fn github_help_does_not_list_the_evidence_command() {
+    let help = LanesCli::command()
+        .find_subcommand_mut("github")
+        .unwrap()
+        .render_help()
+        .to_string();
+    assert!(help.contains("requirements"), "{help}");
+    assert!(!help.contains("evidence"), "{help}");
+    let outcome = Fake::new().run("github --help");
+    assert!(!outcome.stdout.contains("evidence"), "{outcome:?}");
+}

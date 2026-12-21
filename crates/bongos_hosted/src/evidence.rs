@@ -41,6 +41,18 @@ pub fn evidence_name(run_id: &str) -> String {
     name
 }
 
+/// Whether `run_id` is one whose record name [`evidence_name`] keeps as it is: not empty, with no
+/// slash, whitespace or control character, and no `..`. A refused id names no record to read.
+pub fn check_run_id(run_id: &str) -> Result<(), String> {
+    if run_id.is_empty() {
+        return Err("the run id is empty".to_string());
+    }
+    if evidence_name(run_id) != format!("{EVIDENCE_PREFIX}{run_id}") {
+        return Err(format!("{run_id:?} is not a run id"));
+    }
+    Ok(())
+}
+
 /// What the host reads of a stopped run. An empty field is unknown.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EvidenceInput {

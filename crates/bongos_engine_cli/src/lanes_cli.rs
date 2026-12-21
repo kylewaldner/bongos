@@ -239,6 +239,12 @@ enum GithubWord {
         #[arg(long)]
         index: Option<u32>,
     },
+    /// Print the evidence record a hosted run pushed, read fresh from the remote.
+    #[command(hide = true)]
+    Evidence {
+        /// The id of the run.
+        run: String,
+    },
 }
 
 impl GithubWord {
@@ -285,6 +291,7 @@ impl GithubWord {
                         .collect(),
                 ),
                 GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
+                GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
                 GithubWord::Branch {
                     request,
                     round,
@@ -807,7 +814,8 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             | GithubWord::Dispatch { .. }
             | GithubWord::VerifyJob { .. }
             | GithubWord::Finish { .. }
-            | GithubWord::Branch { .. },
+            | GithubWord::Branch { .. }
+            | GithubWord::Evidence { .. },
     } = &parsed.word
         && env.checkout_under_github(&project) == Some(false)
     {
@@ -845,6 +853,12 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         };
     }
     if let Word::Github {
+        verb: GithubWord::Evidence { run },
+    } = &parsed.word
+    {
+        return github_evidence(&project, run, env);
+    }
+    if let Word::Github {
         verb: GithubWord::VerifyJob { args },
     } = &parsed.word
     {
@@ -867,6 +881,38 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     }
     let command = command_of(&parsed.word, env);
     run_command(&project, command, env)
+}
+
+/// `github evidence <run>`: prints the evidence record of a run as it is, or says none was pushed
+/// and exits 1. A run id that names no record is refused before any host is asked.
+fn github_evidence(project: &ProjectRef, run: &str, env: &dyn Env) -> Outcome {
+    if let Err(text) = bongos_hosted::evidence::check_run_id(run) {
+        return Outcome::fail(EXIT_USAGE, format!("github evidence: {text}"));
+    }
+    let answered = github_dispatch::in_host(
+        project,
+        env,
+        "bongos github evidence",
+        "evidence",
+        json!({ "run": run }),
+    );
+    if answered.code != EXIT_DONE {
+        return answered;
+    }
+    let Ok(answer) = serde_json::from_str::<Value>(answered.stdout.trim()) else {
+        return Outcome::fail(EXIT_PROTOCOL, "github evidence: the host's answer is not JSON");
+    };
+    match answer["record"].as_str() {
+        Some(record) if answer["found"] == true => Outcome {
+            code: EXIT_DONE,
+            stdout: record.to_string(),
+            stderr: String::new(),
+        },
+        _ => Outcome::fail(
+            EXIT_REFUSED,
+            format!("no evidence was pushed for run {run}"),
+        ),
+    }
 }
 
 /// The text naming the first setting the word needs that is off. `runner` is the settings of a
