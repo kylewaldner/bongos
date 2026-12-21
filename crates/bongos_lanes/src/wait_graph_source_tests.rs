@@ -385,3 +385,18 @@ fn every_item_has_a_label_and_a_task_in_flight_waits_for_its_run() {
         }
     }
 }
+
+#[test]
+fn a_fix_hold_runs_first_and_an_exhausted_one_needs_a_person() {
+    let live = only(WaitReason::Fix {
+        fix: "fixes#3".to_string(),
+        exhausted: false,
+    });
+    assert_eq!(live.to, running("the fix runs first"));
+    assert_eq!(live.kind, EdgeKind::Prerequisite);
+    let exhausted = only(WaitReason::Fix {
+        fix: "fixes#3".to_string(),
+        exhausted: true,
+    });
+    assert_eq!(exhausted.to, person("close or requeue fix fixes#3"));
+}
