@@ -1082,6 +1082,63 @@ fn generate_fan_env_is_exactly_the_branch_secrets_and_no_node_variable() {
     }
 }
 
+/// A branch job's engine holds what a lane job's engine holds for the same fixture, and no more:
+/// the fan job's `env` is each lane job's `env` less exactly its Actions credential, read tokens
+/// and profile secrets (which only the lane's own credentials and nodes use). Every code
+/// repository's token and the agent credential stay, as the lane job gives them, and nothing is
+/// added.
+#[test]
+fn generate_fan_env_is_the_lane_env_less_its_lane_only_credentials() {
+    // The names each fixture's lane job holds and its fan job does not.
+    let lane_only: [&[&str]; 2] = [&[], &["ACTIONS_TOKEN", "APP_READ_TOKEN", "DEPLOY_TOKEN"]];
+    for ((plan, files), lane_only) in both_fan().into_iter().zip(lane_only) {
+        let fan: BTreeSet<String> = job_env(&get(&files, FAN_PATH).content)
+            .into_iter()
+            .collect();
+        let by_role: BTreeSet<String> = plan
+            .secrets
+            .iter()
+            .filter(|secret| secret.in_lane_env)
+            .filter(|secret| {
+                matches!(
+                    secret.role,
+                    SecretRole::Actions
+                        | SecretRole::Wake
+                        | SecretRole::RepositoryReadToken
+                        | SecretRole::Profile
+                )
+            })
+            .map(|secret| secret.name.clone())
+            .collect();
+        let lane_only: BTreeSet<String> = lane_only.iter().map(|name| name.to_string()).collect();
+        assert_eq!(by_role, lane_only);
+        for kind in &plan.kinds {
+            let lane: BTreeSet<String> = job_env(&get(&files, &lane_file(&kind.name)).content)
+                .into_iter()
+                .collect();
+            let declared: BTreeSet<String> = plan
+                .lane_env_names()
+                .into_iter()
+                .chain(HOSTED_ENV_NAMES.iter().copied())
+                .map(String::from)
+                .collect();
+            assert_eq!(lane, declared, "{}", kind.name);
+            assert_eq!(
+                fan.difference(&lane).collect::<Vec<_>>(),
+                Vec::<&String>::new(),
+                "{}",
+                kind.name
+            );
+            assert_eq!(
+                lane.difference(&fan).cloned().collect::<BTreeSet<_>>(),
+                lane_only,
+                "{}",
+                kind.name
+            );
+        }
+    }
+}
+
 #[test]
 fn generate_fan_label_is_a_choice_of_the_hosted_labels() {
     let expected: [&[&str]; 2] = [&["ubuntu-24.04"], &["ubuntu-24.04", "ubuntu-latest"]];

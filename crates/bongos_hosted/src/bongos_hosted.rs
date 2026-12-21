@@ -6,6 +6,7 @@
 //!   file.
 //! - [`dispatch`]: the dispatcher pass of `github dispatch`, which starts hosted lane jobs.
 //! - [`fan`]: the driver of a fan-out spread over hosted jobs.
+//! - [`fan_branch`]: the branch job of `github branch`, one branch of a spread fan-out.
 //! - [`finish`]: the give-back of a hosted job's work and claim, at its start, end and finish.
 //! - [`github_words`]: the answers of the `github` command line word.
 //! - [`health`]: the dispatcher pass's health step, which gives back the claims of dead jobs.
@@ -19,6 +20,7 @@
 pub mod checkouts;
 pub mod dispatch;
 pub mod fan;
+pub mod fan_branch;
 pub mod finish;
 pub mod generate_files;
 pub mod github_words;
@@ -35,6 +37,8 @@ pub mod watch;
 mod checkouts_tests;
 #[cfg(test)]
 mod dispatch_tests;
+#[cfg(test)]
+mod fan_branch_tests;
 #[cfg(test)]
 mod fan_tests;
 #[cfg(test)]
