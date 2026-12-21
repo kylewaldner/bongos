@@ -459,6 +459,100 @@ pub(crate) async fn push_ref_create_with(
     }
 }
 
+/// The folder of the state directory that holds the empty git directories the remote-only ref
+/// calls run in, one per repository.
+pub const REMOTE_REFS_DIR: &str = "remote-refs";
+
+/// An empty bare git directory for `repository` under `<state_dir>/remote-refs`, made when it is
+/// not there, and the git that runs in it against the repository's URL, asking only the
+/// credential helper `headless --git-credential <token_variable>`, with the token set for each
+/// command alone. A job that holds no clone (the dispatcher) reads and deletes remote refs here.
+async fn remote_only_git(
+    state_dir: &Path,
+    headless: &Path,
+    repository: &Repository,
+    setup: &GitSetup<'_>,
+) -> Result<SafeGit, CheckoutError> {
+    let unavailable = |detail: String| {
+        CheckoutError::new(repository, FailureReason::RepositoryUnavailable, detail)
+    };
+    check_name(&repository.name).map_err(unavailable)?;
+    let helper = credential_helper(headless, &repository.token_variable)
+        .map_err(|error| unavailable(error.to_string()))?;
+    let dir = state_dir
+        .join(REMOTE_REFS_DIR)
+        .join(format!("{}.git", repository.name));
+    let mut git = setup
+        .git(SafeGit::without_work_tree(&dir))
+        .config("credential.helper", "")
+        .config("credential.helper", &helper);
+    if let Some(token) =
+        (setup.lookup)(&repository.token_variable).filter(|token| !token.is_empty())
+    {
+        git = git.token_variable(&repository.token_variable, token);
+    }
+    if fs::symlink_metadata(dir.join("HEAD")).is_err() {
+        let parent = state_dir.join(REMOTE_REFS_DIR);
+        fs::create_dir_all(&parent)
+            .map_err(|error| unavailable(format!("creating {}: {error}", parent.display())))?;
+        run(&git, &["init", "--bare", "--quiet"])
+            .await
+            .map_err(unavailable)?;
+    }
+    Ok(git)
+}
+
+/// The refs of `repository`'s remote whose names start with `prefix`, read with `git ls-remote`
+/// and the repository's token from this process's environment; no clone is needed.
+pub async fn list_remote_refs(
+    state_dir: &Path,
+    headless: &Path,
+    repository: &Repository,
+    prefix: &str,
+) -> Result<Vec<String>, CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    let setup = GitSetup::new(&lookup);
+    let git = remote_only_git(state_dir, headless, repository, &setup).await?;
+    let failed =
+        |stderr: String| CheckoutError::new(repository, classify_git_failure(&stderr), stderr);
+    let pattern = format!("{prefix}*");
+    let output = run(
+        &git,
+        &["ls-remote", "--refs", "--", &repository.url, &pattern],
+    )
+    .await
+    .map_err(failed)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            let (_, name) = line.split_once('\t')?;
+            let name = name.trim();
+            name.starts_with(prefix).then(|| name.to_string())
+        })
+        .collect())
+}
+
+/// Deletes the ref `ref_name` of `repository`'s remote (`git push <url> :<ref>`), with the
+/// repository's token from this process's environment; no clone is needed.
+pub async fn delete_remote_ref(
+    state_dir: &Path,
+    headless: &Path,
+    repository: &Repository,
+    ref_name: &str,
+) -> Result<(), CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    let setup = GitSetup::new(&lookup);
+    let git = remote_only_git(state_dir, headless, repository, &setup).await?;
+    let failed =
+        |stderr: String| CheckoutError::new(repository, classify_git_failure(&stderr), stderr);
+    let refspec = format!(":{ref_name}");
+    run(&git, &["push", "--quiet", "--", &repository.url, &refspec])
+        .await
+        .map_err(failed)?;
+    Ok(())
+}
+
 /// Refuses a repository name that is not one plain folder name.
 fn check_name(name: &str) -> Result<(), String> {
     let mut components = Path::new(name).components();
