@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use bongos_forge::{
-    CallOptions, FileContent, Forge, ForgeError, PrInfo, PrRequest, PrState, RepoInfo, RepoRef,
-    RunInfo, SecretScope, WorkflowInfo,
+    CallOptions, FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo,
+    RepoRef, RunInfo, SecretScope, WorkflowInfo,
 };
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GenerateOptions, GeneratedFile, HASH_MARKER, TIMER_FILE, WAKE_FILE,
@@ -277,6 +277,10 @@ impl Forge for World {
         unscripted("run_cancel")
     }
 
+    fn run_jobs(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<Vec<JobInfo>, ForgeError> {
+        Ok(Vec::new())
+    }
+
     fn secret_names(
         &self,
         _: &CallOptions,
@@ -491,7 +495,9 @@ fn the_separate_host_gets_a_pull_request_and_the_project_a_landing() {
     assert!(paths.contains(&(DISPATCH_FILE, FileTarget::WorkflowHost)));
     assert!(paths.contains(&(TIMER_FILE, FileTarget::WorkflowHost)));
     assert!(paths.contains(&(WAKE_FILE, FileTarget::ProjectRepository)));
-    assert_eq!(proposal.files.len(), 6, "{paths:?}");
+    // The default `caps.fan_out` is above 0: the fan file is proposed with the others.
+    assert!(paths.contains(&(".github/workflows/bongos-fan.yml", FileTarget::WorkflowHost)));
+    assert_eq!(proposal.files.len(), 7, "{paths:?}");
     let lines = proposal.lines();
     assert!(
         lines.contains(&format!(

@@ -599,6 +599,28 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         detail: String,
     },
+    /// The branches of the spreading fan-out instance `fan` were placed elsewhere under the
+    /// placement `request`: each of `keys` counts as running its first try, with no process here.
+    FanPlaced {
+        fan: NodeKey,
+        request: String,
+        keys: Vec<NodeKey>,
+    },
+    /// The spreading fan-out instance `fan` stays here, for `reason`: its keys start as the keys
+    /// of a plain fan-out.
+    FanKept {
+        fan: NodeKey,
+        reason: String,
+    },
+    /// The placed `key` came back unfinished, for `reason` (`lost` when its placement was lost
+    /// rather than given back): it no longer runs, and its next start is a first try again,
+    /// spending no retry.
+    FanReturned {
+        key: NodeKey,
+        reason: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lost: bool,
+    },
 }
 
 /// The trees a start held for its start preflight leaves to make (`StartDeferred`): the run
@@ -1736,6 +1758,12 @@ pub struct RunState {
     pub prereq_finishes: BTreeSet<usize>,
     /// What a test-mode run refused, in log order (`TestModeRefused`).
     pub test_mode_refusals: Vec<TestModeRefusal>,
+    /// The keys placed elsewhere and not finished or returned, with their placement request
+    /// (`FanPlaced`). Each is also in `running`, with try 1 and no process.
+    pub placed: BTreeMap<NodeKey, String>,
+    /// The spreading fan-out instances the log placed or kept (`FanPlaced`, `FanKept`): never
+    /// offered for placement again.
+    pub fans_handled: BTreeSet<NodeKey>,
 }
 
 /// One refusal of a test-mode run (`TestModeRefused`).
@@ -2054,6 +2082,35 @@ pub fn replay(events: &[Event]) -> RunState {
     state
 }
 
+/// The number of the next try of `key`: one more than its tries so far, which are its
+/// `NodeStarted` events and its placements (`FanPlaced`) that did not come back unfinished
+/// (`FanReturned`).
+pub fn next_try(events: &[Event], key: &NodeKey) -> u32 {
+    let mut tries: u32 = 0;
+    // Whether the key is placed now: only a placed key comes back.
+    let mut placed = false;
+    for event in events {
+        match event {
+            Event::NodeStarted { key: started, .. } if started == key => {
+                tries += 1;
+                placed = false;
+            }
+            Event::FanPlaced { keys, .. } if keys.contains(key) => {
+                tries += 1;
+                placed = true;
+            }
+            Event::FanReturned { key: returned, .. } if returned == key && placed => {
+                tries = tries.saturating_sub(1);
+                placed = false;
+            }
+            Event::NodeFinished { key: finished, .. } if finished == key => placed = false,
+            Event::Interrupted { keys } if keys.contains(key) => placed = false,
+            _ => {}
+        }
+    }
+    tries + 1
+}
+
 /// Whether the start gate of `key` asking exactly `question` is approved and not yet spent: the
 /// key's last `GateClosed` is `person`'s and closes a `person_only` `GateOpened` with that
 /// question, and no `NodeStarted` of the key came after it. A changed question, a close by
@@ -2208,6 +2265,7 @@ fn apply(state: &mut RunState, event: &Event) {
             let had_start = match state.running.get(key) {
                 Some(running) if running.try_number == *try_number => {
                     state.running.remove(key);
+                    state.placed.remove(key);
                     true
                 }
                 _ => false,
@@ -2314,6 +2372,7 @@ fn apply(state: &mut RunState, event: &Event) {
                     continue;
                 }
                 let running = state.running.remove(key);
+                state.placed.remove(key);
                 state.interrupted.insert(key.clone(), running);
             }
         }
@@ -2364,6 +2423,30 @@ fn apply(state: &mut RunState, event: &Event) {
                 what: what.clone(),
                 detail: detail.clone(),
             });
+        }
+        Event::FanPlaced { fan, request, keys } => {
+            state.fans_handled.insert(fan.clone());
+            for key in keys {
+                bump_pass(state, &key.node, key.pass);
+                state.running.insert(
+                    key.clone(),
+                    RunningNode {
+                        try_number: 1,
+                        pid: 0,
+                        pid_start_time: 0,
+                    },
+                );
+                state.placed.insert(key.clone(), request.clone());
+            }
+        }
+        Event::FanKept { fan, .. } => {
+            state.fans_handled.insert(fan.clone());
+        }
+        // No finished try: the key's next start is its first, and no retry is spent.
+        Event::FanReturned { key, .. } => {
+            if state.placed.remove(key).is_some() {
+                state.running.remove(key);
+            }
         }
         Event::GraphEditsStaged {
             key,

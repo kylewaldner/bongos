@@ -260,7 +260,7 @@ pub(crate) fn task_git_dir(task_tree: &Path, run_git_dir: &Path) -> Result<PathB
 
 /// The git directory of the linked worktree just created at `path`, read with git itself before any
 /// job ran there.
-async fn read_git_dir(git: &Git, path: &Path) -> Result<PathBuf, GitError> {
+pub(crate) async fn read_git_dir(git: &Git, path: &Path) -> Result<PathBuf, GitError> {
     let text = git
         .run(path, &["rev-parse", "--path-format=absolute", "--git-dir"])
         .await?;
@@ -850,7 +850,7 @@ pub async fn create_branch(
 }
 
 /// Where `git worktree add` runs.
-enum Added<'a> {
+pub(crate) enum Added<'a> {
     /// In the task worktree.
     From(&'a Path),
     /// For the run worktree's repository, named by the run's recorded git directory; the tree
@@ -858,7 +858,7 @@ enum Added<'a> {
     FromRun(&'a RunWorktree),
 }
 
-async fn add_worktree(
+pub(crate) async fn add_worktree(
     git: &Git,
     from: Added<'_>,
     run_dir: &Path,

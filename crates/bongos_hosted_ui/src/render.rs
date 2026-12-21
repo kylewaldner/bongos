@@ -18,19 +18,15 @@ pub const REFUSAL_TITLE: &str = "GitHub";
 /// What the requirements buffer shows when no hosted lane kind is declared.
 pub const NOTHING_REQUIRED: &str = "no hosted lane kind is declared; nothing is required\n";
 
-/// One hosted kind with its cap and how many of its slots hold a task now.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct KindLive {
-    pub name: String,
-    pub cap: u32,
-    pub live: u32,
-}
+pub use bongos_hosted::github_words::{FanLive, KindLive};
 
 /// What the status buffer shows.
 #[derive(Clone, Debug)]
 pub struct StatusData {
     pub settings: HostedSettings,
     pub kinds: Vec<KindLive>,
+    /// The live fan jobs and their cap; `None` without a `caps.fan_out`.
+    pub fan: Option<FanLive>,
     /// The last `hosted/pass` record; `None` when none was written.
     pub pass: Option<PassRecord>,
     /// The last `hosted/verify` record; `None` when none was written.
@@ -135,7 +131,9 @@ pub fn holds_back(switch: &str) -> &'static str {
 pub fn status_text(data: &StatusData, now: UnixSeconds) -> String {
     let label = labeled(&data.provenance, now);
     let caps = &data.settings.caps;
-    let live_total: u32 = data.kinds.iter().map(|kind| kind.live).sum();
+    // Lane runs plus the live fan jobs.
+    let live_total: u32 =
+        data.kinds.iter().map(|kind| kind.live).sum::<u32>() + data.fan.map_or(0, |fan| fan.live);
     let mut out = String::from("caps\n");
     out.push_str(&format!(
         "    account_jobs {}, reserve_jobs {}\n    total: {live_total} of {} live\n",
@@ -146,6 +144,9 @@ pub fn status_text(data: &StatusData, now: UnixSeconds) -> String {
             "    {}: {} of {} live\n",
             kind.name, kind.live, kind.cap
         ));
+    }
+    if let Some(fan) = data.fan {
+        out.push_str(&format!("    fan_out: {} of {} live\n", fan.live, fan.cap));
     }
     out.push_str("switches\n");
     let switches = data.settings.switches;

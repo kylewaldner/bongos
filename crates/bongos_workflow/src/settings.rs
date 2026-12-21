@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use bongos_unattended_model::secrets::{self, PatternList};
 use bongos_unattended_model::stop_list::StopList;
 use bongos_workflow_model::unsandboxed::Mode;
-use bongos_workflow_model::{Ceilings, Limits, ValidationContext};
+use bongos_workflow_model::{Ceilings, Limits, SpreadLimit, ValidationContext};
 use settings::{
     RegisterSetting, Settings, SettingsContent, UnattendedStopListSettingsContent,
     WorkflowUnsandboxed,
@@ -64,7 +64,13 @@ impl WorkflowsSettings {
     /// programs may use the network. The installed MCP servers, the shipped programs and the
     /// definition directory are the caller's to fill.
     pub fn validation_context(&self) -> ValidationContext {
+        self.validation_context_with(crate::fan_placement::spread_limit())
+    }
+
+    /// [`Self::validation_context`] with the spread limit given rather than read.
+    pub fn validation_context_with(&self, limit: Option<SpreadLimit>) -> ValidationContext {
         ValidationContext {
+            spread_limit: limit,
             ceilings: self.ceilings.clone(),
             fan_out_width: self.limits.fan_out_width,
             loop_bound: Some(self.limits.loop_bound),
@@ -238,6 +244,7 @@ impl Settings for WorkflowsSettings {
                 retries: workflows.retries.unwrap_or(defaults.retries),
                 loop_bound: workflows.loop_bound.unwrap_or(defaults.loop_bound),
                 run_max_cost_usd: workflows.run_max_cost_usd.filter(|cap| *cap > 0.0),
+                place_spread: false,
             },
             programs: ProgramSettings {
                 allow_network: programs

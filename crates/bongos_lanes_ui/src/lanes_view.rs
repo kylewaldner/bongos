@@ -509,6 +509,7 @@ impl LanesView {
             rows.hosted = bongos_lanes::hosted_rows_of_status(
                 status,
                 &held,
+                &bongos_lanes::remote_claims::HostedLaneProgress::get(cx),
                 &provenance,
                 now,
                 now.timestamp().max(0) as u64,
@@ -777,7 +778,10 @@ impl Render for LanesView {
                         div()
                             .id(("lanes-view-hosted", hosted_index))
                             .px_2()
-                            .child(Label::new(hosted.text()).color(Color::Muted))
+                            .child(Label::new(hosted.lane_text()).color(Color::Muted))
+                            .children(hosted.branch_lines().into_iter().map(|line| {
+                                div().pl_4().child(Label::new(line).color(Color::Muted))
+                            }))
                             .into_any_element()
                     }),
             );

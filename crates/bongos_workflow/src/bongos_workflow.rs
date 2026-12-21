@@ -18,11 +18,13 @@ pub mod completion;
 pub mod consent;
 pub mod deferred_approval;
 pub mod definitions;
+pub mod detached;
 pub mod dispatch;
 mod dispatch_agent;
 mod dispatch_program;
 pub mod engine;
 pub mod env_waits;
+pub mod fan_placement;
 pub mod gate_policy;
 pub mod gates;
 pub mod graph_edits;
@@ -173,6 +175,8 @@ mod env_waits_tests;
 #[cfg(test)]
 mod extra_policy_tests;
 #[cfg(test)]
+mod fan_placement_tests;
+#[cfg(test)]
 mod gate_policy_tests;
 #[cfg(test)]
 mod graph_edits_tests;
@@ -204,6 +208,8 @@ mod runner_claude_tests;
 mod runner_claude_usage_tests;
 #[cfg(test)]
 mod runner_codex_tests;
+#[cfg(test)]
+mod runs_panel_tests;
 #[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]

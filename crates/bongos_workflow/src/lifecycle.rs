@@ -1025,6 +1025,24 @@ impl RunEntry {
 /// environment edits from the record, whether the tree is a snapshot, and for a project subject
 /// the project of `tree` with its files folder (`project_dir`) and the definitions to point its
 /// agents at.
+/// The repositories the task `id` works in, the primary first: its own, else the one it inherits
+/// (the nearest ancestor's, else its project's only one), as its worktree was cut from. Empty when
+/// none is named.
+pub(crate) fn run_repositories(tree: &WorkTree, id: &str) -> Vec<String> {
+    let Some(file) = tree.task_by_id(id).and_then(|task| task.file.as_ref()) else {
+        return Vec::new();
+    };
+    let own = bongos_graph_model::repos::task_repositories(file);
+    if !own.is_empty() {
+        return own;
+    }
+    bongos_work_model::rules::Place::locate(tree, id)
+        .ok()
+        .and_then(|place| place.inherited_repository())
+        .into_iter()
+        .collect()
+}
+
 fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
     let snapshot = match &record.tree {
         Some(RunTreeRecord::Snapshot { path }) => Some(path.clone()),
@@ -1077,9 +1095,7 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
         repositories: record
             .subject
             .task_id()
-            .and_then(|id| tree.task_by_id(id))
-            .and_then(|task| task.file.as_ref())
-            .map(bongos_graph_model::repos::task_repositories)
+            .map(|id| run_repositories(tree, id))
             .unwrap_or_default(),
         repos: record.repos.clone(),
         gate: None,
@@ -1407,9 +1423,18 @@ struct ObservedRun {
     definition: Definition,
     /// The replayed log of the current attempt.
     state: RunState,
+    /// The branches of the run's placed fans, from the same log.
+    branches: Vec<crate::runs_panel::BranchJob>,
     /// What `run.toml`, the current attempt's log and the `cleared` marker looked like when they
     /// were read: the run is read again once one differs.
     stamps: [FileStamp; 3],
+}
+
+/// What reading a run's current log gave: its replay, the bytes read and its placed branches.
+struct ReadLog {
+    state: RunState,
+    len: u64,
+    branches: Vec<crate::runs_panel::BranchJob>,
 }
 
 /// The modification time and length of a file, `None` when it cannot be read.
@@ -1991,6 +2016,18 @@ impl<R: Runner> Lifecycle<R> {
         })
     }
 
+    /// The branches of a shown run's placed fans (see [`crate::runs_panel::branch_jobs`]), with no
+    /// links: for a run another process drives, from its log as last read.
+    pub fn shown_branches(&self, run: &str) -> Vec<crate::runs_panel::BranchJob> {
+        match self.runtime.events(run) {
+            Some(events) => crate::runs_panel::branch_jobs(events, &|_, _| None),
+            None => self
+                .observed_run(run)
+                .map(|observed| observed.branches.clone())
+                .unwrap_or_default(),
+        }
+    }
+
     /// The definition a shown run runs on.
     pub fn shown_definition(&self, run: &str) -> Option<&Definition> {
         self.runtime
@@ -2091,15 +2128,16 @@ impl<R: Runner> Lifecycle<R> {
                         let record_stamp = file_stamp(&dir.join(RUN_FILE));
                         let cleared_stamp = file_stamp(&dir.join(CLEARED_FILE));
                         match self.read_run_state(tree, task, project.clone(), &dir) {
-                            Ok(Some((entry, spec, state, read_len))) => {
+                            Ok(Some((entry, spec, log))) => {
                                 let events = spec.attempt_dir.join(crate::runtime::EVENTS_FILE);
                                 let log_stamp =
-                                    file_stamp(&events).map(|(time, _)| (time, read_len));
+                                    file_stamp(&events).map(|(time, _)| (time, log.len));
                                 ObservedRun {
                                     stamps: [record_stamp, log_stamp, cleared_stamp],
                                     entry,
                                     definition: spec.definition,
-                                    state,
+                                    state: log.state,
+                                    branches: log.branches,
                                 }
                             }
                             Ok(None) => continue,
@@ -3648,7 +3686,7 @@ impl<R: Runner> Lifecycle<R> {
     ) -> Result<Option<(RunEntry, RunSpec)>, String> {
         Ok(self
             .read_run_state(tree, task, project, dir)?
-            .map(|(entry, spec, _, _)| (entry, spec)))
+            .map(|(entry, spec, _)| (entry, spec)))
     }
 
     /// [`Self::read_run`] with the replayed log of the current attempt and the number of bytes
@@ -3659,7 +3697,7 @@ impl<R: Runner> Lifecycle<R> {
         task: &Task,
         project: Option<String>,
         dir: &Path,
-    ) -> Result<Option<(RunEntry, RunSpec, RunState, u64)>, String> {
+    ) -> Result<Option<(RunEntry, RunSpec, ReadLog)>, String> {
         if dir.join(CLEARED_FILE).exists() {
             return Ok(None);
         }
@@ -3779,7 +3817,16 @@ impl<R: Runner> Lifecycle<R> {
             rev,
             setup,
         };
-        Ok(Some((entry, spec, state, bytes.len() as u64)))
+        let branches = crate::runs_panel::branch_jobs(&parsed.events, &|_, _| None);
+        Ok(Some((
+            entry,
+            spec,
+            ReadLog {
+                state,
+                len: bytes.len() as u64,
+                branches,
+            },
+        )))
     }
 
     /// `workflow: clear finished`, the first half: every run that ended succeeded or was

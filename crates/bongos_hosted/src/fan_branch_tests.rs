@@ -1,0 +1,789 @@
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeMap, BTreeSet};
+
+use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::fan::{
+    Failure, FanRequest, FanResult, IndexState, branch_list, branch_ref, head_ref, mark_dispatched,
+    request_record, result_record, retry, take_local,
+};
+use bongos_hosted_model::note::HostedRun;
+use bongos_hosted_model::plan::fixtures::{Fixture, host_is_project, private_with_host};
+use bongos_project_repo_model::authority::RecordKey;
+use bongos_project_repo_model::{DeclaredRepository, declared_repositories};
+use bongos_workflow_model::{EnvEdit, FailureReason};
+use serde_json::json;
+
+use crate::dispatch::{PassWrite, Records, Stored};
+use crate::fan::FanStore;
+use crate::fan_branch::*;
+
+const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const DEFINITION: &str = "dddddddddddddddddddddddddddddddddddddddd";
+const TIP: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const OTHER: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+/// The shared state, the code repository and the node runner in memory, with one log of the
+/// calls in the order they were made.
+struct Fake {
+    records: RefCell<Records>,
+    refs: RefCell<BTreeMap<String, String>>,
+    log: RefCell<Vec<String>>,
+    versions: Cell<u32>,
+    definition: RefCell<Result<String, String>>,
+    outcome: RefCell<NodeOutcome>,
+    profile: RefCell<Vec<EnvEdit>>,
+    /// The environment each node run was given.
+    runs: RefCell<Vec<Vec<EnvEdit>>>,
+    fail_fetch: Cell<bool>,
+    fail_push: Cell<bool>,
+    swap_lands_then_fails: Cell<bool>,
+}
+
+fn name(key: &RecordKey) -> String {
+    match key {
+        RecordKey::Hosted(name) => name.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
+fn finished() -> NodeOutcome {
+    NodeOutcome::Finished {
+        result: Some(json!({ "verdict": "pass" })),
+        failure: None,
+        cost_usd: 0.25,
+        elapsed_ms: 1200,
+        branch_tip: Some(TIP.to_string()),
+    }
+}
+
+impl Fake {
+    fn new() -> Self {
+        let fake = Self {
+            records: RefCell::default(),
+            refs: RefCell::default(),
+            log: RefCell::default(),
+            versions: Cell::new(0),
+            definition: RefCell::new(Ok(DEFINITION.to_string())),
+            outcome: RefCell::new(finished()),
+            profile: RefCell::default(),
+            runs: RefCell::default(),
+            fail_fetch: Cell::new(false),
+            fail_push: Cell::new(false),
+            swap_lands_then_fails: Cell::new(false),
+        };
+        fake.refs
+            .borrow_mut()
+            .insert(head_ref(&request().id()), HEAD.to_string());
+        fake
+    }
+
+    /// A fake holding `request` with every index dispatched to round 1.
+    fn dispatched() -> (Self, String) {
+        let fake = Self::new();
+        let request = request();
+        let id = request.id();
+        let next = mark_dispatched(&request, &[0, 1, 2], 1, 10).unwrap();
+        fake.put(request_record(&id), next.to_toml_string());
+        (fake, id)
+    }
+
+    fn put(&self, key: RecordKey, body: String) {
+        self.versions.set(self.versions.get() + 1);
+        let version = format!("v{}", self.versions.get());
+        self.records
+            .borrow_mut()
+            .insert(key, Stored { version, body });
+    }
+
+    fn note(&self, line: String) {
+        self.log.borrow_mut().push(line);
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.borrow().clone()
+    }
+
+    fn stored(&self, id: &str) -> FanRequest {
+        FanRequest::parse(&self.records.borrow()[&request_record(id)].body).unwrap()
+    }
+
+    fn result(&self, id: &str, index: u32) -> Option<FanResult> {
+        self.records
+            .borrow()
+            .get(&result_record(id, index))
+            .map(|stored| FanResult::parse(&stored.body).unwrap())
+    }
+
+    fn snapshot(&self) -> (Vec<(String, String)>, BTreeMap<String, String>) {
+        let mut records: Vec<(String, String)> = self
+            .records
+            .borrow()
+            .iter()
+            .map(|(key, stored)| (name(key), stored.body.clone()))
+            .collect();
+        records.sort();
+        (records, self.refs.borrow().clone())
+    }
+}
+
+impl FanStore for Fake {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        let names: Vec<String> = keys.iter().map(name).collect();
+        self.note(format!("read {}", names.join(" ")));
+        let records = self.records.borrow();
+        Ok(keys
+            .iter()
+            .filter_map(|key| Some((key.clone(), records.get(key)?.clone())))
+            .collect())
+    }
+
+    fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        for write in &writes {
+            let current = self
+                .records
+                .borrow()
+                .get(&write.key)
+                .map(|stored| stored.version.clone());
+            if current != write.expected {
+                return Err("contention".into());
+            }
+        }
+        for write in writes {
+            self.note(format!("write {}", name(&write.key)));
+            self.put(write.key, write.body);
+        }
+        if self.swap_lands_then_fails.replace(false) {
+            return Err("the answer was lost".into());
+        }
+        Ok(())
+    }
+
+    fn delete(&self, _keys: Vec<(RecordKey, String)>) -> Result<(), String> {
+        panic!("a branch job deletes nothing");
+    }
+}
+
+impl BranchHost for Fake {
+    fn definition_commit(&self, _request: &FanRequest) -> Result<String, String> {
+        self.note("definition".to_string());
+        self.definition.borrow().clone()
+    }
+
+    fn fetch_head(&self, _request: &FanRequest, ref_name: &str) -> Result<Option<String>, String> {
+        if self.fail_fetch.get() {
+            return Err("the code repository cannot be reached".into());
+        }
+        self.note(format!("fetch {ref_name}"));
+        Ok(self.refs.borrow().get(ref_name).cloned())
+    }
+
+    fn profile_env(&self, _request: &FanRequest) -> Vec<EnvEdit> {
+        self.profile.borrow().clone()
+    }
+
+    fn run_node(&self, run: &BranchRun) -> NodeOutcome {
+        self.note(format!("run {} {}", run.index, run.branch));
+        self.runs.borrow_mut().push(run.env.clone());
+        self.outcome.borrow().clone()
+    }
+
+    fn push_create(
+        &self,
+        _request: &FanRequest,
+        ref_name: &str,
+        commit: &str,
+    ) -> Result<Pushed, String> {
+        if self.fail_push.get() {
+            return Err("the code repository cannot be reached".into());
+        }
+        let mut refs = self.refs.borrow_mut();
+        match refs.get(ref_name) {
+            Some(at) if at == commit => Ok(Pushed::At),
+            Some(_) => {
+                self.log.borrow_mut().push(format!("push taken {ref_name}"));
+                Ok(Pushed::Taken)
+            }
+            None => {
+                refs.insert(ref_name.to_string(), commit.to_string());
+                self.log.borrow_mut().push(format!("push {ref_name}"));
+                Ok(Pushed::At)
+            }
+        }
+    }
+}
+
+fn request() -> FanRequest {
+    let items = vec![json!("alpha"), json!({ "name": "beta" }), json!(3)];
+    FanRequest {
+        run: "run-one".to_string(),
+        attempt: 1,
+        workflow: "ship".to_string(),
+        layer: "project".to_string(),
+        definition_commit: DEFINITION.to_string(),
+        fan: "tests".to_string(),
+        node: "run-suite".to_string(),
+        head: HEAD.to_string(),
+        repository: "app".to_string(),
+        label: "ubuntu-24.04".to_string(),
+        created_at: 1,
+        branch_list: branch_list(&items),
+        indexes: vec![IndexState::Requested; items.len()],
+        items,
+        inputs: BTreeMap::from([("topic".to_string(), json!("login"))]),
+        upstream: BTreeMap::new(),
+        driver: HostedRun {
+            run_id: "4242".to_string(),
+            attempt: 1,
+            url: "https://example.invalid/runs/4242".to_string(),
+        },
+        rounds: Vec::new(),
+        started_by: String::new(),
+    }
+}
+
+fn job(id: &str, round: u32, index: u32) -> BranchJob {
+    BranchJob {
+        request: id.to_string(),
+        round,
+        index,
+    }
+}
+
+fn run(fake: &Fake, job: &BranchJob) -> BranchEnd {
+    let fixture = host_is_project();
+    let repositories = declared_repositories(&fixture.project);
+    run_with(fake, job, &fixture.hosted, &repositories)
+}
+
+fn run_with(
+    fake: &Fake,
+    job: &BranchJob,
+    settings: &HostedSettings,
+    repositories: &[DeclaredRepository],
+) -> BranchEnd {
+    run_branch(
+        fake,
+        job,
+        &BranchContext {
+            settings,
+            repositories,
+        },
+    )
+}
+
+fn position(log: &[String], line: &str) -> usize {
+    log.iter()
+        .position(|entry| entry == line)
+        .unwrap_or_else(|| panic!("no {line:?} in {log:?}"))
+}
+
+/// Whether the job read any result record of the request `id`.
+fn reads_result(log: &[String], id: &str) -> bool {
+    let prefix = format!("fan-{id}-");
+    log.iter()
+        .any(|line| line.starts_with("read ") && line.contains(&prefix))
+}
+
+#[test]
+fn a_run_pushes_its_ref_and_then_writes_its_result() {
+    let (fake, id) = Fake::dispatched();
+    let end = run(&fake, &job(&id, 1, 1));
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let reference = branch_ref(&id, 1, 1);
+    let log = fake.log();
+    assert_eq!(
+        log,
+        [
+            format!("read fan-{id}"),
+            "definition".to_string(),
+            format!("fetch {}", head_ref(&id)),
+            format!("read fan-{id}-1"),
+            format!("run 1 {}", local_branch(&id, 1, 1)),
+            format!("push {reference}"),
+            format!("write fan-{id}-1"),
+        ]
+    );
+    assert!(
+        position(&log, &format!("push {reference}")) < position(&log, &format!("write fan-{id}-1"))
+    );
+    let result = fake.result(&id, 1).unwrap();
+    assert_eq!(result.branch_ref.as_deref(), Some(reference.as_str()));
+    assert_eq!(result.branch_sha.as_deref(), Some(TIP));
+    assert_eq!(result.round, 1);
+    assert_eq!(result.result, Some(json!({ "verdict": "pass" })));
+    // The result names a ref that exists, at the commit it says.
+    assert_eq!(
+        fake.refs.borrow().get(&reference).map(String::as_str),
+        Some(TIP)
+    );
+    assert_eq!(end, BranchEnd::Wrote(result));
+}
+
+#[test]
+fn a_second_job_for_one_index_changes_nothing() {
+    let (fake, id) = Fake::dispatched();
+    assert_eq!(run(&fake, &job(&id, 1, 0)).code(), EXIT_DONE);
+    let before = fake.snapshot();
+    fake.log.borrow_mut().clear();
+
+    let end = run(&fake, &job(&id, 1, 0));
+    assert!(matches!(end, BranchEnd::Skipped(_)), "{end:?}");
+    assert_eq!(end.code(), EXIT_DONE);
+    assert_eq!(fake.snapshot(), before);
+    let log = fake.log();
+    assert!(!log.iter().any(|line| line.starts_with("run ")), "{log:?}");
+    assert!(!log.iter().any(|line| line.starts_with("push")), "{log:?}");
+    assert!(!log.iter().any(|line| line.starts_with("write")), "{log:?}");
+}
+
+#[test]
+fn of_two_jobs_racing_for_one_index_the_first_push_stands() {
+    let (fake, id) = Fake::dispatched();
+    // Another job of the index pushed its branch first (its result not written yet).
+    let reference = branch_ref(&id, 2, 1);
+    fake.refs
+        .borrow_mut()
+        .insert(reference.clone(), OTHER.to_string());
+    let before = fake.snapshot();
+
+    let end = run(&fake, &job(&id, 1, 2));
+    assert!(matches!(end, BranchEnd::Skipped(_)), "{end:?}");
+    assert_eq!(end.code(), EXIT_DONE);
+    assert_eq!(fake.snapshot(), before);
+    assert!(fake.log().contains(&format!("push taken {reference}")));
+
+    // Or the other job wrote its result between this job's read and its write.
+    let (fake, id) = Fake::dispatched();
+    let theirs = FanResult {
+        request: id.clone(),
+        index: 0,
+        round: 1,
+        result: Some(json!({ "verdict": "theirs" })),
+        unavailable: None,
+        branch_ref: None,
+        branch_sha: None,
+        cost_usd: 0.0,
+        elapsed_ms: 0,
+        failure: None,
+    };
+    *fake.outcome.borrow_mut() = NodeOutcome::Unavailable("needs a pool".into());
+    let racing = Racing {
+        inner: &fake,
+        theirs: theirs.clone(),
+    };
+    let end = run_branch(
+        &racing,
+        &job(&id, 1, 0),
+        &BranchContext {
+            settings: &host_is_project().hosted,
+            repositories: &[],
+        },
+    );
+    assert!(matches!(end, BranchEnd::Skipped(_)), "{end:?}");
+    assert_eq!(fake.result(&id, 0), Some(theirs));
+}
+
+/// A host whose node run lets another job write the index's result first.
+struct Racing<'a> {
+    inner: &'a Fake,
+    theirs: FanResult,
+}
+
+impl FanStore for Racing<'_> {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        self.inner.read_fresh(keys)
+    }
+    fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        self.inner.swap(writes)
+    }
+    fn delete(&self, keys: Vec<(RecordKey, String)>) -> Result<(), String> {
+        self.inner.delete(keys)
+    }
+}
+
+impl BranchHost for Racing<'_> {
+    fn definition_commit(&self, request: &FanRequest) -> Result<String, String> {
+        self.inner.definition_commit(request)
+    }
+    fn fetch_head(&self, request: &FanRequest, ref_name: &str) -> Result<Option<String>, String> {
+        self.inner.fetch_head(request, ref_name)
+    }
+    fn profile_env(&self, request: &FanRequest) -> Vec<EnvEdit> {
+        self.inner.profile_env(request)
+    }
+    fn run_node(&self, run: &BranchRun) -> NodeOutcome {
+        self.inner.put(
+            result_record(&self.theirs.request, self.theirs.index),
+            self.theirs.to_toml_string(),
+        );
+        self.inner.run_node(run)
+    }
+    fn push_create(
+        &self,
+        request: &FanRequest,
+        ref_name: &str,
+        commit: &str,
+    ) -> Result<Pushed, String> {
+        self.inner.push_create(request, ref_name, commit)
+    }
+}
+
+#[test]
+fn an_index_not_dispatched_in_this_round_exits_0_without_running() {
+    let base = mark_dispatched(&request(), &[0, 1, 2], 1, 10).unwrap();
+    let id = base.id();
+    let cases: Vec<(&str, FanRequest)> = vec![
+        ("local", take_local(&base, 0).unwrap()),
+        ("canceled", bongos_hosted_model::fan::cancel_all(&base)),
+        ("retry", retry(&base, 0).unwrap()),
+        ("requested", request()),
+    ];
+    for (state, stored) in cases {
+        let fake = Fake::new();
+        fake.put(request_record(&id), stored.to_toml_string());
+        let before = fake.snapshot();
+        let end = run(&fake, &job(&id, 1, 0));
+        assert_eq!(end.code(), EXIT_DONE, "{state}");
+        let BranchEnd::Skipped(why) = &end else {
+            panic!("{state}: {end:?}");
+        };
+        assert!(why.contains(state), "{state}: {why}");
+        assert_eq!(fake.snapshot(), before, "{state}");
+        let log = fake.log();
+        assert!(
+            !log.iter()
+                .any(|line| line.starts_with("run ") || line.starts_with("fetch")),
+            "{state}: {log:?}"
+        );
+    }
+}
+
+#[test]
+fn an_index_dispatched_to_another_round_is_skipped() {
+    let (fake, id) = Fake::dispatched();
+    let before = fake.snapshot();
+    let end = run(&fake, &job(&id, 2, 0));
+    assert_eq!(end.code(), EXIT_DONE);
+    let BranchEnd::Skipped(why) = &end else {
+        panic!("{end:?}");
+    };
+    assert!(why.contains("dispatched-1, not dispatched-2"), "{why}");
+    assert_eq!(fake.snapshot(), before);
+    assert!(!fake.log().iter().any(|line| line.starts_with("run ")));
+}
+
+#[test]
+fn a_missing_request_or_index_exits_0_and_writes_nothing() {
+    let fake = Fake::new();
+    let id = request().id();
+    let end = run(&fake, &job(&id, 1, 0));
+    assert_eq!(end.code(), EXIT_DONE);
+    assert!(matches!(end, BranchEnd::Skipped(_)), "{end:?}");
+    assert_eq!(fake.log(), [format!("read fan-{id}")]);
+
+    let (fake, id) = Fake::dispatched();
+    let before = fake.snapshot();
+    let end = run(&fake, &job(&id, 1, 7));
+    assert_eq!(end.code(), EXIT_DONE);
+    assert!(matches!(end, BranchEnd::Skipped(_)), "{end:?}");
+    assert_eq!(fake.snapshot(), before);
+    assert!(!fake.log().iter().any(|line| line.starts_with("run ")));
+}
+
+#[test]
+fn a_missing_head_is_repository_unavailable() {
+    let (fake, id) = Fake::dispatched();
+    fake.refs.borrow_mut().clear();
+    let end = run(&fake, &job(&id, 1, 0));
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let result = fake.result(&id, 0).unwrap();
+    assert_eq!(
+        result
+            .failure
+            .as_ref()
+            .map(|failure| failure.reason.as_str()),
+        Some(FailureReason::RepositoryUnavailable.label())
+    );
+    assert_eq!(result.branch_ref, None);
+    assert_eq!(result.result, None);
+    let log = fake.log();
+    assert!(!log.iter().any(|line| line.starts_with("run ")), "{log:?}");
+    assert!(!log.iter().any(|line| line.starts_with("push")), "{log:?}");
+}
+
+#[test]
+fn a_mismatched_request_is_refused_without_reading_its_results() {
+    // The items were changed after the branch list was recorded.
+    let (fake, id) = Fake::dispatched();
+    let mut changed = fake.stored(&id);
+    changed.items[1] = json!("gamma");
+    fake.put(request_record(&id), changed.to_toml_string());
+    let end = run(&fake, &job(&id, 1, 1));
+    assert_eq!(
+        end,
+        BranchEnd::Refused(format!("request {id} mismatch: branch_list"))
+    );
+    assert_eq!(end.code(), EXIT_FAILED);
+    assert_eq!(
+        fake.log(),
+        [format!("read fan-{id}"), "definition".to_string()]
+    );
+
+    // The definition commit this job reads is another.
+    let (fake, id) = Fake::dispatched();
+    *fake.definition.borrow_mut() = Ok(OTHER.to_string());
+    let end = run(&fake, &job(&id, 1, 1));
+    assert_eq!(
+        end,
+        BranchEnd::Refused(format!("request {id} mismatch: definition_commit"))
+    );
+    assert_eq!(
+        fake.log(),
+        [format!("read fan-{id}"), "definition".to_string()]
+    );
+
+    // The head ref is at another commit than the request records.
+    let (fake, id) = Fake::dispatched();
+    fake.refs
+        .borrow_mut()
+        .insert(head_ref(&id), OTHER.to_string());
+    let end = run(&fake, &job(&id, 1, 1));
+    assert_eq!(
+        end,
+        BranchEnd::Refused(format!("request {id} mismatch: head"))
+    );
+    let log = fake.log();
+    assert_eq!(
+        log,
+        [
+            format!("read fan-{id}"),
+            "definition".to_string(),
+            format!("fetch {}", head_ref(&id)),
+        ]
+    );
+    assert!(!reads_result(&log, &id), "{log:?}");
+    assert_eq!(fake.result(&id, 1), None);
+}
+
+#[test]
+fn a_failed_fetch_or_push_writes_no_result() {
+    let (fake, id) = Fake::dispatched();
+    fake.fail_fetch.set(true);
+    let end = run(&fake, &job(&id, 1, 0));
+    assert_eq!(end.code(), EXIT_FAILED, "{end:?}");
+    assert!(matches!(end, BranchEnd::Failed(_)));
+    assert_eq!(fake.result(&id, 0), None);
+    assert!(!fake.log().iter().any(|line| line.starts_with("run ")));
+
+    let (fake, id) = Fake::dispatched();
+    fake.fail_push.set(true);
+    let end = run(&fake, &job(&id, 1, 0));
+    assert_eq!(end.code(), EXIT_FAILED, "{end:?}");
+    assert_eq!(fake.result(&id, 0), None);
+    assert!(!fake.log().iter().any(|line| line.starts_with("write")));
+
+    // A finished node whose tip git could not say is not reported either.
+    let (fake, id) = Fake::dispatched();
+    *fake.outcome.borrow_mut() = NodeOutcome::Finished {
+        result: Some(json!({})),
+        failure: None,
+        cost_usd: 0.0,
+        elapsed_ms: 0,
+        branch_tip: None,
+    };
+    assert_eq!(run(&fake, &job(&id, 1, 0)).code(), EXIT_FAILED);
+    assert_eq!(fake.result(&id, 0), None);
+}
+
+#[test]
+fn an_unavailable_node_writes_an_unavailable_result_and_pushes_nothing() {
+    let (fake, id) = Fake::dispatched();
+    *fake.outcome.borrow_mut() = NodeOutcome::Unavailable("the node waits for a pool".into());
+    let end = run(&fake, &job(&id, 1, 2));
+    assert_eq!(end.code(), EXIT_DONE);
+    let result = fake.result(&id, 2).unwrap();
+    assert_eq!(
+        result.unavailable.as_deref(),
+        Some("the node waits for a pool")
+    );
+    assert_eq!(result.branch_ref, None);
+    assert!(!fake.log().iter().any(|line| line.starts_with("push")));
+}
+
+#[test]
+fn a_failed_node_writes_its_failure_with_no_ref() {
+    let (fake, id) = Fake::dispatched();
+    let failure = Failure {
+        reason: "ProgramExitedNonzero".into(),
+        detail: "exit 2".into(),
+    };
+    *fake.outcome.borrow_mut() = NodeOutcome::Finished {
+        result: None,
+        failure: Some(failure.clone()),
+        cost_usd: 0.1,
+        elapsed_ms: 50,
+        branch_tip: Some(TIP.to_string()),
+    };
+    assert_eq!(run(&fake, &job(&id, 1, 0)).code(), EXIT_DONE);
+    let result = fake.result(&id, 0).unwrap();
+    assert_eq!(result.failure, Some(failure));
+    assert_eq!(result.branch_ref, None);
+    assert!(!fake.log().iter().any(|line| line.starts_with("push")));
+}
+
+#[test]
+fn a_result_whose_write_answer_was_lost_is_written() {
+    let (fake, id) = Fake::dispatched();
+    fake.swap_lands_then_fails.set(true);
+    let end = run(&fake, &job(&id, 1, 0));
+    assert!(matches!(end, BranchEnd::Wrote(_)), "{end:?}");
+    assert!(fake.result(&id, 0).is_some());
+}
+
+/// Every secret name a fixture declares that can write: the project token, the wake token, the
+/// Actions credential (the job's own token has no secret name) and each code repository's token
+/// (and read token).
+fn token_names(fixture: &Fixture) -> BTreeSet<String> {
+    let tokens = &fixture.hosted.tokens;
+    let mut names: BTreeSet<String> = [&tokens.project, &tokens.wake, &tokens.actions]
+        .into_iter()
+        .flatten()
+        .filter(|name| *name != bongos_hosted_model::JOB_TOKEN)
+        .cloned()
+        .collect();
+    for repository in declared_repositories(&fixture.project) {
+        names.extend(repository.token);
+        names.extend(repository.read_token);
+    }
+    names
+}
+
+/// A profile that binds a variable to each name in `secrets` (an engine-only one is refused by
+/// the profile already), one to a plain profile secret and one plain value.
+fn profile_binding(secrets: &BTreeSet<String>, engine_only: &BTreeSet<String>) -> Vec<EnvEdit> {
+    let mut edits: Vec<EnvEdit> = secrets
+        .iter()
+        .map(|secret| {
+            let name = format!("BOUND_{secret}");
+            if engine_only.contains(secret) {
+                EnvEdit::Refused {
+                    name,
+                    secret: secret.clone(),
+                }
+            } else {
+                EnvEdit::secret(name, secret.clone(), "value".into())
+            }
+        })
+        .collect();
+    // The same variable set again by a later scope from a value is dropped too.
+    edits.push(EnvEdit::Set {
+        name: "GH_TOKEN".into(),
+        value: "plain".into(),
+    });
+    edits.push(EnvEdit::secret(
+        "GH_TOKEN".into(),
+        "APP_TOKEN".into(),
+        "value".into(),
+    ));
+    edits.push(EnvEdit::secret(
+        "DEPLOY_KEY".into(),
+        "DEPLOY_TOKEN".into(),
+        "value".into(),
+    ));
+    edits.push(EnvEdit::Set {
+        name: "RUST_LOG".into(),
+        value: "info".into(),
+    });
+    edits
+}
+
+#[test]
+fn the_node_environment_holds_no_write_token_whatever_the_profile_binds() {
+    for fixture in [host_is_project(), private_with_host()] {
+        let tokens = token_names(&fixture);
+        let engine_only: BTreeSet<String> = {
+            let t = &fixture.hosted.tokens;
+            [&t.project, &t.wake]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .chain(
+                    t.actions
+                        .clone()
+                        .filter(|name| name != bongos_hosted_model::JOB_TOKEN),
+                )
+                .collect()
+        };
+        let repositories = declared_repositories(&fixture.project);
+        let (fake, id) = Fake::dispatched();
+        *fake.profile.borrow_mut() = profile_binding(&tokens, &engine_only);
+        let end = run_with(&fake, &job(&id, 1, 0), &fixture.hosted, &repositories);
+        assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+        let runs = fake.runs.borrow();
+        assert_eq!(runs.len(), 1);
+        let env = &runs[0];
+        for edit in env {
+            match edit {
+                EnvEdit::SetSecret { name, secret, .. } => {
+                    assert!(!tokens.contains(secret), "{name} holds {secret}");
+                }
+                EnvEdit::Refused { name, secret } => {
+                    panic!("{name} bound to {secret} reached the node")
+                }
+                EnvEdit::Set { name, .. } => assert_ne!(name, "GH_TOKEN"),
+                _ => {}
+            }
+        }
+        let names: BTreeSet<&str> = env
+            .iter()
+            .filter_map(|edit| match edit {
+                EnvEdit::Set { name, .. } | EnvEdit::SetSecret { name, .. } => Some(name.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(names, BTreeSet::from(["DEPLOY_KEY", "RUST_LOG"]));
+    }
+}
+
+#[test]
+fn the_branch_env_drops_by_name_and_keeps_the_rest_in_order() {
+    let fixture = private_with_host();
+    let repositories = declared_repositories(&fixture.project);
+    let edits = vec![
+        EnvEdit::Set {
+            name: "A".into(),
+            value: "1".into(),
+        },
+        EnvEdit::secret("PUSH".into(), "HOST_TOKEN".into(), "v".into()),
+        EnvEdit::PrependPath {
+            dirs: vec!["/opt/bin".into()],
+        },
+        EnvEdit::Refused {
+            name: "WAKE".into(),
+            secret: "WAKE_TOKEN".into(),
+        },
+        EnvEdit::Set {
+            name: "B".into(),
+            value: "2".into(),
+        },
+    ];
+    let (kept, dropped) = branch_env(&fixture.hosted, &repositories, edits.clone());
+    assert_eq!(
+        kept,
+        vec![edits[0].clone(), edits[2].clone(), edits[4].clone()]
+    );
+    assert_eq!(
+        dropped,
+        BTreeSet::from(["PUSH".to_string(), "WAKE".to_string()])
+    );
+}
+
+#[test]
+fn the_end_texts_name_ids_and_reasons_only() {
+    let (fake, id) = Fake::dispatched();
+    let end = run(&fake, &job(&id, 1, 1));
+    assert_eq!(
+        end.text(),
+        format!("request {id} index 1 round 1: finished; the result is written")
+    );
+}

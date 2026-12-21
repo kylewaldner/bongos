@@ -30,6 +30,14 @@ fn the_cap_reason_names_the_cap() {
 }
 
 #[test]
+fn the_fan_cap_reason_says_the_fan_out_waits() {
+    let wait = HostedWait::FanCapFull {
+        name: "fan-out".to_string(),
+    };
+    assert_eq!(wait.text(), "fan-out waits: cap fan-out is full");
+}
+
+#[test]
 fn the_switch_reason_names_the_switch() {
     let wait = HostedWait::SwitchOff {
         name: "dispatch".to_string(),

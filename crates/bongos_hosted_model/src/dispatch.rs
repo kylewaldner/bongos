@@ -101,6 +101,20 @@ pub struct PlanInput {
     pub verify: VerifyState,
     pub pause: Option<PauseInput>,
     pub report_only: bool,
+    /// Fan-out demands, ordered oldest first by the caller.
+    pub fans: Vec<FanDemand>,
+    /// Fan jobs running now.
+    pub fan_live: u32,
+    /// The cap on fan jobs.
+    pub fan_cap: u32,
+}
+
+/// A request for `wanted` fan jobs, started whole or not at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FanDemand {
+    pub id: String,
+    pub wanted: u32,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -133,6 +147,10 @@ pub struct Plan {
     pub held: Option<Hold>,
     /// The firings consumed by a start.
     pub fired: Vec<Firing>,
+    /// Ids of the fan demands started whole.
+    pub fan_starts: Vec<String>,
+    /// (demand id, name of the cap that blocked it: "fan-out" or "total").
+    pub fan_waits: Vec<(String, String)>,
 }
 
 /// The workflow file a kind's lane is started from.
@@ -218,10 +236,27 @@ pub fn plan(input: &PlanInput) -> Plan {
         (1..=kind.cap).find(|slot| !occupied.contains(&(kind.name.clone(), *slot)))
     };
 
+    // Fan demands are served first, oldest first, all or nothing each.
+    let mut fan_jobs = input.fan_live;
+    for demand in &input.fans {
+        if demand.wanted == 0 {
+            continue;
+        }
+        if fan_jobs + demand.wanted > input.fan_cap {
+            out.fan_waits
+                .push((demand.id.clone(), "fan-out".to_string()));
+        } else if occupied.len() as u32 + fan_jobs + demand.wanted > input.total_cap {
+            out.fan_waits.push((demand.id.clone(), "total".to_string()));
+        } else {
+            fan_jobs += demand.wanted;
+            out.fan_starts.push(demand.id.clone());
+        }
+    }
+
     // A pending firing takes one slot of the trigger kind first.
     if let (Some(trigger), Some(firing)) = (&input.trigger_kind, input.firings.first())
         && let Some(kind) = input.kinds.iter().find(|k| &k.name == trigger)
-        && occupied.len() < input.total_cap as usize
+        && occupied.len() + (fan_jobs as usize) < input.total_cap as usize
         && let Some(slot) = lowest_free(&occupied, kind)
     {
         occupied.insert((kind.name.clone(), slot));
@@ -257,6 +292,7 @@ pub fn plan(input: &PlanInput) -> Plan {
         let total_room = input
             .total_cap
             .saturating_sub(occupied.len() as u32)
+            .saturating_sub(fan_jobs)
             .saturating_sub(reserved_for_later);
         let mut start = want.min(total_room);
         while start > 0 {
@@ -305,7 +341,22 @@ mod tests {
             verify: VerifyState::Passed,
             pause: None,
             report_only: false,
+            fans: Vec::new(),
+            fan_live: 0,
+            fan_cap: 0,
         }
+    }
+
+    fn demand(id: &str, wanted: u32) -> FanDemand {
+        FanDemand {
+            id: id.into(),
+            wanted,
+            label: id.into(),
+        }
+    }
+
+    fn wait(id: &str, cap: &str) -> (String, String) {
+        (id.to_string(), cap.to_string())
     }
 
     fn run(name: &str, state: RunState, age: u32, has_job: bool) -> ListedRun {
@@ -326,6 +377,110 @@ mod tests {
 
     fn pair(kind: &str, slot: u32) -> (String, u32) {
         (kind.to_string(), slot)
+    }
+
+    #[test]
+    fn dispatch_fan_demand_that_fits_starts_whole() {
+        let mut i = input(Vec::new());
+        i.fan_cap = 8;
+        i.fans = vec![demand("a", 4)];
+        let p = plan(&i);
+        assert_eq!(p.fan_starts, vec!["a".to_string()]);
+        assert!(p.fan_waits.is_empty());
+    }
+
+    #[test]
+    fn dispatch_fan_demand_over_fan_cap_starts_none_and_names_fan_out() {
+        let mut i = input(Vec::new());
+        i.fan_cap = 4;
+        i.fan_live = 1;
+        i.fans = vec![demand("a", 4)];
+        let p = plan(&i);
+        assert!(p.fan_starts.is_empty());
+        assert_eq!(p.fan_waits, vec![wait("a", "fan-out")]);
+    }
+
+    #[test]
+    fn dispatch_fan_demand_over_total_names_total_and_counts_lane_slots() {
+        let mut i = input(Vec::new());
+        i.kinds = vec![kind("feature", 3, 0)];
+        i.runs = vec![
+            run("bongos feature-1", RunState::InProgress, 5, true),
+            run("bongos feature-2", RunState::InProgress, 5, true),
+        ];
+        i.total_cap = 5;
+        i.fan_cap = 8;
+        i.fans = vec![demand("a", 4)];
+        let p = plan(&i);
+        assert!(p.fan_starts.is_empty());
+        assert_eq!(p.fan_waits, vec![wait("a", "total")]);
+    }
+
+    #[test]
+    fn dispatch_fan_retry_of_one_fits_where_the_whole_did_not() {
+        let mut i = input(Vec::new());
+        i.fan_cap = 4;
+        i.fan_live = 3;
+        i.fans = vec![demand("whole", 4)];
+        assert_eq!(plan(&i).fan_waits, vec![wait("whole", "fan-out")]);
+        i.fans = vec![demand("retry", 1)];
+        let p = plan(&i);
+        assert_eq!(p.fan_starts, vec!["retry".to_string()]);
+        assert!(p.fan_waits.is_empty());
+    }
+
+    #[test]
+    fn dispatch_live_fan_jobs_reduce_lane_starts_under_the_total() {
+        let mut i = input(vec![kind("feature", 5, 5)]);
+        i.total_cap = 4;
+        i.fan_live = 3;
+        i.fan_cap = 8;
+        let p = plan(&i);
+        assert_eq!(starts(&p), vec![pair("feature", 1)]);
+    }
+
+    #[test]
+    fn dispatch_fans_started_this_pass_reduce_lane_starts() {
+        let mut i = input(vec![kind("feature", 5, 5)]);
+        i.total_cap = 4;
+        i.fan_cap = 8;
+        i.fans = vec![demand("a", 3)];
+        let p = plan(&i);
+        assert_eq!(p.fan_starts, vec!["a".to_string()]);
+        assert_eq!(starts(&p), vec![pair("feature", 1)]);
+    }
+
+    #[test]
+    fn dispatch_fan_demands_are_served_oldest_first() {
+        let mut i = input(Vec::new());
+        i.total_cap = 5;
+        i.fan_cap = 8;
+        i.fans = vec![demand("old", 4), demand("new", 4), demand("small", 1)];
+        let p = plan(&i);
+        assert_eq!(p.fan_starts, vec!["old".to_string(), "small".to_string()]);
+        assert_eq!(p.fan_waits, vec![wait("new", "total")]);
+    }
+
+    #[test]
+    fn dispatch_zero_wanted_fan_demand_is_skipped() {
+        let mut i = input(Vec::new());
+        i.fan_cap = 8;
+        i.fans = vec![demand("a", 0)];
+        let p = plan(&i);
+        assert!(p.fan_starts.is_empty());
+        assert!(p.fan_waits.is_empty());
+    }
+
+    #[test]
+    fn dispatch_held_pass_starts_no_fans() {
+        let mut i = input(Vec::new());
+        i.switches.dispatch = false;
+        i.fan_cap = 8;
+        i.fans = vec![demand("a", 2)];
+        let p = plan(&i);
+        assert_eq!(p.held, Some(Hold::DispatchOff));
+        assert!(p.fan_starts.is_empty());
+        assert!(p.fan_waits.is_empty());
     }
 
     #[test]

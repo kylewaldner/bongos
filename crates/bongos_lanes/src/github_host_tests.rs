@@ -676,6 +676,27 @@ fn a_hosted_file_that_does_not_parse_is_unreadable_and_no_file_is_none() {
     ));
 }
 
+static SPREAD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn reading_the_hosted_file_sets_and_clears_the_spread_limit() {
+    use crate::github_host::settings_of_file_placed;
+    use bongos_workflow::fan_placement::spread_limit;
+    let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let parsed = HostedSettings::parse("schema = 1\n").unwrap();
+    let (max_branches, setting) = parsed.spread_limit();
+    assert!(settings_of_file_placed(Some("schema = 1\n")).is_some());
+    let limit = spread_limit().expect("a file sets the limit");
+    assert_eq!(limit.max_branches, max_branches);
+    assert_eq!(limit.setting, setting);
+    assert_eq!(settings_of_file_placed(None), Some(None));
+    assert_eq!(spread_limit(), None);
+    settings_of_file_placed(Some("schema = 1\n"));
+    assert!(spread_limit().is_some());
+    assert_eq!(settings_of_file_placed(Some("schema = [[[")), None);
+    assert_eq!(spread_limit(), None);
+}
+
 #[gpui::test]
 fn an_unreadable_hosted_file_keeps_the_last_good_settings(cx: &mut TestAppContext) {
     use crate::github_host::{hosted_settings_read_kept, on_hosted_settings};
@@ -803,8 +824,14 @@ fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut 
             lanes: vec![lane(1, "t1"), lane(2, "t1")],
         };
         let now = chrono::DateTime::from_timestamp(read_at as i64 + 4, 0).unwrap();
-        let rows =
-            crate::lanes_rows::hosted_rows_of_status(&status, &held, &provenance, now, read_at + 4);
+        let rows = crate::lanes_rows::hosted_rows_of_status(
+            &status,
+            &held,
+            &[],
+            &provenance,
+            now,
+            read_at + 4,
+        );
         assert_eq!(
             rows[0].run_url.as_deref(),
             Some("https://example.invalid/runs/77")
@@ -837,4 +864,344 @@ fn a_runs_listing_that_fails_leaves_the_caps_out_and_keeps_the_held_tasks() {
             .any(|wait| matches!(wait, crate::dry_run::HostedWait::CapFull { .. }))
     );
     assert_eq!(view.held.len(), 1);
+}
+
+#[test]
+fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::fan::{FanRequest, IndexState, branch_list, request_record};
+    use bongos_hosted_model::note::HostedRun;
+
+    let items: Vec<serde_json::Value> = (0..3)
+        .map(|i| serde_json::json!(format!("item {i}")))
+        .collect();
+    let request = FanRequest {
+        run: "run-one".into(),
+        attempt: 1,
+        workflow: "ship".into(),
+        layer: "project".into(),
+        definition_commit: "d".repeat(40),
+        fan: "tests".into(),
+        node: "each".into(),
+        head: "a".repeat(40),
+        repository: "app".into(),
+        label: "ubuntu-24.04".into(),
+        created_at: 1,
+        branch_list: branch_list(&items),
+        items,
+        inputs: Default::default(),
+        upstream: Default::default(),
+        indexes: vec![
+            IndexState::Dispatched(1),
+            IndexState::Dispatched(1),
+            IndexState::Requested,
+        ],
+        driver: HostedRun {
+            run_id: "77".into(),
+            attempt: 1,
+            url: "https://example.invalid/run/77".into(),
+        },
+        rounds: Vec::new(),
+        started_by: String::new(),
+    };
+    let key = request_record(&request.id());
+    let body = request.to_toml_string();
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 3;
+    settings.caps.fan_out = 2;
+    settings.caps.kinds.insert("build".into(), 2);
+    let kinds = vec!["build".to_string()];
+    let runs = vec![lane_run(77, "bongos build-1", "in_progress")];
+    let view = hosted_view_of([(&key, body.as_str())], &runs, &settings, &kinds);
+    let line = crate::lanes_rows::caps_line(&view.caps);
+    assert_eq!(
+        line.as_deref(),
+        Some("hosted jobs: total 3 of 3, fan-out 2 of 2, build 1 of 2")
+    );
+    assert!(view.waits.contains(&HostedWait::CapFull {
+        name: "total".into()
+    }));
+    assert!(view.waits.contains(&HostedWait::FanCapFull {
+        name: "fan-out".into()
+    }));
+
+    // With no fan request the usage is left out and the total counts lane runs only.
+    let view = hosted_view_of(std::iter::empty(), &runs, &settings, &kinds);
+    assert_eq!(
+        crate::lanes_rows::caps_line(&view.caps).as_deref(),
+        Some("hosted jobs: total 1 of 3, build 1 of 2")
+    );
+}
+
+fn two_dispatched_fan_request() -> bongos_hosted_model::fan::FanRequest {
+    use bongos_hosted_model::fan::{FanRequest, IndexState, branch_list};
+    use bongos_hosted_model::note::HostedRun;
+
+    let items: Vec<serde_json::Value> = (0..2)
+        .map(|i| serde_json::json!(format!("item {i}")))
+        .collect();
+    FanRequest {
+        run: "run-one".into(),
+        attempt: 1,
+        workflow: "ship".into(),
+        layer: "project".into(),
+        definition_commit: "d".repeat(40),
+        fan: "tests".into(),
+        node: "each".into(),
+        head: "a".repeat(40),
+        repository: "app".into(),
+        label: "ubuntu-24.04".into(),
+        created_at: 1,
+        branch_list: branch_list(&items),
+        items,
+        inputs: Default::default(),
+        upstream: Default::default(),
+        indexes: vec![IndexState::Dispatched(1), IndexState::Dispatched(1)],
+        driver: HostedRun {
+            run_id: "77".into(),
+            attempt: 1,
+            url: "https://example.invalid/run/77".into(),
+        },
+        rounds: Vec::new(),
+        started_by: String::new(),
+    }
+}
+
+#[test]
+fn a_full_fan_out_cap_waits_only_when_an_index_waits() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::fan::request_record;
+
+    let request = two_dispatched_fan_request();
+    let key = request_record(&request.id());
+    let body = request.to_toml_string();
+    let mut settings = HostedSettings::default();
+    settings.caps.fan_out = 2;
+    let view = hosted_view_of([(&key, body.as_str())], &[], &settings, &[]);
+    assert!(
+        view.caps.iter().any(|cap| cap.name == "fan-out"),
+        "the usage is shown"
+    );
+    assert!(
+        !view
+            .waits
+            .iter()
+            .any(|wait| matches!(wait, HostedWait::FanCapFull { .. })),
+        "nothing waits, so no fan-out wait"
+    );
+}
+
+#[test]
+fn branch_retries_lists_the_branches_given_another_round() {
+    use crate::github_host::branch_retries;
+    use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, LaneId};
+
+    let index = |index: u32, state: BranchState, round: Option<u32>| IndexProgress {
+        index,
+        item: format!("item {index}"),
+        state,
+        round,
+        run_url: None,
+        job_url: None,
+        started_at: None,
+    };
+    let progress = Progress {
+        fans: vec![FanProgress {
+            request: "f1".into(),
+            node: "each".into(),
+            indexes: vec![
+                index(0, BranchState::Retry, Some(1)),
+                index(1, BranchState::Dispatched, Some(2)),
+                index(2, BranchState::Running, Some(3)),
+                index(3, BranchState::Running, Some(1)),
+                index(4, BranchState::Dispatched, Some(1)),
+            ],
+        }],
+        ..Progress::default()
+    };
+    let retries = branch_retries(&[(LaneId::new("build", 1), progress)]);
+    assert_eq!(
+        retries,
+        std::collections::BTreeMap::from([
+            (("f1".to_string(), 0), None),
+            (("f1".to_string(), 1), Some(2)),
+            (("f1".to_string(), 2), Some(3)),
+        ])
+    );
+}
+
+#[test]
+fn a_demand_that_does_not_fit_the_fan_out_cap_whole_names_the_cap() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::fan::{IndexState, branch_list, request_record};
+
+    let mut request = two_dispatched_fan_request();
+    let items: Vec<serde_json::Value> = (0..10)
+        .map(|i| serde_json::json!(format!("item {i}")))
+        .collect();
+    request.branch_list = branch_list(&items);
+    request.items = items;
+    request.indexes = (0..10)
+        .map(|i| {
+            if i < 6 {
+                IndexState::Dispatched(1)
+            } else {
+                IndexState::Requested
+            }
+        })
+        .collect();
+    let key = request_record(&request.id());
+    let body = request.to_toml_string();
+    let mut settings = HostedSettings::default();
+    settings.caps.fan_out = 8;
+    settings.caps.total = 20;
+    // Six live under a cap of eight, and four wanted: 6 + 4 passes 8, so it waits whole.
+    let view = hosted_view_of([(&key, body.as_str())], &[], &settings, &[]);
+    assert!(view.waits.contains(&HostedWait::FanCapFull {
+        name: "fan-out".into()
+    }));
+    // Two wanted fit under the cap, so nothing waits.
+    request.indexes[8] = IndexState::Local;
+    request.indexes[9] = IndexState::Local;
+    let body = request.to_toml_string();
+    let view = hosted_view_of([(&key, body.as_str())], &[], &settings, &[]);
+    assert!(
+        !view
+            .waits
+            .iter()
+            .any(|wait| matches!(wait, HostedWait::FanCapFull { .. }))
+    );
+}
+
+#[test]
+fn a_runs_listing_error_leaves_out_the_fan_out_wait_too() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::desktop_hosted_view;
+    use bongos_hosted_model::fan::{IndexState, request_record};
+
+    let mut request = two_dispatched_fan_request();
+    request.indexes.push(IndexState::Requested);
+    request.items.push(serde_json::json!("item 2"));
+    request.branch_list = bongos_hosted_model::fan::branch_list(&request.items);
+    let key = request_record(&request.id());
+    let body = request.to_toml_string();
+    let mut settings = HostedSettings::default();
+    settings.caps.fan_out = 2;
+    let view = desktop_hosted_view(
+        [(&key, body.as_str())],
+        Err("no listing".to_string()),
+        &settings,
+        &[],
+        bongos_project_repo_model::authority::Provenance::Live,
+    );
+    assert!(!view.waits.iter().any(|wait| matches!(
+        wait,
+        HostedWait::FanCapFull { .. } | HostedWait::CapFull { .. }
+    )));
+}
+
+// A desktop read reads the planned lane slots and the fan records with the tasks' records, so the
+// lane's progress and its fan branches' links show without waiting for a pass.
+#[gpui::test]
+fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAppContext) {
+    use crate::github_host::{desktop_hosted_view, remote_records_with_status};
+    use bongos_hosted_model::fan::request_record;
+    use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, LaneId};
+    use bongos_project_repo_model::authority::Provenance;
+
+    let remote = FakeRemote::default();
+    let t1 = RecordKey::Task("t1".into());
+    remote.put(t1.clone(), HELD_T1.to_string());
+    let request = two_dispatched_fan_request();
+    let progress = Progress {
+        lifecycle: ProgressLifecycle::Running,
+        fans: vec![FanProgress {
+            request: request.id(),
+            node: "each".into(),
+            indexes: vec![
+                IndexProgress {
+                    index: 0,
+                    item: "item 0".into(),
+                    state: BranchState::Running,
+                    round: Some(1),
+                    run_url: Some("https://example.invalid/run/90".into()),
+                    job_url: Some("https://example.invalid/job/91".into()),
+                    started_at: None,
+                },
+                IndexProgress {
+                    index: 1,
+                    item: "item 1".into(),
+                    state: BranchState::Dispatched,
+                    round: Some(1),
+                    run_url: Some("https://example.invalid/run/90".into()),
+                    job_url: None,
+                    started_at: None,
+                },
+            ],
+        }],
+        ..Progress::default()
+    };
+    let mut lane = toml::Table::new();
+    lane.insert("task".into(), "t1".into());
+    lane.insert("progress".into(), toml::Value::try_from(&progress).unwrap());
+    remote.put(
+        RecordKey::Lane {
+            engine: EngineId::new("hosted-build-1").unwrap(),
+            lane: "build-1".into(),
+        },
+        toml::to_string(&lane).unwrap(),
+    );
+    remote.put(request_record(&request.id()), request.to_toml_string());
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 4;
+    settings.caps.fan_out = 2;
+    settings.caps.kinds.insert("build".into(), 1);
+    let kinds = vec!["build".to_string()];
+
+    let records = block_on(remote_records_with_status(
+        &remote,
+        vec![t1],
+        &[("build".to_string(), 1)],
+        2,
+    ))
+    .unwrap();
+    let view = desktop_hosted_view(
+        records
+            .iter()
+            .map(|(key, stored)| (key, stored.body.as_str())),
+        Ok(Vec::new()),
+        &settings,
+        &kinds,
+        Provenance::Remote { at: 1_800_000_000 },
+    );
+    assert!(
+        view.caps
+            .iter()
+            .any(|cap| cap.name == "fan-out" && cap.live == 2),
+        "the fan record is read: {:?}",
+        view.caps
+    );
+    cx.update(|cx| publish_hosted_view(view, cx));
+
+    cx.update(|cx| {
+        let lanes = crate::remote_claims::HostedLaneProgress::get(cx);
+        assert_eq!(lanes.len(), 1);
+        assert_eq!(lanes[0].0, LaneId::new("build", 1));
+        assert_eq!(lanes[0].1.fans[0].indexes.len(), 2);
+        let links = &cx
+            .global::<bongos_workflow::runs_panel::HostedBranchLinks>()
+            .0;
+        assert_eq!(
+            links.get(&(request.id(), 0)).map(String::as_str),
+            Some("https://example.invalid/job/91")
+        );
+        assert_eq!(
+            links.get(&(request.id(), 1)).map(String::as_str),
+            Some("https://example.invalid/run/90"),
+            "a branch whose job is not listed links its round's run"
+        );
+    });
 }

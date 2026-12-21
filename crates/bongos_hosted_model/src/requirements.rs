@@ -10,7 +10,14 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 
-use crate::plan::{HostedPlan, PlanSecret, SecretHome, SecretReceiver, SecretRole, WorkflowHost};
+use bongos_project_profile_model::format::Variable;
+use bongos_project_repo_model::DeclaredRepository;
+
+use crate::fan::branch_dropped;
+use crate::plan::{
+    HostedPlan, PlanRepository, PlanSecret, SecretHome, SecretReceiver, SecretRole, WorkflowHost,
+};
+use crate::{FanSettings, HostedSettings};
 
 /// The environment of the timer job (its wait timer is the pause between lanes' timer ticks).
 pub const TIMER_ENVIRONMENT: &str = "bongos-timer";
@@ -41,6 +48,10 @@ pub enum Kind {
     External,
     Verify,
     ReleasePin,
+    /// A `[fan]` setting, or the variables a branch job does not receive.
+    Fan,
+    /// A secret a fan workflow's branch job or the dispatcher holds because of `caps.fan_out`.
+    FanSecret,
 }
 
 impl Kind {
@@ -63,6 +74,8 @@ impl Kind {
             Kind::External => "external",
             Kind::Verify => "verify",
             Kind::ReleasePin => "release pin",
+            Kind::Fan => "fan",
+            Kind::FanSecret => "fan secret",
         }
     }
 }
@@ -365,6 +378,17 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
             "github.toml [caps]",
         ));
     }
+    if caps.fan_out > 0 {
+        out.push(Requirement::new(
+            Kind::Cap,
+            "fan_out",
+            format!(
+                "at most {} hosted branch jobs of fan-outs at once",
+                caps.fan_out
+            ),
+            "github.toml [caps]",
+        ));
+    }
     for kind in &plan.kinds {
         out.push(Requirement::new(
             Kind::Cap,
@@ -373,6 +397,8 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
             "github.toml [caps] kind",
         ));
     }
+
+    out.extend(fan_requirements(plan));
 
     let switches = plan.switches;
     for (name, on) in [
@@ -534,17 +560,185 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
     out
 }
 
+/// The fan rows of a plan with a `caps.fan_out` above 0 (none without one): each `[fan]` setting
+/// with its source, the secrets of the branch job's `env`, the repository tokens the
+/// dispatcher's `env` holds for the fan file, and the variables dropped per hosted kind. The fan
+/// file itself is listed with the workflow files.
+fn fan_requirements(plan: &HostedPlan) -> Vec<Requirement> {
+    let mut out = Vec::new();
+    if !plan.has_fan_file() {
+        return out;
+    }
+    let default = FanSettings::default();
+    let fan = &plan.fan;
+    let cache = |settings: &FanSettings| settings.cache.as_str().to_string();
+    for (key, value, is_default) in [
+        (
+            "max_branches",
+            fan.max_branches.to_string(),
+            fan.max_branches == default.max_branches,
+        ),
+        (
+            "wait_minutes",
+            fan.wait_minutes.to_string(),
+            fan.wait_minutes == default.wait_minutes,
+        ),
+        (
+            "retries",
+            fan.retries.to_string(),
+            fan.retries == default.retries,
+        ),
+        (
+            "job_minutes",
+            fan.job_minutes.to_string(),
+            fan.job_minutes == default.job_minutes,
+        ),
+        (
+            "poll_seconds",
+            fan.poll_seconds.to_string(),
+            fan.poll_seconds == default.poll_seconds,
+        ),
+        ("cache", cache(fan), fan.cache == default.cache),
+    ] {
+        out.push(Requirement::new(
+            Kind::Fan,
+            format!("fan.{key}"),
+            format!("{key} = {value}"),
+            if is_default {
+                "github.toml [fan] (default)"
+            } else {
+                "github.toml [fan] (set)"
+            },
+        ));
+    }
+    let host = host_label(plan);
+    let secret_row = |name: &str, purpose: &str, node: &str| {
+        let home = plan
+            .secrets
+            .iter()
+            .find(|secret| secret.name == name)
+            .map(|secret| match secret.home {
+                SecretHome::Host => host.clone(),
+                SecretHome::ProjectRepository => "the project repository".to_string(),
+            })
+            .unwrap_or_else(|| host.clone());
+        let mut r = Requirement::new(
+            Kind::FanSecret,
+            name,
+            purpose,
+            format!("Actions secrets of {home}"),
+        );
+        r.nodes = vec![node.to_string()];
+        r
+    };
+    for name in plan.fan_branch_env_names() {
+        out.push(secret_row(
+            name,
+            "held in the env of the fan workflow's branch job",
+            "fan branch job",
+        ));
+    }
+    for name in plan.fan_dispatcher_token_names() {
+        out.push(secret_row(
+            name,
+            "held in the dispatcher's env: its pass deletes the refs of finished fans",
+            "dispatcher",
+        ));
+    }
+    for (kind, dropped) in fan_dropped_variables(plan) {
+        let purpose = if dropped.is_empty() {
+            "no variable is dropped from a branch job".to_string()
+        } else {
+            format!(
+                "a branch job does not receive: {}",
+                dropped
+                    .iter()
+                    .map(|variable| variable.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        };
+        let mut r = Requirement::new(
+            Kind::Fan,
+            format!("dropped {kind}"),
+            purpose,
+            "profile variables",
+        );
+        r.nodes = vec![kind];
+        out.push(r);
+    }
+    out
+}
+
+/// The profile variables that bind a secret, by hosted kind, the plan holds (the plan keeps only
+/// those that bind a secret, which is all a branch job can drop).
+fn kind_variables(plan: &HostedPlan, kind: &str) -> Vec<Variable> {
+    plan.secrets
+        .iter()
+        .flat_map(|secret| {
+            secret
+                .receivers
+                .iter()
+                .filter(|receiver| receiver.kind == kind)
+                .map(|receiver| Variable {
+                    scope: receiver.scope.clone(),
+                    name: receiver.variable.clone(),
+                    secret: Some(secret.name.clone()),
+                    ..Variable::default()
+                })
+        })
+        .collect()
+}
+
+fn declared(repository: &PlanRepository) -> DeclaredRepository {
+    DeclaredRepository {
+        name: repository.name.clone(),
+        url: repository.url.clone(),
+        default_branch: repository.default_branch.clone(),
+        setup_command: None,
+        merge_method: repository.merge_method.clone(),
+        merge_is_ship: repository.merge_is_ship,
+        deployments: repository.deployments,
+        branch_template: None,
+        token: Some(repository.token.clone()),
+        read_token: repository.read_token.clone(),
+    }
+}
+
+/// For each hosted kind, the variables a branch job does not receive ([`branch_dropped`] over the
+/// kind's variables).
+pub fn fan_dropped_variables(plan: &HostedPlan) -> Vec<(String, Vec<Variable>)> {
+    let settings = HostedSettings {
+        tokens: plan.tokens.clone(),
+        ..HostedSettings::default()
+    };
+    let repositories: Vec<DeclaredRepository> = plan.repositories.iter().map(declared).collect();
+    plan.kinds
+        .iter()
+        .map(|kind| {
+            let variables = kind_variables(plan, &kind.name);
+            (
+                kind.name.clone(),
+                branch_dropped(&settings, &repositories, &variables).dropped,
+            )
+        })
+        .collect()
+}
+
 /// The paths of the workflow files the generator writes for `plan`: the dispatcher, timer and
-/// verify files, one lane file per hosted kind, and the wake file when another repository hosts
-/// the workflows. The same paths `generate` writes.
+/// verify files, one lane file per hosted kind, the fan file with a `caps.fan_out` above 0, and
+/// the wake file when another repository hosts the workflows. The same paths `generate` writes.
 pub fn workflow_files(plan: &HostedPlan) -> Vec<String> {
-    use crate::generate::{DISPATCH_FILE, TIMER_FILE, VERIFY_FILE, lane_file};
+    use crate::generate::{DISPATCH_FILE, TIMER_FILE, VERIFY_FILE, fan_file, lane_file};
     let mut files = vec![
         DISPATCH_FILE.to_string(),
         TIMER_FILE.to_string(),
         VERIFY_FILE.to_string(),
     ];
     files.extend(plan.kinds.iter().map(|kind| lane_file(&kind.name)));
+    if plan.has_fan_file() {
+        files.push(fan_file());
+    }
     if !plan.is_empty() && plan.host.is_separate() {
         files.push(WAKE_WORKFLOW_FILE.to_string());
     }

@@ -24,7 +24,7 @@ use bongos_project_profile_model::format::CacheSave;
 use bongos_project_repo_model::{DeclaredRepository, GateRule, declared_repositories, gate_rules};
 use bongos_work_model::ProjectFile;
 
-use crate::{Caps, HostedSettings, Switches, Timing, Tokens};
+use crate::{Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
 
 /// What a token of the project repository should be able to do.
 pub const SCOPE_PROJECT_TOKEN: &str =
@@ -185,6 +185,8 @@ pub struct HostedPlan {
     pub switches: Switches,
     pub caps: Caps,
     pub timing: Timing,
+    /// The `[fan]` table: the branch jobs' length and cache.
+    pub fan: FanSettings,
     /// The secret names, as set (`actions` may be [`crate::JOB_TOKEN`]).
     pub tokens: Tokens,
     /// The gate rules that do not ask (`ask = false`): the ones that let work through.
@@ -266,6 +268,51 @@ impl HostedPlan {
     /// Whether the project has no hosted kind: no lane or wake file is generated and nothing is required.
     pub fn is_empty(&self) -> bool {
         self.kinds.is_empty()
+    }
+
+    /// Whether the generator writes the fan workflow: a hosted kind and a `caps.fan_out` above 0.
+    pub fn has_fan_file(&self) -> bool {
+        !self.is_empty() && self.caps.fan_out > 0
+    }
+
+    /// The secret names the fan workflow's branch job holds in its `env`, sorted and without
+    /// repeats: the project token and repository URL, the code repositories' tokens (never their
+    /// read tokens) and the agent's credential. Empty without a fan file.
+    pub fn fan_branch_env_names(&self) -> Vec<&str> {
+        if !self.has_fan_file() {
+            return Vec::new();
+        }
+        let names: BTreeSet<&str> = self
+            .secrets
+            .iter()
+            .filter(|secret| secret.in_lane_env)
+            .filter(|secret| {
+                matches!(
+                    secret.role,
+                    SecretRole::ProjectToken
+                        | SecretRole::ProjectRepository
+                        | SecretRole::RepositoryToken
+                        | SecretRole::Agent
+                )
+            })
+            .map(|secret| secret.name.as_str())
+            .collect();
+        names.into_iter().collect()
+    }
+
+    /// The code repositories' token names the dispatcher's `env` holds on top of its own with a
+    /// fan file (its pass deletes the refs of finished fans), sorted and without repeats.
+    pub fn fan_dispatcher_token_names(&self) -> Vec<&str> {
+        if !self.has_fan_file() {
+            return Vec::new();
+        }
+        let names: BTreeSet<&str> = self
+            .secrets
+            .iter()
+            .filter(|secret| secret.role == SecretRole::RepositoryToken)
+            .map(|secret| secret.name.as_str())
+            .collect();
+        names.into_iter().collect()
     }
 
     /// The names the lane workflow maps into `env`, sorted and without repeats.
@@ -398,6 +445,7 @@ impl HostedPlan {
             switches: hosted.switches,
             caps: hosted.caps.clone(),
             timing: hosted.timing.clone(),
+            fan: hosted.fan.clone(),
             tokens: hosted.tokens.clone(),
             gates_not_asked: gate_rules(project)
                 .into_iter()
@@ -433,7 +481,7 @@ impl HostedPlan {
     }
 }
 
-fn engine_only_names(tokens: &Tokens) -> BTreeSet<&str> {
+pub(crate) fn engine_only_names(tokens: &Tokens) -> BTreeSet<&str> {
     let actions = tokens
         .actions
         .as_deref()
