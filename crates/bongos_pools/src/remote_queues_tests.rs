@@ -316,3 +316,164 @@ fn a_record_round_trips_an_item_with_links() {
     let back: QueueRecord = toml::from_str(&body).unwrap();
     assert_eq!(back, record);
 }
+
+/// Names the oldest takeable item `choose` was shown, and keeps every read it was shown.
+fn oldest_takeable(seen: &mut Vec<Vec<String>>) -> impl FnMut(&[Item]) -> Option<String> + '_ {
+    move |items| {
+        seen.push(items.iter().map(|item| item.id.clone()).collect());
+        items
+            .iter()
+            .filter(|item| item.is_takeable())
+            .min_by_key(|item| item.seq)
+            .map(|item| item.id.clone())
+    }
+}
+
+#[gpui::test]
+async fn take_planned_takes_the_item_chosen_from_the_record_it_swaps(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+
+    // First use: a queue with no record is shown no item and nothing is taken or written.
+    let mut seen = Vec::new();
+    let planned = desk
+        .take_planned(
+            QUEUE,
+            ClaimBy::Lane("build-1".to_string()),
+            "run-0",
+            oldest_takeable(&mut seen),
+        )
+        .await;
+    assert_eq!(planned.taken.unwrap(), None);
+    assert_eq!(planned.record, Some(QueueRecord::default()));
+    assert_eq!(seen, vec![Vec::<String>::new()]);
+    assert_eq!(remote.swaps(), 0);
+
+    desk.enqueue(QUEUE, "id-a", fields("a"), "desk")
+        .await
+        .unwrap();
+    desk.enqueue(QUEUE, "id-b", fields("b"), "desk")
+        .await
+        .unwrap();
+    let planned = desk
+        .take_planned(QUEUE, ClaimBy::Lane("build-1".to_string()), "run-1", |_| {
+            Some("id-b".to_string())
+        })
+        .await;
+    let taken = planned.taken.unwrap().unwrap();
+    assert_eq!(
+        (taken.id.as_str(), taken.state),
+        ("id-b", ItemState::Claimed)
+    );
+    // The record answered is the one swapped in: the take applied, one sequence on.
+    let answered = planned.record.unwrap();
+    assert_eq!(answered, record(&remote).unwrap());
+    assert_eq!(answered.sequence, 3);
+    assert_eq!(answered.items[1].holder, Some(engine("desk")));
+
+    // Naming a held item, or none, takes nothing and answers the record read.
+    let planned = desk
+        .take_planned(QUEUE, ClaimBy::Lane("build-2".to_string()), "run-2", |_| {
+            Some("id-b".to_string())
+        })
+        .await;
+    assert_eq!(planned.taken.unwrap(), None);
+    assert_eq!(planned.record.unwrap().sequence, 3);
+    assert_eq!(record(&remote).unwrap().sequence, 3, "nothing written");
+}
+
+#[gpui::test]
+async fn a_lost_take_planned_swap_decides_again_from_the_new_read(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    let laptop = Arc::new(store(&remote, "laptop", &clock));
+    desk.enqueue(QUEUE, "id-a", fields("a"), "desk")
+        .await
+        .unwrap();
+    desk.enqueue(QUEUE, "id-b", fields("b"), "desk")
+        .await
+        .unwrap();
+
+    // Between the desk's read and its swap the laptop takes the item the desk chose.
+    remote.before_next_swap({
+        let laptop = laptop.clone();
+        move || {
+            // Polled here, inside the desk's swap: the remote's answers are ready at once.
+            futures::FutureExt::now_or_never(laptop.take(
+                QUEUE,
+                ClaimBy::Lane("build-9".to_string()),
+                "far",
+            ))
+            .expect("the remote answers at once")
+            .unwrap()
+            .unwrap();
+        }
+    });
+    let mut seen = Vec::new();
+    let mut states = Vec::new();
+    let planned = desk
+        .take_planned(
+            QUEUE,
+            ClaimBy::Lane("build-1".to_string()),
+            "run-1",
+            |items| {
+                states.push(
+                    items
+                        .iter()
+                        .map(|item| (item.id.clone(), item.state))
+                        .collect::<Vec<_>>(),
+                );
+                oldest_takeable(&mut seen)(items)
+            },
+        )
+        .await;
+
+    assert_eq!(remote.lost_swaps(), 1);
+    assert_eq!(
+        states,
+        vec![
+            vec![
+                ("id-a".to_string(), ItemState::Open),
+                ("id-b".to_string(), ItemState::Open)
+            ],
+            vec![
+                ("id-a".to_string(), ItemState::Claimed),
+                ("id-b".to_string(), ItemState::Open)
+            ],
+        ],
+        "decided again from the new read"
+    );
+    assert_eq!(planned.taken.unwrap().unwrap().id, "id-b");
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items[0].holder, Some(engine("laptop")));
+    assert_eq!(record.items[1].holder, Some(engine("desk")));
+    assert_eq!(planned.record.unwrap(), record);
+}
+
+#[gpui::test]
+async fn a_failed_take_planned_swap_takes_nothing(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    desk.enqueue(QUEUE, "id-a", fields("a"), "desk")
+        .await
+        .unwrap();
+    let before = record(&remote).unwrap();
+
+    remote.set_unreachable(true);
+    let mut seen = Vec::new();
+    let planned = desk
+        .take_planned(
+            QUEUE,
+            ClaimBy::Lane("build-1".to_string()),
+            "run-1",
+            oldest_takeable(&mut seen),
+        )
+        .await;
+    assert!(planned.taken.is_err());
+    assert_eq!(planned.record, None, "nothing was read");
+    remote.set_unreachable(false);
+    assert_eq!(record(&remote).unwrap(), before);
+}

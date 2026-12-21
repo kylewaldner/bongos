@@ -58,14 +58,15 @@ use bongos_pools_model::{
 use bongos_project_repo::{
     KvRead, LiveSource, MOVE_CLAIMS_NAMESPACE, StateRead, StateTx, StateWriter,
 };
+use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
 use bongos_project_repo_model::checks::compile_secret_patterns;
 use bongos_workflow::RunStatus;
 use bongos_workflow_model::record::{EndState, Lifecycle};
 use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
-use gpui::{App, Global};
+use gpui::{App, Global, Task};
 
 use crate::lanes::{ArrivedCheck, ArrivedFirst};
-use crate::remote_queues::RemoteQueueStore;
+use crate::remote_queues::{QueueRecord, RemoteQueueStore};
 
 /// The kind of the work a queue item gives a lane (`AssignedWork::Extension`).
 pub const QUEUE_WORK: &str = "queue";
@@ -115,6 +116,11 @@ impl QueueBook {
     /// Whether the queues of `project` were set since it was last forgotten.
     pub fn is_set(&self, project: &str) -> bool {
         self.0.lock().unwrap().contains_key(project)
+    }
+
+    /// The projects whose queues are set.
+    pub fn projects(&self) -> Vec<String> {
+        self.0.lock().unwrap().keys().cloned().collect()
     }
 
     /// Forgets the queues of `project`, which then declares none until it is set again.
@@ -1143,6 +1149,9 @@ pub struct QueuePulls {
     remotes: RemoteQueues,
     /// `queues.links`: pulls follow the items' links (see [`QueuePulls::set_links`]).
     links: AtomicBool,
+    /// The remote queues as the last refresh or take read them, which the holds of a remote
+    /// project plan over ([`QueuePulls::refresh`]).
+    views: RemoteViews,
     /// While set, every read of the items for the links fails (a test's broken store).
     #[cfg(test)]
     pub(crate) fail_link_reads: AtomicBool,
@@ -1176,6 +1185,7 @@ impl QueuePulls {
             tables: Mutex::new(BTreeMap::new()),
             remotes: RemoteQueues::default(),
             links: AtomicBool::new(false),
+            views: RemoteViews::default(),
             #[cfg(test)]
             fail_link_reads: AtomicBool::new(false),
         }
@@ -1184,8 +1194,9 @@ impl QueuePulls {
     /// Follows `queues.links`: with it on, a free lane pulls every `pulls` entry before the
     /// picker, takes the oldest item the links let go across the pulled queues, and the live
     /// fixes hold the tasks they come before. With it off the pulls are as they were.
-    pub fn set_links(&self, links: bool) {
-        self.links.store(links, Ordering::SeqCst);
+    /// Answers whether the setting changed.
+    pub fn set_links(&self, links: bool) -> bool {
+        self.links.swap(links, Ordering::SeqCst) != links
     }
 
     fn links(&self) -> bool {
@@ -1352,9 +1363,8 @@ impl QueuePulls {
             return Ok(None);
         };
         let queues = self.book.queues(&context.project);
-        // With links on, a local project's lane pulls every entry before the picker, whatever its
-        // priority. Remote queues keep the pulls as they were.
-        let linked = self.links() && self.remotes.get(&context.project).is_none();
+        // With links on, a lane pulls every entry before the picker, whatever its priority.
+        let linked = self.links();
         if linked && priority != Priority::BeforePicker {
             return Ok(None);
         }
@@ -1408,14 +1418,67 @@ impl QueuePulls {
         pulled: &[(PullsEntry, QueueDecl)],
         queues: &[QueueDecl],
     ) -> Result<Option<Assignment>> {
-        let read = tx.as_read();
-        let kv = read.kv(QUEUES_NAMESPACE);
-        let items = self.linked_items(&kv, queues)?;
-        let plan = queue_plan(&context.graph, &items);
+        if let Some(store) = self.remotes.get(&context.project) {
+            return self.take_linked_remote(tx, lane, context, pulled, queues, &store);
+        }
+        let items = self.linked_items(&tx.as_read().kv(QUEUES_NAMESPACE), queues)?;
+        let mut room = BTreeMap::new();
+        let chosen = self.choose_linked(
+            tx,
+            lane,
+            context,
+            pulled,
+            queues,
+            &items,
+            None,
+            &mut room,
+            &BTreeSet::new(),
+        )?;
+        let Some((index, item)) = chosen else {
+            return Ok(None);
+        };
+        let (entry, queue) = &pulled[index];
+        let run = bongos_work_model::new_id();
+        let mut claimed_item = item;
+        claimed_item.state = ItemState::Claimed;
+        claimed_item.claim = Some(Claim {
+            by: ClaimBy::Lane(lane.to_string()),
+            run: run.clone(),
+            since: (self.now)(),
+        });
+        self.assign(tx, lane, context, entry, queue, claimed_item, run)
+            .map(Some)
+    }
+
+    /// The item [`QueuePulls::take_linked`] takes for `lane` out of `items` (the items of every
+    /// declared queue, which the plan is built over), with the index of its `pulled` entry: of
+    /// that entry alone with `only`. An item in `skip` is never taken. A candidate whose task a
+    /// lane job, a move, an active run or a claim is on, or that another live fix comes before,
+    /// is not free. `room` keeps each entry's instance room, asked once per entry.
+    #[allow(clippy::too_many_arguments)]
+    fn choose_linked(
+        &self,
+        tx: &StateTx,
+        lane: &LaneId,
+        context: &PickContext,
+        pulled: &[(PullsEntry, QueueDecl)],
+        queues: &[QueueDecl],
+        items: &[Item],
+        only: Option<usize>,
+        room: &mut BTreeMap<usize, bool>,
+        skip: &BTreeSet<String>,
+    ) -> Result<Option<(usize, Item)>> {
+        let plan = queue_plan(&context.graph, items);
         let mut candidates: Vec<(&str, usize, u64, &Item)> = Vec::new();
         for (index, (_, queue)) in pulled.iter().enumerate() {
+            if only.is_some_and(|only| only != index) {
+                continue;
+            }
             for item in items.iter().filter(|item| item.queue == queue.name) {
-                if item.is_takeable() && plan.items.get(&item.id) == Some(&ItemStanding::Pickable) {
+                if item.is_takeable()
+                    && !skip.contains(&item.id)
+                    && plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
+                {
                     candidates.push((item.pushed.at.as_str(), index, item.seq, item));
                 }
             }
@@ -1425,7 +1488,11 @@ impl QueuePulls {
         }
         // RFC 3339 stamps of one clock order as text.
         candidates.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
-        let claimed = claimed_tasks(&read_all_items(&kv)?, queues);
+        let read = tx.as_read();
+        let kv = read.kv(QUEUES_NAMESPACE);
+        // This store's claims, and under a remote authority the claims of the record read too.
+        let mut claimed = claimed_tasks(&read_all_items(&kv)?, queues);
+        claimed.extend(claimed_tasks(items, queues));
         let lanes = read_state(&read)?;
         let lane_tasks: BTreeSet<&TaskId> = lanes
             .lanes
@@ -1436,8 +1503,6 @@ impl QueuePulls {
             })
             .collect();
         let move_claims = read.kv(MOVE_CLAIMS_NAMESPACE);
-        let mut room: BTreeMap<usize, bool> = BTreeMap::new();
-        let mut chosen = None;
         for (_, index, _, item) in candidates {
             let (entry, queue) = &pulled[index];
             let has_room =
@@ -1460,7 +1525,12 @@ impl QueuePulls {
                 None => true,
                 Some(task) => {
                     let id = TaskId::new(task);
+                    let held_by_another = plan
+                        .holds
+                        .get(task)
+                        .is_some_and(|holds| holds.iter().any(|hold| hold.item != item.id));
                     context.graph.task(&id).is_some()
+                        && !held_by_another
                         && !matches!(move_claims.get(task), Ok(Some(_)))
                         && !lane_tasks.contains(&id)
                         && !claimed.contains_key(task)
@@ -1468,24 +1538,213 @@ impl QueuePulls {
                 }
             };
             if free {
-                chosen = Some((index, item.clone()));
-                break;
+                return Ok(Some((index, item.clone())));
             }
         }
-        let Some((index, item)) = chosen else {
-            return Ok(None);
+        Ok(None)
+    }
+
+    /// [`QueuePulls::take_linked`] under a remote authority: each pulled queue (the one whose
+    /// oldest takeable item in the cache is oldest first, then `pulls` order) is one
+    /// [`RemoteQueueStore::take_planned`], which decides on the record it read, with the other
+    /// queues' items as the cache has them, until one takes. Each record read updates the cache.
+    fn take_linked_remote(
+        &self,
+        tx: &mut StateTx,
+        lane: &LaneId,
+        context: &PickContext,
+        pulled: &[(PullsEntry, QueueDecl)],
+        queues: &[QueueDecl],
+        store: &RemoteQueueStore,
+    ) -> Result<Option<Assignment>> {
+        let project = &context.project;
+        let cached = self.cached_items(project);
+        // A refused start stays on this engine's copy of the item ([`RemoteQueueStore::settle`]).
+        let refused: BTreeSet<String> = self
+            .linked_items(&tx.as_read().kv(QUEUES_NAMESPACE), queues)?
+            .into_iter()
+            .filter(|item| item.refused.is_some())
+            .map(|item| item.id)
+            .collect();
+        let oldest = |index: usize| {
+            cached
+                .get(&pulled[index].1.name)
+                .and_then(|items| {
+                    items
+                        .iter()
+                        .filter(|item| item.is_takeable())
+                        .map(|item| item.pushed.at.clone())
+                        .min()
+                })
+                .map_or((true, String::new()), |at| (false, at))
         };
-        let (entry, queue) = &pulled[index];
-        let run = bongos_work_model::new_id();
-        let mut claimed_item = item;
-        claimed_item.state = ItemState::Claimed;
-        claimed_item.claim = Some(Claim {
-            by: ClaimBy::Lane(lane.to_string()),
-            run: run.clone(),
-            since: (self.now)(),
-        });
-        self.assign(tx, lane, context, entry, queue, claimed_item, run)
-            .map(Some)
+        let mut order: Vec<usize> = (0..pulled.len()).collect();
+        order.sort_by_cached_key(|&index| (oldest(index), index));
+        let mut room = BTreeMap::new();
+        for index in order {
+            let (entry, queue) = &pulled[index];
+            let others: Vec<Item> = queues
+                .iter()
+                .filter(|other| other.name != queue.name)
+                .filter_map(|other| cached.get(&other.name))
+                .flatten()
+                .cloned()
+                .collect();
+            let run = bongos_work_model::new_id();
+            let mut failure = None;
+            let planned = {
+                let tx: &StateTx = tx;
+                // The pick is one synchronous transaction of the lanes, so the swap is awaited
+                // here, inside it, as [`QueuePulls::take`] does.
+                futures::executor::block_on(store.take_planned(
+                    &queue.name,
+                    ClaimBy::Lane(lane.to_string()),
+                    &run,
+                    |read| {
+                        let mut items = others.clone();
+                        items.extend(read.iter().cloned());
+                        match self.choose_linked(
+                            tx,
+                            lane,
+                            context,
+                            pulled,
+                            queues,
+                            &items,
+                            Some(index),
+                            &mut room,
+                            &refused,
+                        ) {
+                            Ok(chosen) => chosen.map(|(_, item)| item.id),
+                            Err(error) => {
+                                failure = Some(error);
+                                None
+                            }
+                        }
+                    },
+                ))
+            };
+            let taken = planned.taken.as_ref().ok().and_then(Option::as_ref);
+            if let Some(record) = &planned.record {
+                self.note_seen(project, &queue.name, record, store.now_seconds(), taken);
+            }
+            if let Some(error) = failure {
+                return Err(error);
+            }
+            if let Some(taken) = planned.taken? {
+                return self
+                    .assign(tx, lane, context, entry, queue, taken, run)
+                    .map(Some);
+            }
+        }
+        Ok(None)
+    }
+
+    /// The items of each remote queue of `project` as the cache has them, by queue.
+    fn cached_items(&self, project: &str) -> BTreeMap<String, Vec<Item>> {
+        let views = self
+            .views
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        views
+            .get(project)
+            .map(|queues| {
+                queues
+                    .iter()
+                    .filter_map(|(queue, cached)| {
+                        Some((queue.clone(), cached.view.as_ref()?.items.clone()))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// Keeps `record` of `queue` (read at `at`) as the cached view when it is newer than the
+    /// cache's, with this engine's copy `copy` of an item it just took applied.
+    fn note_seen(
+        &self,
+        project: &str,
+        queue: &str,
+        record: &QueueRecord,
+        at: UnixSeconds,
+        copy: Option<&Item>,
+    ) {
+        let mut items: Vec<Item> = record
+            .items
+            .iter()
+            .map(|remote| remote.item.clone())
+            .collect();
+        if let Some(copy) = copy
+            && let Some(item) = items
+                .iter_mut()
+                .find(|item| item.id == copy.id && item.seq == copy.seq)
+        {
+            *item = copy.clone();
+        }
+        let mut views = self
+            .views
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        views
+            .entry(project.to_string())
+            .or_default()
+            .entry(queue.to_string())
+            .or_default()
+            .offer(record.sequence, items, at);
+    }
+
+    /// The holds of the links of `project`'s remote queues `queues`, planned over the cache:
+    /// [`Holds::NotReady`] until each queue's first refresh landed.
+    fn remote_holds(&self, project: &str, queues: &[QueueDecl], graph: &PickGraph) -> Holds {
+        let mut items = Vec::new();
+        {
+            let views = self
+                .views
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let cached = views.get(project);
+            for queue in queues {
+                match cached.and_then(|cached| cached.get(&queue.name)) {
+                    Some(cached) if cached.refreshed => {
+                        if let Some(view) = &cached.view {
+                            items.extend(view.items.iter().cloned());
+                        }
+                    }
+                    _ => return Holds::NotReady(NOT_READ_YET.to_string()),
+                }
+            }
+        }
+        Holds::Ready(fix_holds(&queue_plan(graph, &items)))
+    }
+
+    /// The dry run's lines for each remote queue of `project` whose last refresh failed.
+    fn refresh_lines(&self, project: &str) -> Vec<String> {
+        if !self.links() {
+            return Vec::new();
+        }
+        let Some(store) = self.remotes.get(project) else {
+            return Vec::new();
+        };
+        let now = store.now_seconds();
+        let views = self
+            .views
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(queues) = views.get(project) else {
+            return Vec::new();
+        };
+        queues
+            .iter()
+            .filter_map(|(queue, cached)| {
+                let error = cached.failed.as_ref()?;
+                Some(match &cached.view {
+                    Some(view) => format!(
+                        "queue {queue}: queue fixes could not be read: {error} (the view read {}s ago still applies)",
+                        now.saturating_sub(view.at)
+                    ),
+                    None => format!("queue {queue}: queue fixes could not be read: {error}"),
+                })
+            })
+            .collect()
     }
 
     /// Claims the oldest eligible item of `entry`'s queue for `lane`, if there is one.
@@ -2058,23 +2317,29 @@ impl PickExtension for QueuePulls {
     /// The queue jobs the lanes run, the items free lanes would pull, and each queue's open,
     /// refused and exhausted items, as the claims mirror last read them, of `project` only.
     fn explain(&self, project: &str, state: &LanesState, table: &LaneTable) -> Vec<String> {
-        let Some(claims) = &self.claims else {
-            return Vec::new();
+        let mut lines = match &self.claims {
+            Some(claims) => claims.lines(project, state, table),
+            None => Vec::new(),
         };
-        claims.lines(project, state, table)
+        lines.extend(self.refresh_lines(project));
+        lines
     }
 
     /// With links on, every task a live fix of `project`'s declared queues comes before (open,
-    /// claimed or exhausted, until it is done or closed), read from the store in `read`. A local
-    /// queue is always ready; a read that fails holds nothing and is logged. With links off, or
-    /// under a remote authority, nothing is held.
+    /// claimed or exhausted, until it is done or closed). A local queue's items are read from the
+    /// store in `read`: it is always ready, and a read that fails holds nothing and is logged.
+    /// Under a remote authority the items are the cache's ([`QueuePulls::refresh`]): not ready
+    /// until each queue's first refresh landed. With links off nothing is held.
     fn holds(&self, read: &StateRead, project: &str, graph: &PickGraph) -> Holds {
-        if !self.links() || self.remotes.get(project).is_some() {
+        if !self.links() {
             return Holds::default();
         }
         let queues = self.book.queues(project);
         if queues.is_empty() {
             return Holds::default();
+        }
+        if self.remotes.get(project).is_some() {
+            return self.remote_holds(project, &queues, graph);
         }
         match self.linked_items(&read.kv(QUEUES_NAMESPACE), &queues) {
             Ok(items) => Holds::Ready(fix_holds(&queue_plan(graph, &items))),
@@ -2083,6 +2348,110 @@ impl PickExtension for QueuePulls {
                 Holds::default()
             }
         }
+    }
+
+    /// With links on and `project` under a remote authority, reads each declared queue of it
+    /// fresh ([`RemoteQueueStore::view`]) into the cache [`QueuePulls::holds`] plans over: a read
+    /// replaces the cached view when its record is newer. A read that fails keeps the cached view
+    /// (holds continue), is logged and shown by the dry run. Resolves `true` when the cache
+    /// changed: a queue's first refresh landed (a success or a failure) or a newer record was
+    /// kept. The cache is never locked across a read, so refreshes may run side by side.
+    fn refresh(&self, project: &str, cx: &App) -> Task<bool> {
+        if !self.links() {
+            return Task::ready(false);
+        }
+        let Some(store) = self.remotes.get(project) else {
+            return Task::ready(false);
+        };
+        let queues: Vec<String> = self
+            .book
+            .queues(project)
+            .iter()
+            .map(|queue| queue.name.clone())
+            .collect();
+        if queues.is_empty() {
+            return Task::ready(false);
+        }
+        let views = self.views.clone();
+        let project = project.to_string();
+        cx.foreground_executor().spawn(async move {
+            let reads =
+                futures::future::join_all(queues.iter().map(|queue| store.view(queue))).await;
+            let mut views = views
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let cached = views.entry(project.clone()).or_default();
+            let mut changed = false;
+            for (queue, read) in queues.iter().zip(reads) {
+                let cached = cached.entry(queue.clone()).or_default();
+                changed |= !cached.refreshed;
+                cached.refreshed = true;
+                match read {
+                    Ok(view) => {
+                        cached.failed = None;
+                        let at = match view.provenance {
+                            Provenance::Remote { at } => at,
+                            _ => store.now_seconds(),
+                        };
+                        let items = view.items.into_iter().map(|item| item.item).collect();
+                        changed |= cached.offer(view.sequence, items, at);
+                    }
+                    Err(error) => {
+                        log::error!(
+                            "queues: reading queue {queue} of {project} for its links: {error:#}"
+                        );
+                        cached.failed = Some(format!("{error:#}"));
+                    }
+                }
+            }
+            changed
+        })
+    }
+}
+
+/// What a lane waits on while a remote queue's first refresh has not landed.
+const NOT_READ_YET: &str = "queue fixes not read yet";
+
+/// The remote queues of each project as [`QueuePulls`] last saw them, by project and queue.
+type RemoteViews = Arc<Mutex<BTreeMap<String, BTreeMap<String, CachedQueue>>>>;
+
+/// A remote queue as [`QueuePulls`] last saw it, for the holds of the links.
+#[derive(Debug, Default)]
+struct CachedQueue {
+    /// The newest record seen, by a refresh or a take.
+    view: Option<CachedView>,
+    /// A refresh landed (a success or a failure): the holds are ready.
+    refreshed: bool,
+    /// Why the last refresh failed, while the next has not succeeded.
+    failed: Option<String>,
+}
+
+#[derive(Debug)]
+struct CachedView {
+    /// The record's commit position; 0 when the queue has no record.
+    sequence: u64,
+    items: Vec<Item>,
+    /// When it was read, by the store's clock.
+    at: UnixSeconds,
+}
+
+impl CachedQueue {
+    /// Keeps the record at `sequence` with `items` when it is newer than the view kept (or none
+    /// is kept). Answers whether it was kept.
+    fn offer(&mut self, sequence: u64, items: Vec<Item>, at: UnixSeconds) -> bool {
+        if self
+            .view
+            .as_ref()
+            .is_some_and(|view| view.sequence >= sequence)
+        {
+            return false;
+        }
+        self.view = Some(CachedView {
+            sequence,
+            items,
+            at,
+        });
+        true
     }
 }
 
