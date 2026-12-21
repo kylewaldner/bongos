@@ -1768,6 +1768,71 @@ pub async fn release(
     Ok(matches!(outcome, SwapOutcome::Written(_)))
 }
 
+/// Releases `task`, kept halted while the fix item `item` (named `<queue>#<seq>`) worked on it,
+/// once that item settled: one swap of the task's ref at the version read turns a record that
+/// nobody owns, is kept halted and whose note is held by `item` into an ordinary released
+/// record, with no kept state, its note no longer held and its tries counted from 0 again, and
+/// everything else it holds (its published result, finished leaves) kept. A lane then takes the
+/// task by the ordinary claim path. A record that is absent, owned, not halted or held by
+/// another item is left alone. A lost swap reads again ([`swap_with_retry`]). Answers whether
+/// the record was written.
+pub async fn release_held(
+    state: &dyn SharedState,
+    task: &TaskId,
+    item: &str,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<bool, StateError> {
+    let key = task_key(task).map_err(StateError::Denied)?;
+    let outcome = swap_with_retry(
+        state,
+        std::slice::from_ref(&key),
+        |fresh| {
+            let Some(record) = fresh.get(&key) else {
+                return Decision::GiveUp;
+            };
+            let Ok(current) = toml::from_str::<TaskClaim>(&record.body) else {
+                return Decision::GiveUp;
+            };
+            let halted = current
+                .kept()
+                .is_some_and(|kept| kept.state == OwnerState::Halted);
+            let Some(note) = current.note.as_ref() else {
+                return Decision::GiveUp;
+            };
+            if !halted || note.held_by.as_deref() != Some(item) {
+                return Decision::GiveUp;
+            }
+            let note = HostedNote {
+                attempts: 0,
+                held_by: None,
+                ..note.clone()
+            };
+            let next = TaskClaim {
+                state: None,
+                note: Some(note),
+                ..current
+            };
+            match toml::to_string(&next) {
+                Ok(body) => Decision::Writes(vec![RecordWrite {
+                    key: key.clone(),
+                    expected: Some(record.version.clone()),
+                    body: Some(body),
+                }]),
+                Err(_) => Decision::GiveUp,
+            }
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    let written = matches!(outcome, SwapOutcome::Written(_));
+    if written {
+        log::info!("lanes: released {task}, held by fix {item} until it settled");
+    }
+    Ok(written)
+}
+
 /// The results of `tree`'s tasks as their remote records carry them, by task id.
 pub fn tree_results(tree: &bongos_work_model::store::WorkTree) -> BTreeMap<String, ClaimResult> {
     tree.tasks()

@@ -1,10 +1,14 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bongos_pools_model::{ClaimBy, Item, ItemState, Link, LinkKind, Stamp};
-use bongos_project_repo::StateError;
-use bongos_project_repo_model::authority::{Provenance, RetryPolicy};
-use gpui::TestAppContext;
+use bongos_lanes::remote_claims::{TaskClaim, task_key};
+use bongos_lanes_model::{OwnerState, TaskId};
+use bongos_pools_model::{ClaimBy, Healing, Item, ItemState, Link, LinkKind, Stamp};
+use bongos_project_repo::{
+    Fresh, LedgerAppend, RecordWrite, SharedState, StateError, Swapped,
+};
+use bongos_project_repo_model::authority::{Provenance, RecordKey, RetryPolicy};
+use gpui::{Task, TestAppContext};
 
 use crate::remote_ledgers::ledger_key;
 use crate::remote_queues::{QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView, queue_key};
@@ -782,4 +786,200 @@ async fn a_remote_queue_without_dedupe_pushes_every_time(_cx: &mut TestAppContex
         assert_eq!(pushed.item.healing, None);
     }
     assert_eq!(record_items(&remote), 2);
+}
+
+/// Puts on `remote` the record of `task`, kept halted after two tries with its note held by the
+/// fix `item`.
+pub(crate) fn put_halted_for(remote: &FakeRemote, task: &str, item: &str) {
+    let body = format!(
+        "state = \"halted\"\n\n[note]\nattempts = 2\nclass = \"job-time-limit\"\ntree = \"tree-a\"\ncancels = 0\nheld_by = \"{item}\"\n"
+    );
+    remote.put(task_key(&TaskId::new(task)).unwrap(), &body);
+}
+
+/// The record of `task` on `remote`.
+pub(crate) fn task_record(remote: &FakeRemote, task: &str) -> Option<TaskClaim> {
+    remote
+        .body(&task_key(&TaskId::new(task)).unwrap())
+        .map(|body| toml::from_str(&body).unwrap())
+}
+
+/// Whether `task` is still kept halted for a fix on `remote`, and by which fix.
+pub(crate) fn held_for(remote: &FakeRemote, task: &str) -> Option<String> {
+    let record = task_record(remote, task)?;
+    if record.state != Some(OwnerState::Halted) {
+        return None;
+    }
+    record.note?.held_by
+}
+
+/// Whether `task`'s record on `remote` was released by its fix: no kept state, a note held by
+/// nobody with its tries counted from 0.
+pub(crate) fn released_by_fix(remote: &FakeRemote, task: &str) -> bool {
+    task_record(remote, task).is_some_and(|record| {
+        record.state.is_none()
+            && record
+                .note
+                .is_some_and(|note| note.held_by.is_none() && note.attempts == 0)
+    })
+}
+
+/// A `before` link to task `task`, stopped when `stopped`, stamped `stamp`.
+pub(crate) fn task_before(task: &str, stopped: bool, stamp: &Stamp) -> Link {
+    Link {
+        kind: LinkKind::Task,
+        id: task.to_string(),
+        name: task.to_string(),
+        started: true,
+        stopped,
+        added: stamp.clone(),
+    }
+}
+
+/// Enqueues on `desk` a fix whose `healing` is `healing` and that comes before each of the
+/// tasks of `before` (stopped when its flag is set), and takes it for this engine.
+async fn taken_fix(
+    desk: &RemoteQueueStore,
+    healing: bool,
+    before: &[(&str, bool)],
+) -> Item {
+    let pushed = desk.enqueue(QUEUE, "id-1", fields("fix"), "kim").await.unwrap();
+    let links: Vec<Link> = before
+        .iter()
+        .map(|(task, stopped)| task_before(task, *stopped, &pushed.pushed))
+        .collect();
+    desk.change_items(QUEUE, "linking", |items| {
+        items[0].before = links.clone();
+        items[0].healing = healing.then(Healing::default);
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+    desk.take(QUEUE, ClaimBy::Lane("build-1".to_string()), "run-1")
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+fn settled(item: &Item, state: ItemState) -> Item {
+    Item {
+        state,
+        claim: None,
+        ..item.clone()
+    }
+}
+
+#[gpui::test]
+async fn a_fix_settled_done_or_closed_releases_each_stopped_task_it_comes_before(
+    _cx: &mut TestAppContext,
+) {
+    for state in [ItemState::Done, ItemState::Closed] {
+        let remote = Arc::new(FakeRemote::default());
+        let desk = store(&remote, "desk", &Clock::new());
+        let fix = taken_fix(&desk, true, &[("t1", true), ("t2", false)]).await;
+        put_halted_for(&remote, "t1", "fixes#1");
+        put_halted_for(&remote, "t2", "fixes#1");
+
+        assert!(desk.settle(&settled(&fix, state)).await.unwrap());
+
+        assert_eq!(record(&remote).unwrap().items[0].item.state, state);
+        assert!(released_by_fix(&remote, "t1"), "{state:?}");
+        assert_eq!(
+            held_for(&remote, "t2"),
+            Some("fixes#1".to_string()),
+            "a link that did not stop is left alone"
+        );
+    }
+}
+
+#[gpui::test]
+async fn a_fix_that_reopens_or_is_exhausted_releases_nothing(_cx: &mut TestAppContext) {
+    for state in [ItemState::Open, ItemState::Exhausted] {
+        let remote = Arc::new(FakeRemote::default());
+        let desk = store(&remote, "desk", &Clock::new());
+        let fix = taken_fix(&desk, true, &[("t1", true)]).await;
+        put_halted_for(&remote, "t1", "fixes#1");
+
+        assert!(desk.settle(&settled(&fix, state)).await.unwrap());
+
+        assert_eq!(held_for(&remote, "t1"), Some("fixes#1".to_string()));
+    }
+}
+
+#[gpui::test]
+async fn an_item_without_healing_or_without_stopped_links_releases_nothing(
+    _cx: &mut TestAppContext,
+) {
+    // No healing record: self-healing never touched the item.
+    let remote = Arc::new(FakeRemote::default());
+    let desk = store(&remote, "desk", &Clock::new());
+    let fix = taken_fix(&desk, false, &[("t1", true)]).await;
+    put_halted_for(&remote, "t1", "fixes#1");
+    let reads = remote.reads_of(&task_key(&TaskId::new("t1")).unwrap());
+    assert!(desk.settle(&settled(&fix, ItemState::Done)).await.unwrap());
+    assert_eq!(held_for(&remote, "t1"), Some("fixes#1".to_string()));
+    assert_eq!(
+        remote.reads_of(&task_key(&TaskId::new("t1")).unwrap()),
+        reads,
+        "the task is not even read"
+    );
+
+    // First use: a healing item with no links at all settles alone.
+    let remote = Arc::new(FakeRemote::default());
+    let desk = store(&remote, "desk", &Clock::new());
+    let fix = taken_fix(&desk, true, &[]).await;
+    let swaps = remote.swaps();
+    assert!(desk.settle(&settled(&fix, ItemState::Done)).await.unwrap());
+    assert_eq!(remote.swaps(), swaps + 1, "only the queue's record is written");
+}
+
+/// A shared state whose swaps of task refs fail as if the remote could not be reached.
+struct TaskSwapsFail(Arc<FakeRemote>);
+
+impl SharedState for TaskSwapsFail {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Task<anyhow::Result<Fresh>> {
+        self.0.read_fresh(keys)
+    }
+
+    fn swap(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
+        if writes
+            .iter()
+            .any(|write| matches!(write.key, RecordKey::Task(_)))
+        {
+            return Task::ready(Err(StateError::RemoteUnreachable(
+                "the remote did not answer".to_string(),
+            )));
+        }
+        self.0.swap(writes)
+    }
+
+    fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>> {
+        self.0.append(append)
+    }
+}
+
+#[gpui::test]
+async fn a_failed_release_is_logged_and_the_settle_still_succeeds(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = RemoteQueueStore::new(
+        engine("desk"),
+        Arc::new(TaskSwapsFail(remote.clone())),
+        Arc::new(move || clock.seconds()),
+        RetryPolicy::default(),
+        Arc::new(InstantWaiter),
+        EXPIRY,
+    );
+    let fix = taken_fix(&desk, true, &[("t1", true)]).await;
+    put_halted_for(&remote, "t1", "fixes#1");
+
+    assert!(desk.settle(&settled(&fix, ItemState::Done)).await.unwrap());
+
+    let item = &record(&remote).unwrap().items[0];
+    assert_eq!((item.item.state, item.holder.clone()), (ItemState::Done, None));
+    assert_eq!(
+        held_for(&remote, "t1"),
+        Some("fixes#1".to_string()),
+        "the task stays held for a later pass"
+    );
 }
