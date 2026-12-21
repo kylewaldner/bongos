@@ -6,7 +6,8 @@
 # fails first:
 #   1. the release note of the commit's pull request: `- N/A` ends the run (release-fix merges always go on)
 #   2. preinstalled software removed, a 16 GB swap file
-#   3. the release tarball (script/bongos/bundle-linux, CARGO_BUILD_JOBS=2), uploaded as an artifact
+#   3. the release tarball and the headless archive (script/bongos/bundle-linux, CARGO_BUILD_JOBS=2), uploaded as one
+#      artifact
 #   4. smoke on that binary
 #   5. headless-verify: the commit's own script/bongos/headless-verify on the unpacked release directory, run only when
 #      the commit has that executable script (else the step passes as not-configured)
@@ -14,7 +15,8 @@
 #   7. the perf tests
 # Then, only when the verdict is a pass and the runner switch release_publish is on, a separate `publish` job (the only
 # one with contents: write) tags the commit with the next vMAJOR.MINOR.PATCH and publishes the tarball this run built
-# and tested as the latest GitHub release. The version comes from the existing v* tags and the release notes of the
+# and tested, with the headless archive of the same build (bongos-headless-X.Y.Z-linux-x86_64.tar.gz) and a SHA256SUMS
+# line for each, as the latest GitHub release. The version comes from the existing v* tags and the release notes of the
 # pull requests since the last one (an `- Added` note bumps the minor number, anything else the patch number; the
 # first release is v0.1.0; only the owner changes the major number, by making a tag). The tag is made with this
 # workflow's GITHUB_TOKEN, whose events start no workflow run, so release.yml (on v* tags) does not run for it. A
@@ -285,12 +287,17 @@ jobs:
         timeout-minutes: 160
         run: python3 "$AUTOPILOT_PRIVATE/autopilot/runner/release_job.py" step release-build
 
-      - name: Upload the tarball
+      # The headless archive (bundle-linux builds it in the same run; named only when the check computed a release
+      # version) travels in the tarball's artifact, so the publish job releases both. An empty `headless` output is an
+      # empty path line, which the upload ignores.
+      - name: Upload the tarball and the headless archive
         if: steps.notes.outputs.run == 'true' && steps.build.outputs.tarball != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: bongos-linux-x86_64-${{ env.IN_SHA }}
-          path: ${{ steps.build.outputs.tarball }}
+          path: |
+            ${{ steps.build.outputs.tarball }}
+            ${{ steps.build.outputs.headless }}
           if-no-files-found: error
           retention-days: 14
 
@@ -429,8 +436,8 @@ jobs:
           df -h /
           exit "$rc"
 
-  # A GitHub release of the build that passed: the tarball of this run (never rebuilt), tagged with the version the
-  # check computed. Only this job can write to the repository; it runs nothing from the checked commit.
+  # A GitHub release of the build that passed: the tarball and the headless archive of this run (never rebuilt), tagged
+  # with the version the check computed. Only this job can write to the repository; it runs nothing from the checked commit.
   publish:
     name: publish the release
     needs: release
