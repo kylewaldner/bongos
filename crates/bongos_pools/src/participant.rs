@@ -27,11 +27,10 @@ use bongos_lanes::{
     ExecutorWaiter, JobEngine, LANES_FILE, LANES_FOLDER, LANES_NAMESPACE, LaneTables,
     LanesSettings, RemoteAuthority,
 };
-use bongos_lanes_model::{LaneId, LaneState, PickGraph, from_work_tree};
+use bongos_lanes_model::{LaneId, LaneState, PickGraph};
 use bongos_pools_model::{PoolScope, QUEUES_NAMESPACE, parse_pools};
-use bongos_project_repo::{ProjectRepo, RepoEvent, StateEvent, StateWriter};
+use bongos_project_repo::{CommitId, ProjectRepo, RepoEvent, StateEvent, StateWriter, TreeRef};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
-use bongos_work_engine::WorkStore;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
 use futures::future::LocalBoxFuture;
@@ -44,7 +43,9 @@ use crate::checks::PoolsForChecks;
 use crate::goals::TaskGoals;
 use crate::guards::SystemGuardReaders;
 use crate::hooks::{Hooks, PoolsProfileSource, PoolsProfiles};
-use crate::queue_links::{LinkTasks, LinksReconciled, reconcile_local, reconcile_remote};
+use crate::queue_links::{
+    LinkTasks, LinksReconciled, reconcile_local, reconcile_remote, trusted_graph,
+};
 use crate::queues::{
     QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY, RemoteQueues,
     clear_refused, clear_refused_of_queues, pulled_queues, system_clock, take_exhausted_notices,
@@ -880,22 +881,49 @@ impl QueueWatch {
         (self.wake)(&self.project, cx);
     }
 
-    /// With `queues.links` on, reconciles the links of the project's queues with its pick graph
-    /// now ([`QueueWatch::reconcile_links_with`]); with it off nothing is read or written.
-    pub(crate) fn reconcile_links(&self, cx: &mut App) -> Task<()> {
+    /// With `queues.links` on, reconciles the links of the project's queues with the pick graph
+    /// of the verified commit `commit` ([`QueueWatch::reconcile_links_with`]); with it off nothing
+    /// is read or written. The tree is read from `repo` at `commit` itself (its definitions joined
+    /// with the current state), never from the Work view's last read, which may lag the commit or
+    /// hold a half-edited `task.toml`. A tree that cannot be read, or that [`trusted_graph`]
+    /// refuses, writes nothing; the next verified commit tries again.
+    pub(crate) fn reconcile_links(
+        &self,
+        repo: &ProjectRepo,
+        commit: &str,
+        cx: &mut App,
+    ) -> Task<()> {
         if !QueuesSettings::try_get(cx).is_some_and(|settings| settings.links) {
             return Task::ready(());
         }
-        let graph = WorkStore::global(cx)
-            .and_then(|store| store.read(cx).snapshot())
-            .and_then(|tree| {
-                from_work_tree(&tree, &self.project, &bongos_lanes::live_facts(&tree, cx))
-            })
-            .map(Arc::new);
+        let loading = repo.work_tree_at(TreeRef::Commit(CommitId(commit.to_string())), cx);
         let remote = cx
             .try_global::<RemoteQueues>()
             .and_then(|remotes| remotes.get(&self.project));
-        self.reconcile_links_with(graph, remote, system_clock()(), cx)
+        let watch = self.clone();
+        let commit = commit.to_string();
+        cx.spawn(async move |cx| {
+            let graph = match loading.await {
+                Ok(tree) => cx.update(|cx| {
+                    trusted_graph(&tree, &watch.project, &bongos_lanes::live_facts(&tree, cx))
+                }),
+                Err(error) => Err(format!("{error:#}")),
+            };
+            let graph = match graph {
+                Ok(graph) => Some(Arc::new(graph)),
+                Err(reason) => {
+                    log::warn!(
+                        "queues: the task graph of {} at {commit} is not trusted, so no link is \
+                         reconciled: {reason}",
+                        watch.project
+                    );
+                    return;
+                }
+            };
+            let reconciling =
+                cx.update(|cx| watch.reconcile_links_with(graph, remote, system_clock()(), cx));
+            reconciling.await;
+        })
     }
 
     /// Reconciles the links of the project's declared queues with `graph`
@@ -1059,6 +1087,9 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
                     }
                 }
             }
+            // The links' reconcile of the newest commit runs on its own, so a slow remote never
+            // holds up the next commit's queues; a newer commit drops the one still running.
+            let mut _reconciling: Option<Task<()>> = None;
             while let Some(event) = events.next().await {
                 let RepoEvent::VerifiedCommitChanged { commit } = event else {
                     continue;
@@ -1069,11 +1100,10 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
                 match read(commit.clone()).await {
                     Ok(texts) => {
                         // Then the items' links follow the new commit's task graph.
-                        let reconciling = cx.update(|cx| {
+                        _reconciling = Some(cx.update(|cx| {
                             queues.commit(&texts.queues, true, cx);
-                            queues.reconcile_links(cx)
-                        });
-                        reconciling.await;
+                            queues.reconcile_links(&repo, &commit, cx)
+                        }));
                     }
                     Err(error) => {
                         log::warn!("queues: reading the queues of commit {commit}: {error}")

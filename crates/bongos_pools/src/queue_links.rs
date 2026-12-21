@@ -22,11 +22,12 @@ use std::fmt;
 use std::sync::Arc;
 
 use bongos_lanes::GraphFacts;
-use bongos_lanes_model::PickGraph;
+use bongos_lanes_model::{LiveFacts, PickGraph, from_work_tree};
 use bongos_pools_model::links::{TaskFacts, item_name};
 use bongos_pools_model::{Item, ItemState, Link, LinkKind, QUEUES_NAMESPACE, Stamp, check_links};
 use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::DefinitionTree;
+use bongos_work_model::store::WorkTree;
 
 use crate::queues::{put_item, read_items, state_name};
 use crate::remote_queues::RemoteQueueStore;
@@ -330,6 +331,43 @@ impl LinksReconciled {
         self.notices.extend(other.notices);
         self.failed.extend(other.failed);
     }
+}
+
+/// The pick graph of `project` in `tree` (the tree of one verified commit), only when the tree
+/// can be trusted to name every task as that commit has it: a dropped link is never put back, so a
+/// tree where some task's `task.toml` (or the project's `project.toml`) failed to parse is refused
+/// with why, and the caller writes nothing. Such a task would be left out of the graph with
+/// everything under it, so its links would look removed, or kept at a stale parse.
+pub fn trusted_graph(
+    tree: &WorkTree,
+    project: &str,
+    live: &LiveFacts,
+) -> Result<PickGraph, String> {
+    let missing = || format!("no project {project} in the task tree");
+    let found = tree
+        .projects
+        .iter()
+        .find(|candidate| candidate.task.id() == Some(project) || candidate.slug == project)
+        .ok_or_else(missing)?;
+    for task in found.task.walk() {
+        let definition_error = task.errors.iter().find(|error| {
+            error
+                .path
+                .file_name()
+                .is_some_and(|name| name == "task.toml" || name == "project.toml")
+        });
+        if let Some(error) = definition_error {
+            return Err(format!(
+                "{} did not parse: {}",
+                error.path.display(),
+                error.reason
+            ));
+        }
+        if task.file.is_none() {
+            return Err(format!("the task at {} never parsed", task.dir.display()));
+        }
+    }
+    from_work_tree(tree, project, live).ok_or_else(missing)
 }
 
 /// Brings the links of the open and claimed `items` of one queue up to date with `tasks` (the

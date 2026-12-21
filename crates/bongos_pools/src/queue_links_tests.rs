@@ -16,7 +16,7 @@ use gpui::TestAppContext;
 use crate::lanes_tests::LaneBench;
 use crate::queue_links::{
     LINKS_OFF, LinkTasks, Links, LinksReconciled, TasksSource, reconcile_local, reconcile_remote,
-    resolve,
+    resolve, trusted_graph,
 };
 use crate::queues::{PushRefused, Queues};
 use crate::queues_tests::{FIXES, NOW, book, items, pulls_table, queues};
@@ -659,9 +659,9 @@ fn note_texts(item: &Item) -> Vec<&str> {
         .collect()
 }
 
-/// The watch of project `p`'s queues over `bench`, telling a person into the list it returns.
+/// The watch of project `p`'s queues over `writer`, telling a person into the list it returns.
 fn link_watch(
-    bench: &LaneBench,
+    writer: &Arc<StateWriter>,
 ) -> (
     crate::participant::QueueWatch,
     Rc<std::cell::RefCell<Vec<String>>>,
@@ -669,7 +669,7 @@ fn link_watch(
     let told: Rc<std::cell::RefCell<Vec<String>>> = Rc::default();
     let watch = crate::participant::QueueWatch {
         project: "p".to_string(),
-        writer: Arc::downgrade(&bench.writer),
+        writer: Arc::downgrade(writer),
         book: book("p", FIXES),
         claims: crate::queues::QueueClaims::default(),
         wake: Rc::new(|_: &str, _: &mut gpui::App| {}),
@@ -753,7 +753,7 @@ async fn a_graph_edit_that_makes_a_cycle_drops_the_before_entry_and_notifies(
     let mut docs = leaf("t3", "Docs", true);
     docs.edges.push(after_edge("t1"));
     let edited = graph_of(vec![leaf("t1", "Build", false), docs]);
-    let (watch, told) = link_watch(&bench);
+    let (watch, told) = link_watch(&bench.writer);
 
     cx.update(|cx| watch.reconcile_links_with(Some(edited), None, NOW.to_string(), cx))
         .await;
@@ -854,7 +854,7 @@ async fn with_no_live_item_with_links_nothing_is_written(_cx: &mut TestAppContex
     assert_eq!(record(&remote).unwrap().sequence, 1);
 }
 
-// Transient failure: no graph, or links off, write nothing; a swap that fails writes nothing and
+// Transient failure: no graph writes nothing; a swap that fails writes nothing and
 // the next reconcile does it.
 #[gpui::test]
 async fn a_failed_graph_load_or_swap_writes_nothing_and_the_next_run_retries(
@@ -867,12 +867,10 @@ async fn a_failed_graph_load_or_swap_writes_nothing_and_the_next_run_retries(
         .unwrap();
     let before = items(&bench.writer);
     let generation = bench.writer.generation().unwrap();
-    let (watch, told) = link_watch(&bench);
+    let (watch, told) = link_watch(&bench.writer);
 
     cx.update(|cx| watch.reconcile_links_with(None, None, NOW.to_string(), cx))
         .await;
-    // `queues.links` is not on here.
-    cx.update(|cx| watch.reconcile_links(cx)).await;
     assert_eq!(bench.writer.generation().unwrap(), generation);
     assert_eq!(items(&bench.writer), before);
 
@@ -959,4 +957,201 @@ async fn a_remote_reconcile_by_two_engines_converges(cx: &mut TestAppContext) {
             "link to Build dropped: the task was removed"
         ]
     );
+}
+
+// The participant's reconcile end to end, over a real project repository.
+
+const TOP: &str =
+    "schema = 1\nid = \"top\"\ngoal = \"top\"\nkind = \"other\"\ncreated = 2026-01-01T10:00:00Z\n";
+
+fn task_toml(id: &str, goal: &str) -> String {
+    format!(
+        "schema = 1\nid = \"{id}\"\ngoal = \"{goal}\"\nkind = \"other\"\ncreated = 2026-01-01T10:00:00Z\n"
+    )
+}
+
+/// Writes `text` at `path` under the definitions of `repo`, commits it on master and answers the
+/// new commit.
+async fn commit_definition(
+    repo: &bongos_project_repo::ProjectRepo,
+    path: &str,
+    text: &str,
+) -> String {
+    let repository = &repo.location().repository;
+    std::fs::write(
+        repository
+            .join(bongos_project_repo_model::layout::DEFINITIONS_DIR)
+            .join(path),
+        text,
+    )
+    .unwrap();
+    let git = bongos_project_repo::Git::locate().unwrap().isolated();
+    git.commit_all(
+        repository,
+        "edit",
+        &bongos_project_repo::Identity::default(),
+    )
+    .await
+    .unwrap();
+    git.rev_parse(repository, bongos_project_repo::MAIN_BRANCH)
+        .await
+        .unwrap()
+}
+
+/// A project repository `p` whose first commit has Build (`t1`) and Docs (`t3`), its state store
+/// holding one `fixes` item that waits on Build, and the watch of its queues.
+async fn linked_project(
+    root: &std::path::Path,
+) -> (
+    bongos_project_repo::ProjectRepo,
+    Arc<StateWriter>,
+    crate::participant::QueueWatch,
+    Rc<std::cell::RefCell<Vec<String>>>,
+) {
+    let build = task_toml("t1", "Build");
+    let docs = task_toml("t3", "Docs");
+    let repo = crate::test_support::project_with(
+        root,
+        &[
+            ("task.toml", TOP),
+            ("tasks/build/task.toml", &build),
+            ("tasks/docs/task.toml", &docs),
+        ],
+    )
+    .await;
+    let writer = repo
+        .state()
+        .and_then(|state| state.writer())
+        .unwrap()
+        .clone();
+    linked(&writer)
+        .push("fixes", text("a"), None, links(&[], &["t1"]), "kim")
+        .unwrap();
+    let (watch, told) = link_watch(&writer);
+    (repo, writer, watch, told)
+}
+
+fn links_setting(on: bool, cx: &mut TestAppContext) {
+    use settings::Settings as _;
+    cx.update(|cx| {
+        if !cx.has_global::<settings::SettingsStore>() {
+            let store = settings::SettingsStore::test(cx);
+            cx.set_global(store);
+            crate::QueuesSettings::register(cx);
+        }
+        crate::QueuesSettings::override_global(
+            crate::QueuesSettings {
+                max_attempts: 3,
+                failures_kept: 5,
+                links: on,
+            },
+            cx,
+        );
+    });
+}
+
+// With `queues.links` on, the graph is read from the repository at the new verified commit and
+// a goal rename there renames the link; with it off nothing is read or written.
+#[gpui::test]
+async fn a_new_verified_commits_tree_reconciles_the_links_when_they_are_on(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let root = tempfile::TempDir::new().unwrap();
+    let (repo, writer, watch, told) = linked_project(root.path()).await;
+    let renamed =
+        commit_definition(&repo, "tasks/build/task.toml", &task_toml("t1", "Build it")).await;
+    let before = items(&writer);
+    let generation = writer.generation().unwrap();
+
+    cx.update(|cx| watch.reconcile_links(&repo, &renamed, cx))
+        .await;
+    links_setting(false, cx);
+    cx.update(|cx| watch.reconcile_links(&repo, &renamed, cx))
+        .await;
+    assert_eq!(writer.generation().unwrap(), generation, "links are off");
+    assert_eq!(items(&writer), before);
+
+    links_setting(true, cx);
+    cx.update(|cx| watch.reconcile_links(&repo, &renamed, cx))
+        .await;
+    let item = &items(&writer)[0];
+    assert_eq!(
+        linked_ids(&item.after),
+        vec![(LinkKind::Task, "t1".to_string())]
+    );
+    assert_eq!(item.after[0].name, "Build it");
+    assert_eq!(note_texts(item), ["link renamed: Build is now Build it"]);
+    assert!(told.borrow().is_empty());
+}
+
+// A tree that cannot be trusted writes nothing: a commit whose Build `task.toml` does not parse
+// (Build would look removed), and a commit the repository does not have.
+#[gpui::test]
+async fn an_untrusted_task_tree_writes_nothing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::TempDir::new().unwrap();
+    let (repo, writer, watch, told) = linked_project(root.path()).await;
+    links_setting(true, cx);
+    let half = commit_definition(&repo, "tasks/build/task.toml", "schema = 1\nid = ").await;
+    let before = items(&writer);
+    let generation = writer.generation().unwrap();
+
+    cx.update(|cx| watch.reconcile_links(&repo, &half, cx))
+        .await;
+    cx.update(|cx| watch.reconcile_links(&repo, &"0".repeat(40), cx))
+        .await;
+
+    assert_eq!(writer.generation().unwrap(), generation);
+    assert_eq!(items(&writer), before);
+    assert!(told.borrow().is_empty());
+}
+
+// The graph is trusted only when every task of the project parsed: a task with no parse, or a
+// `task.toml` that failed to parse again (its last good parse is stale), refuses the graph.
+#[gpui::test]
+async fn a_task_that_did_not_parse_makes_the_graph_untrusted(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = tempfile::TempDir::new().unwrap();
+    let (repo, _writer, _watch, _told) = linked_project(root.path()).await;
+    let commit = repo.verified_commit().unwrap().unwrap();
+    let tree = repo
+        .load_work_tree_at(&bongos_project_repo::TreeRef::Commit(commit))
+        .await
+        .unwrap();
+    let live = bongos_lanes_model::LiveFacts::default();
+    let graph = trusted_graph(&tree, "p", &live).unwrap();
+    assert!(graph.task(&TaskId::new("t1")).is_some());
+
+    let mut never = tree.clone();
+    never.projects[0].task.children[0].file = None;
+    assert!(
+        trusted_graph(&never, "p", &live)
+            .unwrap_err()
+            .contains("never parsed")
+    );
+
+    let mut stale = tree.clone();
+    let child = &mut stale.projects[0].task.children[1];
+    child.errors.push(bongos_work_model::store::FileError {
+        path: child.dir.join("task.toml"),
+        line: Some(2),
+        reason: "expected a value".to_string(),
+    });
+    assert!(
+        trusted_graph(&stale, "p", &live)
+            .unwrap_err()
+            .contains("did not parse")
+    );
+
+    // A bad `artifacts.toml` leaves the definition whole.
+    let mut artifacts = tree.clone();
+    let child = &mut artifacts.projects[0].task.children[0];
+    child.errors.push(bongos_work_model::store::FileError {
+        path: child.dir.join("artifacts.toml"),
+        line: None,
+        reason: "expected a table".to_string(),
+    });
+    assert!(trusted_graph(&artifacts, "p", &live).is_ok());
+    assert!(trusted_graph(&tree, "q", &live).is_err());
 }
