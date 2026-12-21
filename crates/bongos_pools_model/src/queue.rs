@@ -117,9 +117,61 @@ pub struct Item {
     pub unattended: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<ItemRefusal>,
+    /// Links to tasks or items that must finish before this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub before: Vec<Link>,
+    /// Links to tasks or items that come after this one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub after: Vec<Link>,
+    /// The latest notes about link changes, oldest first, at most `MAX_LINK_NOTES`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub link_notes: Vec<LinkNote>,
+}
+
+/// How many link notes an item keeps.
+pub const MAX_LINK_NOTES: usize = 10;
+
+/// What a link points at.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LinkKind {
+    Task,
+    Item,
+}
+
+/// A link from an item to a task or another item.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Link {
+    pub kind: LinkKind,
+    /// A task id or an item id (a UUID v7).
+    pub id: String,
+    /// Display name only.
+    pub name: String,
+    /// A `before` task that had already started when it was linked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub started: bool,
+    /// Who linked it and when.
+    pub added: Stamp,
+}
+
+/// A note about a change to an item's links.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LinkNote {
+    pub text: String,
+    pub at: String,
 }
 
 impl Item {
+    /// Appends a link note, keeping only the last `MAX_LINK_NOTES`.
+    pub fn push_note(&mut self, text: impl Into<String>, at: impl Into<String>) {
+        self.link_notes.push(LinkNote {
+            text: text.into(),
+            at: at.into(),
+        });
+        let extra = self.link_notes.len().saturating_sub(MAX_LINK_NOTES);
+        self.link_notes.drain(..extra);
+    }
+
     /// The key the item is kept under.
     pub fn key(&self) -> String {
         item_key(&self.queue, self.seq)
