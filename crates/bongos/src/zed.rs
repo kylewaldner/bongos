@@ -3157,7 +3157,6 @@ mod tests {
     use languages::{markdown_lang, rust_lang};
     use pretty_assertions::{assert_eq, assert_ne};
     use project::{Project, ProjectPath};
-    use prompt_store::PromptBuilder;
     use semver::Version;
     use serde_json::json;
     use settings::{SaturatingBool, SettingsStore, watch_config_file};
@@ -5875,7 +5874,6 @@ mod tests {
                 "icon_theme_selector",
                 "image_viewer",
                 "inbox",
-                "inline_assistant",
                 "isearch",
                 "java",
                 "journal",
@@ -6256,7 +6254,6 @@ mod tests {
             image_viewer::init(cx);
             language_model::init(cx);
             language_models::init(app_state.client.clone(), cx);
-            let prompt_builder = PromptBuilder::load(app_state.fs.clone(), false, cx);
             project::AgentRegistryStore::init_global(
                 cx,
                 app_state.fs.clone(),
@@ -6264,7 +6261,6 @@ mod tests {
             );
             agent_ui::init(
                 app_state.fs.clone(),
-                prompt_builder,
                 app_state.languages.clone(),
                 true,
                 false,
@@ -6487,7 +6483,7 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_new_workspace_has_no_agent_panel_or_sidebar(cx: &mut gpui::TestAppContext) {
+    async fn test_new_workspace_has_no_sidebar(cx: &mut gpui::TestAppContext) {
         let app_state = init_test(cx);
         cx.update(init);
         let project = Project::test(app_state.fs.clone(), [], cx).await;
@@ -6496,38 +6492,9 @@ mod tests {
         cx.run_until_parked();
 
         window
-            .update(cx, |multi_workspace, _, cx| {
+            .update(cx, |multi_workspace, _, _cx| {
                 assert!(multi_workspace.sidebar().is_none());
                 assert!(!multi_workspace.sidebar_open());
-                let workspace = multi_workspace.workspace().clone();
-                workspace.read_with(cx, |workspace, cx| {
-                    assert!(workspace.panel::<agent_ui::AgentPanel>(cx).is_none());
-                });
-            })
-            .unwrap();
-    }
-
-    #[gpui::test]
-    async fn test_editor_toolbar_has_no_agent_diff_toolbar(cx: &mut gpui::TestAppContext) {
-        let app_state = init_test(cx);
-        cx.update(init);
-        let project = Project::test(app_state.fs.clone(), [], cx).await;
-        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-
-        cx.run_until_parked();
-
-        window
-            .update(cx, |multi_workspace, _, cx| {
-                let workspace = multi_workspace.workspace().clone();
-                workspace.read_with(cx, |workspace, cx| {
-                    let toolbar = workspace.active_pane().read(cx).toolbar().read(cx);
-                    assert!(toolbar.item_of_type::<QuickActionBar>().is_some());
-                    assert!(
-                        toolbar
-                            .item_of_type::<agent_ui::AgentDiffToolbar>()
-                            .is_none()
-                    );
-                });
             })
             .unwrap();
     }
