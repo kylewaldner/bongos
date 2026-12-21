@@ -544,17 +544,38 @@ impl RemoteQueueStore {
                     return Ok(None);
                 };
                 remote.holder = None;
-                remote.item = Item {
-                    refused: None,
-                    ..item.clone()
-                };
-                Ok(Some(()))
+                let read = std::mem::replace(
+                    &mut remote.item,
+                    Item {
+                        refused: None,
+                        ..item.clone()
+                    },
+                );
+                // The item as written, with each stopped task link of the record read that the
+                // copy lacks or has not stopped (a stop added on the remote after the take), so
+                // its task is released too.
+                let mut released = remote.item.clone();
+                for link in read.before {
+                    if link.kind != LinkKind::Task || !link.stopped {
+                        continue;
+                    }
+                    match released
+                        .before
+                        .iter_mut()
+                        .find(|kept| kept.kind == LinkKind::Task && kept.id == link.id)
+                    {
+                        Some(kept) => kept.stopped = true,
+                        None => released.before.push(link),
+                    }
+                }
+                Ok(Some(released))
             })
             .await?;
-        if settled.is_some() {
-            self.release_held_tasks(item).await;
-        }
-        Ok(settled.is_some())
+        let Some(released) = settled else {
+            return Ok(false);
+        };
+        self.release_held_tasks(&released).await;
+        Ok(true)
     }
 
     /// Releases each task that the fix `item` held halted while it worked on it, now that the item
@@ -565,7 +586,7 @@ impl RemoteQueueStore {
         if item.healing.is_none() || !matches!(item.state, ItemState::Done | ItemState::Closed) {
             return;
         }
-        let name = format!("{}#{}", item.queue, item.seq);
+        let name = bongos_pools_model::links::item_name(item);
         for link in &item.before {
             if link.kind != LinkKind::Task || !link.stopped {
                 continue;

@@ -934,6 +934,36 @@ async fn an_item_without_healing_or_without_stopped_links_releases_nothing(
     );
 }
 
+#[gpui::test]
+async fn a_stop_added_on_the_remote_after_the_take_is_released_when_the_fix_settles(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = store(&remote, "desk", &Clock::new());
+    // This engine's copy comes before t2 without having stopped it, and knows nothing of t1.
+    let fix = taken_fix(&desk, true, &[("t2", false)]).await;
+    desk.change_items(QUEUE, "stopping", |items| {
+        let stamp = items[0].pushed.clone();
+        items[0].before = vec![
+            task_before("t1", true, &stamp),
+            task_before("t2", true, &stamp),
+        ];
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+    put_halted_for(&remote, "t1", "fixes#1");
+    put_halted_for(&remote, "t2", "fixes#1");
+
+    assert!(desk.settle(&settled(&fix, ItemState::Done)).await.unwrap());
+
+    assert!(released_by_fix(&remote, "t1"), "a link the copy lacks");
+    assert!(
+        released_by_fix(&remote, "t2"),
+        "a link the copy has not stopped"
+    );
+}
+
 /// A shared state whose swaps of task refs fail as if the remote could not be reached.
 struct TaskSwapsFail(Arc<FakeRemote>);
 

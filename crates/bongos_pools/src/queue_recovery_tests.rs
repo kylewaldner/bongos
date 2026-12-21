@@ -1612,6 +1612,104 @@ async fn a_lane_settling_its_fix_done_releases_the_task_the_fix_held(cx: &mut Te
     );
 }
 
+/// The remote of a test whose queue swaps can be made to fail, and that notes the state of item 1
+/// of `fixes` on the record each time a task ref is swapped (a release).
+#[derive(Default)]
+struct ReleaseWatch {
+    remote: Arc<crate::remote_test_support::FakeRemote>,
+    queue_swaps_fail: std::sync::Mutex<bool>,
+    fix_at_release: std::sync::Mutex<Vec<Option<ItemState>>>,
+}
+
+impl ReleaseWatch {
+    fn fix_state(&self) -> Option<ItemState> {
+        let key = crate::remote_queues::queue_key("fixes").unwrap();
+        let body = self.remote.body(&key)?;
+        let record: crate::remote_queues::QueueRecord = toml::from_str(&body).unwrap();
+        record
+            .items
+            .iter()
+            .find(|remote| remote.item.seq == 1)
+            .map(|remote| remote.item.state)
+    }
+}
+
+impl bongos_project_repo::SharedState for ReleaseWatch {
+    fn read_fresh(
+        &self,
+        keys: &[bongos_project_repo_model::authority::RecordKey],
+    ) -> gpui::Task<anyhow::Result<bongos_project_repo::Fresh>> {
+        self.remote.read_fresh(keys)
+    }
+
+    fn swap(
+        &self,
+        writes: Vec<bongos_project_repo::RecordWrite>,
+    ) -> gpui::Task<Result<bongos_project_repo::Swapped, bongos_project_repo::StateError>> {
+        use bongos_project_repo_model::authority::RecordKey;
+        if writes
+            .iter()
+            .any(|write| matches!(write.key, RecordKey::Task(_)))
+        {
+            let state = self.fix_state();
+            self.fix_at_release.lock().unwrap().push(state);
+        }
+        if *self.queue_swaps_fail.lock().unwrap()
+            && writes
+                .iter()
+                .any(|write| matches!(write.key, RecordKey::Queue(_)))
+        {
+            return gpui::Task::ready(Err(bongos_project_repo::StateError::RemoteUnreachable(
+                "the remote did not answer".to_string(),
+            )));
+        }
+        self.remote.swap(writes)
+    }
+
+    fn append(
+        &self,
+        append: bongos_project_repo::LedgerAppend,
+    ) -> gpui::Task<Result<(), bongos_project_repo::StateError>> {
+        self.remote.append(append)
+    }
+}
+
+/// This engine's queues over `watch`, as [`remote_store`].
+fn watched_store(watch: &Arc<ReleaseWatch>) -> Arc<crate::remote_queues::RemoteQueueStore> {
+    let clock = crate::remote_test_support::Clock::new();
+    Arc::new(crate::remote_queues::RemoteQueueStore::new(
+        crate::remote_test_support::engine("desk"),
+        watch.clone(),
+        Arc::new(move || clock.seconds()),
+        bongos_project_repo_model::authority::RetryPolicy::default(),
+        Arc::new(crate::remote_test_support::InstantWaiter),
+        600,
+    ))
+}
+
+/// Pushes fixes 1 and 2 onto the remote `desk` (1 with a self-healing record, 2 without), each
+/// coming before the stopped task `t1`, with a local copy of fix 1 open in `writer`.
+async fn remote_fixes(desk: &crate::remote_queues::RemoteQueueStore, writer: &StateWriter) {
+    for seq in [1, 2] {
+        let fields = std::collections::BTreeMap::from([("test".to_string(), "t".to_string())]);
+        let pushed = desk
+            .enqueue("fixes", &format!("id-{seq}"), fields, "kim")
+            .await
+            .unwrap();
+        assert_eq!(pushed.seq, seq);
+    }
+    desk.change_items("fixes", "linking", |items| {
+        for item in items.iter_mut() {
+            let healing = item.seq == 1;
+            healing_fix(item, healing);
+        }
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+    put_item(writer, 1, &[("test", "t")]);
+}
+
 #[gpui::test]
 async fn closing_a_fix_by_hand_releases_the_task_it_held_only_under_a_remote_authority(
     _cx: &mut TestAppContext,
@@ -1620,12 +1718,10 @@ async fn closing_a_fix_by_hand_releases_the_task_it_held_only_under_a_remote_aut
 
     let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
     let book = book("p", FIXES);
-    for seq in [1, 2, 3] {
-        put_item(&bench.writer, seq, &[("test", "t")]);
-        let mut item = stored(&bench.writer, seq);
-        healing_fix(&mut item, seq != 2);
-        put(&bench.writer, &item);
-    }
+    put_item(&bench.writer, 3, &[("test", "t")]);
+    let mut item = stored(&bench.writer, 3);
+    healing_fix(&mut item, true);
+    put(&bench.writer, &item);
 
     // A purely local project has no remote to release on: the close goes through quietly.
     let local = queues("p", &bench.writer, &book);
@@ -1634,21 +1730,63 @@ async fn closing_a_fix_by_hand_releases_the_task_it_held_only_under_a_remote_aut
         ItemState::Closed
     );
 
-    let remote = Arc::new(crate::remote_test_support::FakeRemote::default());
-    let shared = queues("p", &bench.writer, &book).with_remote(Some(remote_store(&remote)));
+    let watch = Arc::new(ReleaseWatch::default());
+    let desk = watched_store(&watch);
+    remote_fixes(&desk, &bench.writer).await;
+    let shared = queues("p", &bench.writer, &book).with_remote(Some(desk.clone()));
     // An item without a self-healing record releases nothing.
-    put_halted_for(&remote, "t1", "fixes#2");
-    shared.close("fixes", 2, "kim", "fixed").unwrap();
-    assert_eq!(held_for(&remote, "t1"), Some("fixes#2".to_string()));
+    put_halted_for(&watch.remote, "t1", "fixes#2");
+    shared
+        .close_shared("fixes", 2, "kim", "fixed")
+        .await
+        .unwrap();
+    assert_eq!(held_for(&watch.remote, "t1"), Some("fixes#2".to_string()));
+    assert!(watch.fix_at_release.lock().unwrap().is_empty());
 
-    put_halted_for(&remote, "t1", "fixes#1");
+    put_halted_for(&watch.remote, "t1", "fixes#1");
     let closed = shared.close("fixes", 1, "kim", "fixed").unwrap();
 
     assert_eq!(closed.state, ItemState::Closed);
+    let view = desk.view("fixes").await.unwrap();
+    assert_eq!(view.items[0].item, closed, "the record is closed");
     assert_eq!(
-        stored(&bench.writer, 1),
-        closed,
-        "the item's own write comes first"
+        *watch.fix_at_release.lock().unwrap(),
+        vec![Some(ItemState::Closed)],
+        "the record is closed before the task is released"
     );
-    assert!(released_by_fix(&remote, "t1"));
+    let copy = stored(&bench.writer, 1);
+    assert_eq!(
+        (copy.state, copy.ended),
+        (ItemState::Closed, closed.ended),
+        "this store's copy agrees"
+    );
+    assert!(released_by_fix(&watch.remote, "t1"));
+}
+
+#[gpui::test]
+async fn a_fix_whose_remote_close_fails_releases_nothing(_cx: &mut TestAppContext) {
+    use crate::remote_queues_tests::{held_for, put_halted_for};
+
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let watch = Arc::new(ReleaseWatch::default());
+    let desk = watched_store(&watch);
+    remote_fixes(&desk, &bench.writer).await;
+    let shared = queues("p", &bench.writer, &book).with_remote(Some(desk.clone()));
+    put_halted_for(&watch.remote, "t1", "fixes#1");
+    *watch.queue_swaps_fail.lock().unwrap() = true;
+
+    let error = shared
+        .close_shared("fixes", 1, "kim", "fixed")
+        .await
+        .unwrap_err();
+
+    assert!(format!("{error:#}").contains("did not answer"), "{error:#}");
+    assert!(
+        watch.fix_at_release.lock().unwrap().is_empty(),
+        "no task ref is written"
+    );
+    assert_eq!(held_for(&watch.remote, "t1"), Some("fixes#1".to_string()));
+    assert_eq!(watch.fix_state(), Some(ItemState::Open));
+    assert_eq!(stored(&bench.writer, 1).state, ItemState::Open);
 }

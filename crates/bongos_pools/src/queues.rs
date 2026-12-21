@@ -1362,35 +1362,68 @@ impl Queues {
     }
 
     /// `queue: close`: item `seq` of `queue`, open or exhausted, is closed by `by` with
-    /// `reason`. A claimed item is refused: its run is cancelled first.
+    /// `reason`. A claimed item is refused: its run is cancelled first. Under a remote authority
+    /// this is [`Queues::close_shared`], awaited here.
     pub fn close(&self, queue: &str, seq: u64, by: &str, reason: &str) -> Result<Item> {
-        let at = (self.parts.now)();
-        let item = self.change_item(queue, seq, |item| match item.state {
-            ItemState::Open | ItemState::Exhausted => {
-                item.state = ItemState::Closed;
-                item.claim = None;
-                item.ended = Some(Ended {
-                    by: by.to_string(),
-                    at,
-                    why: reason.to_string(),
-                });
-                Ok(())
-            }
-            ItemState::Claimed => anyhow::bail!(
-                "item {seq} of {queue} is {}; cancel its run first",
-                claim_text(item)
-            ),
-            state => anyhow::bail!(
-                "item {seq} of {queue} is {}; only an open or exhausted item is closed",
-                state_name(state)
-            ),
-        })?;
-        log::info!("queues: {by} closed item {seq} of {queue}: {reason}");
-        // A closed fix no longer holds the tasks it stopped; with no remote there is none held.
-        if let Some(remote) = &self.remote {
-            futures::executor::block_on(remote.release_held_tasks(&item));
+        if self.remote.is_some() {
+            return futures::executor::block_on(self.close_shared(queue, seq, by, reason));
         }
+        let at = (self.parts.now)();
+        let item = self.change_item(queue, seq, |item| close_in(item, by, &at, reason))?;
+        log::info!("queues: {by} closed item {seq} of {queue}: {reason}");
         Ok(item)
+    }
+
+    /// [`Queues::close`] on a project whose queues are on the remote authority: the item is
+    /// closed on its queue's record in one swap, checked against that record as read, then on
+    /// this store's copy when it has one. Only once the swap has landed is each task the fix held
+    /// released ([`RemoteQueueStore::release_held_tasks`]); a swap that fails closes and releases
+    /// nothing, and says why.
+    pub async fn close_shared(
+        &self,
+        queue: &str,
+        seq: u64,
+        by: &str,
+        reason: &str,
+    ) -> Result<Item> {
+        let Some(remote) = &self.remote else {
+            return self.close(queue, seq, by, reason);
+        };
+        let at = (self.parts.now)();
+        let closed = remote
+            .change_items(queue, "closing an item of", |items| {
+                let item = items
+                    .iter_mut()
+                    .find(|item| item.seq == seq)
+                    .with_context(|| format!("queue {queue} has no item {seq}"))?;
+                close_in(item, by, &at, reason)?;
+                Ok(Some(item.clone()))
+            })
+            .await
+            .inspect_err(|error| {
+                log::warn!(
+                    "queues: closing item {seq} of {queue} on the remote, nothing released: {error:#}"
+                );
+            })?
+            .context("a close always writes")?;
+        // This store's copy, when this engine settled one, agrees with the record.
+        let has_copy = self.items(queue).is_ok_and(|items| {
+            items.iter().any(|item| {
+                item.seq == seq && matches!(item.state, ItemState::Open | ItemState::Exhausted)
+            })
+        });
+        if has_copy
+            && let Err(error) = self.change_item(queue, seq, |item| close_in(item, by, &at, reason))
+        {
+            log::warn!("queues: closing this store's copy of item {seq} of {queue}: {error:#}");
+        }
+        log::info!(
+            "queues: {by} closed item {seq} of {queue} of {} on the remote: {reason}",
+            self.parts.project
+        );
+        // A closed fix no longer holds the tasks it stopped.
+        remote.release_held_tasks(&closed).await;
+        Ok(closed)
     }
 
     /// `queue: link`: adds `links` to the item `reference` names (see [`Queues::find_item`]), by
@@ -1646,6 +1679,32 @@ impl Queues {
         self.parts
             .writer
             .read(|read| read_items(&read.kv(QUEUES_NAMESPACE), queue))
+    }
+}
+
+/// Closes `item`, open or exhausted, by `by` at `at` with `reason`; a claimed or ended item is
+/// refused.
+fn close_in(item: &mut Item, by: &str, at: &str, reason: &str) -> Result<()> {
+    let (queue, seq) = (item.queue.clone(), item.seq);
+    match item.state {
+        ItemState::Open | ItemState::Exhausted => {
+            item.state = ItemState::Closed;
+            item.claim = None;
+            item.ended = Some(Ended {
+                by: by.to_string(),
+                at: at.to_string(),
+                why: reason.to_string(),
+            });
+            Ok(())
+        }
+        ItemState::Claimed => anyhow::bail!(
+            "item {seq} of {queue} is {}; cancel its run first",
+            claim_text(item)
+        ),
+        state => anyhow::bail!(
+            "item {seq} of {queue} is {}; only an open or exhausted item is closed",
+            state_name(state)
+        ),
     }
 }
 
