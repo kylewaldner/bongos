@@ -31,6 +31,7 @@ pub(crate) fn links(before: &[&str], after: &[&str]) -> Links {
     Links {
         before: before.iter().map(|text| text.to_string()).collect(),
         after: after.iter().map(|text| text.to_string()).collect(),
+        stopped: false,
     }
 }
 

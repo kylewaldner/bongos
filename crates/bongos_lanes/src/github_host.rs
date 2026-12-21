@@ -304,6 +304,18 @@ pub type PassWatchFactory =
 pub type PassQueuesFactory =
     Rc<dyn Fn(&bongos_lanes_model::LaneTable, &[String], &mut App) -> Vec<String>>;
 
+/// Builds the sink a stopped hosted run is filed through, for the project with id `project`
+/// under its `[self_healing]` table (the pools crate, which sits above this one, owns the queues
+/// the stops are filed in); `None` while self-healing is off or the queue cannot be reached, and
+/// the caller then keeps today's behavior.
+pub type StopSinkFactory = Rc<
+    dyn Fn(
+        &str,
+        &bongos_hosted_model::SelfHealing,
+        &mut App,
+    ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink>>,
+>;
+
 #[derive(Default)]
 struct HostedHooks {
     observers: Vec<HostedSettingsObserver>,
@@ -312,6 +324,7 @@ struct HostedHooks {
     pass_triggers: Option<PassTriggersFactory>,
     pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
+    stop_sink: Option<StopSinkFactory>,
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
     /// The projects whose hosted settings are re-read on every repository event.
@@ -351,6 +364,23 @@ pub fn set_pass_queues(factory: PassQueuesFactory, cx: &mut App) {
 /// above this one, knows the shipped declarations and the watch settings).
 pub fn set_pass_watch(factory: PassWatchFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().pass_watch = Some(factory);
+}
+
+/// Sets what builds the sink stops are filed through (the pools crate, which sits above this one,
+/// files them in the fix queue).
+pub fn set_stop_sink(factory: StopSinkFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().stop_sink = Some(factory);
+}
+
+/// The sink to file stops of `project` through, or `None` when none is set, self-healing is off
+/// or the queue is not ready.
+pub fn stop_sink(
+    project: &str,
+    settings: &bongos_hosted_model::SelfHealing,
+    cx: &mut App,
+) -> Option<Box<dyn bongos_hosted_model::healing::StopSink>> {
+    let factory = cx.default_global::<HostedHooks>().stop_sink.clone()?;
+    factory(project, settings, cx)
 }
 
 /// Tells the observers `settings` of `project` when they differ from the last told.

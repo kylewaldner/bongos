@@ -3612,6 +3612,7 @@ dependencies = [
  "bongos_engine_host",
  "bongos_forge",
  "bongos_hosted",
+ "bongos_hosted_model",
  "bongos_lanes",
  "bongos_lanes_model",
  "bongos_pools_model",
