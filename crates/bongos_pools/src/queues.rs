@@ -8,7 +8,9 @@
 //!   pattern with "item fields hold no secret", and writes the item and its sequence number in one
 //!   writer transaction. A refused push writes nothing. A push is never a landing and makes no
 //!   working copy; the state store tells its subscribers with `StateEvent::Changed` naming the
-//!   namespace `queues`.
+//!   namespace `queues`. On a queue that declares `dedupe`, a push whose dedupe field matches a
+//!   live item folds into that item (a stop added, its count bumped) in the same transaction
+//!   instead of writing a new one ([`Queues::push_folding`] says which it was).
 //! - [`QueuePulls`] is a pick extension. For a free lane it walks the lane kind's `pulls` entries
 //!   of one priority in the order written (`before_picker` before the picker, `after_picker` only
 //!   when the picker found nothing) and takes the oldest open item that is eligible: its task (when
@@ -849,6 +851,54 @@ fn count_failure(
     }
 }
 
+/// What a push came to: the item written, and whether the push was folded into a live item of a
+/// queue that declares `dedupe` (then `item` is that item, with the push's stop added) instead of
+/// adding a new one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pushed {
+    pub item: Item,
+    pub folded: bool,
+}
+
+/// How a push onto a queue that declares `dedupe` folds: the queue's declaration, and how many
+/// stops a folded item keeps.
+#[derive(Clone, Copy)]
+pub(crate) struct Dedupe<'a> {
+    pub decl: &'a QueueDecl,
+    pub kept: usize,
+}
+
+impl Dedupe<'_> {
+    /// The live item of the queue's `items` that a push with `fields` folds into, as a copy to
+    /// change, or `None` when the push is a new item.
+    pub(crate) fn target(&self, items: &[Item], fields: &BTreeMap<String, String>) -> Option<Item> {
+        bongos_pools_model::target(items, self.decl, fields).cloned()
+    }
+
+    /// Adds the stop of a push with `fields`, pushed at `at`, to `into`, the item it folds into.
+    /// The push's links are not merged here: they are resolved and checked against `into` itself
+    /// first ([`add_links`]), so a self-link, a cycle or a state that takes no links is judged on
+    /// the item folded into.
+    pub(crate) fn add_stop(&self, into: &mut Item, fields: &BTreeMap<String, String>, at: &str) {
+        bongos_pools_model::fold(into, fields, (&[], &[]), at, self.kept);
+    }
+
+    /// Makes `pushed`, a new item, hold its push as its first stop when the push carries the
+    /// dedupe field, so the count is every push of its signature.
+    pub(crate) fn first_stop(&self, pushed: &mut Item) {
+        let carries = self
+            .decl
+            .dedupe
+            .as_ref()
+            .is_some_and(|name| pushed.fields.contains_key(name));
+        if carries {
+            let fields = pushed.fields.clone();
+            let at = pushed.pushed.at.clone();
+            self.add_stop(pushed, &fields, &at);
+        }
+    }
+}
+
 /// Writes, in `tx`, an open item with `fields` and `links` at the end of `queue`, pushed by `by`
 /// at `at`, and the queue's sequence number; the fields are not checked here
 /// ([`Queues::check_push`] does). The links are resolved and checked against the queue's items as
@@ -865,6 +915,29 @@ pub(crate) fn push_in(
     by: &str,
     at: String,
 ) -> Result<Item> {
+    push_folding_in(tx, queue, fields, unattended, links, tasks, by, at, None)
+        .map(|pushed| pushed.item)
+}
+
+/// [`push_in`], except that with `dedupe` a push whose dedupe field matches a live item of the
+/// queue folds into that item (its one write, in `tx`) and the queue's sequence number stays as
+/// it is. The links are resolved and checked against the item folded into ([`add_links`]), so a
+/// link to that item itself, a cycle through it, or links onto an item that is neither open nor
+/// claimed refuse and nothing is written. A fold onto an exhausted item leaves it exhausted (a
+/// push with links onto one is refused). A new item whose push carries the dedupe field holds the
+/// push as its first stop ([`Dedupe::first_stop`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_folding_in(
+    tx: &mut StateTx,
+    queue: &str,
+    fields: BTreeMap<String, String>,
+    unattended: Option<bool>,
+    links: &Links,
+    tasks: &LinkTasks,
+    by: &str,
+    at: String,
+    dedupe: Option<Dedupe<'_>>,
+) -> Result<Pushed> {
     let last = match tx.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
         Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
         _ => 0,
@@ -891,16 +964,40 @@ pub(crate) fn push_in(
         link_notes: Vec::new(),
         healing: None,
     };
+    let folds = dedupe.filter(|dedupe| dedupe.decl.dedupe.is_some());
+    let items = if links.is_empty() && folds.is_none() {
+        Vec::new()
+    } else {
+        read_items(&tx.as_read().kv(QUEUES_NAMESPACE), queue)?
+    };
+    if let Some(dedupe) = folds
+        && let Some(mut folded) = dedupe.target(&items, &item.fields)
+    {
+        if !links.is_empty() {
+            add_links(&mut folded, links, &items, tasks, &item.pushed).map_err(LinkRefusal)?;
+        }
+        dedupe.add_stop(&mut folded, &item.fields, &item.pushed.at);
+        put_item(tx, &folded)?;
+        return Ok(Pushed {
+            item: folded,
+            folded: true,
+        });
+    }
     if !links.is_empty() {
-        let items = read_items(&tx.as_read().kv(QUEUES_NAMESPACE), queue)?;
         let added = item.pushed.clone();
         add_links(&mut item, links, &items, tasks, &added).map_err(LinkRefusal)?;
+    }
+    if let Some(dedupe) = folds {
+        dedupe.first_stop(&mut item);
     }
     let seq_value = i64::try_from(seq).context("the sequence of the queue ran out")?;
     tx.kv(QUEUES_NAMESPACE)
         .put(&seq_key(queue), toml::Value::Integer(seq_value))?;
     put_item(tx, &item)?;
-    Ok(item)
+    Ok(Pushed {
+        item,
+        folded: false,
+    })
 }
 
 /// Why a push was refused. A refused push writes nothing.
@@ -1003,6 +1100,8 @@ pub struct Queues {
     links_on: bool,
     /// The pick graph task links resolve against; with none only items can be linked.
     tasks: Option<TasksSource>,
+    /// The stops an item folded into by a dedupe push keeps.
+    stops_kept: usize,
 }
 
 impl Queues {
@@ -1012,7 +1111,15 @@ impl Queues {
             remote: None,
             links_on: false,
             tasks: None,
+            stops_kept: bongos_pools_model::STOPS_KEPT,
         }
+    }
+
+    /// Queues whose dedupe pushes keep the newest `kept` stops on the item folded into
+    /// ([`bongos_pools_model::STOPS_KEPT`] by default).
+    pub fn with_stops_kept(mut self, kept: usize) -> Queues {
+        self.stops_kept = kept;
+        self
     }
 
     /// Queues whose pushes go to `remote` (see [`Queues::push_shared`]) when it is given.
@@ -1060,35 +1167,61 @@ impl Queues {
         links: Links,
         by: &str,
     ) -> Result<Item, PushRefused> {
+        self.push_shared_folding(queue, fields, unattended, links, by)
+            .await
+            .map(|pushed| pushed.item)
+    }
+
+    /// [`Queues::push_shared`], answering whether the push folded into a live item (a queue that
+    /// declares `dedupe`): the fold is decided in the swap that writes it, so after a lost swap it
+    /// is decided again on the new read.
+    pub async fn push_shared_folding(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+    ) -> Result<Pushed, PushRefused> {
         let Some(remote) = &self.remote else {
-            return self.push(queue, fields, unattended, links, by);
+            return self.push_folding(queue, fields, unattended, links, by);
         };
-        self.check_push(queue, &fields, &links)?;
+        let decl = self.checked_decl(queue, &fields, &links)?;
         let tasks = self.link_tasks();
-        let item = remote
-            .enqueue_linked(
+        let dedupe = Dedupe {
+            decl: &decl,
+            kept: self.stops_kept,
+        };
+        let pushed = remote
+            .enqueue_folding(
                 queue,
                 &bongos_work_model::new_id(),
                 fields,
                 unattended,
                 by,
-                |item, items| {
+                Some(dedupe),
+                |item, items, added| {
                     if links.is_empty() {
                         return Ok(());
                     }
-                    let added = item.pushed.clone();
-                    add_links(item, &links, items, &tasks, &added)
+                    add_links(item, &links, items, &tasks, added)
                         .map_err(|reason| anyhow::Error::new(LinkRefusal(reason)))
                 },
             )
             .await
             .map_err(PushRefused::of_write)?;
         log::info!(
-            "queues: {by} pushed item {} onto {queue} of {} on the remote",
-            item.seq,
+            "queues: {by} {} item {} {} {queue} of {} on the remote",
+            if pushed.folded {
+                "folded a stop into"
+            } else {
+                "pushed"
+            },
+            pushed.item.seq,
+            if pushed.folded { "of" } else { "onto" },
             self.parts.project
         );
-        Ok(item)
+        Ok(pushed)
     }
 
     /// Pushes an item with `fields` (by name, as text) onto `queue`, by `by`; see the module
@@ -1103,24 +1236,60 @@ impl Queues {
         links: Links,
         by: &str,
     ) -> Result<Item, PushRefused> {
+        self.push_folding(queue, fields, unattended, links, by)
+            .map(|pushed| pushed.item)
+    }
+
+    /// [`Queues::push`], answering whether the push folded into a live item of a queue that
+    /// declares `dedupe`, in the one transaction that would have written a new item.
+    pub fn push_folding(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+    ) -> Result<Pushed, PushRefused> {
         let parts = &self.parts;
-        self.check_push(queue, &fields, &links)?;
+        let decl = self.checked_decl(queue, &fields, &links)?;
         let tasks = if links.is_empty() {
             LinkTasks::default()
         } else {
             self.link_tasks()
         };
         let at = (parts.now)();
-        let item = parts
+        let dedupe = Dedupe {
+            decl: &decl,
+            kept: self.stops_kept,
+        };
+        let pushed = parts
             .writer
-            .transact(|tx| push_in(tx, queue, fields, unattended, &links, &tasks, by, at))
+            .transact(|tx| {
+                push_folding_in(
+                    tx,
+                    queue,
+                    fields,
+                    unattended,
+                    &links,
+                    &tasks,
+                    by,
+                    at,
+                    Some(dedupe),
+                )
+            })
             .map_err(PushRefused::of_write)?;
         log::info!(
-            "queues: {by} pushed item {} onto {queue} of {}",
-            item.seq,
+            "queues: {by} {} item {} {} {queue} of {}",
+            if pushed.folded {
+                "folded a stop into"
+            } else {
+                "pushed"
+            },
+            pushed.item.seq,
+            if pushed.folded { "of" } else { "onto" },
             parts.project
         );
-        Ok(item)
+        Ok(pushed)
     }
 
     /// Whether `fields` may be pushed onto `queue`: the queue is declared, the fields follow its
@@ -1132,6 +1301,16 @@ impl Queues {
         fields: &BTreeMap<String, String>,
         links: &Links,
     ) -> Result<(), PushRefused> {
+        self.checked_decl(queue, fields, links).map(|_| ())
+    }
+
+    /// [`Queues::check_push`], answering the queue's declaration.
+    fn checked_decl(
+        &self,
+        queue: &str,
+        fields: &BTreeMap<String, String>,
+        links: &Links,
+    ) -> Result<QueueDecl, PushRefused> {
         let parts = &self.parts;
         self.check_links_on(links)?;
         let decl = parts
@@ -1150,7 +1329,7 @@ impl Queues {
                 field: field.to_string(),
             });
         }
-        Ok(())
+        Ok(decl)
     }
 
     /// `queue: requeue`: item `seq` of `queue`, exhausted or closed, is open again with no

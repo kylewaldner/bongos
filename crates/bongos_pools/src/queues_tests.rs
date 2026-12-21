@@ -757,3 +757,250 @@ async fn lanes_in_any_order_never_claim_one_item_twice(_cx: &mut TestAppContext)
         assert_eq!(open + claims.len() as u64, item_count, "seed {seed}");
     }
 }
+
+/// `fixes` with a `signature` field that pushes de-duplicate on.
+const DEDUPE_FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { type = \"text\" }, signature = { type = \"text\" }, run = { type = \"text\", optional = true } }\ndedupe = \"signature\"\n";
+
+fn push_signed(queues: &Queues, signature: &str, run: &str) -> crate::queues::Pushed {
+    queues
+        .push_folding(
+            "fixes",
+            fields(&[("test", "a::b"), ("signature", signature), ("run", run)]),
+            None,
+            crate::queue_links::Links::default(),
+            "kim",
+        )
+        .unwrap()
+}
+
+fn last_seq(writer: &StateWriter) -> Option<toml::Value> {
+    writer
+        .read(|read| read.kv(QUEUES_NAMESPACE).get(&seq_key("fixes")))
+        .unwrap()
+}
+
+// A second push with the same signature folds into the first item, as one write in one
+// transaction: the item's count is 2, no second item is written and the sequence stays.
+#[gpui::test]
+async fn a_second_push_with_the_same_signature_folds_into_one_item(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", DEDUPE_FIXES);
+    let queues = queues("p", &bench.writer, &book);
+
+    let first = push_signed(&queues, "sig-1", "run-1");
+    assert!(!first.folded);
+    assert_eq!(first.item.seq, 1);
+    assert_eq!(first.item.healing.as_ref().unwrap().count, 1);
+    let seq_before = last_seq(&bench.writer);
+
+    let mut events = bench.writer.subscribe();
+    let second = push_signed(&queues, "sig-1", "run-2");
+    assert!(second.folded);
+    assert_eq!(second.item.seq, 1);
+    assert_eq!(second.item.id, first.item.id);
+    let healing = second.item.healing.clone().unwrap();
+    assert_eq!(healing.count, 2);
+    assert_eq!(
+        healing
+            .stops
+            .iter()
+            .map(|stop| stop.run.as_str())
+            .collect::<Vec<_>>(),
+        ["run-1", "run-2"]
+    );
+    assert_eq!(items(&bench.writer), vec![second.item]);
+    assert_eq!(
+        last_seq(&bench.writer),
+        seq_before,
+        "a fold bumps no sequence"
+    );
+    assert!(events.try_recv().is_ok(), "the fold is one write");
+    assert!(events.try_recv().is_err(), "and no second one");
+}
+
+#[gpui::test]
+async fn a_push_with_another_signature_adds_a_second_item(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", DEDUPE_FIXES);
+    let queues = queues("p", &bench.writer, &book);
+
+    push_signed(&queues, "sig-1", "run-1");
+    let other = push_signed(&queues, "sig-2", "run-2");
+    assert!(!other.folded);
+    assert_eq!(other.item.seq, 2);
+    assert_eq!(items(&bench.writer).len(), 2);
+}
+
+#[gpui::test]
+async fn a_fold_onto_an_exhausted_item_keeps_it_exhausted(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", DEDUPE_FIXES);
+    let queues = queues("p", &bench.writer, &book);
+    let mut first = push_signed(&queues, "sig-1", "run-1").item;
+    first.state = ItemState::Exhausted;
+    first.attempts = 3;
+    bench
+        .writer
+        .transact(|tx| crate::queues::put_item(tx, &first))
+        .unwrap();
+
+    let second = push_signed(&queues, "sig-1", "run-2");
+    assert!(second.folded);
+    assert_eq!(second.item.state, ItemState::Exhausted);
+    assert_eq!(second.item.attempts, 3);
+    assert_eq!(second.item.healing.as_ref().unwrap().count, 2);
+    assert_eq!(items(&bench.writer), vec![second.item]);
+}
+
+// A closed item is no target: the push adds a new item.
+#[gpui::test]
+async fn a_push_after_the_item_ended_adds_a_new_item(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", DEDUPE_FIXES);
+    let queues = queues("p", &bench.writer, &book);
+    push_signed(&queues, "sig-1", "run-1");
+    queues.close("fixes", 1, "kim", "done by hand").unwrap();
+
+    let again = push_signed(&queues, "sig-1", "run-2");
+    assert!(!again.folded);
+    assert_eq!(again.item.seq, 2);
+}
+
+// The links of a folded push are checked against the item folded into and join it.
+#[gpui::test]
+async fn the_links_of_a_folded_push_join_the_item(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", DEDUPE_FIXES);
+    let queues = queues("p", &bench.writer, &book).with_links(true);
+    push_signed(&queues, "sig-1", "run-1");
+    let other = push_signed(&queues, "sig-2", "run-2").item;
+
+    let links = crate::queue_links::Links {
+        before: Vec::new(),
+        after: vec!["fixes#2".to_string()],
+    };
+    let folded = queues
+        .push_folding(
+            "fixes",
+            fields(&[("test", "a::b"), ("signature", "sig-1")]),
+            None,
+            links,
+            "kim",
+        )
+        .unwrap();
+    assert!(folded.folded);
+    assert_eq!(folded.item.seq, 1);
+    assert_eq!(
+        folded
+            .item
+            .after
+            .iter()
+            .map(|link| link.id.as_str())
+            .collect::<Vec<_>>(),
+        [other.id.as_str()]
+    );
+    assert_eq!(items(&bench.writer).len(), 2);
+}
+
+fn push_signed_linked(
+    queues: &Queues,
+    signature: &str,
+    before: &[&str],
+    after: &[&str],
+) -> Result<crate::queues::Pushed, crate::queues::PushRefused> {
+    let links = crate::queue_links::Links {
+        before: before.iter().map(|link| link.to_string()).collect(),
+        after: after.iter().map(|link| link.to_string()).collect(),
+    };
+    queues.push_folding(
+        "fixes",
+        fields(&[("test", "a::b"), ("signature", signature)]),
+        None,
+        links,
+        "kim",
+    )
+}
+
+// A folded push's links are judged on the item folded into: a link to that item itself refuses,
+// and nothing is written.
+#[gpui::test]
+async fn a_folded_push_linking_its_target_is_refused(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", DEDUPE_FIXES);
+    let queues = queues("p", &bench.writer, &book).with_links(true);
+    push_signed(&queues, "sig-1", "run-1");
+    let before = items(&bench.writer);
+
+    let refused = push_signed_linked(&queues, "sig-1", &[], &["fixes#1"]).unwrap_err();
+    assert!(
+        matches!(&refused, crate::queues::PushRefused::Links(reason) if reason.contains("itself")),
+        "{refused:?}"
+    );
+    assert_eq!(items(&bench.writer), before, "nothing was written");
+}
+
+// A folded push whose links close a cycle through the item folded into is refused.
+#[gpui::test]
+async fn a_folded_push_closing_a_cycle_is_refused(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", DEDUPE_FIXES);
+    let queues = queues("p", &bench.writer, &book).with_links(true);
+    push_signed(&queues, "sig-1", "run-1");
+    // Item 2 is done before item 1 starts.
+    push_signed_linked(&queues, "sig-2", &["fixes#1"], &[]).unwrap();
+    let before = items(&bench.writer);
+
+    // Item 1 done before item 2 would close the cycle.
+    let refused = push_signed_linked(&queues, "sig-1", &["fixes#2"], &[]).unwrap_err();
+    assert!(
+        matches!(refused, crate::queues::PushRefused::Links(_)),
+        "{refused:?}"
+    );
+    assert_eq!(items(&bench.writer), before, "nothing was written");
+}
+
+// An exhausted item takes no links, so a folded push with links onto one is refused.
+#[gpui::test]
+async fn a_folded_push_with_links_onto_an_exhausted_item_is_refused(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", DEDUPE_FIXES);
+    let queues = queues("p", &bench.writer, &book).with_links(true);
+    let mut first = push_signed(&queues, "sig-1", "run-1").item;
+    push_signed(&queues, "sig-2", "run-2");
+    first.state = ItemState::Exhausted;
+    bench
+        .writer
+        .transact(|tx| crate::queues::put_item(tx, &first))
+        .unwrap();
+    let before = items(&bench.writer);
+
+    let refused = push_signed_linked(&queues, "sig-1", &[], &["fixes#2"]).unwrap_err();
+    assert!(
+        matches!(refused, crate::queues::PushRefused::Links(_)),
+        "{refused:?}"
+    );
+    assert_eq!(items(&bench.writer), before, "nothing was written");
+}
+
+// A queue that declares no dedupe pushes a new item every time, with no healing record.
+#[gpui::test]
+async fn a_queue_without_dedupe_pushes_every_time(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let queues = queues("p", &bench.writer, &book);
+    for seq in 1..=2 {
+        let pushed = queues
+            .push_folding(
+                "fixes",
+                fields(&[("test", "same")]),
+                None,
+                crate::queue_links::Links::default(),
+                "kim",
+            )
+            .unwrap();
+        assert!(!pushed.folded);
+        assert_eq!(pushed.item.seq, seq);
+        assert_eq!(pushed.item.healing, None);
+    }
+    assert_eq!(items(&bench.writer).len(), 2);
+}

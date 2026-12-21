@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::decl::{
     Action, AllDone, ExhaustedAction, FieldType, GuardCheck, On, PoolKind, PoolScope, RunResult,
-    lane_fields, parse_pools, parse_queues, parse_queues_allowing_dedupe, parse_triggers,
+    lane_fields, parse_pools, parse_queues, parse_triggers,
 };
 use crate::schedule::{Schedule, TimeOfDay};
 
@@ -392,7 +392,7 @@ dedupe = "signature"
 
 #[test]
 fn dedupe_names_a_declared_field() {
-    let parsed = parse_queues_allowing_dedupe(DEDUPE_QUEUE).unwrap();
+    let parsed = parse_queues(DEDUPE_QUEUE).unwrap();
     assert_eq!(parsed.diagnostics, vec![]);
     assert_eq!(parsed.decls[0].dedupe.as_deref(), Some("signature"));
 }
@@ -400,7 +400,7 @@ fn dedupe_names_a_declared_field() {
 #[test]
 fn dedupe_of_an_undeclared_field_is_refused_with_its_line() {
     let text = DEDUPE_QUEUE.replace("dedupe = \"signature\"", "dedupe = \"other\"");
-    let parsed = parse_queues_allowing_dedupe(&text).unwrap();
+    let parsed = parse_queues(&text).unwrap();
     assert_eq!(parsed.diagnostics.len(), 1);
     assert_eq!(parsed.diagnostics[0].line, 5);
     assert!(parsed.diagnostics[0].message.contains("`other`"));
@@ -408,9 +408,10 @@ fn dedupe_of_an_undeclared_field_is_refused_with_its_line() {
 }
 
 #[test]
-fn dedupe_is_not_yet_available_in_the_project_parse() {
+fn dedupe_is_accepted_by_the_project_parse() {
+    let problems = crate::validate_queues("queues/queues.toml", DEDUPE_QUEUE);
+    assert!(problems.is_empty(), "{problems:?}");
     let parsed = parse_queues(DEDUPE_QUEUE).unwrap();
-    assert_eq!(parsed.diagnostics.len(), 1);
-    assert_eq!(parsed.diagnostics[0].line, 5);
-    assert!(parsed.diagnostics[0].message.contains("not yet available"));
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert_eq!(parsed.decls[0].dedupe.as_deref(), Some("signature"));
 }
