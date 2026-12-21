@@ -33,6 +33,10 @@ use bongos_hosted::checkouts::{self, Repository};
 use bongos_hosted::dispatch::{
     PassOptions, PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport, Stored, run_pass,
 };
+use bongos_hosted::evidence::{
+    Begin as EvidenceBegin, EvidenceInput, EvidenceWriter, Outcome as EvidenceOutcome, Scrub,
+    build as build_evidence, evidence_name,
+};
 use bongos_hosted::finish::{
     Caller, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release, parse_class,
 };
@@ -574,6 +578,9 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
         });
         let loaded = load(&repo, true).await?;
         cx.update(|cx| install_fan_seam(&repo, &loaded, cx));
+        // What the evidence of this job's runs is scrubbed of: the job's secrets and the code
+        // repositories' names.
+        set_process_scrub_source(EvidenceScrubSource::of(&loaded.hosted, &loaded.plan));
         let headless = std::env::current_exe().context("finding this executable")?;
         let repositories: Vec<Repository> = loaded
             .plan
@@ -890,9 +897,30 @@ struct HostGiveBack {
     /// The sink a halted or deferred job's stop is filed through; `None` while self-healing is
     /// off or no sink can be made, and then no stop is filed.
     sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    /// What the final evidence is written with; `None` while self-healing is off, and then no
+    /// evidence is written.
+    evidence: Option<GiveBackEvidence>,
 }
 
 impl GiveBackSeams for HostGiveBack {
+    fn push_evidence(&mut self, task: &str) -> Result<bool, String> {
+        let Some(evidence) = self.evidence.as_ref() else {
+            return Ok(false);
+        };
+        let scrub = evidence.scrub.as_ref().map_err(Clone::clone)?;
+        evidence_now(
+            &evidence.writer,
+            &evidence.healing,
+            evidence.now,
+            evidence.sources.get(task),
+            scrub,
+            true,
+            self.remote.state.as_ref(),
+            self.remote.retry,
+            evidence.waiter.as_ref(),
+        )
+    }
+
     fn stop_facts(&mut self, task: &str) -> Option<bongos_hosted_model::healing::StopFacts> {
         stop_facts_of(task, self.last_runs.get(task)?)
     }
@@ -1100,6 +1128,7 @@ pub(crate) fn give_back_over(
     kept: BTreeMap<String, crate::remote_claims::KeptState>,
     last_runs: BTreeMap<String, LastRunRead>,
     sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    evidence: Option<GiveBackEvidence>,
     waiter: crate::remote_claims::ExecutorWaiter,
     request: &GiveBackRequest,
 ) -> Result<bongos_hosted::finish::GaveBack, bongos_hosted::finish::GiveBackError> {
@@ -1120,6 +1149,7 @@ pub(crate) fn give_back_over(
         run_id: None,
         last_runs,
         sink,
+        evidence,
     };
     bongos_hosted::finish::give_back(&mut seams, request)
 }
@@ -1249,10 +1279,32 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         } else {
             None
         };
+        // The final evidence is written only with self-healing on; off, no run is even read.
+        let evidence = if settings.self_healing.enabled {
+            let sources = cx.update(|cx| {
+                last_runs
+                    .iter()
+                    .filter_map(|(task, last)| {
+                        evidence_source_of(&last.run, cx).map(|source| (task.clone(), source))
+                    })
+                    .collect()
+            });
+            Some(GiveBackEvidence {
+                writer: process_evidence_writer(),
+                healing: settings.self_healing.clone(),
+                sources,
+                scrub: process_scrub(),
+                now: unix_now(),
+                waiter: Arc::new(crate::remote_claims::ExecutorWaiter::new(executor.clone())),
+            })
+        } else {
+            None
+        };
         let repository = std::env::var("GITHUB_REPOSITORY")
             .ok()
             .and_then(|slug| RepoRef::parse(&slug));
         let mut seams = HostGiveBack {
+            evidence,
             last_runs,
             remote,
             lane,
@@ -1502,6 +1554,458 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
         })
         .detach();
         Ok(json!({ "message": "progress write started" }))
+    })
+}
+
+/// What the scrub of an evidence record is fed: the names of the variables that hold the job's
+/// secrets, the declared code repositories and the workflow host. `github prepare` sets it from
+/// the hosted plan it loads (the same settings it gives the engine-only secrets from), so a tick
+/// never loads the plan.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EvidenceScrubSource {
+    /// The variables whose values are secrets, in no order.
+    pub secret_names: BTreeSet<String>,
+    /// The code repositories of `project.toml`, in their declared order.
+    pub repositories: Vec<String>,
+    pub workflow_host: Option<String>,
+}
+
+impl EvidenceScrubSource {
+    /// The source of `loaded`: every token of the hosted settings (the job's own token when the
+    /// Actions credential is it), each code repository's tokens, and the variables the Actions
+    /// API is called with.
+    pub(crate) fn of(hosted: &HostedSettings, plan: &HostedPlan) -> Self {
+        let tokens = &hosted.tokens;
+        let mut secret_names: BTreeSet<String> =
+            [GITHUB_TOKEN_ENV.to_string(), ACTIONS_API_ENV.to_string()].into();
+        let named = [
+            tokens.project.as_ref(),
+            tokens.project_repository.as_ref(),
+            tokens.wake.as_ref(),
+            tokens.agent.as_ref(),
+            tokens
+                .actions
+                .as_ref()
+                .filter(|_| !tokens.actions_uses_job_token()),
+        ];
+        secret_names.extend(named.into_iter().flatten().cloned());
+        for repository in &plan.repositories {
+            secret_names.insert(repository.token.clone());
+            secret_names.extend(repository.read_token.clone());
+        }
+        secret_names.retain(|name| !name.is_empty());
+        Self {
+            secret_names,
+            repositories: plan
+                .repositories
+                .iter()
+                .map(|repository| repository.name.clone())
+                .collect(),
+            workflow_host: hosted.workflow_host.clone(),
+        }
+    }
+
+    /// The scrub of the secret values `value` gives for the names (the job's environment).
+    pub(crate) fn scrub(&self, value: impl Fn(&str) -> Option<String>) -> Scrub {
+        let secrets: Vec<String> = self
+            .secret_names
+            .iter()
+            .filter_map(|name| value(name))
+            .collect();
+        Scrub::new(secrets, &self.repositories, self.workflow_host.as_deref())
+    }
+}
+
+/// The scrub source `github prepare` set in this process; `None` before it ran.
+fn process_scrub_source() -> &'static std::sync::Mutex<Option<EvidenceScrubSource>> {
+    static SOURCE: std::sync::OnceLock<std::sync::Mutex<Option<EvidenceScrubSource>>> =
+        std::sync::OnceLock::new();
+    SOURCE.get_or_init(Default::default)
+}
+
+fn set_process_scrub_source(source: EvidenceScrubSource) {
+    *process_scrub_source()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(source);
+}
+
+/// Why no evidence is written before `github prepare` set the scrub source: a record is never
+/// written unscrubbed.
+pub(crate) const EVIDENCE_UNSCRUBBED: &str =
+    "the evidence scrub is not set up (github prepare has not run): no evidence written";
+
+/// The scrub of `source` with the values `value` gives (the job's environment); refused while
+/// there is no source, so no record is ever built without the job's secrets to scrub.
+pub(crate) fn scrub_of(
+    source: Option<&EvidenceScrubSource>,
+    value: impl Fn(&str) -> Option<String>,
+) -> Result<Scrub, String> {
+    source
+        .map(|source| source.scrub(value))
+        .ok_or_else(|| EVIDENCE_UNSCRUBBED.to_string())
+}
+
+/// The scrub of this process's job: its source, with the values of the job's environment.
+fn process_scrub() -> Result<Scrub, String> {
+    scrub_of(
+        process_scrub_source()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref(),
+        |name| std::env::var(name).ok(),
+    )
+}
+
+/// The run an evidence record is written of, as the engine holds it: its facts and where its
+/// `run.toml` and the current attempt's `events.jsonl` are.
+pub(crate) struct EvidenceSource {
+    pub task: String,
+    pub last: LastRunRead,
+    pub run_toml: Option<std::path::PathBuf>,
+    pub events: Option<std::path::PathBuf>,
+}
+
+/// The source of the run `run` in the engine's lifecycle; `None` when the engine does not know it.
+fn evidence_source_of(run: &str, cx: &App) -> Option<EvidenceSource> {
+    let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
+    let lifecycle = engine.lifecycle();
+    let record = lifecycle.record(run)?;
+    let state = lifecycle.state(run)?;
+    Some(EvidenceSource {
+        task: record.subject.task_id().unwrap_or_default().to_string(),
+        last: LastRunRead {
+            run: run.to_string(),
+            workflow: record.workflow.clone(),
+            state,
+        },
+        run_toml: lifecycle
+            .run_dir(run)
+            .map(|dir| dir.join(bongos_workflow::lifecycle::RUN_FILE)),
+        events: lifecycle
+            .current_attempt_dir(run)
+            .map(|dir| dir.join(bongos_workflow::runtime::EVENTS_FILE)),
+    })
+}
+
+/// The plain facts of `source`'s run, read now: its failure (of its end, or of a step it is held
+/// on) and blocked stop item, the text of its `run.toml` and the lines of its events. A file
+/// that cannot be read is empty.
+pub(crate) fn evidence_input(source: &EvidenceSource) -> EvidenceInput {
+    let state = &source.last.state;
+    let failure = match &state.ended {
+        Some((bongos_workflow_model::record::EndState::Failed, failure)) => failure.as_ref(),
+        _ => None,
+    }
+    .or_else(|| state.held.values().next());
+    let read = |path: &Option<std::path::PathBuf>| {
+        path.as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default()
+    };
+    EvidenceInput {
+        run: source.last.run.clone(),
+        workflow: source.last.workflow.clone(),
+        task: source.task.clone(),
+        reason: failure.map_or(String::new(), |failure| failure.reason.label().to_string()),
+        class: failure.map_or(String::new(), |failure| failure.class.label().to_string()),
+        failed_node: failure
+            .and_then(|failure| failure.node.as_ref())
+            .map_or(String::new(), ToString::to_string),
+        stop_item: state
+            .blocked
+            .values()
+            .next()
+            .map_or(String::new(), |item| item.id.clone()),
+        run_toml: read(&source.run_toml),
+        events: read(&source.events)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_string)
+            .collect(),
+    }
+}
+
+/// Writes `record` as `hosted/evidence-<run>` by one swap of that key alone, at the version it
+/// read: a swap lost to another writer reads again and writes again (within `retry`). A record
+/// that already holds `record` is left as it is. The key is written whole or not at all, so a
+/// crash between writes leaves the version before.
+pub(crate) async fn write_evidence(
+    state: &dyn bongos_project_repo::SharedState,
+    run: &str,
+    record: &str,
+    retry: RetryPolicy,
+    waiter: &dyn bongos_project_repo::RetryWaiter,
+) -> WriteResult {
+    let key = RecordKey::Hosted(evidence_name(run));
+    let swapped = bongos_project_repo::swap_with_retry(
+        state,
+        std::slice::from_ref(&key),
+        |fresh| {
+            let held = fresh.get(&key);
+            if held.is_some_and(|held| held.body == record) {
+                return bongos_project_repo::Decision::GiveUp;
+            }
+            bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
+                key: key.clone(),
+                expected: held.map(|held| held.version.clone()),
+                body: Some(record.to_string()),
+            }])
+        },
+        retry,
+        waiter,
+    )
+    .await;
+    match swapped {
+        Ok(_) => WriteResult::Written,
+        Err(error) => {
+            log::warn!("github: the evidence write was dropped: {error}");
+            WriteResult::Failed(error.to_string())
+        }
+    }
+}
+
+/// The decider of when this engine's evidence is written, shared by the verb's ticks and the
+/// give-back.
+pub(crate) type SharedEvidence = std::sync::Mutex<Option<EvidenceWriter>>;
+
+/// The evidence writer of this process; one engine, one lane, one writer.
+fn process_evidence_writer() -> Arc<SharedEvidence> {
+    static WRITER: std::sync::OnceLock<Arc<SharedEvidence>> = std::sync::OnceLock::new();
+    WRITER.get_or_init(Arc::default).clone()
+}
+
+fn locked_evidence(writer: &SharedEvidence) -> std::sync::MutexGuard<'_, Option<EvidenceWriter>> {
+    writer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What the evidence tick says while self-healing is off.
+pub(crate) const EVIDENCE_OFF: &str = bongos_hosted::evidence::OFF_TEXT;
+
+/// An evidence write the writer let begin. It ends with [`Self::finish`]; dropped without that
+/// (the write panicked or its task was dropped) it ends as a failed write, so the writer never
+/// stays in flight for good.
+pub(crate) struct EvidenceFlight {
+    writer: Arc<SharedEvidence>,
+    /// The run whose record is written.
+    pub run: String,
+    record: Option<String>,
+}
+
+impl EvidenceFlight {
+    /// The record being written.
+    pub(crate) fn record(&self) -> &str {
+        self.record.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn finish(mut self, result: &WriteResult) {
+        if let Some(record) = self.record.take() {
+            end_evidence(&self.writer, record, result);
+        }
+    }
+}
+
+impl Drop for EvidenceFlight {
+    fn drop(&mut self) {
+        if let Some(record) = self.record.take() {
+            let result = WriteResult::Failed("the write did not finish".to_string());
+            end_evidence(&self.writer, record, &result);
+        }
+    }
+}
+
+fn end_evidence(writer: &SharedEvidence, record: String, result: &WriteResult) {
+    if let Some(writer) = locked_evidence(writer).as_mut() {
+        writer.finish(record, result);
+    }
+}
+
+/// Asks `writer` at `now` (Unix seconds, from the caller's clock) whether to write the evidence
+/// of `source` (the live or just-ended run; `None` without one) under `healing`: the write to
+/// make, or what was decided instead, as one line. Off, nothing is read or decided. Unforced, the
+/// record is built only when a write is due; `force` (the give-back) skips the interval.
+pub(crate) fn begin_evidence(
+    writer: &Arc<SharedEvidence>,
+    healing: &bongos_hosted_model::SelfHealing,
+    now: u64,
+    source: Option<&EvidenceSource>,
+    scrub: &Scrub,
+    force: bool,
+) -> Result<EvidenceFlight, String> {
+    if !healing.enabled {
+        return Err(EVIDENCE_OFF.to_string());
+    }
+    let mut guard = locked_evidence(writer);
+    let decider = guard.get_or_insert_with(|| EvidenceWriter::new(healing.evidence_every_minutes));
+    decider.set_interval(healing.evidence_every_minutes);
+    let Some(source) = source else {
+        let skipped = decider.begin(now, None, force);
+        return Err(match skipped {
+            EvidenceBegin::Skip(outcome) => outcome.text(),
+            EvidenceBegin::Write(_) => EvidenceOutcome::NoRun.text(),
+        });
+    };
+    if !force && !decider.due(now) {
+        let outcome = if decider.in_flight() {
+            EvidenceOutcome::InFlight
+        } else {
+            EvidenceOutcome::NotDue
+        };
+        return Err(outcome.text());
+    }
+    let record = build_evidence(&evidence_input(source), scrub, healing.evidence_max_kib);
+    match decider.begin(now, Some(&record), force) {
+        EvidenceBegin::Skip(outcome) => Err(outcome.text()),
+        EvidenceBegin::Write(record) => Ok(EvidenceFlight {
+            writer: writer.clone(),
+            run: source.last.run.clone(),
+            record: Some(record),
+        }),
+    }
+}
+
+/// How many times a forced write waits (each `retry.max_delay`, through the waiter) for a tick's
+/// write still in flight to finish, before it is reported as not written.
+pub(crate) const FORCED_EVIDENCE_WAITS: u32 = 30;
+
+/// [`begin_evidence`] and, when a write begins, the write through `state`, waited for: what the
+/// give-back runs on its own thread. `Ok(true)` when a record was written. Forced, a tick's write
+/// still in flight is waited for (at most [`FORCED_EVIDENCE_WAITS`] waits) so the final record is
+/// never skipped for it; one that does not finish is an error, never `Ok(false)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evidence_now(
+    writer: &Arc<SharedEvidence>,
+    healing: &bongos_hosted_model::SelfHealing,
+    now: u64,
+    source: Option<&EvidenceSource>,
+    scrub: &Scrub,
+    force: bool,
+    state: &dyn bongos_project_repo::SharedState,
+    retry: RetryPolicy,
+    waiter: &dyn bongos_project_repo::RetryWaiter,
+) -> Result<bool, String> {
+    if force && healing.enabled {
+        let in_flight = || {
+            locked_evidence(writer)
+                .as_ref()
+                .is_some_and(EvidenceWriter::in_flight)
+        };
+        let mut waits = 0;
+        while in_flight() {
+            if waits == FORCED_EVIDENCE_WAITS {
+                return Err(EvidenceOutcome::InFlight.text());
+            }
+            smol::block_on(waiter.wait(retry.max_delay));
+            waits += 1;
+        }
+    }
+    let flight = match begin_evidence(writer, healing, now, source, scrub, force) {
+        Ok(flight) => flight,
+        // A write that began again since the wait: the final record is still not written.
+        Err(text) if force && text == EvidenceOutcome::InFlight.text() => return Err(text),
+        Err(_) => return Ok(false),
+    };
+    let result = smol::block_on(write_evidence(
+        state,
+        &flight.run,
+        flight.record(),
+        retry,
+        waiter,
+    ));
+    flight.finish(&result);
+    match result {
+        WriteResult::Written => Ok(true),
+        WriteResult::Failed(error) => Err(error),
+        other => Err(EvidenceOutcome::from(other).text()),
+    }
+}
+
+/// What the give-back writes the final evidence with, read before it runs; `None` while
+/// self-healing is off, and then the give-back writes none.
+pub(crate) struct GiveBackEvidence {
+    pub writer: Arc<SharedEvidence>,
+    pub healing: bongos_hosted_model::SelfHealing,
+    /// The live or just-ended run of each task, by task.
+    pub sources: BTreeMap<String, EvidenceSource>,
+    /// The job's scrub; an error (and then no record is written) before `github prepare` set it.
+    pub scrub: Result<Scrub, String>,
+    /// When the give-back runs, in Unix seconds.
+    pub now: u64,
+    /// Waits between the tries of a lost swap.
+    pub waiter: Arc<dyn bongos_project_repo::RetryWaiter>,
+}
+
+/// `github evidence-write`: writes the evidence record of the lane's live run, when self-healing
+/// is on and a write is due and changed (see [`bongos_hosted::evidence`]). The write is one swap
+/// of `hosted/evidence-<run id>` made in the background; this answers at once with what it
+/// decided, so the driver's tick never waits for the remote. A failed write is dropped and
+/// offered again once the interval has passed.
+fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let kind = payload["kind"].as_str().map(str::to_string);
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        // Off does nothing: the setting is read before the authority or the remote is.
+        let healing = hosted_settings_shown(&repo)
+            .await
+            .unwrap_or_default()
+            .self_healing;
+        if !healing.enabled {
+            return Ok(json!({ "message": EVIDENCE_OFF }));
+        }
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = cx.update(|cx| crate::host::remote_authority(&repo, cx))? else {
+            return Ok(json!({ "message": "no shared state: no evidence to write" }));
+        };
+        let local_state = repo
+            .state()
+            .map(|state| state.read(crate::read_modes::read_pick_state));
+        let scrub = match process_scrub() {
+            Ok(scrub) => scrub,
+            Err(text) => return Ok(json!({ "message": text })),
+        };
+        let kind = kind
+            .or_else(|| kind_of_engine(remote.engine.as_str()))
+            .with_context(|| format!("{} is not a hosted engine; name --kind", remote.engine))?;
+        let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
+            .with_context(|| format!("{kind} is not a lane kind"))?;
+        let job_run = match local_state {
+            Some(Ok(read)) => read
+                .state
+                .lanes
+                .get(&lane)
+                .and_then(|record| record.job.as_ref())
+                .map(|job| job.run_id.clone()),
+            _ => None,
+        };
+        let source = job_run.and_then(|run| cx.update(|cx| evidence_source_of(&run, cx)));
+        let flight = match begin_evidence(
+            &process_evidence_writer(),
+            &healing,
+            unix_now(),
+            source.as_ref(),
+            &scrub,
+            false,
+        ) {
+            Ok(flight) => flight,
+            Err(text) => return Ok(json!({ "message": text })),
+        };
+        cx.background_spawn(async move {
+            let waiter = crate::remote_claims::ExecutorWaiter::new(executor);
+            let result = write_evidence(
+                remote.state.as_ref(),
+                &flight.run,
+                flight.record(),
+                remote.retry,
+                &waiter,
+            )
+            .await;
+            flight.finish(&result);
+        })
+        .detach();
+        Ok(json!({ "message": "evidence write started" }))
     })
 }
 
@@ -3182,6 +3686,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         }
         "give-back" => return give_back(repo, payload, cx),
         "progress" => return progress(repo, payload, cx),
+        "evidence-write" => return evidence_write(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
         "branch" => return crate::github_branch::branch(repo, payload, cx),

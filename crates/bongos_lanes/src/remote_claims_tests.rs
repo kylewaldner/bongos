@@ -50,11 +50,11 @@ pub(crate) struct FakeRemote {
     records: Mutex<HashMap<RecordKey, Versioned>>,
     next_version: Mutex<u64>,
     /// Every swap asked for, in order.
-    swaps: Mutex<Vec<Vec<RecordWrite>>>,
+    pub(crate) swaps: Mutex<Vec<Vec<RecordWrite>>>,
     /// Every swap fails as if the remote could not be reached.
-    unreachable: Mutex<bool>,
+    pub(crate) unreachable: Mutex<bool>,
     /// The next swaps are lost to another writer that leaves no trace.
-    contend: Mutex<u32>,
+    pub(crate) contend: Mutex<u32>,
     /// Runs once, right before the next swap is checked: another engine's swap landing first.
     before_swap: Mutex<Option<Hook>>,
     /// Every read fails as if the remote could not be reached.
@@ -69,7 +69,7 @@ pub(crate) struct FakeRemote {
     /// How many ledger appends were asked for.
     appends: Mutex<usize>,
     /// How many fresh reads were asked for.
-    reads: Mutex<usize>,
+    pub(crate) reads: Mutex<usize>,
     /// How many times the ledger writes were read (once by each claim that passed over a task a
     /// lane holds).
     ledger_reads: Mutex<usize>,
@@ -136,7 +136,7 @@ impl FakeRemote {
         }
     }
 
-    fn body(&self, key: &RecordKey) -> Option<String> {
+    pub(crate) fn body(&self, key: &RecordKey) -> Option<String> {
         self.records
             .lock()
             .get(key)

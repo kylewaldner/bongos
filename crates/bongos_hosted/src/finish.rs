@@ -9,7 +9,9 @@
 //! 1. Push: every task the lane's worktrees hold (and the task of the claim) is given back by git
 //!    alone: one last work-in-progress snapshot, then the plain push of the task branch. A push
 //!    that fails ends the give-back there, with the claim left held: a claim is never released
-//!    with unpushed work.
+//!    with unpushed work. When a claim is held, the final evidence record of the lane's run of
+//!    its task is then written ([`GiveBackSeams::push_evidence`], forced, only with self-healing
+//!    on, never at [`Caller::Start`]); a write that fails is reported in the notes and the release goes on.
 //! 2. Release: when the engine's lane still holds a claim, it is released in one
 //!    compare-and-swap, with the class of how the job ended ([`Release`]): the note the release
 //!    writes comes from `note::after` over the note the record holds; a halted or deferred job
@@ -145,6 +147,11 @@ pub trait GiveBackSeams {
     fn held(&mut self) -> Result<Option<Held>, String>;
     /// Pushes `task`'s work: a last snapshot of its worktree, then its task branch.
     fn push(&mut self, task: &str) -> Result<(), String>;
+    /// Writes the final evidence record of the lane's live or just-ended run of `task`
+    /// ([`crate::evidence`]), forced (no interval): only while self-healing is on, and only when
+    /// there is such a run and its record changed. Whether a record was written. A failure is
+    /// reported by the give-back and never holds the release back.
+    fn push_evidence(&mut self, task: &str) -> Result<bool, String>;
     /// The class of a run's end as the provider reports it; `None` when it cannot be read.
     fn run_class(&mut self, run: &HostedRun) -> Option<EndClass>;
     /// Sets the class of `task`'s release (the `ClaimNotes` seam), so any release of the claim,
@@ -186,6 +193,8 @@ pub trait GiveBackSeams {
 pub struct GaveBack {
     /// The tasks whose work was pushed.
     pub pushed: Vec<String>,
+    /// Whether the run's final evidence record was written.
+    pub evidence_written: bool,
     /// The task whose claim was released, and how.
     pub released: Option<(String, Release)>,
     /// The pause written, until when.
@@ -203,6 +212,9 @@ impl GaveBack {
     /// One line for the job's detail file; no task text.
     pub fn text(&self) -> String {
         let mut parts = vec![format!("pushed {} task(s)", self.pushed.len())];
+        if self.evidence_written {
+            parts.push("wrote the evidence".to_string());
+        }
         parts.push(match &self.released {
             Some((_, Release::HeldByFix { item })) => {
                 format!("released the claim; fix queued: {item}")
@@ -370,6 +382,19 @@ pub fn give_back(
             error,
         })?;
         done.pushed.push(task);
+    }
+    // The run's final evidence, after its work is pushed and before its claim goes: a failure
+    // is reported, never a reason to keep the claim. A start writes none: the run it gives back
+    // is another job's, and the job's own scrub source is not set up yet.
+    if request.caller != Caller::Start
+        && let Ok(Some(held)) = &held
+    {
+        match seams.push_evidence(&held.task) {
+            Ok(written) => done.evidence_written = written,
+            Err(error) => done
+                .notes
+                .push(format!("the evidence was not written: {error}")),
+        }
     }
 
     // 2. Release.

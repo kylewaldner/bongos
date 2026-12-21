@@ -478,6 +478,10 @@ pub fn build(input: &EvidenceInput, scrub: &Scrub, max_kib: u32) -> String {
     finished(&facts, &truncated, all)
 }
 
+/// What the host answers for a tick while self-healing is off; the job's detail file does not
+/// record it.
+pub const OFF_TEXT: &str = "self-healing is off: no evidence written";
+
 /// What one tick of the writer did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -571,6 +575,16 @@ impl EvidenceWriter {
     /// Whether a write is handed out and not ended yet.
     pub fn in_flight(&self) -> bool {
         self.in_flight
+    }
+
+    /// Whether an unforced [`Self::begin`] at `now` could hand out a write: none is in flight and
+    /// the interval from the last attempt has passed. A caller that is not due skips building the
+    /// record.
+    pub fn due(&self, now: u64) -> bool {
+        !self.in_flight
+            && self
+                .last_attempt
+                .is_none_or(|last| now.saturating_sub(last) >= self.interval)
     }
 
     /// Decides at `now` what to do with `current`, the record of the live or just-ended run

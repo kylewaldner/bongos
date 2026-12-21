@@ -139,6 +139,7 @@ fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
         "give-back",
         "preflight",
         "progress",
+        "evidence-write",
         "cancel-check",
         "firing",
     ] {

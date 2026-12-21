@@ -100,6 +100,11 @@ pub(crate) struct Fake {
     /// What each filing answered, in order.
     filed: Vec<Filed>,
     release_fails: bool,
+    /// The evidence of the lane's run, while self-healing is on: `Some` with whether its write
+    /// fails. Off (`None`), the seam writes nothing and logs no call.
+    pub(crate) evidence: Option<bool>,
+    /// The evidence records written, in order (the run's task each was written for).
+    pub(crate) evidence_written: Vec<String>,
 }
 
 impl Fake {
@@ -154,6 +159,20 @@ impl GiveBackSeams for Fake {
             self.pushed.push(task.to_string());
         }
         Ok(())
+    }
+
+    fn push_evidence(&mut self, task: &str) -> Result<bool, String> {
+        let Some(fails) = self.evidence else {
+            return Ok(false);
+        };
+        if fails || self.unreachable {
+            self.calls.push(format!("evidence {task} failed"));
+            return Err("the state remote refused the evidence".to_string());
+        }
+        self.calls.push(format!("evidence {task}"));
+        self.evidence_written.push(task.to_string());
+        self.writes.push("evidence".to_string());
+        Ok(true)
     }
 
     fn run_class(&mut self, run: &HostedRun) -> Option<EndClass> {
@@ -915,4 +934,101 @@ fn healing_a_failed_release_leaves_the_item_and_the_next_give_back_reaches_it_ag
         .filter(|call| call.starts_with("release"))
         .count();
     assert_eq!(releases, 1, "one swap: {:?}", fake.calls);
+}
+
+#[test]
+fn evidence_a_give_back_writes_the_final_record_after_the_push_and_before_the_release() {
+    for caller in [Caller::End, Caller::Finish] {
+        let mut fake = Fake::holding(run("7", 1), run("7", 1));
+        fake.evidence = Some(false);
+        let done = give_back(&mut fake, &request(caller, JobOutcome::Halted)).unwrap();
+        assert!(done.evidence_written, "{caller:?}");
+        assert_eq!(fake.evidence_written, [TASK], "{caller:?}");
+        let evidence = index(&fake, &format!("evidence {TASK}"));
+        assert!(
+            index(&fake, &format!("push {TASK}")) < evidence,
+            "{caller:?}"
+        );
+        assert!(
+            evidence < index(&fake, &format!("release {TASK}")),
+            "{caller:?}"
+        );
+        assert!(
+            done.text().contains("wrote the evidence"),
+            "{}",
+            done.text()
+        );
+    }
+}
+
+#[test]
+fn evidence_a_failed_write_is_reported_and_the_release_goes_on() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.evidence = Some(true);
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    assert!(!done.evidence_written);
+    assert!(fake.evidence_written.is_empty());
+    assert_eq!(
+        done.released.as_ref().map(|(task, _)| task.as_str()),
+        Some(TASK)
+    );
+    assert_eq!(fake.record.clone().unwrap().owner, None);
+    assert!(
+        done.notes
+            .iter()
+            .any(|note| note.starts_with("the evidence was not written")),
+        "{:?}",
+        done.notes
+    );
+    assert!(done.text().contains("the evidence was not written"));
+}
+
+#[test]
+fn evidence_off_a_give_back_writes_none_and_reports_as_before() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    assert!(!done.evidence_written);
+    assert!(fake.evidence_written.is_empty());
+    assert!(!fake.writes.contains(&"evidence".to_string()));
+    assert!(!fake.calls.iter().any(|call| call.starts_with("evidence")));
+    assert_eq!(
+        done.text(),
+        "pushed 1 task(s); released the claim; dispatched the dispatcher"
+    );
+}
+
+#[test]
+fn evidence_a_failed_push_writes_no_evidence_and_releases_nothing() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.evidence = Some(false);
+    fake.push_fails = true;
+    give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap_err();
+    assert!(fake.evidence_written.is_empty());
+    assert_eq!(fake.record.clone().unwrap().owner, Some(run("7", 1)));
+}
+
+#[test]
+fn evidence_with_no_claim_a_give_back_asks_for_no_evidence() {
+    let mut fake = Fake::default();
+    fake.evidence = Some(false);
+    for caller in [Caller::Start, Caller::End, Caller::Finish] {
+        let done = give_back(&mut fake, &request(caller, JobOutcome::Halted)).unwrap();
+        assert_eq!(done, GaveBack::default(), "{caller:?}");
+    }
+    assert!(fake.evidence_written.is_empty());
+}
+
+#[test]
+fn evidence_a_start_giving_back_another_runs_claim_writes_no_evidence() {
+    let mut fake = Fake::holding(run("8", 1), run("7", 1));
+    fake.local.clear();
+    fake.evidence = Some(false);
+    let done = give_back(&mut fake, &request(Caller::Start, JobOutcome::AtRest)).unwrap();
+    assert_eq!(
+        done.released.as_ref().map(|(task, _)| task.as_str()),
+        Some(TASK)
+    );
+    assert!(!done.evidence_written);
+    assert!(fake.evidence_written.is_empty());
+    assert!(!fake.calls.iter().any(|call| call.starts_with("evidence")));
 }
