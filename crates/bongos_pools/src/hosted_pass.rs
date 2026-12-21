@@ -766,6 +766,14 @@ pub fn install(cx: &mut App) {
         }),
         cx,
     );
+    bongos_lanes::github_host::set_stop_sink(
+        std::rc::Rc::new(|project, settings, cx| {
+            crate::self_healing::stop_sink_for(settings, || {
+                crate::host_commands::queues_of(project, cx)
+            })
+        }),
+        cx,
+    );
     bongos_lanes::github_host::set_pass_queues(
         std::rc::Rc::new(|table, kinds, cx| {
             let links = crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);

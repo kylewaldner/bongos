@@ -878,6 +878,7 @@ async fn the_links_of_a_folded_push_join_the_item(_cx: &mut TestAppContext) {
     let links = crate::queue_links::Links {
         before: Vec::new(),
         after: vec!["fixes#2".to_string()],
+        stopped: false,
     };
     let folded = queues
         .push_folding(
@@ -911,6 +912,7 @@ fn push_signed_linked(
     let links = crate::queue_links::Links {
         before: before.iter().map(|link| link.to_string()).collect(),
         after: after.iter().map(|link| link.to_string()).collect(),
+        stopped: false,
     };
     queues.push_folding(
         "fixes",

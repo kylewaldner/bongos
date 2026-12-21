@@ -553,6 +553,7 @@ async fn push_deduped(
     let dedupe = crate::queues::Dedupe {
         decl,
         kept: bongos_pools_model::STOPS_KEPT,
+        seed: None,
     };
     store
         .enqueue_folding(
@@ -666,10 +667,12 @@ async fn push_deduped_linked(
     let dedupe = crate::queues::Dedupe {
         decl,
         kept: bongos_pools_model::STOPS_KEPT,
+        seed: None,
     };
     let links = crate::queue_links::Links {
         before: before.iter().map(|link| link.to_string()).collect(),
         after: after.iter().map(|link| link.to_string()).collect(),
+        stopped: false,
     };
     let tasks = crate::queue_links::LinkTasks::default();
     store
