@@ -137,7 +137,7 @@ pub use locations::{
     binding_of, check_lanes, check_overlap, resolve_lane, table_lane_ids, tree_name, tree_slug,
 };
 pub use pick_extension::{
-    ExtensionPick, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
+    ExtensionPick, Holds, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
     instance_room, pick_context, run_failure, task_active_run, transaction_project,
     with_pick_context,
 };
