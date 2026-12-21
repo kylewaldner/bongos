@@ -19,7 +19,7 @@ use gpui::{
 };
 use language::{Buffer, BufferEvent};
 use project::Project;
-use workspace::item::{Item, ItemBufferKind, ItemEvent, SaveOptions};
+use workspace::item::{Item, ItemBufferKind, ItemEvent, ItemHandle, SaveOptions};
 use workspace::searchable::SearchableItemHandle;
 use workspace::{ItemNavHistory, MultiWorkspace, Pane, SaveIntent, Workspace};
 
@@ -138,6 +138,10 @@ impl Render for NoteView {
 impl Item for NoteView {
     type Event = EditorEvent;
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new(NOTES_MODE))
+    }
+
     fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
         self.title
             .clone()
@@ -253,6 +257,48 @@ impl Item for NoteView {
     fn pixel_position_of_cursor(&self, cx: &App) -> Option<Point<Pixels>> {
         Item::pixel_position_of_cursor(self.editor.read(cx), cx)
     }
+}
+
+/// The mode of a note tab, and the kind its restorer registers under.
+pub const NOTES_MODE: &str = "notes-mode";
+
+/// The payload a note tab records: the id of its note.
+pub(crate) fn note_record(item: &dyn ItemHandle, cx: &App) -> Option<serde_json::Value> {
+    let view = item.downcast::<NoteView>()?;
+    Some(serde_json::json!({ "note": view.read(cx).id.as_str() }))
+}
+
+/// Rebuilds a note tab from its recorded note: the view holds the note's saved text.
+fn restore_note(
+    payload: &serde_json::Value,
+    _: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Result<Box<dyn ItemHandle>>> {
+    let Some(id) = payload["note"].as_str().and_then(NoteId::parse) else {
+        return Task::ready(Err(anyhow::anyhow!("the record names no note")));
+    };
+    let Some(notes) = ScratchNotes::global(cx) else {
+        return Task::ready(Err(anyhow::anyhow!("scratch notes are not set up")));
+    };
+    let open = notes.update(cx, |notes, cx| notes.open_buffer(id.clone(), cx));
+    window.spawn(cx, async move |cx| {
+        let buffer = open.await?;
+        let view = cx.update(|window, cx| cx.new(|cx| NoteView::new(id, buffer, window, cx)))?;
+        Ok(Box::new(view) as Box<dyn ItemHandle>)
+    })
+}
+
+/// Registers the restorer of note tabs.
+pub(crate) fn register_restorer(cx: &mut App) {
+    bongos_buffers::kinds::item::register_item_restorer(
+        NOTES_MODE,
+        bongos_buffers::kinds::item::ItemRestorer {
+            record: note_record,
+            restore: restore_note,
+        },
+        cx,
+    );
 }
 
 /// The tab of note `id` in `pane`, if it has one.

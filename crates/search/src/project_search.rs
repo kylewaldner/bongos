@@ -681,6 +681,11 @@ impl Focusable for ProjectSearchView {
 
 impl Item for ProjectSearchView {
     type Event = ViewEvent;
+
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("search-results-mode"))
+    }
+
     fn tab_tooltip_text(&self, cx: &App) -> Option<SharedString> {
         let query_text = self.query_editor.read(cx).text(cx);
 
@@ -3318,6 +3323,36 @@ pub mod tests {
             has_any_folded,
             "Should report folds after manually folding one buffer"
         );
+    }
+
+    #[gpui::test]
+    async fn test_project_search_view_reports_search_results_mode(cx: &mut TestAppContext) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree("/dir", json!({ "one.rs": "const ONE: usize = 1;" }))
+            .await;
+        let project = Project::test(fs.clone(), ["/dir".as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        workspace.update_in(cx, |workspace, window, cx| {
+            ProjectSearchView::new_search(workspace, &workspace::NewSearch, window, cx);
+        });
+        let mode = cx.read(|cx| {
+            let view = workspace
+                .read(cx)
+                .active_pane()
+                .read(cx)
+                .active_item()
+                .and_then(|item| item.downcast::<ProjectSearchView>())
+                .expect("a search view is open");
+            workspace::item::ItemHandle::major_mode(&view, cx)
+                .as_str()
+                .to_string()
+        });
+        assert_eq!(mode, "search-results-mode");
     }
 
     #[perf]

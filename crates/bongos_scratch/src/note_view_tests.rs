@@ -696,3 +696,52 @@ async fn markdown_commands_and_search_buffer_lines_work_on_a_note(cx: &mut TestA
     });
     assert_eq!(cursor, Point::new(2, 2), "RET went to the third line");
 }
+
+#[gpui::test]
+async fn a_note_tab_reports_notes_mode(cx: &mut TestAppContext) {
+    let mut env = setup(cx).await;
+    let view = env.new_note();
+    let mode = env.cx.read(|cx| {
+        workspace::item::ItemHandle::major_mode(&view, cx)
+            .as_str()
+            .to_string()
+    });
+    assert_eq!(mode, "notes-mode");
+}
+
+#[gpui::test]
+async fn a_closed_notes_record_names_it_and_restores_its_text(cx: &mut TestAppContext) {
+    let mut env = setup(cx).await;
+    let view = env.new_note();
+    let id = env.id(&view);
+    env.type_text(&view, "saved words");
+    env.advance(DELAY);
+    let record = env.cx.read(|cx| {
+        let item: &dyn workspace::item::ItemHandle = &view;
+        let payload = crate::note_view::note_record(item, cx);
+        bongos_buffers_model::RestoreRecord::Item {
+            kind: workspace::item::ItemHandle::major_mode(&view, cx)
+                .as_str()
+                .to_string(),
+            payload: payload.expect("a note records"),
+        }
+    });
+    let bongos_buffers_model::RestoreRecord::Item { kind, payload } = &record else {
+        unreachable!()
+    };
+    assert_eq!(kind, "notes-mode");
+    assert_eq!(payload["note"].as_str(), Some(id.as_str()));
+    env.close(view).await;
+
+    let workspace = env.workspace.clone();
+    let restoring = env.cx.update(|window, cx| {
+        bongos_buffers::kinds::item::restore_item(&record, &workspace, window, cx)
+    });
+    env.cx.run_until_parked();
+    let restored = restoring.await.expect("the note restores");
+    let restored = restored
+        .downcast::<NoteView>()
+        .expect("a note tab comes back");
+    assert_eq!(env.id(&restored), id);
+    assert_eq!(env.text(&restored), "saved words");
+}
