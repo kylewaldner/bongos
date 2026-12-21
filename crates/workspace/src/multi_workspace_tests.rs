@@ -21,7 +21,7 @@ fn init_test(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_sidebar_disabled_when_disable_ai_is_enabled(cx: &mut TestAppContext) {
+async fn test_multi_workspace_disabled_when_disable_ai_is_enabled(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
     let project = Project::test(fs, [], cx).await;
@@ -33,11 +33,6 @@ async fn test_sidebar_disabled_when_disable_ai_is_enabled(cx: &mut TestAppContex
         assert!(mw.multi_workspace_enabled(cx));
     });
 
-    multi_workspace.update_in(cx, |mw, _window, cx| {
-        mw.open_sidebar(cx);
-        assert!(mw.sidebar_open());
-    });
-
     cx.update(|_window, cx| {
         DisableAiSettings::override_global(DisableAiSettings { disable_ai: true }, cx);
     });
@@ -45,22 +40,8 @@ async fn test_sidebar_disabled_when_disable_ai_is_enabled(cx: &mut TestAppContex
 
     multi_workspace.read_with(cx, |mw, cx| {
         assert!(
-            !mw.sidebar_open(),
-            "Sidebar should be closed when disable_ai is true"
-        );
-        assert!(
             !mw.multi_workspace_enabled(cx),
             "Multi-workspace should be disabled when disable_ai is true"
-        );
-    });
-
-    multi_workspace.update_in(cx, |mw, window, cx| {
-        mw.toggle_sidebar(window, cx);
-    });
-    multi_workspace.read_with(cx, |mw, _cx| {
-        assert!(
-            !mw.sidebar_open(),
-            "Sidebar should remain closed when toggled with disable_ai true"
         );
     });
 
@@ -73,20 +54,6 @@ async fn test_sidebar_disabled_when_disable_ai_is_enabled(cx: &mut TestAppContex
         assert!(
             mw.multi_workspace_enabled(cx),
             "Multi-workspace should be enabled after re-enabling AI"
-        );
-        assert!(
-            !mw.sidebar_open(),
-            "Sidebar should still be closed after re-enabling AI (not auto-opened)"
-        );
-    });
-
-    multi_workspace.update_in(cx, |mw, window, cx| {
-        mw.toggle_sidebar(window, cx);
-    });
-    multi_workspace.read_with(cx, |mw, _cx| {
-        assert!(
-            mw.sidebar_open(),
-            "Sidebar should open when toggled after re-enabling AI"
         );
     });
 }
@@ -122,7 +89,6 @@ async fn test_multi_workspace_collapses_when_agent_is_disabled(cx: &mut TestAppC
 
     multi_workspace.read_with(cx, |multi_workspace, cx| {
         assert!(!multi_workspace.multi_workspace_enabled(cx));
-        assert!(!multi_workspace.sidebar_open());
         assert_eq!(multi_workspace.workspaces().count(), 1);
         assert!(multi_workspace.project_group_keys().is_empty());
     });
@@ -141,7 +107,7 @@ async fn test_project_group_keys_initial(cx: &mut TestAppContext) {
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
 
     multi_workspace.update(cx, |mw, cx| {
-        mw.open_sidebar(cx);
+        mw.retain_active_workspace(cx);
     });
 
     multi_workspace.read_with(cx, |mw, _cx| {
@@ -171,7 +137,7 @@ async fn test_project_group_keys_add_workspace(cx: &mut TestAppContext) {
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
 
     multi_workspace.update(cx, |mw, cx| {
-        mw.open_sidebar(cx);
+        mw.retain_active_workspace(cx);
     });
 
     multi_workspace.read_with(cx, |mw, _cx| {
@@ -196,7 +162,7 @@ async fn test_project_group_keys_add_workspace(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_open_new_window_does_not_open_sidebar_on_existing_window(cx: &mut TestAppContext) {
+async fn test_open_new_window_does_not_add_a_workspace_to_existing_window(cx: &mut TestAppContext) {
     init_test(cx);
 
     let app_state = cx.update(AppState::test);
@@ -209,12 +175,6 @@ async fn test_open_new_window_does_not_open_sidebar_on_existing_window(cx: &mut 
     let project = Project::test(app_state.fs.clone(), [path!("/project_a").as_ref()], cx).await;
 
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-
-    window
-        .read_with(cx, |mw, _cx| {
-            assert!(!mw.sidebar_open(), "sidebar should start closed",);
-        })
-        .unwrap();
 
     cx.update(|cx| {
         open_paths(
@@ -232,16 +192,17 @@ async fn test_open_new_window_does_not_open_sidebar_on_existing_window(cx: &mut 
 
     window
         .read_with(cx, |mw, _cx| {
-            assert!(
-                !mw.sidebar_open(),
-                "opening a project in a new window must not open the sidebar on the original window",
+            assert_eq!(
+                mw.workspaces().count(),
+                1,
+                "opening a project in a new window must not add it to the original window",
             );
         })
         .unwrap();
 }
 
 #[gpui::test]
-async fn test_open_directory_in_empty_workspace_does_not_open_sidebar(cx: &mut TestAppContext) {
+async fn test_open_directory_in_empty_workspace_stays_in_its_window(cx: &mut TestAppContext) {
     init_test(cx);
 
     let app_state = cx.update(AppState::test);
@@ -263,12 +224,6 @@ async fn test_open_directory_in_empty_workspace_does_not_open_sidebar(cx: &mut T
         mw
     });
 
-    window
-        .read_with(cx, |mw, _cx| {
-            assert!(!mw.sidebar_open(), "sidebar should start closed");
-        })
-        .unwrap();
-
     // Simulate what open_workspace_for_paths does for an empty workspace:
     // it downgrades OpenMode::NewWindow to Activate and sets requesting_window.
     cx.update(|cx| {
@@ -286,14 +241,11 @@ async fn test_open_directory_in_empty_workspace_does_not_open_sidebar(cx: &mut T
     .await
     .unwrap();
 
-    window
-        .read_with(cx, |mw, _cx| {
-            assert!(
-                !mw.sidebar_open(),
-                "opening a directory in a blank project via the file picker must not open the sidebar",
-            );
-        })
-        .unwrap();
+    assert_eq!(
+        cx.update(|cx| cx.windows().len()),
+        1,
+        "opening a directory in a blank project via the file picker stays in that window",
+    );
 }
 
 #[gpui::test]
@@ -313,7 +265,7 @@ async fn test_project_group_keys_duplicate_not_added(cx: &mut TestAppContext) {
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
 
     multi_workspace.update(cx, |mw, cx| {
-        mw.open_sidebar(cx);
+        mw.retain_active_workspace(cx);
     });
 
     multi_workspace.update_in(cx, |mw, window, cx| {
@@ -345,7 +297,7 @@ async fn test_adding_worktree_updates_project_group_key(cx: &mut TestAppContext)
 
     // Open sidebar to retain the workspace and create the initial group.
     multi_workspace.update(cx, |mw, cx| {
-        mw.open_sidebar(cx);
+        mw.retain_active_workspace(cx);
     });
     cx.run_until_parked();
 
@@ -519,7 +471,7 @@ async fn test_find_or_create_local_workspace_reuses_active_workspace_after_sideb
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
 
     multi_workspace.update(cx, |mw, cx| {
-        mw.open_sidebar(cx);
+        mw.retain_active_workspace(cx);
     });
     cx.run_until_parked();
 
@@ -582,7 +534,7 @@ async fn test_close_workspace_prefers_already_loaded_neighboring_workspace(
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
 
     multi_workspace.update(cx, |multi_workspace, cx| {
-        multi_workspace.open_sidebar(cx);
+        multi_workspace.retain_active_workspace(cx);
     });
     cx.run_until_parked();
 
@@ -719,7 +671,7 @@ async fn test_remote_project_root_dir_changes_update_groups(cx: &mut TestAppCont
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
 
     multi_workspace.update(cx, |mw, cx| {
-        mw.open_sidebar(cx);
+        mw.retain_active_workspace(cx);
     });
     cx.run_until_parked();
 
@@ -824,7 +776,7 @@ async fn test_open_project_closes_empty_workspace_but_not_non_empty_ones(cx: &mu
     cx.run_until_parked();
 
     window
-        .update(cx, |mw, _window, cx| mw.open_sidebar(cx))
+        .update(cx, |mw, _window, cx| mw.retain_active_workspace(cx))
         .unwrap();
     cx.run_until_parked();
 
@@ -959,7 +911,7 @@ async fn test_close_workspace_with_remote_neighbor_does_not_create_local_workspa
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
 
     multi_workspace.update(cx, |mw, cx| {
-        mw.open_sidebar(cx);
+        mw.retain_active_workspace(cx);
     });
     cx.run_until_parked();
 
@@ -1023,7 +975,7 @@ async fn test_remove_project_group_with_remote_neighbor_does_not_create_local_wo
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a.clone(), window, cx));
 
     multi_workspace.update(cx, |mw, cx| {
-        mw.open_sidebar(cx);
+        mw.retain_active_workspace(cx);
     });
     cx.run_until_parked();
 
@@ -1066,4 +1018,53 @@ async fn test_remove_project_group_with_remote_neighbor_does_not_create_local_wo
             );
         }
     });
+}
+
+#[gpui::test]
+async fn test_next_and_previous_project_cycle_the_workspaces_of_the_window(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree("/root_a", json!({ "file.txt": "" })).await;
+    fs.insert_tree("/root_b", json!({ "file.txt": "" })).await;
+    let project_a = Project::test(fs.clone(), ["/root_a".as_ref()], cx).await;
+    let project_b = Project::test(fs, ["/root_b".as_ref()], cx).await;
+
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project_a, window, cx));
+
+    // With one workspace, both actions do nothing.
+    let only = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+    cx.dispatch_action(NextProject);
+    cx.dispatch_action(PreviousProject);
+    multi_workspace.read_with(cx, |mw, _| {
+        assert_eq!(mw.workspaces().count(), 1);
+        assert_eq!(mw.workspace(), &only);
+    });
+
+    multi_workspace.update(cx, |mw, cx| mw.retain_active_workspace(cx));
+    let second = multi_workspace.update_in(cx, |mw, window, cx| {
+        mw.test_add_workspace(project_b, window, cx)
+    });
+    cx.run_until_parked();
+
+    let order: Vec<Entity<Workspace>> =
+        multi_workspace.read_with(cx, |mw, _| mw.workspaces().cloned().collect());
+    assert_eq!(order.len(), 2);
+    assert_eq!(order[0], only);
+    assert_eq!(order[1], second);
+    multi_workspace.read_with(cx, |mw, _| assert_eq!(mw.workspace(), &second));
+
+    // Forward from the last wraps to the first, and again to the last.
+    cx.dispatch_action(NextProject);
+    multi_workspace.read_with(cx, |mw, _| assert_eq!(mw.workspace(), &only));
+    cx.dispatch_action(NextProject);
+    multi_workspace.read_with(cx, |mw, _| assert_eq!(mw.workspace(), &second));
+
+    // Backward from the last goes to the first, and from the first wraps to the last.
+    cx.dispatch_action(PreviousProject);
+    multi_workspace.read_with(cx, |mw, _| assert_eq!(mw.workspace(), &only));
+    cx.dispatch_action(PreviousProject);
+    multi_workspace.read_with(cx, |mw, _| assert_eq!(mw.workspace(), &second));
 }
