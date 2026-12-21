@@ -350,6 +350,38 @@ impl<'a> Driver<'a> {
         Placed::Request(id)
     }
 
+    /// Takes up the request `id` an earlier driver of this run wrote (the engine restarted), as
+    /// it is now; its branches land in `local_branch` of each index. Its items, or why it was not
+    /// taken up (it is gone, unreadable or not read).
+    pub fn adopt(
+        &mut self,
+        id: &str,
+        local_branch: Box<dyn Fn(u32) -> String>,
+    ) -> Result<Vec<Value>, String> {
+        let key = request_record(id);
+        let records = self
+            .store
+            .read_fresh(std::slice::from_ref(&key))
+            .map_err(|error| format!("request {id}: not read: {error}"))?;
+        let request = parse_stored(&records, &key, FanRequest::parse)
+            .ok_or_else(|| format!("request {id}: missing"))?
+            .map_err(|error| format!("request {id}: unreadable: {error}"))?;
+        let items = request.items.clone();
+        self.fans.entry(id.to_string()).or_insert(Fan {
+            head: request.head,
+            branch_list: request.branch_list,
+            definition_commit: request.definition_commit,
+            count: request.indexes.len() as u32,
+            states: request.indexes,
+            local_branch,
+            reported: BTreeSet::new(),
+            runs: BTreeMap::new(),
+            progress: BTreeMap::new(),
+            retry_seen: BTreeMap::new(),
+        });
+        Ok(items)
+    }
+
     /// Deletes the head ref of `id` when no request owns it; the reason, with what happened to
     /// the head when it did not go.
     fn give_up_head(&self, id: &str, reason: String) -> String {
