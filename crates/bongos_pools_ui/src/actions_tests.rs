@@ -21,7 +21,7 @@ use tempfile::TempDir;
 use workspace::notifications::NotificationId;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
-use crate::actions::{LastChoices, LastPrompt, LastToast};
+use crate::actions::{LastAsk, LastChoices, LastPrompt, LastToast};
 use crate::lanes_sections_tests::{
     LANES, QUEUES, TRIGGERS, at, facts, item, jobs_facts, now, texts,
 };
@@ -569,4 +569,117 @@ fn every_action_is_registered_under_its_namespace(cx: &mut TestAppContext) {
         trigger::Fire,
         hook::Show,
     );
+}
+
+fn set_links(cx: &mut gpui::App, on: bool) {
+    bongos_pools::QueuesSettings::register(cx);
+    cx.update_global::<SettingsStore, _>(|store, cx| {
+        store.update_user_settings(cx, |content| {
+            content.queues.get_or_insert_default().links = Some(on);
+        });
+    });
+}
+
+/// Pushes onto `fixes` with one declared field, answering each line asked with the next of
+/// `answers`; returns the questions asked and the payload the writer received.
+async fn push_answering(
+    links: bool,
+    answers: &[&str],
+    cx: &mut TestAppContext,
+) -> (Vec<String>, serde_json::Value) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let machine = TempDir::new().unwrap();
+    let repo = project_with(root.path(), &[]).await;
+    let (workspace, cx) = pools_window(cx, &repo, machine.path()).await;
+    let seen = Rc::new(std::cell::RefCell::new(Vec::<serde_json::Value>::new()));
+    let log = seen.clone();
+    cx.update(|_, cx| {
+        set_links(cx, links);
+        bongos_engine_host::HostCommands::register(
+            bongos_pools::host_commands::QUEUE_NAMESPACE,
+            Rc::new(move |payload, _, _: &mut gpui::App| {
+                log.borrow_mut().push(payload);
+                gpui::Task::ready(Ok(json!({ "message": "pushed" })))
+            }),
+            cx,
+        );
+        EngineAccesses::set("p", EngineAccess::Local(repo.clone()), cx);
+    });
+    let access = cx.update(|_, cx| EngineAccesses::get("p", cx).unwrap());
+    let fields = vec![bongos_pools_model::ItemField {
+        name: "goal".to_string(),
+        ty: bongos_pools_model::FieldType::Text,
+        optional: false,
+    }];
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::actions::ask_fields(
+            access,
+            "fixes".to_string(),
+            fields,
+            BTreeMap::new(),
+            workspace,
+            window,
+            cx,
+        );
+    });
+    let mut asked = Vec::new();
+    for answer in answers {
+        let then = cx.update(|_, cx| cx.global_mut::<LastAsk>().1.take());
+        let Some(then) = then else { break };
+        asked.push(cx.update(|_, cx| cx.global::<LastAsk>().0.clone()));
+        let answer = answer.to_string();
+        workspace.update_in(cx, |workspace, window, cx| {
+            then(answer, workspace, window, cx)
+        });
+    }
+    cx.run_until_parked();
+    let leftover = cx.update(|_, cx| cx.global_mut::<LastAsk>().1.take().is_some());
+    assert!(!leftover, "a question was left unanswered");
+    let payloads = seen.borrow().clone();
+    assert_eq!(payloads.len(), 1, "{payloads:?}");
+    (asked, payloads[0].clone())
+}
+
+// While `queues.links` is on, the declared fields are followed by the optional before and after
+// questions, and the answers reach the push as lists.
+#[gpui::test]
+async fn pushing_with_links_on_asks_before_and_after_after_the_fields(cx: &mut TestAppContext) {
+    let (asked, payload) =
+        push_answering(true, &["fix it", " #3, task-a ,, ", "fixes#7"], cx).await;
+    assert_eq!(
+        asked,
+        [
+            "Push to fixes: goal",
+            "Push to fixes: before (optional, comma-separated)",
+            "Push to fixes: after (optional, comma-separated)",
+        ]
+    );
+    assert_eq!(payload["fields"], json!({ "goal": "fix it" }));
+    assert_eq!(payload["before"], json!(["#3", "task-a"]));
+    assert_eq!(payload["after"], json!(["fixes#7"]));
+}
+
+// While `queues.links` is off only the declared fields are asked and the push has no links.
+#[gpui::test]
+async fn pushing_with_links_off_asks_only_the_fields(cx: &mut TestAppContext) {
+    let (asked, payload) = push_answering(false, &["fix it"], cx).await;
+    assert_eq!(asked, ["Push to fixes: goal"]);
+    assert_eq!(payload["fields"], json!({ "goal": "fix it" }));
+    assert!(payload.get("before").is_none() && payload.get("after").is_none());
+}
+
+// An empty answer sends no list under its key.
+#[gpui::test]
+async fn an_empty_links_answer_sends_no_list(cx: &mut TestAppContext) {
+    let (_, payload) = push_answering(true, &["fix it", "", "fixes#7"], cx).await;
+    assert!(payload.get("before").is_none(), "{payload}");
+    assert_eq!(payload["after"], json!(["fixes#7"]));
+}
+
+#[gpui::test]
+async fn an_empty_after_answer_sends_no_after_list(cx: &mut TestAppContext) {
+    let (_, payload) = push_answering(true, &["fix it", "#3", " , "], cx).await;
+    assert_eq!(payload["before"], json!(["#3"]));
+    assert!(payload.get("after").is_none(), "{payload}");
 }
