@@ -587,3 +587,43 @@ fn progress_round_trips_through_toml_and_reads_from_an_empty_table() {
     assert_eq!(toml::from_str::<Progress>(&text).unwrap(), progress);
     assert_eq!(toml::from_str::<Progress>("").unwrap(), Progress::default());
 }
+
+#[test]
+fn progress_with_placed_fans_round_trips_through_toml() {
+    let progress = Progress {
+        lifecycle: ProgressLifecycle::Running,
+        fans: vec![FanProgress {
+            request: "f0123456789abcdef0123".to_string(),
+            node: "each".to_string(),
+            indexes: vec![
+                IndexProgress {
+                    index: 0,
+                    item: "a".to_string(),
+                    state: BranchState::Running,
+                    round: Some(1),
+                    run_url: Some("https://example.com/runs/7".to_string()),
+                    job_url: Some("https://example.com/runs/7/job/70".to_string()),
+                    started_at: Some(1_700_000_000_000),
+                },
+                IndexProgress {
+                    index: 1,
+                    item: "{\"n\":2}".to_string(),
+                    ..IndexProgress::default()
+                },
+            ],
+        }],
+        ..Progress::default()
+    };
+    let text = toml::to_string(&progress).unwrap();
+    assert_eq!(toml::from_str::<Progress>(&text).unwrap(), progress);
+}
+
+#[test]
+fn an_old_progress_record_without_fans_reads_with_none() {
+    let old = "lifecycle = \"running\"\nphase = \"build\"\n\n[[nodes]]\nkey = \"build\"\nwaiting = \"none\"\n";
+    let progress = toml::from_str::<Progress>(old).unwrap();
+    assert_eq!(progress.phase, "build");
+    assert_eq!(progress.nodes.len(), 1);
+    assert!(progress.fans.is_empty());
+    assert!(!toml::to_string(&progress).unwrap().contains("fans"));
+}

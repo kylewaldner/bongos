@@ -21,7 +21,7 @@ use std::str::FromStr as _;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_hosted::checkouts::{self, RefPushed, Repository};
-use bongos_hosted::dispatch::{PassStore as _, PassWrite, Records};
+use bongos_hosted::dispatch::{PassWrite, Records};
 use bongos_hosted::fan::FanStore;
 use bongos_hosted::fan_branch::{
     self, BranchContext, BranchEnd, BranchHost, BranchJob, BranchRun, NodeOutcome, Pushed,

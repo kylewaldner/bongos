@@ -529,6 +529,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             watch_hosted_settings(&repo, cx);
         });
         let loaded = load(&repo, true).await?;
+        cx.update(|cx| install_fan_seam(&repo, &loaded, cx));
         let headless = std::env::current_exe().context("finding this executable")?;
         let repositories: Vec<Repository> = loaded
             .plan
@@ -550,6 +551,94 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             "message": format!("prepared: {} code repositories", clones.len())
         }))
     })
+}
+
+/// The placement conditions of this engine for `repo` under `loaded`'s hosted settings.
+fn fan_conditions(repo: &ProjectRepo, loaded: &Loaded, cx: &App) -> crate::fan_seam::Conditions {
+    crate::fan_seam::Conditions {
+        runner_label: crate::EngineScope::current(cx).runner,
+        remote: bongos_work_engine::branch_sync::shares_remotely(Some(repo)),
+        fan_out_setting: GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.fan_out),
+        dispatch: loaded.hosted.switches.dispatch,
+        fan_cap: loaded.hosted.caps.fan_out,
+    }
+}
+
+/// Installs the fan placement seam into the workflow engine of this hosted lane job when every
+/// placement condition holds ([`crate::fan_seam`]); otherwise every spread fan-out runs inside its
+/// run. The seam's store is the remote shared state, its git each declared code repository's
+/// clone, and its forge the one the workflows run on.
+fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
+    let conditions = fan_conditions(repo, loaded, cx);
+    if let Err(why) = conditions.check() {
+        log::info!("github: spread fan-outs run inside their runs: {why}");
+        return;
+    }
+    let remote = match crate::host::remote_authority(repo, cx) {
+        Ok(Some(remote)) => remote,
+        Ok(None) => return,
+        Err(error) => {
+            log::warn!("github: no fan placement: {error:#}");
+            return;
+        }
+    };
+    let Some(engine) = bongos_workflow::WorkflowEngine::ensure(cx) else {
+        return;
+    };
+    let settings = loaded.hosted.clone();
+    let workflows = workflow_repository(loaded);
+    let tokens: BTreeMap<String, String> = loaded
+        .plan
+        .repositories
+        .iter()
+        .map(|repository| (repository.name.clone(), repository.token.clone()))
+        .collect();
+    let state = remote.state;
+    let parts: crate::fan_seam::PartsFactory = Arc::new(move |repository: &str| {
+        let token = tokens
+            .get(repository)
+            .ok_or_else(|| format!("the code repository '{repository}' is not declared"))?;
+        let repo = workflows
+            .clone()
+            .ok_or("the repository the workflows run in is not known")?;
+        let git_dir = paths::state_dir()
+            .join(checkouts::REPOSITORIES_DIR)
+            .join(repository)
+            .join(".git");
+        let headless = std::env::current_exe().ok();
+        Ok(crate::fan_seam::SeamParts {
+            store: Box::new(PassState {
+                state: state.clone(),
+            }),
+            git: Box::new(crate::fan_seam::RepositoryGit::new(
+                git_dir,
+                Some(token),
+                headless.as_deref(),
+            )),
+            clock: Box::new(crate::fan_seam::SystemClock),
+            forge: Arc::new(GhForge::new()),
+            repo,
+            call: actions_call(),
+        })
+    });
+    let slot = cx.default_global::<crate::fan_seam::FanSeamSlot>();
+    let mut lifecycle = engine.lifecycle();
+    let installed = slot
+        .0
+        .install(lifecycle.runtime_mut(), &conditions, |label| {
+            crate::fan_seam::FanSeam::new(
+                crate::fan_seam::SeamConfig {
+                    settings,
+                    label: label.to_string(),
+                    driver: HostedRun::from_env(),
+                    tick: crate::fan_seam::DEFAULT_TICK,
+                },
+                parts,
+            )
+        });
+    if installed == crate::fan_seam::Installed::New {
+        log::info!("github: spread fan-outs are placed in hosted jobs");
+    }
 }
 
 /// `github preflight`: the runner preflight the profile crate set; nothing when none is set.
@@ -1150,7 +1239,11 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
         let observed = job_run
             .and_then(|run| cx.update(|cx| crate::hosted_progress::observe(&project, &run, cx)));
         let current = match observed {
-            Some(crate::hosted_progress::Observed { mut input, branch }) => {
+            Some(crate::hosted_progress::Observed {
+                mut input,
+                branch,
+                run,
+            }) => {
                 if let Some(branch) = branch {
                     input.branch_tip = crate::hosted_progress::branch_tip(
                         repo.git(),
@@ -1159,7 +1252,10 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
                     )
                     .await;
                 }
-                Some(build_progress(&input))
+                let mut progress = build_progress(&input);
+                // The fans the run placed in hosted jobs, as the placement last saw them.
+                progress.fans = cx.update(|cx| crate::fan_seam::fans_of(&run, cx));
+                Some(progress)
             }
             None => None,
         };
@@ -1193,10 +1289,13 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
 }
 
 /// `github cancel-check`: whether `hosted/cancel-<run id>` of this job's hosted run exists, read
-/// fresh from the remote. The answer's message is `{"cancel": <bool>}`.
+/// fresh from the remote. The answer's message is `{"cancel": <bool>}`. When it exists, the fans
+/// this job placed are ended too ([`crate::fan_seam::FanSeam::cancel_all_now`]); what of that
+/// failed is logged and tried again by the next check.
 fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
     let remote = crate::host::remote_authority(&repo, cx);
     let run = HostedRun::from_env();
+    let seam = crate::fan_seam::installed(cx);
     cx.spawn(async move |_| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
@@ -1218,6 +1317,15 @@ fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             .await
             .map_err(|_| anyhow!("the cancel read ended without an answer"))?
             .map_err(|error| anyhow!(error))?;
+        if found && let Some(seam) = seam {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            std::thread::spawn(move || {
+                tx.send(seam.cancel_all_now()).ok();
+            });
+            for problem in rx.await.unwrap_or_default() {
+                log::warn!("github: a placed fan-out was not ended yet: {problem}");
+            }
+        }
         Ok(json!({ "message": json!({ "cancel": found }).to_string() }))
     })
 }
@@ -1409,6 +1517,22 @@ impl PassStore for PassState {
         smol::block_on(self.state.swap(writes))
             .map(drop)
             .map_err(|error| error.to_string())
+    }
+}
+
+/// The fan-out driver's store is the pass's: the same reads, swaps and deletes of `hosted/`
+/// records, each blocking the worker's thread.
+impl bongos_hosted::fan::FanStore for PassState {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        PassStore::read_fresh(self, keys)
+    }
+
+    fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        PassStore::swap(self, writes)
+    }
+
+    fn delete(&self, keys: Vec<(RecordKey, String)>) -> Result<(), String> {
+        PassStore::delete(self, keys)
     }
 }
 

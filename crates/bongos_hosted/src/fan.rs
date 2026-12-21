@@ -176,12 +176,22 @@ pub struct BranchProgress {
     pub url: String,
 }
 
+/// What the driver last knew of a placed request: each index's state, as last read or written,
+/// and the link of each round's run it saw.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FanView {
+    pub states: Vec<IndexState>,
+    pub run_urls: BTreeMap<u32, String>,
+}
+
 /// A placed fan as the driver keeps it.
 struct Fan {
     head: String,
     branch_list: String,
     definition_commit: String,
     count: u32,
+    /// Each index's state, as last read or written.
+    states: Vec<IndexState>,
     local_branch: Box<dyn Fn(u32) -> String>,
     /// The indexes whose news was emitted.
     reported: BTreeSet<u32>,
@@ -233,6 +243,36 @@ fn parse_stored<T>(
     parse: impl Fn(&str) -> Result<T, String>,
 ) -> Option<Result<T, String>> {
     records.get(key).map(|stored| parse(&stored.body))
+}
+
+/// A request as an end finds it.
+enum Standing {
+    Gone,
+    Request(FanRequest),
+    /// Its record does not parse; how many indexes it seems to have, 0 when that is unknown.
+    Unreadable(u32),
+}
+
+/// The index count a request record that does not parse seems to have: the longest of its
+/// `indexes` and `items` arrays, 0 when it is not TOML at all.
+fn lenient_count(body: &str) -> u32 {
+    let Ok(table) = body.parse::<toml::Table>() else {
+        return 0;
+    };
+    ["indexes", "items"]
+        .iter()
+        .filter_map(|field| Some(table.get(*field)?.as_array()?.len() as u32))
+        .max()
+        .unwrap_or(0)
+}
+
+/// The index of the branch ref `ref_name` of the request `id`, when it is one.
+fn branch_index(id: &str, ref_name: &str) -> Option<u32> {
+    let rest = ref_name
+        .strip_prefix(&ref_prefix(id))?
+        .strip_prefix("branch-")?;
+    let (index, _round) = rest.split_once("-r")?;
+    index.parse().ok()
 }
 
 fn cancel_key(run_id: u64) -> RecordKey {
@@ -330,6 +370,7 @@ impl<'a> Driver<'a> {
             branch_list: new.branch_list,
             definition_commit: new.definition_commit,
             count: new.indexes.len() as u32,
+            states: new.indexes,
             local_branch: spec.local_branch,
             reported: BTreeSet::new(),
             runs: BTreeMap::new(),
@@ -337,6 +378,56 @@ impl<'a> Driver<'a> {
             retry_seen: BTreeMap::new(),
         });
         Placed::Request(id)
+    }
+
+    /// Takes up the request `id` an earlier driver of this run wrote (the engine restarted), as
+    /// it is now; its branches land in `local_branch` of each index. Its items, or why it was not
+    /// taken up (it is gone, unreadable or not read, it is another attempt's, or no index of it is
+    /// left for a hosted job).
+    pub fn adopt(
+        &mut self,
+        id: &str,
+        run: &str,
+        attempt: u32,
+        local_branch: Box<dyn Fn(u32) -> String>,
+    ) -> Result<Vec<Value>, String> {
+        let key = request_record(id);
+        let records = self
+            .store
+            .read_fresh(std::slice::from_ref(&key))
+            .map_err(|error| format!("request {id}: not read: {error}"))?;
+        let request = parse_stored(&records, &key, FanRequest::parse)
+            .ok_or_else(|| format!("request {id}: missing"))?
+            .map_err(|error| format!("request {id}: unreadable: {error}"))?;
+        if request.run != run || request.attempt != attempt {
+            return Err(format!(
+                "request {id}: it is run {} attempt {}, not run {run} attempt {attempt}",
+                request.run, request.attempt
+            ));
+        }
+        let open = request.indexes.iter().any(|state| {
+            matches!(
+                state,
+                IndexState::Requested | IndexState::Retry | IndexState::Dispatched(_)
+            )
+        });
+        if !open {
+            return Err(format!("request {id}: no index is left for a hosted job"));
+        }
+        let items = request.items.clone();
+        self.fans.entry(id.to_string()).or_insert(Fan {
+            head: request.head,
+            branch_list: request.branch_list,
+            definition_commit: request.definition_commit,
+            count: request.indexes.len() as u32,
+            states: request.indexes,
+            local_branch,
+            reported: BTreeSet::new(),
+            runs: BTreeMap::new(),
+            progress: BTreeMap::new(),
+            retry_seen: BTreeMap::new(),
+        });
+        Ok(items)
     }
 
     /// Deletes the head ref of `id` when no request owns it; the reason, with what happened to
@@ -383,6 +474,26 @@ impl<'a> Driver<'a> {
             .get(id)
             .map(|fan| fan.progress.clone())
             .unwrap_or_default()
+    }
+
+    /// The index states of the request `id` as last read or written, and the run link of each
+    /// round seen; `None` when it is not placed here.
+    pub fn view(&self, id: &str) -> Option<FanView> {
+        let fan = self.fans.get(id)?;
+        Some(FanView {
+            states: fan.states.clone(),
+            run_urls: fan
+                .runs
+                .iter()
+                .map(|(round, run)| (*round, run.url.clone()))
+                .collect(),
+        })
+    }
+
+    fn keep_states(&mut self, id: &str, request: &FanRequest) {
+        if let Some(fan) = self.fans.get_mut(id) {
+            fan.states = request.indexes.clone();
+        }
     }
 
     /// Reads the placed requests, the fan workflow's runs and the dispatched results, at most
@@ -436,6 +547,7 @@ impl<'a> Driver<'a> {
             Some(Vec::new())
         };
         for (id, request, version) in live {
+            self.keep_states(&id, &request);
             let runs = self.see_runs(&id, &request, listing.as_deref(), &mut report);
             self.poll_request(&id, request, version, &runs, now, &mut report);
         }
@@ -629,6 +741,7 @@ impl<'a> Driver<'a> {
             }]);
             match swapped {
                 Ok(()) => {
+                    self.keep_states(id, &next);
                     self.emit(id, decided.after, report);
                     for run_id in decided.cancel_runs {
                         if let Err(error) =
@@ -653,6 +766,7 @@ impl<'a> Driver<'a> {
                         .and_then(|records| self.checked_request(id, &records));
                     match fresh {
                         Ok((fresh, fresh_version)) => {
+                            self.keep_states(id, &fresh);
                             request = fresh;
                             version = fresh_version;
                         }
@@ -958,14 +1072,22 @@ impl<'a> Driver<'a> {
             self.ended.insert(id.to_string(), fan.count);
             known_runs = fan.runs;
         }
+        // A request that cannot be read is not swapped (its rounds are unknown, so none is
+        // canceled); its refs, results and record still go, or it would never end.
         let request = match self.cancel_request(id) {
-            Ok(request) => request,
+            Ok(Standing::Request(request)) => {
+                self.ended
+                    .insert(id.to_string(), request.indexes.len() as u32);
+                Some(request)
+            }
+            Ok(Standing::Gone) => None,
+            Ok(Standing::Unreadable(count)) => {
+                let known = self.ended.get(id).copied().unwrap_or(0);
+                self.ended.insert(id.to_string(), known.max(count));
+                None
+            }
             Err(problem) => return vec![problem],
         };
-        if let Some(request) = &request {
-            self.ended
-                .insert(id.to_string(), request.indexes.len() as u32);
-        }
         let mut problems = Vec::new();
         if cancel_runs && let Some(request) = &request {
             problems.extend(self.cancel_round_runs(id, request, &known_runs));
@@ -993,7 +1115,14 @@ impl<'a> Driver<'a> {
             problems.extend(not_deleted);
             return problems;
         }
-        let count = self.ended.get(id).copied().unwrap_or(0);
+        // The branch refs bound the results too (a request that cannot be read tells no count).
+        let pushed = refs
+            .iter()
+            .filter_map(|ref_name| branch_index(id, ref_name))
+            .map(|index| index + 1)
+            .max()
+            .unwrap_or(0);
+        let count = self.ended.get(id).copied().unwrap_or(0).max(pushed);
         match self.delete_records(id, count) {
             Ok(()) => {
                 if problems.is_empty() {
@@ -1006,8 +1135,8 @@ impl<'a> Driver<'a> {
     }
 
     /// Swaps the request `id` to `canceled` (every index not `local`); the request as it now
-    /// stands, `None` when there is none. A swap lost to another writer is tried once more.
-    fn cancel_request(&self, id: &str) -> Result<Option<FanRequest>, String> {
+    /// stands. A swap lost to another writer is tried once more.
+    fn cancel_request(&self, id: &str) -> Result<Standing, String> {
         let key = request_record(id);
         let mut last = String::new();
         for _ in 0..2 {
@@ -1016,20 +1145,21 @@ impl<'a> Driver<'a> {
                 .read_fresh(std::slice::from_ref(&key))
                 .map_err(|error| format!("request {id}: not read: {error}"))?;
             let Some(stored) = records.get(&key) else {
-                return Ok(None);
+                return Ok(Standing::Gone);
             };
-            let request = FanRequest::parse(&stored.body)
-                .map_err(|error| format!("request {id}: unreadable: {error}"))?;
+            let Ok(request) = FanRequest::parse(&stored.body) else {
+                return Ok(Standing::Unreadable(lenient_count(&stored.body)));
+            };
             let next = fan::cancel_all(&request);
             if next == request {
-                return Ok(Some(request));
+                return Ok(Standing::Request(request));
             }
             match self.store.swap(vec![PassWrite {
                 key: key.clone(),
                 expected: Some(stored.version.clone()),
                 body: next.to_toml_string(),
             }]) {
-                Ok(()) => return Ok(Some(next)),
+                Ok(()) => return Ok(Standing::Request(next)),
                 Err(error) => last = error,
             }
         }
