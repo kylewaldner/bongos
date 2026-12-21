@@ -560,7 +560,7 @@ async fn push_deduped(
             None,
             "desk",
             Some(dedupe),
-            |_, _| Ok(()),
+            |_, _, _| Ok(()),
         )
         .await
 }
@@ -651,6 +651,96 @@ async fn a_remote_fold_onto_an_exhausted_item_keeps_it_exhausted(_cx: &mut TestA
     assert_eq!(folded.item.state, ItemState::Exhausted);
     assert_eq!(count_of(&folded.item), 2);
     assert_eq!(record_items(&remote), 1);
+}
+
+async fn push_deduped_linked(
+    store: &RemoteQueueStore,
+    decl: &bongos_pools_model::QueueDecl,
+    id: &str,
+    title: &str,
+    before: &[&str],
+    after: &[&str],
+) -> anyhow::Result<crate::queues::Pushed> {
+    let dedupe = crate::queues::Dedupe {
+        decl,
+        kept: bongos_pools_model::STOPS_KEPT,
+    };
+    let links = crate::queue_links::Links {
+        before: before.iter().map(|link| link.to_string()).collect(),
+        after: after.iter().map(|link| link.to_string()).collect(),
+    };
+    let tasks = crate::queue_links::LinkTasks::default();
+    store
+        .enqueue_folding(
+            QUEUE,
+            id,
+            fields(title),
+            None,
+            "desk",
+            Some(dedupe),
+            |item, items, added| {
+                crate::queue_links::add_links(item, &links, items, &tasks, added)
+                    .map_err(|reason| anyhow::Error::new(crate::queue_links::LinkRefusal(reason)))
+            },
+        )
+        .await
+}
+
+// A folded push's links are judged on the item folded into, in the swap: a self-link and a cycle
+// through it refuse and write nothing; a clean link joins the item.
+#[gpui::test]
+async fn a_remote_folded_push_judges_its_links_on_the_target(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    let decl = dedupe_decl();
+    push_deduped(&desk, &decl, "id-a", "a").await.unwrap();
+    let second = push_deduped_linked(&desk, &decl, "id-b", "b", &["fixes#1"], &[])
+        .await
+        .unwrap();
+    assert!(!second.folded);
+    let before = record(&remote).unwrap();
+
+    let error = push_deduped_linked(&desk, &decl, "id-c", "a", &[], &["fixes#1"])
+        .await
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("itself"), "{error:#}");
+    assert_eq!(
+        record(&remote).unwrap(),
+        before,
+        "a self-link folds nothing"
+    );
+
+    push_deduped_linked(&desk, &decl, "id-d", "a", &["fixes#2"], &[])
+        .await
+        .unwrap_err();
+    assert_eq!(record(&remote).unwrap(), before, "a cycle folds nothing");
+
+    let both = push_deduped_linked(&desk, &decl, "id-e", "b", &[], &["fixes#1"])
+        .await
+        .unwrap_err();
+    assert!(
+        format!("{both:#}").contains("both before and after"),
+        "{both:#}"
+    );
+    assert_eq!(record(&remote).unwrap(), before);
+
+    push_deduped(&desk, &decl, "id-f", "c").await.unwrap();
+    let joined = push_deduped_linked(&desk, &decl, "id-g", "a", &["fixes#3"], &[])
+        .await
+        .unwrap();
+    assert!(joined.folded);
+    assert_eq!(joined.item.id, "id-a");
+    assert_eq!(
+        joined
+            .item
+            .before
+            .iter()
+            .map(|link| link.id.as_str())
+            .collect::<Vec<_>>(),
+        ["id-f"]
+    );
+    assert_eq!(count_of(&joined.item), 2);
 }
 
 #[gpui::test]

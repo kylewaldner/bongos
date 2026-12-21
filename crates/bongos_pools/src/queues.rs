@@ -869,36 +869,33 @@ pub(crate) struct Dedupe<'a> {
 }
 
 impl Dedupe<'_> {
-    /// Where the push `pushed` (built as a new item, its links resolved and checked) goes among
-    /// the queue's `items`: the live item it folds into, with the push's stop added, or `None`
-    /// when it is a new item. A new item whose push carries the dedupe field holds the push as
-    /// its first stop, so the count is every push of its signature.
-    pub(crate) fn decide(&self, items: &[Item], pushed: &mut Item) -> Option<Item> {
-        if let Some(target) = bongos_pools_model::target(items, self.decl, &pushed.fields) {
-            let mut folded = target.clone();
-            self.fold(&mut folded, pushed);
-            return Some(folded);
-        }
+    /// The live item of the queue's `items` that a push with `fields` folds into, as a copy to
+    /// change, or `None` when the push is a new item.
+    pub(crate) fn target(&self, items: &[Item], fields: &BTreeMap<String, String>) -> Option<Item> {
+        bongos_pools_model::target(items, self.decl, fields).cloned()
+    }
+
+    /// Adds the stop of a push with `fields`, pushed at `at`, to `into`, the item it folds into.
+    /// The push's links are not merged here: they are resolved and checked against `into` itself
+    /// first ([`add_links`]), so a self-link, a cycle or a state that takes no links is judged on
+    /// the item folded into.
+    pub(crate) fn add_stop(&self, into: &mut Item, fields: &BTreeMap<String, String>, at: &str) {
+        bongos_pools_model::fold(into, fields, (&[], &[]), at, self.kept);
+    }
+
+    /// Makes `pushed`, a new item, hold its push as its first stop when the push carries the
+    /// dedupe field, so the count is every push of its signature.
+    pub(crate) fn first_stop(&self, pushed: &mut Item) {
         let carries = self
             .decl
             .dedupe
             .as_ref()
             .is_some_and(|name| pushed.fields.contains_key(name));
         if carries {
-            let first = pushed.clone();
-            self.fold(pushed, &first);
+            let fields = pushed.fields.clone();
+            let at = pushed.pushed.at.clone();
+            self.add_stop(pushed, &fields, &at);
         }
-        None
-    }
-
-    fn fold(&self, into: &mut Item, pushed: &Item) {
-        bongos_pools_model::fold(
-            into,
-            &pushed.fields,
-            (&pushed.before, &pushed.after),
-            &pushed.pushed.at,
-            self.kept,
-        );
     }
 }
 
@@ -924,9 +921,11 @@ pub(crate) fn push_in(
 
 /// [`push_in`], except that with `dedupe` a push whose dedupe field matches a live item of the
 /// queue folds into that item (its one write, in `tx`) and the queue's sequence number stays as
-/// it is. The links are resolved and checked as for a new item, then merged into the item folded
-/// into. A fold onto an exhausted item leaves it exhausted. A new item whose push carries the
-/// dedupe field holds the push as its first stop ([`Dedupe::decide`]).
+/// it is. The links are resolved and checked against the item folded into ([`add_links`]), so a
+/// link to that item itself, a cycle through it, or links onto an item that is neither open nor
+/// claimed refuse and nothing is written. A fold onto an exhausted item leaves it exhausted (a
+/// push with links onto one is refused). A new item whose push carries the dedupe field holds the
+/// push as its first stop ([`Dedupe::first_stop`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn push_folding_in(
     tx: &mut StateTx,
@@ -971,18 +970,25 @@ pub(crate) fn push_folding_in(
     } else {
         read_items(&tx.as_read().kv(QUEUES_NAMESPACE), queue)?
     };
-    if !links.is_empty() {
-        let added = item.pushed.clone();
-        add_links(&mut item, links, &items, tasks, &added).map_err(LinkRefusal)?;
-    }
     if let Some(dedupe) = folds
-        && let Some(folded) = dedupe.decide(&items, &mut item)
+        && let Some(mut folded) = dedupe.target(&items, &item.fields)
     {
+        if !links.is_empty() {
+            add_links(&mut folded, links, &items, tasks, &item.pushed).map_err(LinkRefusal)?;
+        }
+        dedupe.add_stop(&mut folded, &item.fields, &item.pushed.at);
         put_item(tx, &folded)?;
         return Ok(Pushed {
             item: folded,
             folded: true,
         });
+    }
+    if !links.is_empty() {
+        let added = item.pushed.clone();
+        add_links(&mut item, links, &items, tasks, &added).map_err(LinkRefusal)?;
+    }
+    if let Some(dedupe) = folds {
+        dedupe.first_stop(&mut item);
     }
     let seq_value = i64::try_from(seq).context("the sequence of the queue ran out")?;
     tx.kv(QUEUES_NAMESPACE)
@@ -1194,12 +1200,11 @@ impl Queues {
                 unattended,
                 by,
                 Some(dedupe),
-                |item, items| {
+                |item, items, added| {
                     if links.is_empty() {
                         return Ok(());
                     }
-                    let added = item.pushed.clone();
-                    add_links(item, &links, items, &tasks, &added)
+                    add_links(item, &links, items, &tasks, added)
                         .map_err(|reason| anyhow::Error::new(LinkRefusal(reason)))
                 },
             )
