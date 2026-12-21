@@ -294,6 +294,7 @@ fn sync_registration(cx: &mut App) {
     TriggersExporter::register();
     sync_queue_limits(&pulls, cx);
     let limits = pulls.clone();
+    let following = pulls.links_flag();
     let linked = book.clone();
     cx.observe_global::<SettingsStore>(move |cx| {
         // A change of `queues.links` changes what free lanes take and which tasks are held, so
@@ -319,7 +320,7 @@ fn sync_registration(cx: &mut App) {
         cx.foreground_executor().clone(),
     );
     jobs.set_task_goals(goals);
-    jobs.set_arrived_first(queues::arrivals(book.clone()));
+    jobs.set_arrived_first(queues::arrivals_following(book.clone(), following));
     hooks.plug_into(&jobs);
     jobs.install(cx);
     WaitTextFormatters::register(pool_wait_text, cx);
