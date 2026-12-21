@@ -32,7 +32,7 @@ use bongos_hosted_model::dispatch::{
     RunState, VerifyState, WorkItem, plan, workflow_file,
 };
 use bongos_hosted_model::generate::{
-    DISPATCH_FILE, TIMER_FILE, content_hash, header_hash, lane_file,
+    DISPATCH_FILE, TIMER_FILE, content_hash, fan_file, header_hash, lane_file,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use serde::{Deserialize, Serialize};
@@ -405,10 +405,14 @@ fn hosted(name: &str) -> RecordKey {
     RecordKey::Hosted(name.to_string())
 }
 
-/// The workflow files whose verify a pass checks: the dispatcher, the timer and each kind's lane.
-pub fn verify_paths(kinds: &[String]) -> Vec<String> {
+/// The workflow files whose verify a pass checks: the dispatcher, the timer, each kind's lane and,
+/// with a hosted kind and a `caps.fan_out` above 0, the fan file.
+pub fn verify_paths(kinds: &[String], fan_out: u32) -> Vec<String> {
     let mut paths = vec![DISPATCH_FILE.to_string(), TIMER_FILE.to_string()];
     paths.extend(kinds.iter().map(|kind| lane_file(kind)));
+    if !kinds.is_empty() && fan_out > 0 {
+        paths.push(fan_file());
+    }
     paths
 }
 
@@ -519,7 +523,7 @@ pub fn verify_state(
             Some("the last verify failed".into()),
         ));
     }
-    for path in verify_paths(&options.kinds) {
+    for path in verify_paths(&options.kinds, options.settings.caps.fan_out) {
         let (Some(verified), Some(verified_content)) =
             (record.hashes.get(&path), record.contents.get(&path))
         else {

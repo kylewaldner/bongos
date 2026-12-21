@@ -56,6 +56,8 @@ fn list_of_a_project_whose_host_is_the_project_repository() {
             Kind::WorkflowFile,
             ".github/workflows/bongos-lane-implement.yml",
         ),
+        // The default `caps.fan_out` is above 0.
+        k(Kind::WorkflowFile, ".github/workflows/bongos-fan.yml"),
         k(Kind::External, "required status checks"),
         k(Kind::External, "rulesets"),
         k(Kind::External, "allowed-actions policy"),
@@ -124,6 +126,7 @@ fn list_of_a_private_project_with_a_declared_host() {
             Kind::WorkflowFile,
             ".github/workflows/bongos-lane-finish.yml",
         ),
+        k(Kind::WorkflowFile, ".github/workflows/bongos-fan.yml"),
         k(Kind::WorkflowFile, WAKE_WORKFLOW_FILE),
         k(Kind::External, "required status checks"),
         k(Kind::External, "rulesets"),
