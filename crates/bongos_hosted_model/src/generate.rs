@@ -1432,21 +1432,7 @@ fn fan_body(plan: &HostedPlan) -> String {
     // them may be the task repository the branch fetches and pushes; never their read tokens),
     // and the agent's credential as the lane job gives it. No profile secret a node variable
     // binds, no Actions credential and no wake token.
-    let names: BTreeSet<&str> = plan
-        .secrets
-        .iter()
-        .filter(|secret| secret.in_lane_env)
-        .filter(|secret| {
-            matches!(
-                secret.role,
-                SecretRole::ProjectToken
-                    | SecretRole::ProjectRepository
-                    | SecretRole::RepositoryToken
-                    | SecretRole::Agent
-            )
-        })
-        .map(|secret| secret.name.as_str())
-        .collect();
+    let names = plan.fan_branch_env_names();
     let mut env = secret_env(names);
     env.push((
         ENGINE_ID_ENV.into(),

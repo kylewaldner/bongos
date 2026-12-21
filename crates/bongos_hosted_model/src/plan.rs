@@ -275,6 +275,46 @@ impl HostedPlan {
         !self.is_empty() && self.caps.fan_out > 0
     }
 
+    /// The secret names the fan workflow's branch job holds in its `env`, sorted and without
+    /// repeats: the project token and repository URL, the code repositories' tokens (never their
+    /// read tokens) and the agent's credential. Empty without a fan file.
+    pub fn fan_branch_env_names(&self) -> Vec<&str> {
+        if !self.has_fan_file() {
+            return Vec::new();
+        }
+        let names: BTreeSet<&str> = self
+            .secrets
+            .iter()
+            .filter(|secret| secret.in_lane_env)
+            .filter(|secret| {
+                matches!(
+                    secret.role,
+                    SecretRole::ProjectToken
+                        | SecretRole::ProjectRepository
+                        | SecretRole::RepositoryToken
+                        | SecretRole::Agent
+                )
+            })
+            .map(|secret| secret.name.as_str())
+            .collect();
+        names.into_iter().collect()
+    }
+
+    /// The code repositories' token names the dispatcher's `env` holds on top of its own with a
+    /// fan file (its pass deletes the refs of finished fans), sorted and without repeats.
+    pub fn fan_dispatcher_token_names(&self) -> Vec<&str> {
+        if !self.has_fan_file() {
+            return Vec::new();
+        }
+        let names: BTreeSet<&str> = self
+            .secrets
+            .iter()
+            .filter(|secret| secret.role == SecretRole::RepositoryToken)
+            .map(|secret| secret.name.as_str())
+            .collect();
+        names.into_iter().collect()
+    }
+
     /// The names the lane workflow maps into `env`, sorted and without repeats.
     pub fn lane_env_names(&self) -> Vec<&str> {
         let names: BTreeSet<&str> = self

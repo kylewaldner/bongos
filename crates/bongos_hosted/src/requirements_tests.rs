@@ -79,6 +79,7 @@ fn reason(requirement: &Requirement) -> &str {
 const CHECKED: &[Kind] = &[
     Kind::Token,
     Kind::Secret,
+    Kind::FanSecret,
     Kind::Repository,
     Kind::MergeMethod,
     Kind::WorkflowHost,
@@ -340,4 +341,30 @@ fn an_organization_or_an_unanswered_owner_keeps_a_secret_unknown() {
         let app = find(&list, Kind::Token, "APP_TOKEN");
         assert!(reason(app).contains("organization level"), "{app:?}");
     }
+}
+
+#[test]
+fn a_fan_secret_that_is_not_set_is_marked_missing() {
+    let plan = private_plan();
+    let forge = healthy("public", &["PROJECT_TOKEN", "PROJECT_REPOSITORY"]);
+    let mut opts = options();
+    opts.user_owners = BTreeSet::from(["owner".to_string()]);
+    let list = with_presence_options(&plan, forge.as_ref(), &opts);
+    let fan_secret = |name: &str, node: &str| {
+        list.iter()
+            .find(|r| r.kind == Kind::FanSecret && r.name == name && r.nodes == [node])
+            .unwrap_or_else(|| panic!("no fan secret {name} on {node}"))
+    };
+    assert_eq!(
+        fan_secret("APP_TOKEN", "fan branch job").presence,
+        Presence::Missing
+    );
+    assert_eq!(
+        fan_secret("APP_TOKEN", "dispatcher").presence,
+        Presence::Missing
+    );
+    assert_eq!(
+        fan_secret("PROJECT_TOKEN", "fan branch job").presence,
+        Presence::Present
+    );
 }
