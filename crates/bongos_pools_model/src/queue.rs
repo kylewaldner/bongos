@@ -126,6 +126,38 @@ pub struct Item {
     /// The latest notes about link changes, oldest first, at most `MAX_LINK_NOTES`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_notes: Vec<LinkNote>,
+    /// Self-healing state: the stops the item's work met and who must look at it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healing: Option<Healing>,
+}
+
+/// The self-healing record of an item.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Healing {
+    /// The stops, newest last.
+    #[serde(default)]
+    pub stops: Vec<StopEntry>,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub depth: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// Set when only a person may take the item: no pull or repair run takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    #[serde(default)]
+    pub heals: u32,
+}
+
+/// One stop of an item's work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopEntry {
+    pub run: String,
+    pub task: String,
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
 }
 
 /// How many link notes an item keeps.
@@ -150,6 +182,9 @@ pub struct Link {
     /// A `before` task that had already started when it was linked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub started: bool,
+    /// Whether the linked work stopped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// Who linked it and when.
     pub added: Stamp,
 }
@@ -188,7 +223,9 @@ impl Item {
 
     /// Whether a pull may take it: open, with no claim and no refused start.
     pub fn is_takeable(&self) -> bool {
-        self.state == ItemState::Open && self.claim.is_none() && self.refused.is_none()
+        self.state == ItemState::Open && self.claim.is_none()
+            && self.refused.is_none()
+            && self.healing.as_ref().is_none_or(|healing| healing.person.is_none())
     }
 
     /// Whether its claim is alive: claimed and holding a claim.
