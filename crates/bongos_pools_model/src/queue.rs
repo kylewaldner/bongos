@@ -117,10 +117,10 @@ pub struct Item {
     pub unattended: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<ItemRefusal>,
-    /// Links to tasks or items that must finish before this one.
+    /// Links to tasks or items this one comes before: they may not start until it is done.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub before: Vec<Link>,
-    /// Links to tasks or items that come after this one.
+    /// Links to tasks or items this one comes after: they must be done before its job starts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub after: Vec<Link>,
     /// The latest notes about link changes, oldest first, at most `MAX_LINK_NOTES`.
