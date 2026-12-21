@@ -2,6 +2,7 @@
 //! record and the engine's lane ref, the code remote the pushed tasks, and every call is logged
 //! in order, so the tests read what was written and when.
 
+use bongos_hosted_model::healing::{Ending, Filed, StopFacts, StopSource};
 use bongos_hosted_model::note::{EndClass, HostedNote, HostedRun, RunEnd, after};
 
 use crate::finish::{
@@ -27,6 +28,43 @@ pub(crate) struct Record {
     pub(crate) owner: Option<HostedRun>,
     pub(crate) note: Option<HostedNote>,
     pub(crate) halted: bool,
+}
+
+/// A fix queue that de-duplicates its stops on their signature, as the real sink's queue does.
+#[derive(Default)]
+pub(crate) struct FakeQueue {
+    /// The signature of each item's stops, by item sequence (from 1).
+    items: Vec<String>,
+    /// How many stops each item holds.
+    stops: Vec<u32>,
+    fails: bool,
+}
+
+impl FakeQueue {
+    fn file(&mut self, facts: &StopFacts) -> Result<Filed, String> {
+        if self.fails {
+            return Err("the fix queue cannot be reached".to_string());
+        }
+        let signature = facts.signature();
+        let (seq, new) = match self.items.iter().position(|item| *item == signature) {
+            Some(at) => {
+                self.stops[at] += 1;
+                (at + 1, false)
+            }
+            None => {
+                self.items.push(signature);
+                self.stops.push(1);
+                (self.items.len(), true)
+            }
+        };
+        Ok(Filed {
+            id: format!("fixes#{seq}.{}", self.stops[seq - 1]),
+            item: format!("fixes#{seq}"),
+            new,
+            person: facts.person_must_act().is_some(),
+            stops: self.stops[seq - 1],
+        })
+    }
 }
 
 /// Also the seams of `job_tests`' host, whose end give-back runs [`give_back`] over it.
@@ -55,6 +93,13 @@ pub(crate) struct Fake {
     delete_cancel_fails: bool,
     /// How many deletes of the cancel record lose to contention before one can win.
     contention_tries: u32,
+    /// The facts of the lane's last run's stop.
+    facts: Option<StopFacts>,
+    /// The fix queue, while self-healing is on.
+    queue: Option<FakeQueue>,
+    /// What each filing answered, in order.
+    filed: Vec<Filed>,
+    release_fails: bool,
 }
 
 impl Fake {
@@ -116,12 +161,29 @@ impl GiveBackSeams for Fake {
         self.run_class
     }
 
+    fn stop_facts(&mut self, task: &str) -> Option<StopFacts> {
+        self.calls.push(format!("stop facts {task}"));
+        self.facts.clone()
+    }
+
+    fn files_stops(&self) -> bool {
+        self.queue.is_some()
+    }
+
+    fn file_stop(&mut self, facts: &StopFacts) -> Result<Filed, String> {
+        self.calls.push("file stop".to_string());
+        let queue = self.queue.as_mut().expect("filed only with a queue");
+        let filed = queue.file(facts)?;
+        self.filed.push(filed.clone());
+        Ok(filed)
+    }
+
     fn set_class(&mut self, task: &str, release: Release) {
         self.calls.push(format!("class {task} {release:?}"));
     }
 
     fn release(&mut self, task: &str, release: Release) -> Result<bool, String> {
-        if self.unreachable {
+        if self.unreachable || self.release_fails {
             return Err("the remote cannot be reached".to_string());
         }
         // One compare-and-swap: only a record this engine's lane still holds is written.
@@ -133,6 +195,19 @@ impl GiveBackSeams for Fake {
         match release {
             Release::Note(end) => record.note = Some(after(record.note.as_ref(), end, TREE)),
             Release::KeepHalted => record.halted = true,
+            Release::HeldByFix { item } => {
+                record.halted = true;
+                let note = record.note.get_or_insert_with(|| HostedNote {
+                    attempts: 0,
+                    class: EndClass::RunnerLost,
+                    tree: String::new(),
+                    cancels: 0,
+                    held_by: None,
+                    ending: None,
+                });
+                note.held_by = Some(item.clone());
+                note.ending = Some(Ending::FixQueued { item });
+            }
             Release::Plain => record.note = None,
         }
         self.writes.push(format!("task {task}"));
@@ -629,4 +704,215 @@ fn a_cancel_give_back_run_twice_changes_nothing_the_second_time() {
     .unwrap();
     assert_eq!(fake.writes.len(), writes);
     assert!(!again.cancel_deleted && again.released.is_none());
+}
+
+fn halt_facts() -> StopFacts {
+    StopFacts {
+        run: Some("7".to_string()),
+        workflow: Some("lane".to_string()),
+        task: Some(TASK.to_string()),
+        reason: "tests failed".to_string(),
+        class: "task".to_string(),
+        source: StopSource::Halt,
+        evidence: Some("hosted/evidence-7".to_string()),
+    }
+}
+
+/// A job holding its claim, with self-healing on and `facts` as its last run's stop.
+fn healing(facts: StopFacts) -> Fake {
+    Fake {
+        facts: Some(facts),
+        queue: Some(FakeQueue::default()),
+        ..Fake::holding(run("7", 1), run("7", 1))
+    }
+}
+
+fn filings(fake: &Fake) -> usize {
+    fake.calls
+        .iter()
+        .filter(|call| *call == "file stop")
+        .count()
+}
+
+#[test]
+fn healing_a_halted_jobs_claim_is_kept_held_by_the_filed_item() {
+    let mut fake = healing(halt_facts());
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    let item = "fixes#1".to_string();
+    assert_eq!(
+        done.released,
+        Some((TASK.to_string(), Release::HeldByFix { item: item.clone() }))
+    );
+    let record = fake.record.clone().unwrap();
+    assert_eq!(record.owner, None);
+    assert!(record.halted);
+    let note = record.note.unwrap();
+    assert_eq!(note.held_by, Some(item.clone()));
+    assert_eq!(note.ending, Some(Ending::FixQueued { item }));
+    // Filed after the push, set and released after the filing.
+    assert!(index(&fake, "push t1") < index(&fake, "file stop"));
+    assert!(index(&fake, "file stop") < index(&fake, "release t1"));
+    assert!(
+        done.text().contains("fix queued: fixes#1"),
+        "{}",
+        done.text()
+    );
+    assert!(done.notes.is_empty(), "{:?}", done.notes);
+}
+
+#[test]
+fn healing_a_deferred_third_fix_round_job_files_a_fix_item() {
+    let facts = StopFacts {
+        source: StopSource::Deferred {
+            stop_item: Some("fix-rounds".to_string()),
+        },
+        reason: "blocked".to_string(),
+        ..halt_facts()
+    };
+    let mut fake = healing(facts.clone());
+    let done = give_back(&mut fake, &request(Caller::Finish, JobOutcome::Deferred)).unwrap();
+    assert_eq!(
+        done.released,
+        Some((
+            TASK.to_string(),
+            Release::HeldByFix {
+                item: "fixes#1".to_string()
+            }
+        ))
+    );
+    assert_eq!(fake.filed.len(), 1);
+    assert!(!fake.filed[0].person, "fix rounds are a plain task failure");
+    assert_eq!(fake.queue.unwrap().items, [facts.signature()]);
+}
+
+#[test]
+fn healing_a_person_only_stop_files_a_marked_item_and_still_holds_the_claim() {
+    let facts = StopFacts {
+        reason: "missing_secret".to_string(),
+        ..halt_facts()
+    };
+    let mut fake = healing(facts);
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    assert!(fake.filed[0].person);
+    assert_eq!(
+        done.released,
+        Some((
+            TASK.to_string(),
+            Release::HeldByFix {
+                item: "fixes#1".to_string()
+            }
+        ))
+    );
+    let note = fake.record.unwrap().note.unwrap();
+    assert_eq!(note.held_by.as_deref(), Some("fixes#1"));
+}
+
+#[test]
+fn healing_a_sink_error_keeps_todays_halted_claim_and_is_reported() {
+    let mut fake = healing(halt_facts());
+    fake.queue.as_mut().unwrap().fails = true;
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    let record = fake.record.unwrap();
+    assert!(record.halted);
+    assert_eq!(record.note, None);
+    assert!(
+        done.notes
+            .iter()
+            .any(|note| note.contains("not filed") && note.contains("cannot be reached")),
+        "{:?}",
+        done.notes
+    );
+}
+
+#[test]
+fn healing_off_files_nothing_and_every_path_is_as_before() {
+    // Facts known, no queue: off.
+    for outcome in [JobOutcome::Halted, JobOutcome::Deferred] {
+        let mut fake = Fake {
+            facts: Some(halt_facts()),
+            ..Fake::holding(run("7", 1), run("7", 1))
+        };
+        let done = give_back(&mut fake, &request(Caller::End, outcome)).unwrap();
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+        assert_eq!(filings(&fake), 0);
+        assert!(!fake.calls.iter().any(|call| call.starts_with("stop facts")));
+        assert!(done.notes.is_empty());
+    }
+    // With self-healing on, the other ends never file.
+    for (caller, outcome) in [
+        (Caller::End, JobOutcome::AtRest),
+        (Caller::End, ended(EndClass::JobTimeLimit)),
+        (Caller::Finish, ended(EndClass::RunnerLost)),
+    ] {
+        let mut fake = healing(halt_facts());
+        let done = give_back(&mut fake, &request(caller, outcome)).unwrap();
+        assert!(
+            !matches!(done.released, Some((_, Release::HeldByFix { .. }))),
+            "{outcome:?}"
+        );
+        assert_eq!(filings(&fake), 0, "{outcome:?}");
+    }
+    let mut fake = healing(halt_facts());
+    fake.this_run = Some(run("8", 1));
+    give_back(&mut fake, &request(Caller::Start, JobOutcome::Halted)).unwrap();
+    assert_eq!(filings(&fake), 0, "a start never files");
+    // An automatic end has no facts: kept halted, nothing filed.
+    let mut fake = healing(halt_facts());
+    fake.facts = None;
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    assert_eq!(filings(&fake), 0);
+}
+
+#[test]
+fn healing_files_nothing_with_no_claim_or_a_failed_push() {
+    let mut fake = healing(halt_facts());
+    fake.record.as_mut().unwrap().owner = None;
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    assert_eq!(done.released, None);
+    assert_eq!(filings(&fake), 0);
+
+    let mut fake = healing(halt_facts());
+    fake.push_fails = true;
+    let error = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted));
+    assert!(
+        matches!(error, Err(GiveBackError::Push { .. })),
+        "{error:?}"
+    );
+    assert_eq!(filings(&fake), 0);
+    assert!(fake.writes.is_empty());
+    assert_eq!(fake.record.unwrap().owner, Some(run("7", 1)));
+}
+
+#[test]
+fn healing_a_failed_release_leaves_the_item_and_the_next_give_back_reaches_it_again() {
+    let mut fake = healing(halt_facts());
+    fake.release_fails = true;
+    give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap_err();
+    assert_eq!(fake.filed.len(), 1);
+    assert_eq!(fake.record.clone().unwrap().owner, Some(run("7", 1)));
+    fake.release_fails = false;
+    let done = give_back(&mut fake, &request(Caller::Finish, JobOutcome::Halted)).unwrap();
+    assert_eq!(fake.filed.len(), 2);
+    assert_eq!(fake.filed[0].item, fake.filed[1].item);
+    assert!(
+        !fake.filed[1].new,
+        "the second filing folds into the first item"
+    );
+    assert_eq!(
+        done.released,
+        Some((
+            TASK.to_string(),
+            Release::HeldByFix {
+                item: "fixes#1".to_string()
+            }
+        ))
+    );
+    let releases = fake
+        .calls
+        .iter()
+        .filter(|call| call.starts_with("release"))
+        .count();
+    assert_eq!(releases, 1, "one swap: {:?}", fake.calls);
 }

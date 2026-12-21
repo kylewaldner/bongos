@@ -571,7 +571,32 @@ fn claim_classes() -> MutexGuard<'static, BTreeMap<(EngineId, TaskId), ClaimClas
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+static CLAIM_HOLDS: Mutex<BTreeMap<(EngineId, TaskId), String>> = Mutex::new(BTreeMap::new());
+
+fn claim_holds() -> MutexGuard<'static, BTreeMap<(EngineId, TaskId), String>> {
+    CLAIM_HOLDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl ClaimNotes {
+    /// Sets the fix-queue item that holds `task` once released: with no note or class set, the
+    /// next release of `engine`'s claim on it writes the record's own note (read in the same
+    /// swap) naming `item` as its holder, with the stop ended as a queued fix.
+    pub fn set_held_by(engine: &EngineId, task: &TaskId, item: String) {
+        claim_holds().insert((engine.clone(), task.clone()), item);
+    }
+
+    /// The item set to hold `engine`'s release of `task`, if any.
+    pub fn held_by(engine: &EngineId, task: &TaskId) -> Option<String> {
+        claim_holds().get(&(engine.clone(), task.clone())).cloned()
+    }
+
+    /// Forgets the item set to hold `engine`'s release of `task`.
+    pub fn clear_held_by(engine: &EngineId, task: &TaskId) {
+        claim_holds().remove(&(engine.clone(), task.clone()));
+    }
+
     /// Sets how the run ended for `task`: the next release of `engine`'s claim on it writes the
     /// note [`bongos_hosted_model::note::after`] gives from the record's note, `class.end` and the pushed tree.
     pub fn set_class(engine: &EngineId, task: &TaskId, class: ClaimClass) {
@@ -622,6 +647,7 @@ impl ClaimNotes {
         let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         claim_notes().clear();
         claim_classes().clear();
+        claim_holds().clear();
         ClaimNotesScope { _turn: turn }
     }
 }
@@ -1639,7 +1665,9 @@ pub fn adopted_owner(
 /// forgotten once the release ends, written or not (an error keeps it). With no note but a class
 /// set ([`ClaimNotes::set_class`]), the note written is the one the class makes from the note of
 /// the record read in the swap; one that reaches `max_attempts` keeps the task halted. With
-/// neither, any note the record held is cleared. A ref that
+/// neither but an item set to hold the task ([`ClaimNotes::set_held_by`]), the record's note is
+/// kept naming the item as its holder; with none of them, any note the record held is cleared.
+/// A ref that
 /// names someone else is left alone. A lost swap reads again ([`swap_with_retry`]). Answers
 /// whether a ref was written; an error (the remote cannot be reached, or contention) leaves both
 /// refs as they were.
@@ -1663,6 +1691,11 @@ pub async fn release(
         Some(class) => (class.tree)().await,
         None => None,
     };
+    // With neither, an item set to hold the task names itself on the record's own note.
+    let held_by = match (&note, &class) {
+        (None, None) => ClaimNotes::held_by(engine, task),
+        _ => None,
+    };
     // The task's ref after the release; `None` deletes it. A record that cannot be written as
     // TOML (never for these fields) is deleted rather than left naming the lane.
     let released_body = |record: Option<&TaskClaim>| {
@@ -1676,7 +1709,23 @@ pub async fn release(
                     .unwrap_or_default();
                 Some(bongos_hosted_model::note::after(prev, class.end, &tree))
             }
-            (None, None) => None,
+            (None, None) => held_by.as_ref().map(|item| {
+                let prev = record.and_then(|record| record.note.as_ref());
+                HostedNote {
+                    held_by: Some(item.clone()),
+                    ending: Some(bongos_hosted_model::healing::Ending::FixQueued {
+                        item: item.clone(),
+                    }),
+                    ..prev.cloned().unwrap_or(HostedNote {
+                        attempts: 0,
+                        class: bongos_hosted_model::note::EndClass::RunnerLost,
+                        tree: String::new(),
+                        cancels: 0,
+                        held_by: None,
+                        ending: None,
+                    })
+                }
+            }),
         };
         // A note that reached `max_attempts` keeps the task halted, for a person.
         let reached = match (&written, &class) {
@@ -1764,6 +1813,9 @@ pub async fn release(
     }
     if class.is_some() {
         ClaimNotes::clear_class(engine, task);
+    }
+    if held_by.is_some() {
+        ClaimNotes::clear_held_by(engine, task);
     }
     Ok(matches!(outcome, SwapOutcome::Written(_)))
 }
