@@ -887,15 +887,15 @@ async fn the_dry_run_of_a_project_names_only_its_own_queues(cx: &mut TestAppCont
 // Links (`queues.links` on): pulls follow the items' `before` and `after` links.
 
 /// An earlier push stamp than [`NOW`].
-const EARLIER: &str = "2026-03-01T09:00:00Z";
+pub(crate) const EARLIER: &str = "2026-03-01T09:00:00Z";
 
 /// `fixes` and `docs`, which has only a text field `test`.
-fn two_queues() -> String {
+pub(crate) fn two_queues() -> String {
     format!("{FIXES}[[queue]]\nname = \"docs\"\nitem = {{ test = {{ type = \"text\" }} }}\n")
 }
 
 /// `count` build lanes pulling the queues `pulled` in that order, before the picker.
-fn queues_table(count: u32, pulled: &[&str]) -> String {
+pub(crate) fn queues_table(count: u32, pulled: &[&str]) -> String {
     let entries = pulled
         .iter()
         .map(|queue| {
@@ -913,7 +913,7 @@ fn register_links(cx: &mut TestAppContext, book: &QueueBook, links: bool) -> Arc
     pulls
 }
 
-fn task_link(task: &str) -> Link {
+pub(crate) fn task_link(task: &str) -> Link {
     Link {
         kind: LinkKind::Task,
         id: task.to_string(),
@@ -1211,4 +1211,26 @@ async fn with_links_on_and_no_links_the_picks_are_as_before(cx: &mut TestAppCont
     let _started = undeclared.start(cx).await;
     assert_eq!(undeclared.engine.job_tasks(), ["a"], "no queue declared");
     assert!(claimed(&undeclared.writer).is_empty());
+}
+
+// A fix whose own task another live fix comes before is not free: it is not taken while that fix
+// holds the task, and the picker gives the lane other work.
+#[gpui::test]
+async fn a_fix_whose_task_another_live_fix_comes_before_is_not_taken(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(2, "before_picker", ""), &["a", "z"]);
+    let book = book("p", FIXES);
+    register_links(cx, &book, true);
+    // Fix 1 waits for z and comes before a; fix 2 works on a.
+    put_linked(&bench, "fixes", 1, EARLIER, |item| {
+        item.after = vec![task_link("z")];
+        item.before = vec![task_link("a")];
+    });
+    put_linked(&bench, "fixes", 2, NOW, |item| {
+        item.fields.insert("task".to_string(), "a".to_string());
+    });
+    let _started = bench.start(cx).await;
+
+    assert!(claimed(&bench.writer).is_empty(), "fix 2's task is held");
+    assert_eq!(item_of(&bench, "fixes", 2).state, ItemState::Open);
+    assert_eq!(bench.engine.job_tasks(), ["z"]);
 }

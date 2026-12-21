@@ -269,7 +269,7 @@ fn leaf(id: &str) -> PickTask {
     task
 }
 
-fn graph(ids: &[&str]) -> PickGraph {
+pub(crate) fn graph(ids: &[&str]) -> PickGraph {
     let tasks: Vec<PickTask> = ids.iter().map(|id| leaf(id)).collect();
     let top = tasks.iter().map(|task| task.id.clone()).collect();
     PickGraph::new(top, tasks)

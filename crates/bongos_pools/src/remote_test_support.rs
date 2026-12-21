@@ -29,6 +29,13 @@ pub(crate) struct FakeRemote {
     pub(crate) gate: Mutex<Option<(BackgroundExecutor, oneshot::Receiver<()>)>>,
     pub(crate) swaps: Mutex<u32>,
     pub(crate) reads: Mutex<u32>,
+    /// The reads that named each record.
+    key_reads: Mutex<HashMap<RecordKey, u32>>,
+    /// The next read that names the key waits for the gate to open before it reads.
+    read_gate: Mutex<Option<(RecordKey, BackgroundExecutor, oneshot::Receiver<()>)>>,
+    /// Runs as the next swap arrives, before it is checked: another engine's change that lands
+    /// between this engine's read and its swap.
+    before_next_swap: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// The records of the remote, with the versions they were written at.
@@ -40,6 +47,17 @@ pub(crate) struct Records {
 }
 
 impl Records {
+    /// The records at `keys` that exist.
+    fn read(&self, keys: &[RecordKey]) -> Fresh {
+        let records = self.records.lock().unwrap();
+        Fresh {
+            records: keys
+                .iter()
+                .filter_map(|key| records.get(key).map(|record| (key.clone(), record.clone())))
+                .collect(),
+        }
+    }
+
     /// Applies all `writes`, or none of them when a record's version is not the expected one.
     fn apply(&self, writes: &[RecordWrite]) -> Result<Swapped, StateError> {
         let mut records = self.records.lock().unwrap();
@@ -133,6 +151,32 @@ impl FakeRemote {
         *self.reads.lock().unwrap()
     }
 
+    /// How many reads named `key`.
+    pub(crate) fn reads_of(&self, key: &RecordKey) -> u32 {
+        self.key_reads
+            .lock()
+            .unwrap()
+            .get(key)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// Holds the next read that names `key` until the returned sender is used (or dropped).
+    pub(crate) fn gate_next_read_of(
+        &self,
+        key: RecordKey,
+        executor: &BackgroundExecutor,
+    ) -> oneshot::Sender<()> {
+        let (open, gate) = oneshot::channel();
+        *self.read_gate.lock().unwrap() = Some((key, executor.clone(), gate));
+        open
+    }
+
+    /// Runs `change` as the next swap arrives, before that swap is checked.
+    pub(crate) fn before_next_swap(&self, change: impl FnOnce() + Send + 'static) {
+        *self.before_next_swap.lock().unwrap() = Some(Box::new(change));
+    }
+
     pub(crate) fn set_unreachable(&self, unreachable: bool) {
         *self.unreachable.lock().unwrap() = unreachable;
     }
@@ -152,20 +196,40 @@ impl FakeRemote {
 impl SharedState for FakeRemote {
     fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
         *self.reads.lock().unwrap() += 1;
+        {
+            let mut key_reads = self.key_reads.lock().unwrap();
+            for key in keys {
+                *key_reads.entry(key.clone()).or_default() += 1;
+            }
+        }
         if *self.unreachable.lock().unwrap() {
             return Task::ready(Err(FakeRemote::unreachable().into()));
         }
-        let records = self.records.records.lock().unwrap();
-        Task::ready(Ok(Fresh {
-            records: keys
-                .iter()
-                .filter_map(|key| records.get(key).map(|record| (key.clone(), record.clone())))
-                .collect(),
-        }))
+        let gated = {
+            let mut gate = self.read_gate.lock().unwrap();
+            match gate.as_ref() {
+                Some((key, _, _)) if keys.contains(key) => gate.take(),
+                _ => None,
+            }
+        };
+        if let Some((_, executor, gate)) = gated {
+            // Read only once the gate opens, as a slow fetch would be.
+            let records = self.records.clone();
+            let keys = keys.to_vec();
+            return executor.spawn(async move {
+                gate.await.ok();
+                Ok(records.read(&keys))
+            });
+        }
+        Task::ready(Ok(self.records.read(keys)))
     }
 
     fn swap(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
         *self.swaps.lock().unwrap() += 1;
+        let change = self.before_next_swap.lock().unwrap().take();
+        if let Some(change) = change {
+            change();
+        }
         if *self.unreachable.lock().unwrap() {
             return Task::ready(Err(FakeRemote::unreachable()));
         }
