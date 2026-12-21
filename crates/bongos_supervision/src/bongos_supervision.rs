@@ -58,6 +58,7 @@ pub mod test_mode;
 pub mod test_support;
 pub mod toast_tracker;
 pub mod toast_wiring;
+pub mod unattended_protected;
 pub mod watcher_folder;
 pub mod watcher_host;
 pub mod watcher_reader;
@@ -133,6 +134,8 @@ mod supervision_folders_tests;
 #[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
+mod unattended_protected_tests;
+#[cfg(test)]
 mod wait_graph_starved_tests;
 #[cfg(test)]
 mod watcher_host_tests;
@@ -190,13 +193,17 @@ pub use supervision_settings::{
     DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,
 };
 pub use supervision_source::{StoreSupervision, SupervisionSource};
+pub use unattended_protected::{
+    UNATTENDED_PROTECTED_HOOK, UnattendedProtected, register_unattended_protected,
+};
 pub use writer_wiring::{SupervisionWriter, init_writer};
 
 /// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
 /// checks, the `watchers`, `healing` and `supervision` definition folders, the approval hooks of
 /// heals' changes and the heal guard. The checks and hooks read whether supervision is on when
 /// they run, so a settings change is seen by the next one; while it is off they pass and have no
-/// opinion. The guard applies to every run the healer started, whatever the settings say.
+/// opinion. The guard applies to every run the healer started, whatever the settings say. The
+/// `unattended-protected` hook reads master's unattended-approvals setting instead.
 pub fn init(cx: &mut App) {
     install(cx);
 }
@@ -243,6 +250,7 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
         Arc::new(heal_rows::ProjectStateRows::of_this_machine()),
         cx,
     );
+    register_unattended_protected(cx);
     register_heal_guard(cx);
     HealExporter::register(&switch);
     // The check works in the heal run's working copy of a project this process holds the writer
