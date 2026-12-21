@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::decl::{
     Action, AllDone, ExhaustedAction, FieldType, GuardCheck, On, PoolKind, PoolScope, RunResult,
-    lane_fields, parse_pools, parse_queues, parse_triggers,
+    lane_fields, parse_pools, parse_queues, parse_queues_allowing_dedupe, parse_triggers,
 };
 use crate::schedule::{Schedule, TimeOfDay};
 
@@ -381,4 +381,36 @@ fn the_landing_check_refuses_a_push_trigger_with_an_empty_branch() {
         problems[0].to_string(),
         "triggers/triggers.toml line 4: trigger `deploy`: push needs a branch"
     );
+}
+
+const DEDUPE_QUEUE: &str = r#"schema = 1
+[[queue]]
+name = "fixes"
+item = { signature = { type = "text" } }
+dedupe = "signature"
+"#;
+
+#[test]
+fn dedupe_names_a_declared_field() {
+    let parsed = parse_queues_allowing_dedupe(DEDUPE_QUEUE).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert_eq!(parsed.decls[0].dedupe.as_deref(), Some("signature"));
+}
+
+#[test]
+fn dedupe_of_an_undeclared_field_is_refused_with_its_line() {
+    let text = DEDUPE_QUEUE.replace("dedupe = \"signature\"", "dedupe = \"other\"");
+    let parsed = parse_queues_allowing_dedupe(&text).unwrap();
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert_eq!(parsed.diagnostics[0].line, 5);
+    assert!(parsed.diagnostics[0].message.contains("`other`"));
+    assert_eq!(parsed.decls[0].dedupe, None);
+}
+
+#[test]
+fn dedupe_is_not_yet_available_in_the_project_parse() {
+    let parsed = parse_queues(DEDUPE_QUEUE).unwrap();
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert_eq!(parsed.diagnostics[0].line, 5);
+    assert!(parsed.diagnostics[0].message.contains("not yet available"));
 }

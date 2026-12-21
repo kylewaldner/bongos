@@ -33,6 +33,7 @@ const QUEUE_KEYS: &[&str] = &[
     "max_attempts",
     "on_exhausted",
     "unattended",
+    "dedupe",
 ];
 const FIELD_KEYS: &[&str] = &["type", "optional"];
 const TRIGGER_KEYS: &[&str] = &["name", "title", "on", "catch_up", "action", "unattended"];
@@ -146,6 +147,8 @@ pub struct QueueDecl {
     pub max_attempts: Option<u32>,
     pub on_exhausted: ExhaustedAction,
     pub unattended: Option<bool>,
+    /// The declared item field whose value makes a push fold into a live item.
+    pub dedupe: Option<String>,
     pub key_lines: BTreeMap<String, usize>,
 }
 
@@ -416,6 +419,16 @@ fn parse_guard(
 
 /// Parses `queues/queues.toml`. Blank text (a missing file) declares nothing.
 pub fn parse_queues(text: &str) -> Result<Parsed<QueueDecl>, ParseError> {
+    parse_queues_with(text, false)
+}
+
+/// Parses queues with `dedupe` accepted, for the tests of its parsing.
+#[cfg(test)]
+pub(crate) fn parse_queues_allowing_dedupe(text: &str) -> Result<Parsed<QueueDecl>, ParseError> {
+    parse_queues_with(text, true)
+}
+
+fn parse_queues_with(text: &str, allow_dedupe: bool) -> Result<Parsed<QueueDecl>, ParseError> {
     let file = read_file(text, "queue", QUEUE_KEYS, "[[queue]]")?;
     let mut out = file.diagnostics;
     let mut decls = Vec::new();
@@ -507,8 +520,29 @@ pub fn parse_queues(text: &str) -> Result<Parsed<QueueDecl>, ParseError> {
                 ExhaustedAction::Notify
             }
         };
+        let dedupe = string_field(entry, "dedupe", &mut out);
+        let dedupe = match dedupe {
+            Some(_) if !allow_dedupe => {
+                out.push(Diagnostic {
+                    line: entry.key_line("dedupe"),
+                    message: format!("queue `{name}`: dedupe is not yet available in this release"),
+                });
+                None
+            }
+            Some(field) if !item.iter().any(|declared| declared.name == field) => {
+                out.push(Diagnostic {
+                    line: entry.key_line("dedupe"),
+                    message: format!(
+                        "queue `{name}`: dedupe names `{field}`, which is not a field of the queue"
+                    ),
+                });
+                None
+            }
+            other => other,
+        };
         decls.push(QueueDecl {
             title: string_field(entry, "title", &mut out),
+            dedupe,
             item,
             task_field: string_field(entry, "task_field", &mut out),
             max_attempts: count_field(entry, "max_attempts", &mut out),
