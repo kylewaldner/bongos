@@ -37,7 +37,6 @@ use workspace::notifications::NotificationId;
 use workspace::{MultiWorkspace, Toast, Workspace};
 
 use crate::queue_view::{HostQueueSource, QueueView, QueueViewEvent, show_queue_view};
-use bongos_pools::PoolsSettings;
 use bongos_pools::hooks::{HOOKS_NAMESPACE, HookRecord};
 use bongos_pools::lanes_sections::{
     POOL_RELEASE, PoolsViewSource, QUEUE_SHOW, TRIGGER_SHOW, queue_names,
@@ -47,6 +46,7 @@ use bongos_pools::{
     HoldFacts, holds_of, hook_show_text, next_slots, pools_dump_text, release_question,
     trigger_show_text,
 };
+use bongos_pools::{PoolsSettings, QueuesSettings};
 
 pub mod pool {
     use gpui::actions;
@@ -619,7 +619,7 @@ pub(crate) fn push_item(
     });
 }
 
-fn ask_fields(
+pub(crate) fn ask_fields(
     access: EngineAccess,
     queue: String,
     mut fields: Vec<bongos_pools_model::ItemField>,
@@ -629,19 +629,12 @@ fn ask_fields(
     cx: &mut Context<Workspace>,
 ) {
     if fields.is_empty() {
-        let payload = json!({
-            "verb": "push",
-            "queue": queue,
-            "fields": collected,
-            "person": person(window, cx),
-        });
-        send_and_say(
-            &access,
-            bongos_pools::host_commands::QUEUE_NAMESPACE,
-            payload,
-            window,
-            cx,
-        );
+        let links = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+        if links {
+            ask_links(access, queue, collected, workspace, window, cx);
+        } else {
+            send_push(&access, &queue, &collected, &[], &[], window, cx);
+        }
         return;
     }
     let field = fields.remove(0);
@@ -658,6 +651,92 @@ fn ask_fields(
         }
         ask_fields(access, queue, fields, collected, workspace, window, cx);
     });
+    ask_line(workspace, title, optional, then, window, cx);
+}
+
+/// Asks the optional `before` and then `after` links of a push, then sends it.
+fn ask_links(
+    access: EngineAccess,
+    queue: String,
+    collected: BTreeMap<String, String>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let title = format!("Push to {queue}: before (optional, comma-separated)");
+    let then: Then<String> = Box::new(move |before, workspace, window, cx| {
+        let before = split_links(&before);
+        let title = format!("Push to {queue}: after (optional, comma-separated)");
+        let then: Then<String> = Box::new(move |after, _, window, cx| {
+            let after = split_links(&after);
+            send_push(&access, &queue, &collected, &before, &after, window, cx);
+        });
+        ask_line(workspace, title, true, then, window, cx);
+    });
+    ask_line(workspace, title, true, then, window, cx);
+}
+
+/// The non-empty, trimmed entries of a comma-separated answer.
+fn split_links(text: &str) -> Vec<String> {
+    text.split(',')
+        .map(str::trim)
+        .filter(|entry| !entry.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn send_push(
+    access: &EngineAccess,
+    queue: &str,
+    collected: &BTreeMap<String, String>,
+    before: &[String],
+    after: &[String],
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let mut payload = json!({
+        "verb": "push",
+        "queue": queue,
+        "fields": collected,
+        "person": person(window, cx),
+    });
+    if !before.is_empty() {
+        payload["before"] = json!(before);
+    }
+    if !after.is_empty() {
+        payload["after"] = json!(after);
+    }
+    send_and_say(
+        access,
+        bongos_pools::host_commands::QUEUE_NAMESPACE,
+        payload,
+        window,
+        cx,
+    );
+}
+
+/// The question and the continuation of the line asked last, for tests to answer.
+#[cfg(test)]
+pub(crate) struct LastAsk(pub String, pub Option<Then<String>>);
+
+#[cfg(test)]
+impl Global for LastAsk {}
+
+/// Asks one line of text; tests keep the question and answer it themselves.
+fn ask_line(
+    workspace: &mut Workspace,
+    title: String,
+    optional: bool,
+    then: Then<String>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    #[cfg(test)]
+    {
+        let _ = (workspace, window, optional);
+        cx.set_global(LastAsk(title, Some(then)));
+    }
+    #[cfg(not(test))]
     bongos_work::ask(workspace, title, "", optional, then, window, cx);
 }
 
