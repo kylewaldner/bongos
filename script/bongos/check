@@ -73,6 +73,8 @@ run_check icons "$here/check-icons"
 
 run_check "fake notion self-test" python3 "$here/fixtures/fake_notion_test.py"
 
+run_check "github allowlist self-test" python3 "$here/fixtures/github_allowlist_test.py"
+
 no_github() {
   # Zed's own workflows stay out. Allowed under .github/: the release workflow and the pipeline's own files (the job
   # frame, the code search index script and the pipeline workflows), each named here so an upstream file never slips in.
@@ -97,7 +99,8 @@ no_github() {
     .github/workflows/triage-heartbeat.yml
     .github/workflows/track-pipeline-issue.yml
   )
-  bad=$(git ls-files .github | grep -vxF -f <(printf '%s\n' "${allowed[@]}") || true)
+  # The helper also accepts the generated .github/workflows/bongos-*.yml files.
+  bad=$(git ls-files .github | python3 "$here/github-allowlist-check" "${allowed[@]}" || true)
   if [ -n "$bad" ]; then
     echo "bongos: .github may hold only the files listed in script/bongos/check (no_github); upstream workflows must not run here"
     echo "$bad"
