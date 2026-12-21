@@ -1184,9 +1184,36 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   `pool: release`, `pool: dump`, `hook: show`). Settings, user level: `pools` (`enabled` true,
   `machine_store_dir`, `poll_interval_ms` 1000, `lock_timeout_seconds` 10, `mixed_head_seconds` 60,
   `guard_interval_seconds` 5, `guard_settle_seconds` 5, `guard_script_timeout_seconds` 30, `max_hold`
-  none), `queues` (`max_attempts` 3, `failures_kept` 10), `triggers` (`keep_host_alive` false,
+  none), `queues` (`max_attempts` 3, `failures_kept` 10, `links` true), `triggers` (`keep_host_alive` false,
   `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
   (`timeout_seconds` 900, `output_tail_kb` 16).
+- **Fix queue links.** A queue item (a fix) can be linked to tasks and to other items of its own
+  queue, so a fix runs in order with the work around it. `bongos queue push <queue> --field name=value
+  [--after <ref>]... [--before <ref>]...` pushes an item with its links, and `bongos queue link
+  [<item>] [--own] [--after <ref>]... [--before <ref>]...` adds links to an open or claimed item
+  (`--own` names the item of the run that calls it, through `BONGOS_RUN_ID`). A link names an item of
+  the same queue (`fixes#3` or `#3`), or a task by id or by a folder name that matches one task. There
+  is no command to remove a link; `queue close` ends the item and with it its links. `--after X` means
+  the fix waits until X is done (or closed); `--before X` means X waits until the fix is done. A
+  fix that comes before a task holds that task: no lane starts it while the fix is open, claimed or
+  exhausted. Lanes take fixes before the picker, oldest first, so three fixes with no links run on three
+  free lanes at once. `queue list --json` shows each item's `before` and `after` links (`kind` of
+  `task` or `item`, `id`, `name`) and, with a task graph, `waits` (why it waits, like `after fixes#2`),
+  `holds` (the tasks it holds), `notes` and a one-line `text`. `bongos lanes dry-run` shows the pick as
+  the lanes would make it; the editor's dry-run buffer also lists each waiting fix and each held task.
+  A push or link is refused (exit 1, the reason on stderr, nothing written) when `queues.links` is off,
+  the queue is not declared, an item or task named does not exist or names several, a link points at
+  the fix itself, or the links make a cycle (`A` after `B` and `B` after `A`), or the item is done or
+  closed. A fix that fails `max_attempts` times is exhausted: it keeps holding the tasks and fixes
+  linked to it, and the engine host (or an attached window) shows a notice that it was exhausted and
+  what it holds. `queue requeue` gives it new attempts; `queue close <item> --reason <text>` releases
+  everything that waited on it. With `queues.links` off no fix holds a task and a push or link with
+  links is refused. Known limit: under a remote (hosted) authority an `after` link to an item that is
+  in no declared queue is never satisfied, so that item waits forever (a local project treats a
+  missing item as done); a push cannot make such a link, so it arises only when a queue is removed
+  from the declarations after the link was made. Close the item to release it. Update warning: old
+  versions ignore links, so a rolling update across machines or lanes that run different versions
+  runs linked fixes out of order. Stop and restart every lane and host together (a full restart).
 
 ## Unattended runs
 

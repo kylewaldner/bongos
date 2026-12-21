@@ -22,9 +22,10 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_engine_host::{HostCommands, MOVING_REFUSAL};
-use bongos_lanes_model::short_run;
-use bongos_pools_model::{Action, Item, ItemState, On, PoolTable, TriggerDecl};
+use bongos_lanes_model::{PickGraph, from_work_tree, short_run};
+use bongos_pools_model::{Action, Item, ItemStanding, ItemState, On, PoolTable, TriggerDecl};
 use bongos_project_repo::{PeerIdentity, ProjectRepositorySettings, StateWriter};
+use bongos_work_engine::WorkStore;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use gpui::{App, Task};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -32,9 +33,10 @@ use serde_json::{Value, json};
 use settings::Settings as _;
 
 use crate::broker::PoolBroker;
+use crate::queue_links::{Links, TasksSource};
 use crate::queues::{Queues, QueuesParts, RemoteQueues, state_name, system_clock};
 use crate::triggers::{FireOutcome, Firing, TriggerRecord, Triggers, TriggersCommand, stamp};
-use crate::{PoolsSettings, queue_book, trigger_book};
+use crate::{PoolsSettings, QueuesSettings, queue_book, trigger_book};
 
 /// The namespace of the pools' host commands.
 pub const POOL_NAMESPACE: &str = "pool";
@@ -81,6 +83,27 @@ pub enum QueueCommand {
         /// The item's own unattended choice: a bool, or `"on"` or `"off"`.
         #[serde(default, deserialize_with = "on_off")]
         unattended: Option<bool>,
+        /// What the item comes before: item references, task ids or task folder slugs.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        before: Vec<String>,
+        /// What the item comes after.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        after: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
+    /// Adds links to an item already in a queue: the one `reference` names, or the one the run
+    /// `own` holds. Exactly one of the two is given.
+    Link {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        /// The id of the run whose claimed item is linked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        before: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        after: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
     },
@@ -148,6 +171,102 @@ fn item_json(item: &Item) -> Result<Value> {
     Ok(value)
 }
 
+/// What the links of the queue items say about one item: what it waits on, the tasks it holds
+/// back, and its link notes. The one source of the text the command line and the queue view show.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ItemReasons {
+    /// Each reason the item waits, as `after Parser rework`.
+    pub waits: Vec<String>,
+    /// The names of the tasks the item holds back.
+    pub holds: Vec<String>,
+    /// The texts of the item's link notes, oldest first.
+    pub notes: Vec<String>,
+}
+
+impl ItemReasons {
+    /// The reasons as one text, none when there is nothing to say: the waits joined by `; `, the
+    /// held tasks (`before: Parser rework (held)`) and the last link note.
+    pub fn text(&self) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if !self.waits.is_empty() {
+            parts.push(self.waits.join("; "));
+        }
+        if !self.holds.is_empty() {
+            let held: Vec<String> = self
+                .holds
+                .iter()
+                .map(|task| format!("{task} (held)"))
+                .collect();
+            parts.push(format!("before: {}", held.join(", ")));
+        }
+        if let Some(note) = self.notes.last() {
+            parts.push(format!("note: {note}"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("  "))
+        }
+    }
+
+    /// The reasons a `queue-items 1` item carries (none for a document without them).
+    pub fn from_json(item: &Value) -> Self {
+        let strings = |key: &str| -> Vec<String> {
+            item[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|text| text.as_str().map(str::to_string))
+                .collect()
+        };
+        Self {
+            waits: strings("waits"),
+            holds: strings("holds"),
+            notes: strings("notes"),
+        }
+    }
+}
+
+/// The reasons of every item of `items` (all queues of a project) over `graph`, by item id.
+pub fn item_reasons(graph: &PickGraph, items: &[Item]) -> BTreeMap<String, ItemReasons> {
+    let facts = bongos_lanes::GraphFacts::new(graph);
+    let plan = bongos_lanes::queue_plan(graph, items);
+    let mut reasons: BTreeMap<String, ItemReasons> = items
+        .iter()
+        .map(|item| {
+            let waits = match plan.items.get(&item.id) {
+                Some(ItemStanding::Waits(waits)) => waits.iter().map(ToString::to_string).collect(),
+                _ => Vec::new(),
+            };
+            let notes = item
+                .link_notes
+                .iter()
+                .map(|note| note.text.clone())
+                .collect();
+            (
+                item.id.clone(),
+                ItemReasons {
+                    waits,
+                    holds: Vec::new(),
+                    notes,
+                },
+            )
+        })
+        .collect();
+    for (task, holds) in &plan.holds {
+        let name = bongos_pools_model::links::TaskFacts::name(&facts, task)
+            .unwrap_or_else(|| task.clone());
+        for hold in holds {
+            if let Some(reasons) = reasons.get_mut(&hold.item)
+                && !reasons.holds.contains(&name)
+            {
+                reasons.holds.push(name.clone());
+            }
+        }
+    }
+    reasons
+}
+
 /// The `queue-items 1` document of `items`, as filtered by `queue` and `state`.
 pub fn queue_items_doc(
     project: &str,
@@ -155,11 +274,38 @@ pub fn queue_items_doc(
     queue: Option<&str>,
     state: Option<&str>,
 ) -> Result<Value> {
+    queue_items_doc_with(project, items, queue, state, None)
+}
+
+/// [`queue_items_doc`] with the reasons of the items, which add to each item `before`, `after`
+/// (empty lists when it has no links), `waits`, `holds`, `notes` and, when there is something to
+/// say, `text`. With no reasons the document is as [`queue_items_doc`] makes it.
+pub fn queue_items_doc_with(
+    project: &str,
+    items: &[Item],
+    queue: Option<&str>,
+    state: Option<&str>,
+    reasons: Option<&BTreeMap<String, ItemReasons>>,
+) -> Result<Value> {
     let shown = items
         .iter()
         .filter(|item| queue.is_none_or(|queue| item.queue == queue))
         .filter(|item| state.is_none_or(|state| state_name(item.state) == state))
-        .map(item_json)
+        .map(|item| {
+            let mut value = item_json(item)?;
+            if let Some(reasons) = reasons {
+                let own = reasons.get(&item.id).cloned().unwrap_or_default();
+                value["before"] = value.get("before").cloned().unwrap_or_else(|| json!([]));
+                value["after"] = value.get("after").cloned().unwrap_or_else(|| json!([]));
+                value["waits"] = json!(own.waits);
+                value["holds"] = json!(own.holds);
+                value["notes"] = json!(own.notes);
+                if let Some(text) = own.text() {
+                    value["text"] = json!(text);
+                }
+            }
+            Ok(value)
+        })
         .collect::<Result<Vec<_>>>()?;
     Ok(json!({
         "schema": QUEUE_ITEMS_SCHEMA,
@@ -199,31 +345,93 @@ fn pushed_reply(item: &Item) -> Result<Value> {
     Ok(reply)
 }
 
+/// What a link answers.
+fn linked_reply(item: &Item) -> Result<Value> {
+    let mut reply = message(format!("linked item {}#{}", item.queue, item.seq));
+    reply["item"] = item_json(item)?;
+    Ok(reply)
+}
+
+/// The item a `link` names: its reference or the run it is claimed by, never both or neither.
+enum LinkTarget {
+    Reference(String),
+    Own(String),
+}
+
+fn link_target(reference: Option<String>, own: Option<String>) -> Result<LinkTarget> {
+    match (reference, own) {
+        (Some(reference), None) => Ok(LinkTarget::Reference(reference)),
+        (None, Some(run)) => Ok(LinkTarget::Own(run)),
+        (Some(_), Some(_)) => bail!("name the item or the run that holds it, not both"),
+        (None, None) => bail!("name the item to link, or the run that holds it"),
+    }
+}
+
+/// What `queue list` answers. With links on and a task graph, the items carry their reasons,
+/// planned over `plan_items` (a remote authority's record) or else every item of the project.
+fn list_reply(
+    queues: &Queues,
+    queue: Option<String>,
+    state: Option<String>,
+    plan_items: Option<&[Item]>,
+) -> Result<Value> {
+    check_state(state.as_deref())?;
+    let items = match &queue {
+        Some(queue) => queues.items(queue)?,
+        None => queues.all_items()?,
+    };
+    let reasons = match queues.task_graph().filter(|_| queues.links_on()) {
+        Some(graph) => Some(match plan_items {
+            Some(plan_items) => item_reasons(&graph, plan_items),
+            None => item_reasons(&graph, &queues.all_items()?),
+        }),
+        None => None,
+    };
+    let doc = queue_items_doc_with(
+        queues.project(),
+        &items,
+        None,
+        state.as_deref(),
+        reasons.as_ref(),
+    )?;
+    Ok(
+        json!({ "message": format!("{} items", doc["items"].as_array().map_or(0, Vec::len)), "items": doc }),
+    )
+}
+
 pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> Result<Value> {
     match command {
         QueueCommand::Push {
             queue,
             fields,
             unattended,
+            before,
+            after,
             person,
         } => {
             let by = by_of(person.as_deref(), may_attest);
             let item = queues
-                .push(&queue, fields, unattended, &by)
+                .push(&queue, fields, unattended, Links { before, after }, &by)
                 .map_err(|refused| anyhow!("{refused}"))?;
             pushed_reply(&item)
         }
-        QueueCommand::List { queue, state } => {
-            check_state(state.as_deref())?;
-            let items = match &queue {
-                Some(queue) => queues.items(queue)?,
-                None => queues.all_items()?,
-            };
-            let doc = queue_items_doc(queues.project(), &items, None, state.as_deref())?;
-            Ok(
-                json!({ "message": format!("{} items", doc["items"].as_array().map_or(0, Vec::len)), "items": doc }),
-            )
+        QueueCommand::Link {
+            reference,
+            own,
+            before,
+            after,
+            person,
+        } => {
+            let by = by_of(person.as_deref(), may_attest);
+            let links = Links { before, after };
+            let item = match link_target(reference, own)? {
+                LinkTarget::Reference(reference) => queues.link(&reference, links, &by),
+                LinkTarget::Own(run) => queues.link_own(&run, links, &by),
+            }
+            .map_err(|refused| anyhow!("{refused}"))?;
+            linked_reply(&item)
         }
+        QueueCommand::List { queue, state } => list_reply(queues, queue, state, None),
         QueueCommand::Requeue { item, person } => {
             let by = by_of(person.as_deref(), may_attest);
             let (queue, seq) = queues.find_item(&item)?;
@@ -535,6 +743,12 @@ fn handle_pool(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task
     pool_reply(&broker, command, peer.may_attest_person())
 }
 
+/// The pick graph of `project` now, from the work store's snapshot; `None` when none is open.
+fn task_graph(project: &str, cx: &App) -> Option<Arc<PickGraph>> {
+    let tree = WorkStore::global(cx)?.read(cx).snapshot()?;
+    from_work_tree(&tree, project, &bongos_lanes::live_facts(&tree, cx)).map(Arc::new)
+}
+
 fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task<Result<Value>>> {
     pools_enabled(cx)?;
     let command: QueueCommand = parse(payload, "queue")?;
@@ -553,6 +767,24 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
     let remote = cx
         .try_global::<RemoteQueues>()
         .and_then(|remotes| remotes.get(&project));
+    // The task graph as of this command, for the links that name tasks; only read when the
+    // command has links.
+    let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+    let tasks = match &command {
+        QueueCommand::Push { before, after, .. } | QueueCommand::Link { before, after, .. }
+            if !before.is_empty() || !after.is_empty() =>
+        {
+            task_graph(&project, cx)
+        }
+        // A list shows what the links make items wait on, which needs the graph.
+        QueueCommand::List { .. } if links_on => task_graph(&project, cx),
+        _ => None,
+    };
+    let declared: Vec<String> = book
+        .queues(&project)
+        .iter()
+        .map(|decl| decl.name.clone())
+        .collect();
     let queues = Queues::new(QueuesParts {
         project,
         writer,
@@ -560,22 +792,69 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
         secret_patterns,
         now: system_clock(),
     })
-    .with_remote(remote.clone());
+    .with_remote(remote.clone())
+    .with_links(links_on)
+    .with_tasks(tasks.map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) }));
     let may_attest = peer.may_attest_person();
     match command {
         QueueCommand::Push {
             queue,
             fields,
             unattended,
+            before,
+            after,
             person,
         } if remote.is_some() => {
             let by = by_of(person.as_deref(), may_attest);
             Ok(cx.foreground_executor().spawn(async move {
                 let item = queues
-                    .push_shared(&queue, fields, unattended, &by)
+                    .push_shared(&queue, fields, unattended, Links { before, after }, &by)
                     .await
                     .map_err(|refused| anyhow!("{refused}"))?;
                 pushed_reply(&item)
+            }))
+        }
+        QueueCommand::Link {
+            reference,
+            own,
+            before,
+            after,
+            person,
+        } if remote.is_some() => {
+            let by = by_of(person.as_deref(), may_attest);
+            let target = link_target(reference, own)?;
+            Ok(cx.foreground_executor().spawn(async move {
+                let links = Links { before, after };
+                let item = match target {
+                    LinkTarget::Reference(reference) => {
+                        queues.link_shared(&reference, links, &by).await
+                    }
+                    LinkTarget::Own(run) => queues.link_own_shared(&run, links, &by).await,
+                }
+                .map_err(|refused| anyhow!("{refused}"))?;
+                linked_reply(&item)
+            }))
+        }
+        // Under a remote authority the plan is read over the record: one view per queue, and with
+        // a queue that cannot be read, over this store's items.
+        QueueCommand::List { queue, state } if links_on && remote.is_some() => {
+            Ok(cx.foreground_executor().spawn(async move {
+                let mut record: Vec<Item> = Vec::new();
+                let mut complete = true;
+                if let Some(store) = &remote {
+                    for name in &declared {
+                        match store.view(name).await {
+                            Ok(view) => record.extend(view.items.into_iter().map(|view| view.item)),
+                            Err(error) => {
+                                log::error!(
+                                    "queues: reading queue {name} for its links: {error:#}"
+                                );
+                                complete = false;
+                            }
+                        }
+                    }
+                }
+                list_reply(&queues, queue, state, complete.then_some(record.as_slice()))
             }))
         }
         command => Ok(ready(queue_reply(&queues, command, may_attest))),

@@ -50,7 +50,7 @@ use crate::queues::read_all_items;
 use crate::store::StoreContext;
 use crate::trigger_scheduler::{Zone, slot_after, slot_label};
 use crate::triggers::{TriggerRecord, parse_stamp, read_all_records};
-use crate::{PoolsSettings, trigger_book};
+use crate::{PoolsSettings, QueuesSettings, trigger_book};
 
 /// The key context of the Pools section.
 pub const POOLS_CONTEXT: &str = "LanesPoolsSection";
@@ -86,6 +86,8 @@ pub struct ViewFacts {
     /// `pools.max_hold`, which a pool's own `max_hold` wins over.
     pub max_hold: Option<Duration>,
     pub items: Vec<Item>,
+    /// `queues.links`: pulls are taken before the picker, so an entry's priority no longer applies.
+    pub links: bool,
     pub records: BTreeMap<String, TriggerRecord>,
     /// The effective schedule of a timer trigger, where its project profile is known (the writer
     /// of this process); the declaration's own otherwise.
@@ -496,7 +498,7 @@ pub fn queue_names(facts: &ViewFacts) -> BTreeSet<String> {
 
 /// The rows of the Queues section.
 pub fn queue_rows(facts: &ViewFacts) -> Vec<Row> {
-    queue_names(facts)
+    let mut rows: Vec<Row> = queue_names(facts)
         .into_iter()
         .map(|name| {
             let items: Vec<&Item> = facts
@@ -510,6 +512,28 @@ pub fn queue_rows(facts: &ViewFacts) -> Vec<Row> {
             }
             Row::new(text, Target::Queue(name))
         })
+        .collect();
+    rows.extend(
+        legacy_priority_notes(facts)
+            .into_iter()
+            .map(|note| Row::new(note, Target::None)),
+    );
+    rows
+}
+
+/// With links on, a note for each `pulls` entry of the lane table that names `after_picker`;
+/// never an error.
+fn legacy_priority_notes(facts: &ViewFacts) -> Vec<String> {
+    if !facts.links {
+        return Vec::new();
+    }
+    let Some(Ok(kinds)) = facts.lane_table().map(lane_fields) else {
+        return Vec::new();
+    };
+    kinds
+        .values()
+        .flat_map(|fields| &fields.pulls)
+        .flat_map(|entry| crate::queues::legacy_priority_notes(&entry.value, entry.line))
         .collect()
 }
 
@@ -928,6 +952,7 @@ impl PoolsViewSource for StoreViewSource {
             machine: machine_file(cx),
             max_hold: PoolsSettings::get_global(cx).max_hold,
             items,
+            links: QueuesSettings::get_global(cx).links,
             records: records.into_iter().collect(),
             effective,
             texts: self.texts(&repo, cx),

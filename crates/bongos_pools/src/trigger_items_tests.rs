@@ -72,6 +72,8 @@ fn push(bench: &Bench, test: &str) -> Item {
                 "fixes",
                 BTreeMap::from([("test".to_string(), test.to_string())]),
                 None,
+                &crate::queue_links::Links::default(),
+                &crate::queue_links::LinkTasks::default(),
                 "kim",
                 "2026-03-01T00:00:00Z".to_string(),
             )

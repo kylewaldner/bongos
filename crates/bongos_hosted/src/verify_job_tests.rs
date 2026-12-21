@@ -593,6 +593,7 @@ fn pass_options(kinds: &[&str]) -> PassOptions {
         repo: RepoRef::parse("owner/project").unwrap(),
         git_ref: "main".into(),
         call: CallOptions::default(),
+        queues: Vec::new(),
     }
 }
 

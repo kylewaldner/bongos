@@ -195,6 +195,13 @@ pub enum WaitReason {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         detail: String,
     },
+    /// A queued fix holds the task: `fix` is `<queue>#<seq>`; when `exhausted` its tries are used
+    /// up and a person must close or requeue it.
+    Fix {
+        fix: String,
+        #[serde(default)]
+        exhausted: bool,
+    },
     Failed(String),
     Other(String),
 }
@@ -238,6 +245,14 @@ impl fmt::Display for WaitReason {
             WaitReason::LaneKind { kind } => write!(f, "only a {kind} lane takes it"),
             WaitReason::ActiveRun { run } => write!(f, "run {} is active", short_run(run)),
             WaitReason::Held { reason } => write!(f, "held: {reason}"),
+            WaitReason::Fix {
+                fix,
+                exhausted: false,
+            } => write!(f, "fix {fix} comes before it"),
+            WaitReason::Fix {
+                fix,
+                exhausted: true,
+            } => write!(f, "held by exhausted fix {fix}"),
             WaitReason::Bound => f.write_str("outside the bound"),
             WaitReason::Finished => f.write_str("finished"),
             WaitReason::Hook { point, message } => write!(f, "{point}: {message}"),

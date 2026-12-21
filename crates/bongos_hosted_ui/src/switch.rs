@@ -324,6 +324,7 @@ pub fn read_context(repo: &ProjectRepo) -> Result<SwitchContext, String> {
         repo: proposal.host.clone(),
         git_ref: host_branch,
         call,
+        queues: Vec::new(),
     };
     Ok(SwitchContext {
         text,

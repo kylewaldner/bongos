@@ -2560,7 +2560,7 @@ impl Triggers {
                             now: queues.now.clone(),
                         });
                         check
-                            .check_push(queue, &fields)
+                            .check_push(queue, &fields, &crate::queue_links::Links::default())
                             .map_err(|refused| refused.to_string())?;
                         Ok::<_, String>((fields, (queues.now)()))
                     });
@@ -2601,8 +2601,16 @@ impl Triggers {
                         }
                         (Ok((fields, at)), None) => {
                             let pushed = settler.settle_with(&decl.name, &reserved, |tx| {
-                                let item =
-                                    crate::queues::push_in(tx, queue, fields, None, &by, at)?;
+                                let item = crate::queues::push_in(
+                                    tx,
+                                    queue,
+                                    fields,
+                                    None,
+                                    &crate::queue_links::Links::default(),
+                                    &crate::queue_links::LinkTasks::default(),
+                                    &by,
+                                    at,
+                                )?;
                                 let pushed = FiringResult::Pushed {
                                     queue: queue.clone(),
                                     item: item.seq,

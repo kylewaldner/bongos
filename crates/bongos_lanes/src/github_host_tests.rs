@@ -1,6 +1,7 @@
 //! The `github` host verbs over a real project repository in a temporary directory: the profiles
 //! and the workflow hashes read at a commit, and the preflight and prepare refusals.
 
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -27,9 +28,10 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    HostWatch, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain, hosted_view,
-    preflight, prepare, profiles_at, project_workflow_hashes, publish_hosted_view,
-    set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_record_results,
+    HostWatch, HostedQueues, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain,
+    hosted_view, preflight, prepare, profiles_at, project_workflow_hashes, publish_hosted_view,
+    set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_fix_lines,
+    with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -371,6 +373,7 @@ fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
         LanesState::default(),
         vec!["build".to_string()],
         Default::default(),
+        HostedQueues::default(),
     );
     let records = Records::new();
 
@@ -465,6 +468,7 @@ fn a_result_on_the_remote_record_is_watched_and_its_merge_unblocks_the_waiting_t
         LanesState::default(),
         vec!["build".to_string()],
         Default::default(),
+        HostedQueues::default(),
     );
     let mut records = Records::new();
     records.insert(
@@ -512,6 +516,305 @@ fn the_task_facts_carry_each_tasks_ancestors_and_doneness() {
     assert!(of("feature").ancestors.is_empty() && of("z").ancestors.is_empty());
     assert!(of("x").state_done && !of("y").state_done && !of("feature").state_done);
     assert!(facts.iter().all(|fact| !fact.checks_owed));
+}
+
+const LINKS_TABLE: &str = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n\
+     pulls = { queue = \"fixes\", workflow = \"fix\" }\n[[kind]]\nname = \"review\"\ncount = 1\n";
+
+/// A project whose task `a` no lane takes (implemented and reviewed, its pull request open) and,
+/// with `open`, a task `b` any kind would take; `build` pulls queue `fixes`, `review` pulls none.
+fn links_project(open: bool) -> (crate::read_modes::Loaded, WorkTree) {
+    let mut tasks = vec![done(pr_ship("a"), &[0, 1])];
+    if open {
+        let mut b = pr_ship("b");
+        file_mut(&mut b).todos[0].workflow = Some("implement".to_string());
+        tasks.push(b);
+    }
+    let tree = tree(tasks);
+    let live = crate::host::live_facts_on_disk(&tree);
+    let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+    let table = bongos_lanes_model::parse(LINKS_TABLE).unwrap();
+    let loaded = crate::read_modes::Loaded {
+        graph,
+        table,
+        options: Default::default(),
+    };
+    (loaded, tree)
+}
+
+fn stamp() -> bongos_pools_model::Stamp {
+    bongos_pools_model::Stamp {
+        by: "kyle".to_string(),
+        at: "2026-12-21T00:00:00Z".to_string(),
+    }
+}
+
+/// Open fix `seq` of queue `fixes`, linked before and after the tasks given (id, name).
+fn fix(seq: u64, before: &[(&str, &str)], after: &[(&str, &str)]) -> bongos_pools_model::Item {
+    let links = |links: &[(&str, &str)]| {
+        links
+            .iter()
+            .map(|(id, name)| bongos_pools_model::Link {
+                kind: bongos_pools_model::LinkKind::Task,
+                id: id.to_string(),
+                name: name.to_string(),
+                started: false,
+                added: stamp(),
+            })
+            .collect()
+    };
+    bongos_pools_model::Item {
+        id: format!("item-{seq}"),
+        queue: "fixes".to_string(),
+        seq,
+        fields: Default::default(),
+        state: bongos_pools_model::ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: stamp(),
+        ended: None,
+        unattended: None,
+        refused: None,
+        before: links(before),
+        after: links(after),
+        link_notes: Vec::new(),
+    }
+}
+
+/// The records of one pass holding queue `fixes`'s record with `items`, each with its holder.
+fn fixes_records(items: &[(Option<&str>, bongos_pools_model::Item)]) -> Records {
+    let items: Vec<toml::Value> = items
+        .iter()
+        .map(|(holder, item)| {
+            let mut entry = toml::Table::new();
+            if let Some(holder) = holder {
+                entry.insert("holder".into(), (*holder).into());
+            }
+            entry.insert("item".into(), toml::Value::try_from(item).unwrap());
+            toml::Value::Table(entry)
+        })
+        .collect();
+    let mut body = toml::Table::new();
+    body.insert("sequence".into(), 1.into());
+    body.insert("items".into(), toml::Value::Array(items));
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::Queue("fixes".into()),
+        Stored {
+            version: "q1".into(),
+            body: toml::to_string(&body).unwrap(),
+        },
+    );
+    records
+}
+
+/// The `explain` of a pass over `project` with the links of the queues `names` followed, and
+/// where it keeps its fix lines.
+fn links_explain(
+    project: (crate::read_modes::Loaded, WorkTree),
+    names: &[&str],
+) -> (
+    impl Fn(&Records) -> BTreeMap<String, Vec<bongos_hosted_model::dispatch::WorkItem>>,
+    Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let (loaded, tree) = project;
+    let kinds = vec!["build".to_string(), "review".to_string()];
+    let names = names.iter().map(|name| name.to_string()).collect();
+    let queues = HostedQueues::new(names, &loaded.table, &kinds);
+    let lines = queues.lines.clone();
+    let explain = hosted_explain(
+        loaded,
+        tree,
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        LanesState::default(),
+        kinds,
+        Default::default(),
+        queues,
+    );
+    (explain, lines)
+}
+
+/// The number of work items `explain` gives each kind of `project` over `records`, with the
+/// links of `names` followed, and the fix lines of that plan.
+fn explained(
+    project: (crate::read_modes::Loaded, WorkTree),
+    names: &[&str],
+    records: &Records,
+) -> (BTreeMap<String, usize>, Vec<String>) {
+    let (explain, lines) = links_explain(project, names);
+    let counts = explain(records)
+        .into_iter()
+        .map(|(kind, items)| (kind, items.len()))
+        .collect();
+    let lines = lines.lock().unwrap().clone();
+    (counts, lines)
+}
+
+fn counts(build: usize, review: usize) -> BTreeMap<String, usize> {
+    BTreeMap::from([("build".to_string(), build), ("review".to_string(), review)])
+}
+
+// With `queues.links` off the pass names no queue, so it reads no queue key: a queue record the
+// read happens to carry changes no count, and the plan says no fix line.
+#[test]
+fn with_links_off_the_hosted_plan_reads_no_queue_and_counts_as_without_links() {
+    let records = fixes_records(&[(None, fix(1, &[], &[]))]);
+    let (loaded, _) = links_project(true);
+    let off = HostedQueues::new(Vec::new(), &loaded.table, &["build".to_string()]);
+    assert!(off.names.is_empty(), "no queue key is read");
+
+    let (without, _) = explained(links_project(true), &[], &Records::new());
+    let (with_record, lines) = explained(links_project(true), &[], &records);
+
+    assert_eq!(without, counts(1, 1), "b is counted for each kind");
+    assert_eq!(with_record, without);
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
+// A free fix of a queue `build` pulls is one more ready item of `build` only, and the plan starts
+// a lane of `build` for it though no task is ready; `review`, which pulls no queue, gets nothing.
+#[test]
+fn a_free_fix_counts_for_the_kind_that_pulls_its_queue_and_starts_a_lane() {
+    use bongos_hosted_model::dispatch::{KindInput, LaneRef, PlanInput, Start, VerifyState, plan};
+    let records = fixes_records(&[(None, fix(1, &[], &[]))]);
+
+    let (none, _) = explained(links_project(false), &["fixes"], &Records::new());
+    let (counted, lines) = explained(links_project(false), &["fixes"], &records);
+
+    assert_eq!(none, counts(0, 0));
+    assert_eq!(counted, counts(1, 0));
+    assert_eq!(lines, ["fixes#1 is free for build"]);
+
+    let (explain, _) = links_explain(links_project(false), &["fixes"]);
+    let mut items = explain(&records);
+    let input = PlanInput {
+        kinds: ["build", "review"]
+            .iter()
+            .map(|kind| KindInput {
+                name: kind.to_string(),
+                cap: 1,
+                explain: items.remove(*kind).unwrap_or_default(),
+                lanes: vec![LaneRef {
+                    slot: 1,
+                    holds_task: false,
+                }],
+            })
+            .collect(),
+        runs: Vec::new(),
+        recent_starts: Vec::new(),
+        firings: Vec::new(),
+        total_cap: 4,
+        trigger_kind: None,
+        switches: bongos_hosted_model::Switches {
+            dispatch: true,
+            ..Default::default()
+        },
+        start_grace_minutes: 10,
+        queued_grace_minutes: 10,
+        max_pause_minutes: 60,
+        verify: VerifyState::Passed,
+        pause: None,
+        report_only: false,
+        fans: Vec::new(),
+        fan_live: 0,
+        fan_cap: 0,
+    };
+    assert_eq!(
+        plan(&input).starts,
+        [Start {
+            kind: "build".to_string(),
+            slot: 1
+        }]
+    );
+}
+
+// A fix linked before task b holds it: no kind counts b, and the fix itself is free for `build`.
+#[test]
+fn a_task_held_by_a_fix_is_not_counted() {
+    let project = links_project(true);
+    let b = id_of(&project.1, "b");
+    let records = fixes_records(&[(None, fix(1, &[(b.as_str(), "b")], &[]))]);
+
+    let (held, lines) = explained(project, &["fixes"], &records);
+
+    assert_eq!(held, counts(1, 0), "b is held; the fix is build's");
+    assert_eq!(lines, ["fixes#1 is free for build"]);
+}
+
+// A fix linked after task b, which is not done, waits: it is not counted, and the report says
+// what it waits for.
+#[test]
+fn a_fix_after_an_open_task_is_not_counted() {
+    let project = links_project(true);
+    let b = id_of(&project.1, "b");
+    let records = fixes_records(&[(None, fix(1, &[], &[(b.as_str(), "b")]))]);
+
+    let (waiting, lines) = explained(project, &["fixes"], &records);
+
+    assert_eq!(waiting, counts(1, 1), "only b is counted");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("fixes#1 waits: after "), "{lines:?}");
+}
+
+// A taken fix (one with a holder) is not free, even while its item still reads open.
+#[test]
+fn a_fix_with_a_holder_is_not_counted() {
+    let records = fixes_records(&[(Some("hosted-build-1"), fix(1, &[], &[]))]);
+
+    let (taken, lines) = explained(links_project(false), &["fixes"], &records);
+
+    assert_eq!(taken, counts(0, 0));
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
+// A queue record that does not parse is skipped: it counts nothing, holds nothing, and the
+// report names it.
+#[test]
+fn an_unparsable_queue_record_counts_nothing_and_is_reported() {
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::Queue("fixes".into()),
+        Stored {
+            version: "q1".into(),
+            body: "items = [ not toml".into(),
+        },
+    );
+
+    let (skipped, lines) = explained(links_project(true), &["fixes"], &records);
+
+    assert_eq!(skipped, counts(1, 1), "as with no record");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("queue fixes: its record could not be read and is skipped"),
+        "{lines:?}"
+    );
+    let text = with_fix_lines("github dispatch: no job to start\n".to_string(), &lines);
+    assert!(
+        text.contains("github dispatch: fix queue fixes: its record could not be read"),
+        "{text}"
+    );
+}
+
+// A kind whose `pulls` does not name the queue gets no work item for its fix, even with the queue
+// read for another kind.
+#[test]
+fn a_kind_that_does_not_pull_the_queue_gets_no_work_item_for_its_fix() {
+    let (loaded, _) = links_project(false);
+    let queues = HostedQueues::new(
+        vec!["fixes".to_string()],
+        &loaded.table,
+        &["build".to_string(), "review".to_string()],
+    );
+    assert_eq!(
+        queues.pulls["build"],
+        std::collections::BTreeSet::from(["fixes".to_string()])
+    );
+    assert!(queues.pulls["review"].is_empty());
+
+    let records = fixes_records(&[(None, fix(1, &[], &[])), (None, fix(2, &[], &[]))]);
+    let (counted, _) = explained(links_project(false), &["fixes"], &records);
+    assert_eq!(counted, counts(2, 0));
 }
 
 #[gpui::test]
@@ -618,6 +921,7 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
         repo: RepoRef::parse("owner/project").unwrap(),
         git_ref: "main".into(),
         call: CallOptions::default(),
+        queues: Vec::new(),
     };
     let report = bongos_hosted::dispatch::run_pass(
         &Held(records),

@@ -3191,6 +3191,8 @@
     "max_attempts": 3,
     // Failures kept with each item.
     "failures_kept": 10,
+    // Whether queue items link to each other and to what they were made from.
+    "links": true,
   },
   "triggers": {
     // Whether the engine host keeps running while a trigger may still fire.

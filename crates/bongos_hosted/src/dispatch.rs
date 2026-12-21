@@ -181,6 +181,8 @@ pub struct PassOptions {
     /// The ref the workflows are dispatched on (the host's default branch).
     pub git_ref: String,
     pub call: CallOptions,
+    /// Queue names whose records the pass's read also carries to `explain`.
+    pub queues: Vec<String>,
 }
 
 /// A start the pass made, or meant to make.
@@ -449,6 +451,12 @@ fn key_set(options: &PassOptions, listed: &[String]) -> Vec<RecordKey> {
         .collect();
     names.extend(listed.iter().cloned());
     keys.extend(names.iter().map(|name| hosted(name)));
+    keys.extend(
+        options
+            .queues
+            .iter()
+            .map(|name| RecordKey::Queue(name.clone())),
+    );
     keys
 }
 

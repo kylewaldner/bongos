@@ -162,6 +162,7 @@ pub(crate) fn options(settings: HostedSettings, kinds: &[&str]) -> PassOptions {
         repo: RepoRef::parse("owner/project").unwrap(),
         git_ref: "main".into(),
         call: CallOptions::default(),
+        queues: Vec::new(),
     }
 }
 
@@ -751,4 +752,60 @@ fn dispatch_of_two_passes_that_read_at_once_only_one_starts_jobs() {
     assert!(matches!(second, Err(PassError::State(_))), "{second:?}");
     assert_eq!(lane_dispatches(&forge), after_first);
     assert_eq!(store.swaps.borrow().len(), 1);
+}
+
+/// The keys `explain` was handed records for, and an explain that notes them.
+fn queue_keys_seen(
+    store: &FakeStore,
+    forge: &FakeForge,
+    queues: &[&str],
+) -> (Vec<RecordKey>, Vec<RecordKey>) {
+    let mut opts = options(settings(&[("build", 1)], true), &["build"]);
+    opts.queues = queues.iter().map(|name| name.to_string()).collect();
+    let seen: RefCell<Vec<RecordKey>> = RefCell::new(Vec::new());
+    let explain = |records: &Records| {
+        *seen.borrow_mut() = records.keys().cloned().collect();
+        BTreeMap::new()
+    };
+    pass(store, forge, &explain, &opts).unwrap();
+    let all = seen.into_inner();
+    let queue_keys = all
+        .iter()
+        .filter(|key| matches!(key, RecordKey::Queue(_)))
+        .cloned()
+        .collect();
+    (all, queue_keys)
+}
+
+#[test]
+fn empty_queues_leave_the_read_without_queue_keys() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    store.put(RecordKey::Queue("q1".into()), "seq = 1\n");
+    let (_, queue_keys) = queue_keys_seen(&store, &forge, &[]);
+    assert!(queue_keys.is_empty(), "{queue_keys:?}");
+}
+
+#[test]
+fn named_queues_reach_explain_with_their_records() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    store.put(RecordKey::Queue("q1".into()), "seq = 1\n");
+    store.put(RecordKey::Queue("q2".into()), "seq = 2\n");
+    store.put(RecordKey::Queue("other".into()), "seq = 3\n");
+    let (_, mut queue_keys) = queue_keys_seen(&store, &forge, &["q1", "q2"]);
+    queue_keys.sort_by_key(|key| format!("{key:?}"));
+    assert_eq!(
+        queue_keys,
+        [RecordKey::Queue("q1".into()), RecordKey::Queue("q2".into())]
+    );
+}
+
+#[test]
+fn a_missing_queue_record_is_absent_from_what_explain_sees() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    store.put(RecordKey::Queue("q1".into()), "seq = 1\n");
+    let (_, queue_keys) = queue_keys_seen(&store, &forge, &["q1", "gone"]);
+    assert_eq!(queue_keys, [RecordKey::Queue("q1".into())]);
 }

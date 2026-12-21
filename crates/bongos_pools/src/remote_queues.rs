@@ -81,6 +81,18 @@ pub struct RemoteQueueView {
     pub provenance: Provenance,
 }
 
+/// What [`RemoteQueueStore::take_planned`] came to.
+#[derive(Debug)]
+pub struct PlannedTake {
+    /// The item taken, none when the decision named none; an error when the remote could not be
+    /// read or written (nothing was taken then).
+    pub taken: Result<Option<Item>>,
+    /// The record as this engine last saw it: the one it swapped in with the take applied (its
+    /// `sequence` one more than the record read), else the last one it read; none when nothing
+    /// was read.
+    pub record: Option<QueueRecord>,
+}
+
 /// The record of queue `name`, or why the name cannot be one.
 pub fn queue_key(name: &str) -> Result<RecordKey> {
     RecordKey::Queue(name.to_string())
@@ -154,6 +166,11 @@ impl RemoteQueueStore {
         stamp(&DateTime::<Utc>::from_timestamp(seconds, 0).unwrap_or_default())
     }
 
+    /// The time now in Unix seconds, by this engine's clock.
+    pub fn now_seconds(&self) -> UnixSeconds {
+        (self.clock)()
+    }
+
     /// One change of queue `queue`: `f` gets the record read fresh with its `sequence` already
     /// moved to this swap's commit position, and answers what the change came to, or `None` to
     /// write nothing. `f` runs again on a new read after a lost swap.
@@ -161,18 +178,39 @@ impl RemoteQueueStore {
         &self,
         queue: &str,
         what: &str,
-        mut f: impl FnMut(&mut QueueRecord) -> Result<Option<T>>,
+        f: impl FnMut(&mut QueueRecord) -> Result<Option<T>>,
     ) -> Result<Option<T>> {
-        let key = queue_key(queue)?;
+        self.change_seen(queue, what, f).await.0
+    }
+
+    /// [`RemoteQueueStore::change`], and the record as this engine last saw it: the one written
+    /// when the swap landed, else the last one read (none when nothing was read).
+    async fn change_seen<T>(
+        &self,
+        queue: &str,
+        what: &str,
+        mut f: impl FnMut(&mut QueueRecord) -> Result<Option<T>>,
+    ) -> (Result<Option<T>>, Option<QueueRecord>) {
+        let key = match queue_key(queue) {
+            Ok(key) => key,
+            Err(error) => return (Err(error), None),
+        };
         let keys = [key.clone()];
         let mut last: Option<Result<Option<T>>> = None;
+        let mut read: Option<QueueRecord> = None;
+        let mut written: Option<QueueRecord> = None;
         let outcome = swap_with_retry(
             self.state.as_ref(),
             &keys,
             |fresh| {
+                written = None;
                 let decided = record_in(fresh, &key).and_then(|mut record| {
+                    read = Some(record.clone());
                     record.sequence += 1;
                     let value = f(&mut record)?;
+                    if value.is_some() {
+                        written = Some(record.clone());
+                    }
                     let write = match value {
                         None => None,
                         Some(_) => Some(RecordWrite {
@@ -202,12 +240,24 @@ impl RemoteQueueStore {
             self.retry,
             self.waiter.as_ref(),
         )
-        .await
-        .map_err(anyhow::Error::new)
-        .with_context(|| format!("{what} queue {queue}"))?;
-        let value = last.context("the queue was never read")??;
+        .await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                let error = anyhow::Error::new(error).context(format!("{what} queue {queue}"));
+                return (Err(error), read);
+            }
+        };
+        let value = match last.context("the queue was never read") {
+            Ok(Ok(value)) => value,
+            Ok(Err(error)) | Err(error) => return (Err(error), read),
+        };
         debug_assert_eq!(matches!(outcome, SwapOutcome::Written(_)), value.is_some());
-        Ok(value)
+        let seen = match outcome {
+            SwapOutcome::Written(_) => written,
+            SwapOutcome::GaveUp => read,
+        };
+        (Ok(value), seen)
     }
 
     /// Pushes an item with `id` and `fields` onto `queue`, pushed by `by`, as one swap. The item's
@@ -232,9 +282,27 @@ impl RemoteQueueStore {
         unattended: Option<bool>,
         by: &str,
     ) -> Result<Item> {
+        self.enqueue_linked(queue, id, fields, unattended, by, |_, _| Ok(()))
+            .await
+    }
+
+    /// [`RemoteQueueStore::enqueue_with`] whose item `link` may change (give its links) before it
+    /// is written, from the record read for the swap: `link` gets the new item and the queue's
+    /// items as read. The item and its links are one swap. An error from `link` (such as a
+    /// [`LinkRefusal`](crate::queue_links::LinkRefusal)) writes nothing and is returned as it is;
+    /// after a lost swap `link` decides again on the new read.
+    pub async fn enqueue_linked(
+        &self,
+        queue: &str,
+        id: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        by: &str,
+        mut link: impl FnMut(&mut Item, &[Item]) -> Result<()>,
+    ) -> Result<Item> {
         let at = self.now_stamp();
         self.change(queue, "pushing onto", |record| {
-            let item = Item {
+            let mut item = Item {
                 id: id.to_string(),
                 queue: queue.to_string(),
                 seq: record.sequence,
@@ -250,7 +318,16 @@ impl RemoteQueueStore {
                 ended: None,
                 unattended,
                 refused: None,
+                before: Vec::new(),
+                after: Vec::new(),
+                link_notes: Vec::new(),
             };
+            let items: Vec<Item> = record
+                .items
+                .iter()
+                .map(|remote| remote.item.clone())
+                .collect();
+            link(&mut item, &items)?;
             record.items.push(RemoteItem {
                 holder: None,
                 item: item.clone(),
@@ -259,6 +336,60 @@ impl RemoteQueueStore {
         })
         .await?
         .context("a push always writes")
+    }
+
+    /// Changes the links of the item of `queue` that `select` picks, with `link`, as one swap of
+    /// the record read: `link` gets the item and the queue's items as read. `None` when no item
+    /// is picked, with nothing written. An error from `link` writes nothing and is returned as it
+    /// is; after a lost swap both decide again on the new read.
+    pub async fn relink(
+        &self,
+        queue: &str,
+        mut select: impl FnMut(&Item) -> bool,
+        mut link: impl FnMut(&mut Item, &[Item]) -> Result<()>,
+    ) -> Result<Option<Item>> {
+        self.change(queue, "linking an item of", |record| {
+            let items: Vec<Item> = record
+                .items
+                .iter()
+                .map(|remote| remote.item.clone())
+                .collect();
+            let Some(remote) = record.items.iter_mut().find(|remote| select(&remote.item)) else {
+                return Ok(None);
+            };
+            let mut item = remote.item.clone();
+            link(&mut item, &items)?;
+            remote.item = item.clone();
+            Ok(Some(item))
+        })
+        .await
+    }
+
+    /// Changes the items of `queue` with `change`, as one swap of the record read: `change` gets
+    /// the items as read, changes them in place and answers what it changed, or `None` to write
+    /// nothing. It may change items but not add, remove or reorder them. After a lost swap it
+    /// decides again on the new read.
+    pub async fn change_items<T>(
+        &self,
+        queue: &str,
+        what: &str,
+        mut change: impl FnMut(&mut [Item]) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        self.change(queue, what, |record| {
+            let mut items: Vec<Item> = record
+                .items
+                .iter()
+                .map(|remote| remote.item.clone())
+                .collect();
+            let Some(value) = change(&mut items)? else {
+                return Ok(None);
+            };
+            for (remote, item) in record.items.iter_mut().zip(items) {
+                remote.item = item;
+            }
+            Ok(Some(value))
+        })
+        .await
     }
 
     /// Takes the oldest takeable item of `queue` (by commit position) for this engine, claimed by
@@ -297,6 +428,48 @@ impl RemoteQueueStore {
             Ok(Some(remote.item.clone()))
         })
         .await
+    }
+
+    /// Takes for this engine the item of `queue` that `choose` names (by id) from the items of the
+    /// record read for the swap, claimed by `by` with the reserved `run`, so the decision and the
+    /// take come from one version. A swap lost to another engine reads again and `choose` decides
+    /// again from the new read. Nothing is written when `choose` names none, or names an item that
+    /// is not takeable or is held. The answer carries the record as this engine last saw it, for
+    /// the caller's cache.
+    pub async fn take_planned(
+        &self,
+        queue: &str,
+        by: ClaimBy,
+        run: &str,
+        mut choose: impl FnMut(&[Item]) -> Option<String>,
+    ) -> PlannedTake {
+        let since = self.now_stamp();
+        let (taken, record) = self
+            .change_seen(queue, "taking from", |record| {
+                let items: Vec<Item> = record
+                    .items
+                    .iter()
+                    .map(|remote| remote.item.clone())
+                    .collect();
+                let Some(id) = choose(&items) else {
+                    return Ok(None);
+                };
+                let Some(remote) = record.items.iter_mut().find(|remote| {
+                    remote.item.id == id && remote.holder.is_none() && remote.item.is_takeable()
+                }) else {
+                    return Ok(None);
+                };
+                remote.holder = Some(self.engine.clone());
+                remote.item.state = ItemState::Claimed;
+                remote.item.claim = Some(Claim {
+                    by: by.clone(),
+                    run: run.to_string(),
+                    since: since.clone(),
+                });
+                Ok(Some(remote.item.clone()))
+            })
+            .await;
+        PlannedTake { taken, record }
     }
 
     /// Settles the item this engine took, as this engine settled its own copy `item`: the item

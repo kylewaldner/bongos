@@ -32,6 +32,8 @@ mod engine_scope;
 mod env;
 mod exporter;
 pub mod fan_seam;
+#[allow(dead_code)]
+mod fix_facts;
 mod gate_notify;
 mod github_branch;
 pub mod github_host;
@@ -103,6 +105,7 @@ pub use dry_run::{
 pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV, runs_on_label};
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
+pub use fix_facts::{GraphFacts, fix_holds, queue_plan};
 pub use gate_notify::{notify_open_gates, observe_gates};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
 pub use host::{
@@ -140,7 +143,7 @@ pub use locations::{
     binding_of, check_lanes, check_overlap, resolve_lane, table_lane_ids, tree_name, tree_slug,
 };
 pub use pick_extension::{
-    ExtensionPick, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
+    ExtensionPick, Holds, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
     instance_room, pick_context, run_failure, task_active_run, transaction_project,
     with_pick_context,
 };
@@ -253,6 +256,8 @@ mod env_tests;
 mod exporter_tests;
 #[cfg(test)]
 mod fan_seam_tests;
+#[cfg(test)]
+mod fix_facts_tests;
 #[cfg(test)]
 mod github_host_tests;
 #[cfg(test)]

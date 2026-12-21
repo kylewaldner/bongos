@@ -3,7 +3,8 @@
 //! per-folder validation that names file and line; the grant rule over a table of pools, the
 //! holders of those pools with their liveness and enclosure, and the wait-for graph that refuses
 //! a deadlocking request; queue items, the check of a push's fields, `pulls` entries and the
-//! unattended choice of an item's run.
+//! unattended choice of an item's run; the links between items and tasks, which items a pull may
+//! pick and the check that refuses a deadlocking link.
 //!
 //! This crate is plain Rust: no gpui, no store, no file access. A missing file is the empty text.
 
@@ -11,6 +12,7 @@ pub mod condition;
 pub mod decl;
 pub mod grant;
 pub mod holder;
+pub mod links;
 pub mod needs;
 pub mod queue;
 pub mod schedule;
@@ -34,12 +36,13 @@ pub use holder::{
     Holder, HolderLabel, HolderPath, HostRef, Level, OwnerKey, Probe, ProcRef, Pruned, alive,
     prune, waiter_alive,
 };
+pub use links::{FixHold, FixPlan, FixWait, ItemStanding, check_links, plan};
 pub use needs::{Need, NeedMode, parse_need};
 pub use queue::{
-    Claim, ClaimBy, Ended, Failure, Item, ItemRefusal, ItemState, NO_SECRET, Priority, PullsEntry,
-    QUEUES_NAMESPACE, Stamp, Unattended, UnattendedFrom, check_fields, item_inputs, item_key,
-    item_prefix, oldest_takeable, parse_pulls, parse_pulls_entry, queue_unattended, secret_field,
-    seq_key, unattended_choice,
+    Claim, ClaimBy, Ended, Failure, Item, ItemRefusal, ItemState, Link, LinkKind, LinkNote,
+    MAX_LINK_NOTES, NO_SECRET, Priority, PullsEntry, QUEUES_NAMESPACE, Stamp, Unattended,
+    UnattendedFrom, check_fields, item_inputs, item_key, item_prefix, oldest_takeable, parse_pulls,
+    parse_pulls_entry, queue_unattended, secret_field, seq_key, unattended_choice,
 };
 pub use schedule::{
     EffectiveSchedule, GuardFigure, ProfileSchedule, Schedule, ScheduleLayer, SlotDecision,
@@ -63,6 +66,10 @@ mod grant_prop_tests;
 mod grant_tests;
 #[cfg(test)]
 mod holder_tests;
+#[cfg(test)]
+mod links_prop_tests;
+#[cfg(test)]
+mod links_tests;
 #[cfg(test)]
 mod needs_tests;
 #[cfg(test)]

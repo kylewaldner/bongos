@@ -45,6 +45,7 @@ pub mod nodes;
 mod participant;
 mod project_pools;
 mod project_store;
+pub mod queue_links;
 pub mod queues;
 mod queues_exporter;
 mod read_modes;
@@ -130,12 +131,13 @@ pub use project_store::{
     POOL_KEY_PREFIX, POOLS_NAMESPACE, ProjectPoolsReader, ProjectStore, TABLE_KEY,
     read_project_table,
 };
+pub use queue_links::{LINKS_OFF, LinkRefusal, LinkTasks, Links, TasksSource};
 pub use queues::{
-    CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, PushRefused, QUEUE_WORK, QueueBook, QueueClaims,
-    QueueClaimsSource, QueueEvent, QueueEvents, QueueLimits, QueuePulls, Queues, QueuesParts,
-    RECONCILE_KEY, Reconciled, RemoteQueues, clear_refused, clear_refused_in, exhausted_text,
-    item_unattended, read_all_items, read_items, system_clock, take_exhausted_notices,
-    unattended_source,
+    CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, ExhaustedNotice, PushRefused, QUEUE_WORK, QueueBook,
+    QueueClaims, QueueClaimsSource, QueueEvent, QueueEvents, QueueLimits, QueuePulls, Queues,
+    QueuesParts, RECONCILE_KEY, Reconciled, RemoteQueues, clear_refused, clear_refused_in,
+    exhausted_text, item_unattended, read_all_items, read_items, system_clock,
+    take_exhausted_notices, unattended_source,
 };
 pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
 pub use references::{
@@ -148,7 +150,8 @@ pub use remote_pools::{
     RemotePoolsView,
 };
 pub use remote_queues::{
-    ItemView, QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView, SecondsClock, queue_key,
+    ItemView, PlannedTake, QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView,
+    SecondsClock, queue_key,
 };
 pub use remote_triggers::{
     MarkOutcome, PendingTip, RemoteFire, RemoteTriggerMarks, TipOutcome, TriggerMark, trigger_key,
@@ -291,8 +294,21 @@ fn sync_registration(cx: &mut App) {
     TriggersExporter::register();
     sync_queue_limits(&pulls, cx);
     let limits = pulls.clone();
-    cx.observe_global::<SettingsStore>(move |cx| sync_queue_limits(&limits, cx))
-        .detach();
+    let following = pulls.links_flag();
+    let linked = book.clone();
+    cx.observe_global::<SettingsStore>(move |cx| {
+        // A change of `queues.links` changes what free lanes take and which tasks are held, so
+        // each project's lanes look for work again, once this update ends.
+        if sync_queue_limits(&limits, cx) {
+            let projects = linked.projects();
+            cx.defer(move |cx| {
+                for project in projects {
+                    bongos_lanes::pick_now_in(&project, cx);
+                }
+            });
+        }
+    })
+    .detach();
     PickExtensions::register(pulls, cx);
     clear_refused_on_run_ends(cx);
     LiveSources::register(Arc::new(claims.source()), cx);
@@ -304,7 +320,7 @@ fn sync_registration(cx: &mut App) {
         cx.foreground_executor().clone(),
     );
     jobs.set_task_goals(goals);
-    jobs.set_arrived_first(queues::arrivals(book.clone()));
+    jobs.set_arrived_first(queues::arrivals_following(book.clone(), following));
     hooks.plug_into(&jobs);
     jobs.install(cx);
     WaitTextFormatters::register(pool_wait_text, cx);
@@ -363,12 +379,14 @@ pub fn trigger_book(cx: &App) -> Option<TriggerBook> {
         .and_then(|registration| registration.triggers.clone())
 }
 
-fn sync_queue_limits(pulls: &QueuePulls, cx: &App) {
+/// Answers whether `queues.links` changed.
+fn sync_queue_limits(pulls: &QueuePulls, cx: &App) -> bool {
     let settings = QueuesSettings::get_global(cx);
     pulls.set_limits(QueueLimits {
         max_attempts: settings.max_attempts,
         failures_kept: settings.failures_kept,
     });
+    pulls.set_links(settings.links)
 }
 
 /// Clears the refused starts of a workflow's items whenever one of its runs succeeds or is
@@ -644,6 +662,8 @@ mod project_store_tests;
 #[cfg(test)]
 mod queue_ends_tests;
 #[cfg(test)]
+mod queue_links_tests;
+#[cfg(test)]
 mod queue_recovery_tests;
 #[cfg(test)]
 mod queues_tests;
@@ -661,6 +681,8 @@ mod remote_queues_tests;
 mod remote_test_support;
 #[cfg(test)]
 mod remote_triggers_tests;
+#[cfg(test)]
+mod settings_tests;
 #[cfg(test)]
 mod trigger_actions_tests;
 #[cfg(test)]
