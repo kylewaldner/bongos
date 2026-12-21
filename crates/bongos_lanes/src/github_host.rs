@@ -1784,6 +1784,9 @@ struct HostHealth {
     /// Where each task's branch syncs, by task id.
     targets: BTreeMap<String, (bongos_work_engine::branch_sync::SyncTarget, String)>,
     project: String,
+    /// The sink the step's stops are filed through; `None` while self-healing is off or no sink
+    /// can be made, and then no stop is filed.
+    sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
 }
 
 /// Reads `keys` from the remote itself, blocking the calling thread.
@@ -1874,6 +1877,30 @@ impl HealthSeams for HostHealth {
 
     fn create(&mut self, key: &RecordKey, body: &str) -> Result<bool, String> {
         create_blocking(&*self.state, key, body)
+    }
+
+    fn rewrite(&mut self, key: &RecordKey, version: &str, body: &str) -> Result<(), WriteError> {
+        smol::block_on(self.state.swap(vec![bongos_project_repo::RecordWrite {
+            key: key.clone(),
+            expected: Some(version.to_string()),
+            body: Some(body.to_string()),
+        }]))
+        .map(drop)
+        .map_err(write_error)
+    }
+
+    fn files_stops(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    fn file_stop(
+        &mut self,
+        facts: &bongos_hosted_model::healing::StopFacts,
+    ) -> Result<bongos_hosted_model::healing::Filed, String> {
+        match self.sink.as_mut() {
+            Some(sink) => sink.file(facts),
+            None => Err("no stop sink".to_string()),
+        }
     }
 
     fn expired_locks(
@@ -2482,6 +2509,13 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
             factory(request, cx)
         });
+        // The health step files its stops only with self-healing on; off, no sink is even asked
+        // for.
+        let health_sink = if loaded.hosted.self_healing.enabled {
+            cx.update(|cx| stop_sink(&project, &loaded.hosted.self_healing, cx))
+        } else {
+            None
+        };
         let mut seams = HostSeams {
             fans: PassState {
                 state: remote.state.clone(),
@@ -2494,6 +2528,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 locks: repo.opened_authority().and_then(|system| system.locks()),
                 targets,
                 project: project.clone(),
+                sink: health_sink,
             },
             merged: HostMerged {
                 enabled: merged_enabled,
