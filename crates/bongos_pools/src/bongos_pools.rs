@@ -55,6 +55,7 @@ pub mod remote_pools;
 pub mod remote_queues;
 pub mod remote_triggers;
 pub mod run_release;
+pub mod self_healing;
 mod settings;
 mod shows;
 mod store;
@@ -133,17 +134,17 @@ pub use project_store::{
 };
 pub use queue_links::{LINKS_OFF, LinkRefusal, LinkTasks, Links, TasksSource};
 pub use queues::{
-    CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, ExhaustedNotice, PushRefused, Pushed, QUEUE_WORK,
-    QueueBook, QueueClaims, QueueClaimsSource, QueueEvent, QueueEvents, QueueLimits, QueuePulls,
-    Queues, QueuesParts, RECONCILE_KEY, Reconciled, RemoteQueues, clear_refused, clear_refused_in,
-    exhausted_text, item_unattended, read_all_items, read_items, system_clock,
+    CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, ExhaustedNotice, HealSeed, PushRefused, Pushed,
+    QUEUE_WORK, QueueBook, QueueClaims, QueueClaimsSource, QueueEvent, QueueEvents, QueueLimits,
+    QueuePulls, Queues, QueuesParts, RECONCILE_KEY, Reconciled, RemoteQueues, clear_refused,
+    clear_refused_in, exhausted_text, item_unattended, read_all_items, read_items, system_clock,
     take_exhausted_notices, unattended_source,
 };
 pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
 pub use references::{
-    LANE_TABLE, LANE_TABLE_KEYS, POOLS_FILE, POOLS_FOLDER, QUEUES_FILE, QUEUES_FOLDER,
-    ReferenceInputs, TRIGGERS_FILE, TRIGGERS_FOLDER, WorkflowText, items_may_lack_task,
-    read_inputs, reference_problems,
+    HOSTED_FILE, HealingReference, LANE_TABLE, LANE_TABLE_KEYS, POOLS_FILE, POOLS_FOLDER,
+    QUEUES_FILE, QUEUES_FOLDER, ReferenceInputs, TRIGGERS_FILE, TRIGGERS_FOLDER, WorkflowText,
+    items_may_lack_task, read_inputs, reference_problems,
 };
 pub use remote_pools::{
     DEFAULT_LOCK_EXPIRY_SECONDS, HoldView, PoolRecord, PoolView, RemoteHold, RemotePoolStore,
@@ -681,6 +682,8 @@ mod remote_queues_tests;
 mod remote_test_support;
 #[cfg(test)]
 mod remote_triggers_tests;
+#[cfg(test)]
+mod self_healing_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]

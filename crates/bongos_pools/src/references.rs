@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use bongos_checks_model::decl::{NeedEntry, parse_file as parse_check_file};
+use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_lanes_model::parse_accepting as parse_lane_table;
 use bongos_pools_model::{
     Action, AllDone, On, PoolDecl, Problem, QueueDecl, TriggerDecl, lane_fields, parse_need,
@@ -26,6 +27,8 @@ pub const POOLS_FILE: &str = "pools/pools.toml";
 pub const QUEUES_FILE: &str = "queues/queues.toml";
 pub const TRIGGERS_FILE: &str = "triggers/triggers.toml";
 pub const LANE_TABLE: &str = "lanes/lanes.toml";
+/// The hosted settings file, relative to `definitions/`.
+pub const HOSTED_FILE: &str = "github/github.toml";
 /// The lane table keys this feature reads.
 pub const LANE_TABLE_KEYS: [&str; 3] = ["kind.pulls", "kind.binding.pools", "kind.binding.hooks"];
 
@@ -59,6 +62,16 @@ pub struct ReferenceInputs {
     /// it names a `url`; `None` when they are not known, and then a `push` trigger's repository
     /// is not judged.
     pub repositories: Option<BTreeMap<String, bool>>,
+    /// The hosted settings' `[self_healing]` table; `None` when the file is missing or does not
+    /// parse (the hosted check reports that), and then its queue is not judged.
+    pub self_healing: Option<HealingReference>,
+}
+
+/// The `[self_healing]` table of the hosted settings, and the line its `queue` key is on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HealingReference {
+    pub settings: SelfHealing,
+    pub queue_line: usize,
 }
 
 fn problem(file: &str, line: usize, message: impl Into<String>) -> Problem {
@@ -758,6 +771,13 @@ pub fn reference_problems(inputs: &ReferenceInputs) -> Vec<Problem> {
         );
     }
 
+    if let Some(healing) = &inputs.self_healing
+        && healing.settings.enabled
+        && let Some(name) = &healing.settings.queue
+    {
+        queues.get(HOSTED_FILE, healing.queue_line, name, &mut out);
+    }
+
     out.sort_by(|a, b| {
         a.file
             .cmp(&b.file)
@@ -865,7 +885,34 @@ pub fn read_inputs(definitions: &Path, other_layers: Option<LayerDirs>) -> Refer
         check_files,
         task_ids,
         repositories: declared_repositories_in(definitions),
+        self_healing: hosted_self_healing(definitions),
     }
+}
+
+/// The `[self_healing]` table of `definitions/github/github.toml`; `None` when the file is
+/// missing or does not parse.
+fn hosted_self_healing(definitions: &Path) -> Option<HealingReference> {
+    let text = std::fs::read_to_string(definitions.join(HOSTED_FILE)).ok()?;
+    let settings = HostedSettings::parse(&text).ok()?.self_healing;
+    let mut in_table = false;
+    let mut queue_line = 1;
+    for (index, line) in text.lines().enumerate() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            in_table = line == "[self_healing]";
+        } else if in_table
+            && line
+                .split('=')
+                .next()
+                .is_some_and(|key| key.trim() == "queue")
+        {
+            queue_line = index + 1;
+        }
+    }
+    Some(HealingReference {
+        settings,
+        queue_line,
+    })
 }
 
 /// The project's declared code repositories (`[code_repository.<name>]` of its project file in

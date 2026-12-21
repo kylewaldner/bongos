@@ -866,6 +866,16 @@ pub struct Pushed {
 pub(crate) struct Dedupe<'a> {
     pub decl: &'a QueueDecl,
     pub kept: usize,
+    /// What a new item's healing record starts with besides its first stop.
+    pub seed: Option<HealSeed<'a>>,
+}
+
+/// What the fix-queue sink gives a new item's healing record: how deep a repair it is and, for a
+/// stop only a person can answer, why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HealSeed<'a> {
+    pub depth: u32,
+    pub person: Option<&'a str>,
 }
 
 impl Dedupe<'_> {
@@ -895,6 +905,11 @@ impl Dedupe<'_> {
             let fields = pushed.fields.clone();
             let at = pushed.pushed.at.clone();
             self.add_stop(pushed, &fields, &at);
+        }
+        if let Some(seed) = self.seed {
+            let healing = pushed.healing.get_or_insert_with(Default::default);
+            healing.depth = seed.depth;
+            healing.person = seed.person.map(str::to_string);
         }
     }
 }
@@ -1149,7 +1164,8 @@ impl Queues {
     }
 
     fn check_links_on(&self, links: &Links) -> Result<(), PushRefused> {
-        if !links.is_empty() && !self.links_on {
+        // The links of a stop's fix are the engine's own and are not a person's setting.
+        if !links.is_empty() && !self.links_on && !links.stopped {
             return Err(PushRefused::Links(LINKS_OFF.to_string()));
         }
         Ok(())
@@ -1183,14 +1199,30 @@ impl Queues {
         links: Links,
         by: &str,
     ) -> Result<Pushed, PushRefused> {
+        self.push_shared_seeded(queue, fields, unattended, links, by, None)
+            .await
+    }
+
+    /// [`Queues::push_shared_folding`] where a new item's healing record also starts with `seed`
+    /// (the fix-queue sink's push).
+    pub async fn push_shared_seeded(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+        seed: Option<HealSeed<'_>>,
+    ) -> Result<Pushed, PushRefused> {
         let Some(remote) = &self.remote else {
-            return self.push_folding(queue, fields, unattended, links, by);
+            return self.push_seeded(queue, fields, unattended, links, by, seed);
         };
         let decl = self.checked_decl(queue, &fields, &links)?;
         let tasks = self.link_tasks();
         let dedupe = Dedupe {
             decl: &decl,
             kept: self.stops_kept,
+            seed,
         };
         let pushed = remote
             .enqueue_folding(
@@ -1250,6 +1282,19 @@ impl Queues {
         links: Links,
         by: &str,
     ) -> Result<Pushed, PushRefused> {
+        self.push_seeded(queue, fields, unattended, links, by, None)
+    }
+
+    /// [`Queues::push_folding`] where a new item's healing record also starts with `seed`.
+    pub fn push_seeded(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+        seed: Option<HealSeed<'_>>,
+    ) -> Result<Pushed, PushRefused> {
         let parts = &self.parts;
         let decl = self.checked_decl(queue, &fields, &links)?;
         let tasks = if links.is_empty() {
@@ -1261,6 +1306,7 @@ impl Queues {
         let dedupe = Dedupe {
             decl: &decl,
             kept: self.stops_kept,
+            seed,
         };
         let pushed = parts
             .writer
@@ -1302,6 +1348,16 @@ impl Queues {
         links: &Links,
     ) -> Result<(), PushRefused> {
         self.checked_decl(queue, fields, links).map(|_| ())
+    }
+
+    /// The field `queue` de-duplicates on: `Err` when the queue is not declared, `Ok(None)` when it
+    /// declares no `dedupe`.
+    pub fn dedupe_field(&self, queue: &str) -> Result<Option<String>, PushRefused> {
+        self.parts
+            .book
+            .queue(&self.parts.project, queue)
+            .map(|decl| decl.dedupe)
+            .ok_or_else(|| PushRefused::NoQueue(queue.to_string()))
     }
 
     /// [`Queues::check_push`], answering the queue's declaration.

@@ -411,7 +411,17 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
         } => {
             let by = by_of(person.as_deref(), may_attest);
             let item = queues
-                .push(&queue, fields, unattended, Links { before, after }, &by)
+                .push(
+                    &queue,
+                    fields,
+                    unattended,
+                    Links {
+                        before,
+                        after,
+                        stopped: false,
+                    },
+                    &by,
+                )
                 .map_err(|refused| anyhow!("{refused}"))?;
             pushed_reply(&item)
         }
@@ -423,7 +433,11 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
             person,
         } => {
             let by = by_of(person.as_deref(), may_attest);
-            let links = Links { before, after };
+            let links = Links {
+                before,
+                after,
+                stopped: false,
+            };
             let item = match link_target(reference, own)? {
                 LinkTarget::Reference(reference) => queues.link(&reference, links, &by),
                 LinkTarget::Own(run) => queues.link_own(&run, links, &by),
@@ -749,6 +763,37 @@ fn task_graph(project: &str, cx: &App) -> Option<Arc<PickGraph>> {
     from_work_tree(&tree, project, &bongos_lanes::live_facts(&tree, cx)).map(Arc::new)
 }
 
+/// The queues of `project` as this process writes them (its writer, its remote authority, the
+/// links setting and the task graph now), for the fix-queue sink; `None` while the pools are off
+/// or the queues are not read in yet.
+pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
+    let book = queue_book(cx)?;
+    let writer = writer_of(project, cx).ok()?;
+    if !book.is_set(project) {
+        return None;
+    }
+    let secret_patterns = ProjectRepositorySettings::try_get(cx)
+        .map(|settings| settings.secret_patterns.clone())
+        .unwrap_or_default();
+    let remote = cx
+        .try_global::<RemoteQueues>()
+        .and_then(|remotes| remotes.get(project));
+    let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+    let tasks = task_graph(project, cx);
+    Some(
+        Queues::new(QueuesParts {
+            project: project.to_string(),
+            writer,
+            book,
+            secret_patterns,
+            now: system_clock(),
+        })
+        .with_remote(remote)
+        .with_links(links_on)
+        .with_tasks(tasks.map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) })),
+    )
+}
+
 fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task<Result<Value>>> {
     pools_enabled(cx)?;
     let command: QueueCommand = parse(payload, "queue")?;
@@ -808,7 +853,17 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
             let by = by_of(person.as_deref(), may_attest);
             Ok(cx.foreground_executor().spawn(async move {
                 let item = queues
-                    .push_shared(&queue, fields, unattended, Links { before, after }, &by)
+                    .push_shared(
+                        &queue,
+                        fields,
+                        unattended,
+                        Links {
+                            before,
+                            after,
+                            stopped: false,
+                        },
+                        &by,
+                    )
                     .await
                     .map_err(|refused| anyhow!("{refused}"))?;
                 pushed_reply(&item)
@@ -824,7 +879,11 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
             let by = by_of(person.as_deref(), may_attest);
             let target = link_target(reference, own)?;
             Ok(cx.foreground_executor().spawn(async move {
-                let links = Links { before, after };
+                let links = Links {
+                    before,
+                    after,
+                    stopped: false,
+                };
                 let item = match target {
                     LinkTarget::Reference(reference) => {
                         queues.link_shared(&reference, links, &by).await
