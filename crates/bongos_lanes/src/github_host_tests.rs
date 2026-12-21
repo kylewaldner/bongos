@@ -1095,7 +1095,9 @@ fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAp
         Provenance::Remote { at: 1_800_000_000 },
     );
     assert!(
-        view.caps.iter().any(|cap| cap.name == "fan-out" && cap.live == 2),
+        view.caps
+            .iter()
+            .any(|cap| cap.name == "fan-out" && cap.live == 2),
         "the fan record is read: {:?}",
         view.caps
     );
@@ -1106,7 +1108,9 @@ fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAp
         assert_eq!(lanes.len(), 1);
         assert_eq!(lanes[0].0, LaneId::new("build", 1));
         assert_eq!(lanes[0].1.fans[0].indexes.len(), 2);
-        let links = &cx.global::<bongos_workflow::runs_panel::HostedBranchLinks>().0;
+        let links = &cx
+            .global::<bongos_workflow::runs_panel::HostedBranchLinks>()
+            .0;
         assert_eq!(
             links.get(&(request.id(), 0)).map(String::as_str),
             Some("https://example.invalid/job/91")

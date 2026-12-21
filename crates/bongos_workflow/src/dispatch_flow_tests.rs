@@ -270,7 +270,12 @@ fn merge_branch_joins_a_fan_out_branch_that_has_no_worktree_here() {
     git_run(
         &repo.git,
         &repo.run.path,
-        &["worktree", "remove", "--force", &worktree.path.to_string_lossy()],
+        &[
+            "worktree",
+            "remove",
+            "--force",
+            &worktree.path.to_string_lossy(),
+        ],
     );
     assert!(!worktree.path.exists());
     let mut runner = repo.runner();

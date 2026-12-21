@@ -2308,10 +2308,9 @@ pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
         .walk()
         .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
         .collect();
-    let records =
-        read_records_with_status(repo, keys, &planned_kinds(&loaded), fan_cap(&loaded))
-            .await
-            .context("reading the tasks' shared state")?;
+    let records = read_records_with_status(repo, keys, &planned_kinds(&loaded), fan_cap(&loaded))
+        .await
+        .context("reading the tasks' shared state")?;
     let kinds: Vec<String> = loaded
         .plan
         .kinds

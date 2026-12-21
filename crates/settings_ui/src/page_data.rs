@@ -13514,7 +13514,11 @@ mod tests {
     fn test_work_page_covers_the_github_lanes_settings() {
         let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
         let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
-        let keys: Vec<&String> = default["github_lanes"].as_object().unwrap().keys().collect();
+        let keys: Vec<&String> = default["github_lanes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
         assert!(keys.iter().any(|key| *key == "fan_out"));
         let page = work_page(false, false, (false, true), None);
         let paths: Vec<&str> = page
