@@ -46,7 +46,9 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "timing",
     "fan",
     "self_healing",
+    "approvals",
 ];
+const APPROVALS_KEYS: &[&str] = &["unattended"];
 const SWITCH_KEYS: &[&str] = &[
     "dispatch",
     "health_actions",
@@ -302,6 +304,13 @@ impl SelfHealing {
     }
 }
 
+/// The `[approvals]` table: whether a hosted run answers its own questions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Approvals {
+    /// Whether questions are approved without a person; needs self-healing on.
+    pub unattended: bool,
+}
+
 /// Lines of the keys the file wrote, by path (`timing.job_minutes`). Never part of equality.
 #[derive(Debug, Clone, Default)]
 struct KeyLines(BTreeMap<String, usize>);
@@ -325,6 +334,7 @@ pub struct HostedSettings {
     pub timing: Timing,
     pub fan: FanSettings,
     pub self_healing: SelfHealing,
+    pub approvals: Approvals,
     lines: KeyLines,
 }
 
@@ -341,6 +351,7 @@ impl Default for HostedSettings {
             timing: Timing::default(),
             fan: FanSettings::default(),
             self_healing: SelfHealing::default(),
+            approvals: Approvals::default(),
             lines: KeyLines::default(),
         }
     }
@@ -664,6 +675,15 @@ impl HostedSettings {
             }
         }
 
+        if let Some(table) = reader.section(root, "approvals") {
+            reader.check_keys(table, APPROVALS_KEYS, "[approvals]");
+            if let Some(item) = table.get("unattended") {
+                if let Some(value) = reader.boolean("approvals.unattended", "unattended", item) {
+                    settings.approvals.unattended = value;
+                }
+            }
+        }
+
         settings.lines = KeyLines(std::mem::take(&mut reader.positions));
         let mut diagnostics = std::mem::take(&mut reader.diagnostics);
         // Problems of the values themselves come first; judging values that failed to read
@@ -804,6 +824,13 @@ impl HostedSettings {
                 "repair_depth is out of range: it must be at least 1".to_string(),
             );
         }
+        if self.approvals.unattended && !healing.enabled {
+            problem(
+                &["approvals.unattended"],
+                "unattended approvals need self-healing on: its fix queue takes the questions with no default"
+                    .to_string(),
+            );
+        }
         out
     }
 
@@ -914,6 +941,7 @@ max_attempts = 3
             timing: Timing::default(),
             fan: FanSettings::default(),
             self_healing: SelfHealing::default(),
+            approvals: Approvals::default(),
             lines: KeyLines::default(),
         };
         assert_eq!(parsed, expected);
@@ -1249,6 +1277,49 @@ max_attempts = 3
             "schema = 1\n[self_healing]\nrepair_depth = 0\n",
             3,
             "at least 1",
+        );
+    }
+
+    #[test]
+    fn hosted_approvals_are_off_when_absent() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        assert_eq!(parsed.approvals, Approvals::default());
+        assert!(!parsed.approvals.unattended);
+        let parsed =
+            HostedSettings::parse("schema = 1\n[approvals]\nunattended = false\n").unwrap();
+        assert!(!parsed.approvals.unattended);
+    }
+
+    #[test]
+    fn hosted_approvals_unknown_keys_and_wrong_types_name_their_line() {
+        let base = "schema = 1\n[approvals]\n";
+        assert_error_at(&format!("{base}bogus = 1\n"), 3, "unknown key \"bogus\"");
+        assert_error_at(&format!("{base}unattended = 1\n"), 3, "wrong type");
+        assert_error_at(
+            "schema = 1\napprovals = 3\n",
+            2,
+            "[approvals] must be a table",
+        );
+    }
+
+    #[test]
+    fn hosted_unattended_approvals_need_self_healing_on() {
+        let mut settings = HostedSettings::default();
+        settings.approvals.unattended = true;
+        let found = settings.validate();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0]
+                .message
+                .contains("unattended approvals need self-healing on"),
+            "{found:?}"
+        );
+        settings.self_healing = SelfHealing::on_for_tests("heals");
+        assert!(settings.validate().is_empty());
+        assert_error_at(
+            "schema = 1\n[self_healing]\nenabled = false\n[approvals]\nunattended = true\n",
+            5,
+            "need self-healing on",
         );
     }
 
