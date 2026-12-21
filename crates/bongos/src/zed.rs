@@ -7333,7 +7333,8 @@ mod tests {
             )
         };
 
-        // Window A (dir1+dir2): 1 workspace restored, but 2 project group keys.
+        // Window A (dir1+dir2): every project group is reopened (2 workspaces),
+        // with the saved active one (dir1) still active.
         restored_a
             .read_with(cx, |mw, _| {
                 assert_eq!(
@@ -7343,7 +7344,7 @@ mod tests {
                         ProjectGroupKey::new(None, PathList::new(&[dir1])),
                     ]
                 );
-                assert_eq!(mw.workspaces().count(), 1);
+                assert_eq!(mw.workspaces().count(), 2);
             })
             .unwrap();
 
