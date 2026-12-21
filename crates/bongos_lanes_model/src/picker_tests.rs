@@ -1860,6 +1860,7 @@ fn reason_kind(reason: &WaitReason) -> &'static str {
         WaitReason::NoWorkflow => "no workflow",
         WaitReason::LaneKind { .. } => "lane kind",
         WaitReason::ActiveRun { .. } => "active run",
+        WaitReason::Fix { .. } => "fix",
         WaitReason::Held { .. } => "held",
         WaitReason::Bound => "bound",
         WaitReason::Finished => "finished",
