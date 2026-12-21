@@ -5,6 +5,7 @@
 
 use std::sync::Arc;
 
+use anyhow::Result;
 use bongos_engine_host::{EngineAccess, HostCommands};
 use bongos_pools_model::{ItemState, PoolKind};
 use bongos_project_repo::StateWriter;
@@ -19,7 +20,8 @@ use crate::host_commands::{
     POOLS_OFF, POOLS_SCHEMA, PoolCommand, QUEUE_ITEMS_SCHEMA, QueueCommand, TRIGGERS_SCHEMA, by_of,
     pool_reply, queue_reply, trigger_reply,
 };
-use crate::queues_tests::{FIXES, book, fields, queues};
+use crate::queue_links_tests::{bench, put, source};
+use crate::queues_tests::{FIXES, book, fields, items, queues};
 use crate::store_test_support::{host, writer};
 use crate::trigger_scheduler_tests::{project_with, use_pools_settings};
 use crate::triggers_tests::{Bench, base, days, entry, file, hours, minutes, nightly};
@@ -39,6 +41,8 @@ fn push(queues: &Queues, text: &str, person: Option<&str>, attest: bool) -> Valu
             queue: "fixes".to_string(),
             fields: fields(&[("test", text)]),
             unattended: None,
+            before: Vec::new(),
+            after: Vec::new(),
             person: person.map(str::to_string),
         },
         attest,
@@ -129,6 +133,8 @@ fn a_push_the_queue_refuses_writes_nothing() {
                 queue: queue.to_string(),
                 fields: fields(pairs),
                 unattended: None,
+                before: Vec::new(),
+                after: Vec::new(),
                 person: None,
             },
             false,
@@ -140,6 +146,111 @@ fn a_push_the_queue_refuses_writes_nothing() {
     assert!(refused("fixes", &[]).contains("test"));
     assert!(refused("fixes", &[("test", "token=abc")]).contains("secret"));
     assert!(refs(&list(&queues, None, None)).is_empty());
+}
+
+/// A push over the host command with `before` and `after`, as the command line sends it.
+fn push_linked(queues: &Queues, text: &str, before: &[&str], after: &[&str]) -> Result<Value> {
+    queue_reply(
+        queues,
+        serde_json::from_value(json!({
+            "verb": "push", "queue": "fixes", "fields": { "test": text },
+            "before": before, "after": after,
+        }))
+        .unwrap(),
+        false,
+    )
+}
+
+fn ids(links: &[bongos_pools_model::Link]) -> Vec<String> {
+    links.iter().map(|link| link.id.clone()).collect()
+}
+
+#[gpui::test]
+async fn a_push_over_the_host_command_stores_both_link_lists(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let queues = queues("p", &bench.writer, &book("p", FIXES)).with_links(true);
+    push_linked(&queues, "one", &[], &[]).unwrap();
+    push_linked(&queues, "two", &[], &[]).unwrap();
+    let reply = push_linked(&queues, "three", &["fixes#1"], &["fixes#2"]).unwrap();
+    assert_eq!(reply["message"], "pushed item fixes#3");
+    let all = items(&bench.writer);
+    assert_eq!(ids(&all[2].before), vec![all[0].id.clone()]);
+    assert_eq!(ids(&all[2].after), vec![all[1].id.clone()]);
+}
+
+#[gpui::test]
+async fn a_push_naming_a_task_slug_links_through_the_tasks_source(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let with = queues("p", &bench.writer, &book("p", FIXES))
+        .with_links(true)
+        .with_tasks(Some(source()));
+    push_linked(&with, "one", &["t1"], &[]).unwrap();
+    assert_eq!(ids(&items(&bench.writer)[0].before), vec!["t1".to_string()]);
+
+    let without = queues("p", &bench.writer, &book("p", FIXES)).with_links(true);
+    let error = push_linked(&without, "two", &["t1"], &[]).unwrap_err();
+    assert!(!error.to_string().is_empty());
+    assert_eq!(items(&bench.writer).len(), 1);
+}
+
+#[gpui::test]
+async fn a_refused_links_reason_is_the_error_text(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let off = queues("p", &bench.writer, &book("p", FIXES));
+    let error = push_linked(&off, "one", &["fixes#9"], &[]).unwrap_err();
+    assert_eq!(error.to_string(), "fix links are off (queues.links)");
+    let on = queues("p", &bench.writer, &book("p", FIXES)).with_links(true);
+    let error = push_linked(&on, "one", &["fixes#9"], &[]).unwrap_err();
+    assert!(error.to_string().contains("fixes#9"), "{error}");
+    assert!(items(&bench.writer).is_empty());
+}
+
+#[gpui::test]
+async fn link_names_an_item_or_the_item_a_run_holds(_cx: &mut TestAppContext) {
+    use bongos_pools_model::{Claim, ClaimBy};
+    let bench = bench();
+    let queues = queues("p", &bench.writer, &book("p", FIXES)).with_links(true);
+    push_linked(&queues, "one", &[], &[]).unwrap();
+    push_linked(&queues, "two", &[], &[]).unwrap();
+    let mut claimed = items(&bench.writer)[1].clone();
+    claimed.state = ItemState::Claimed;
+    claimed.claim = Some(Claim {
+        by: ClaimBy::Lane("build-1".to_string()),
+        run: "run-7".to_string(),
+        since: crate::queues_tests::NOW.to_string(),
+    });
+    put(&bench.writer, &claimed);
+    let link =
+        |payload: Value| queue_reply(&queues, serde_json::from_value(payload).unwrap(), false);
+
+    let reply = link(json!({ "verb": "link", "own": "run-7", "before": ["fixes#1"] })).unwrap();
+    assert_eq!(reply["message"], "linked item fixes#2");
+    let first = items(&bench.writer)[0].id.clone();
+    assert_eq!(ids(&items(&bench.writer)[1].before), vec![first]);
+
+    let reply =
+        link(json!({ "verb": "link", "reference": "fixes#1", "after": ["fixes#2"] })).unwrap();
+    assert_eq!(reply["message"], "linked item fixes#1");
+    assert_eq!(reply["item"]["after"][0]["name"], "fixes#2");
+    let error = link(json!({ "verb": "link", "own": "run-8", "before": ["fixes#1"] })).unwrap_err();
+    assert_eq!(error.to_string(), "no queue item is claimed by run run-8");
+    assert!(link(json!({ "verb": "link", "before": ["fixes#1"] })).is_err());
+    assert!(
+        link(
+            json!({ "verb": "link", "reference": "fixes#1", "own": "run-7", "before": ["fixes#2"] })
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn an_old_push_payload_has_no_links() {
+    let old: QueueCommand =
+        serde_json::from_value(json!({ "verb": "push", "queue": "q", "fields": {} })).unwrap();
+    assert!(matches!(
+        old,
+        QueueCommand::Push { before, after, .. } if before.is_empty() && after.is_empty()
+    ));
 }
 
 #[test]
@@ -157,6 +268,8 @@ fn the_payload_the_command_line_sends_is_read() {
             queue: "fixes".to_string(),
             fields: fields(&[("test", "x")]),
             unattended: Some(false),
+            before: Vec::new(),
+            after: Vec::new(),
             person: None,
         }
     );
