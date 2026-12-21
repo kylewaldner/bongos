@@ -65,7 +65,6 @@ use workspace::{
         Direction, SearchEvent, SearchOptions, SearchToken, SearchableItem, SearchableItemHandle,
     },
 };
-use zed_actions::{agent::AddSelectionToThread, assistant::InlineAssist};
 
 struct ImeState {
     marked_text: String,
@@ -514,14 +513,9 @@ impl TerminalView {
     pub fn deploy_context_menu(
         &mut self,
         position: GpuiPoint<Pixels>,
-        has_selection: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let assistant_enabled = self
-            .workspace
-            .upgrade()
-            .is_some_and(|workspace| terminals::assistant_enabled(workspace.read(cx), cx));
         let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
             menu.context(self.focus_handle.clone())
                 .action("New Terminal", Box::new(NewTerminal::default()))
@@ -535,16 +529,6 @@ impl TerminalView {
                 .action("Paste Text", Box::new(PasteText))
                 .action("Select All", Box::new(SelectAll))
                 .action("Clear", Box::new(Clear))
-                .when(
-                    assistant_enabled && !matches!(self.mode, TerminalMode::Embedded { .. }),
-                    |menu| {
-                        menu.separator()
-                            .action("Inline Assist", Box::new(InlineAssist::default()))
-                            .when(has_selection, |menu| {
-                                menu.action("Add to Agent Thread", Box::new(AddSelectionToThread))
-                            })
-                    },
-                )
                 .separator()
                 .action(
                     "Close Terminal Tab",
@@ -1391,15 +1375,7 @@ impl Render for TerminalView {
                                 terminal.select_word_at_event_position(event);
                             });
                         }
-                        let has_selection = !had_selection
-                            || this
-                                .terminal
-                                .read(cx)
-                                .last_content
-                                .selection_text
-                                .as_ref()
-                                .is_some_and(|text| !text.is_empty());
-                        this.deploy_context_menu(event.position, has_selection, window, cx);
+                        this.deploy_context_menu(event.position, window, cx);
                         cx.notify();
                     }
                 }),
@@ -2266,6 +2242,33 @@ mod tests {
             let input_log = terminal.update(cx, |terminal, _| terminal.take_input_log());
             assert_eq!(input_log, vec![b"foo".to_vec()]);
         });
+    }
+
+    #[gpui::test]
+    async fn context_menu_has_no_agent_entries(cx: &mut TestAppContext) {
+        let (project, _workspace, window_handle) = init_test_with_window(cx).await;
+        let (_pane, _terminal, terminal_view) =
+            add_display_only_terminal(&project, window_handle, true, cx);
+
+        let mut cx = VisualTestContext::from_window(window_handle.into(), cx);
+        terminal_view.update_in(&mut cx, |view, window, cx| {
+            view.deploy_context_menu(Default::default(), window, cx);
+        });
+
+        let labels = terminal_view.read_with(&cx, |view, cx| {
+            let (menu, _, _) = view
+                .context_menu
+                .as_ref()
+                .expect("context menu should be deployed");
+            menu.read(cx).entry_labels()
+        });
+        assert!(labels.iter().any(|label| label.as_ref() == "Copy"));
+        assert!(
+            !labels
+                .iter()
+                .any(|label| label.contains("Agent") || label.contains("Inline Assist")),
+            "unexpected agent entry in {labels:?}"
+        );
     }
 
     #[gpui::test]
