@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use crate::decl::{ExhaustedAction, FieldType, ItemField, QueueDecl};
 use crate::queue::{
-    Claim, ClaimBy, Item, ItemRefusal, ItemState, Link, LinkKind, MAX_LINK_NOTES, Priority, Stamp,
-    Unattended, UnattendedFrom, check_fields, item_inputs, item_key, item_prefix, oldest_takeable,
-    parse_pulls, secret_field, seq_key, unattended_choice,
+    Claim, ClaimBy, Healing, Item, ItemRefusal, ItemState, Link, LinkKind, MAX_LINK_NOTES,
+    Priority, Stamp, StopEntry, Unattended, UnattendedFrom, check_fields, item_inputs, item_key,
+    item_prefix, oldest_takeable, parse_pulls, secret_field, seq_key, unattended_choice,
 };
 
 fn field(name: &str, ty: FieldType, optional: bool) -> ItemField {
@@ -64,6 +64,7 @@ fn item(seq: u64, state: ItemState) -> Item {
         before: Vec::new(),
         after: Vec::new(),
         link_notes: Vec::new(),
+        healing: None,
     }
 }
 
@@ -260,6 +261,7 @@ fn linked_item() -> Item {
             id: "0190task-a".to_string(),
             name: "Build".to_string(),
             started: true,
+            stopped: false,
             added: stamp("kim", "2026-03-02T09:00:00Z"),
         },
         Link {
@@ -267,6 +269,7 @@ fn linked_item() -> Item {
             id: "0190item-b".to_string(),
             name: "Other".to_string(),
             started: false,
+            stopped: false,
             added: stamp("lee", "2026-03-02T09:01:00Z"),
         },
     ];
@@ -275,6 +278,7 @@ fn linked_item() -> Item {
         id: "0190task-c".to_string(),
         name: "Ship".to_string(),
         started: false,
+        stopped: false,
         added: stamp("kim", "2026-03-02T09:02:00Z"),
     }];
     linked.push_note("linked Build", "2026-03-02T09:00:00Z");
@@ -345,4 +349,105 @@ fn push_note_keeps_the_last_ten() {
     assert_eq!(notes.link_notes[0].text, "note 2");
     assert_eq!(notes.link_notes[9].text, "note 11");
     assert_eq!(notes.link_notes[9].at, "2026-03-03T10:00:11Z");
+}
+
+fn healing_person_item() -> Item {
+    let mut held = item(8, ItemState::Open);
+    held.healing = Some(Healing {
+        stops: vec![
+            StopEntry {
+                run: "0190run-a".to_string(),
+                task: "0190task".to_string(),
+                at: "2026-03-03T10:00:00Z".to_string(),
+                evidence: Some("exit 1".to_string()),
+            },
+            StopEntry {
+                run: "0190run-b".to_string(),
+                task: "0190task".to_string(),
+                at: "2026-03-03T11:00:00Z".to_string(),
+                evidence: None,
+            },
+        ],
+        count: 2,
+        depth: 1,
+        subject: Some("0190task".to_string()),
+        person: Some("kim".to_string()),
+        heals: 3,
+    });
+    held
+}
+
+#[test]
+fn an_item_without_healing_serializes_without_the_new_keys() {
+    let text = toml::to_string(&linked_item()).unwrap();
+    assert!(!text.contains("healing"));
+    assert!(!text.contains("stopped"));
+    let plain = toml::to_string(&item(1, ItemState::Open)).unwrap();
+    assert!(!plain.contains("healing"));
+}
+
+#[test]
+fn an_item_with_healing_round_trips_through_toml() {
+    let held = healing_person_item();
+    let text = toml::to_string(&held).unwrap();
+    assert!(text.contains("healing"));
+    let back: Item = toml::from_str(&text).unwrap();
+    assert_eq!(back, held);
+    let value = toml::Value::try_from(&held).unwrap();
+    assert_eq!(value.try_into::<Item>().unwrap(), held);
+}
+
+#[test]
+fn an_old_record_parses_without_healing_or_stopped() {
+    let text = r#"id = "id-1"
+queue = "fixes"
+seq = 1
+state = "open"
+
+[fields]
+test = "t"
+
+[pushed]
+by = "kim"
+at = "2026-03-01T10:00:00Z"
+
+[[before]]
+kind = "task"
+id = "0190task"
+name = "Build"
+
+[before.added]
+by = "kim"
+at = "2026-03-01T10:00:00Z"
+"#;
+    let parsed: Item = toml::from_str(text).unwrap();
+    assert_eq!(parsed.healing, None);
+    assert!(!parsed.before[0].stopped);
+    let partial: Healing = toml::from_str("count = 1").unwrap();
+    assert_eq!(partial.count, 1);
+    assert!(partial.stops.is_empty());
+    assert_eq!(partial.person, None);
+}
+
+#[test]
+fn a_person_only_item_is_not_takeable() {
+    let held = healing_person_item();
+    assert!(!held.is_takeable());
+    let items = [held.clone(), item(9, ItemState::Open)];
+    assert_eq!(oldest_takeable(&items, |_| true).map(|i| i.seq), Some(9));
+    let mut machine = held;
+    machine.healing.as_mut().unwrap().person = None;
+    assert!(machine.is_takeable());
+}
+
+#[test]
+fn a_link_stopped_round_trips_and_is_omitted_when_false() {
+    let mut linked = linked_item();
+    linked.before[0].stopped = true;
+    let text = toml::to_string(&linked).unwrap();
+    assert_eq!(text.matches("stopped").count(), 1);
+    let back: Item = toml::from_str(&text).unwrap();
+    assert!(back.before[0].stopped);
+    assert!(!back.before[1].stopped);
+    assert_eq!(back, linked);
 }

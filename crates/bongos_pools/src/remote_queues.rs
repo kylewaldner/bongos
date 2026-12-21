@@ -321,6 +321,7 @@ impl RemoteQueueStore {
                 before: Vec::new(),
                 after: Vec::new(),
                 link_notes: Vec::new(),
+                healing: None,
             };
             let items: Vec<Item> = record
                 .items

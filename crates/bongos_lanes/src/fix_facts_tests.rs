@@ -45,11 +45,13 @@ fn item(seq: u64, state: ItemState, before: &[&str]) -> Item {
                 id: id.to_string(),
                 name: id.to_string(),
                 started: false,
+                stopped: false,
                 added: stamp.clone(),
             })
             .collect(),
         after: Vec::new(),
         link_notes: Vec::new(),
+        healing: None,
     }
 }
 
