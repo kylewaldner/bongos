@@ -123,14 +123,15 @@ impl StopSink for PoolsStopSink {
 }
 
 /// The sink to file stops through under `settings`: `None` while self-healing is off (then
-/// `queues` is not even asked for), or when the queues are not ready.
+/// `queues` is not even asked for), or when the queues are not ready. It is `Send`, so a
+/// give-back running on a thread of its own can file through it.
 pub fn stop_sink_for(
     settings: &SelfHealing,
     queues: impl FnOnce() -> Option<Queues>,
-) -> Option<Box<dyn StopSink>> {
+) -> Option<Box<dyn StopSink + Send>> {
     if !settings.enabled {
         return None;
     }
     PoolsStopSink::from_settings(queues()?, settings)
-        .map(|sink| Box::new(sink) as Box<dyn StopSink>)
+        .map(|sink| Box::new(sink) as Box<dyn StopSink + Send>)
 }
