@@ -993,6 +993,7 @@ fn pass_options(actions: bool) -> PassOptions {
         repo: RepoRef::parse("owner/project").unwrap(),
         git_ref: "main".into(),
         call: CallOptions::default(),
+        queues: Vec::new(),
     }
 }
 
