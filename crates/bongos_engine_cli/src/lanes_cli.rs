@@ -369,6 +369,27 @@ enum QueueWord {
         /// Whether the item's job runs unattended, in place of the queue's choice.
         #[arg(long, value_enum)]
         unattended: Option<OnOff>,
+        /// An item or task this item comes before; repeat it for each.
+        #[arg(long = "before", value_name = "ref")]
+        before: Vec<String>,
+        /// An item or task this item comes after; repeat it for each.
+        #[arg(long = "after", value_name = "ref")]
+        after: Vec<String>,
+    },
+    /// Add links to an item already in a queue: the item named, or with `--own` the item this
+    /// run holds (`BONGOS_RUN_ID`).
+    Link {
+        /// The item, as `queue list` names it (like fixes#3), or its id.
+        reference: Option<String>,
+        /// Link the item the running job holds, named by `BONGOS_RUN_ID`.
+        #[arg(long)]
+        own: bool,
+        /// An item or task the item comes before; repeat it for each.
+        #[arg(long = "before", value_name = "ref")]
+        before: Vec<String>,
+        /// An item or task the item comes after; repeat it for each.
+        #[arg(long = "after", value_name = "ref")]
+        after: Vec<String>,
     },
     /// The items of a queue, or of every queue.
     List {
@@ -593,6 +614,12 @@ pub trait Env {
     }
     /// The time now as RFC 3339 text; the one clock of the commands.
     fn now(&self) -> String;
+    /// The id of the run this process belongs to (`BONGOS_RUN_ID`), when it runs inside one.
+    fn run_id(&self) -> Option<String> {
+        std::env::var("BONGOS_RUN_ID")
+            .ok()
+            .filter(|id| !id.trim().is_empty())
+    }
     /// Appends `line` (one JSON document, no newline) to [`MISSES_FILE`] in the state folder.
     fn record_miss(&self, line: &str) -> Result<(), String>;
     /// Waits, for up to `limit`, until the project has no live writer: a host asked to stop is
@@ -691,7 +718,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             };
         }
     };
-    if let Err(text) = check_lanes(&parsed.word).and_then(|()| check_fields(&parsed.word)) {
+    if let Err(text) = check_lanes(&parsed.word).and_then(|()| check_fields(&parsed.word, env)) {
         return Outcome::fail(EXIT_USAGE, text);
     }
     // Writes files and needs no project, host or setting.
@@ -784,7 +811,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return github_dispatch::finish(&project, args, env);
     }
-    let command = command_of(&parsed.word);
+    let command = command_of(&parsed.word, env);
     run_command(&project, command, env)
 }
 
@@ -948,11 +975,49 @@ fn parse_fields(fields: &[String]) -> Result<serde_json::Map<String, Value>, Str
     Ok(parsed)
 }
 
-fn check_fields(word: &Word) -> Result<(), String> {
+/// The item a `queue link` names: its reference, or the run's own item under `--own`. A usage
+/// error when neither or both are given, when `--own` has no `BONGOS_RUN_ID`, or when no link is
+/// asked for.
+fn link_target(
+    reference: &Option<String>,
+    own: bool,
+    before: &[String],
+    after: &[String],
+    env: &dyn Env,
+) -> Result<Value, String> {
+    let target = match (reference, own) {
+        (Some(_), true) => return Err("name the item or give --own, not both".to_string()),
+        (None, false) => return Err("name the item to link, or give --own".to_string()),
+        (Some(reference), false) => json!({ "reference": reference }),
+        (None, true) => match env.run_id() {
+            Some(run) => json!({ "own": run }),
+            None => {
+                return Err(
+                    "--own needs BONGOS_RUN_ID, which only a job started by a run has".to_string(),
+                );
+            }
+        },
+    };
+    if before.is_empty() && after.is_empty() {
+        return Err("give at least one --before or --after".to_string());
+    }
+    Ok(target)
+}
+
+fn check_fields(word: &Word, env: &dyn Env) -> Result<(), String> {
     match word {
         Word::Queue {
             verb: QueueWord::Push { fields, .. },
         } => parse_fields(fields).map(|_| ()),
+        Word::Queue {
+            verb:
+                QueueWord::Link {
+                    reference,
+                    own,
+                    before,
+                    after,
+                },
+        } => link_target(reference, *own, before, after, env).map(|_| ()),
         _ => Ok(()),
     }
 }
@@ -1037,7 +1102,7 @@ impl Doc {
     }
 }
 
-fn command_of(word: &Word) -> Command {
+fn command_of(word: &Word, env: &dyn Env) -> Command {
     match word {
         Word::Lanes { verb } => match verb {
             LanesWord::Start {
@@ -1093,6 +1158,8 @@ fn command_of(word: &Word) -> Command {
                     queue,
                     fields,
                     unattended,
+                    before,
+                    after,
                 } => extension(
                     "queue",
                     "push",
@@ -1101,8 +1168,23 @@ fn command_of(word: &Word) -> Command {
                         // Checked before this: a malformed field is a usage error.
                         "fields": parse_fields(fields).unwrap_or_default(),
                         "unattended": unattended.map(OnOff::text),
+                        "before": before,
+                        "after": after,
                     }),
                 ),
+                QueueWord::Link {
+                    reference,
+                    own,
+                    before,
+                    after,
+                } => {
+                    // Checked before this: a bad target is a usage error.
+                    let mut payload = link_target(reference, *own, before, after, env)
+                        .unwrap_or_else(|_| json!({}));
+                    payload["before"] = json!(before);
+                    payload["after"] = json!(after);
+                    extension("queue", "link", payload).refusing()
+                }
                 QueueWord::List { queue, state, json } => {
                     let mut args = Vec::new();
                     if let Some(queue) = queue {

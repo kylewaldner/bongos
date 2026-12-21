@@ -40,6 +40,8 @@ struct Fake {
     start: Result<WriterInfo, StartFailure>,
     read: Result<ReadOutput, String>,
     connect_error: Option<RequestError>,
+    /// `BONGOS_RUN_ID`, as the run this command line runs inside names itself.
+    run_id: Option<String>,
     replies: Replies,
     log: RefCell<Vec<String>>,
     sent: Rc<RefCell<Vec<Value>>>,
@@ -93,6 +95,7 @@ impl Fake {
                 stderr: String::new(),
             }),
             connect_error: None,
+            run_id: None,
             replies: Rc::new(|command| Ok(json!({ "message": format!("ok {command}") }))),
             log: RefCell::new(Vec::new()),
             sent: Rc::default(),
@@ -127,6 +130,10 @@ impl Fake {
 }
 
 impl Env for Fake {
+    fn run_id(&self) -> Option<String> {
+        self.run_id.clone()
+    }
+
     fn lanes_enabled(&self) -> bool {
         self.enabled
     }
@@ -855,6 +862,89 @@ fn a_push_carries_its_fields_and_its_unattended_choice() {
     let (_, payload) = extension_of(&sent[1]);
     assert_eq!(payload["fields"], json!({}));
     assert_eq!(payload["unattended"], Value::Null);
+}
+
+#[test]
+fn a_push_carries_repeated_before_and_after_links() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome =
+        fake.run("queue push build --before fixes#1 --after t1 --before t2 --after fixes#4");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[0]);
+    assert_eq!(payload["before"], json!(["fixes#1", "t2"]));
+    assert_eq!(payload["after"], json!(["t1", "fixes#4"]));
+
+    fake.run("queue push build");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[1]);
+    assert_eq!(payload["before"], json!([]));
+    assert_eq!(payload["after"], json!([]));
+}
+
+#[test]
+fn queue_link_names_an_item_or_its_own_run() {
+    let mut fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("queue link fixes#3 --before t1 --after fixes#1 --after t9");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(
+        (namespace, payload["verb"].as_str()),
+        ("queue", Some("link"))
+    );
+    assert_eq!(payload["reference"], "fixes#3");
+    assert_eq!(payload["before"], json!(["t1"]));
+    assert_eq!(payload["after"], json!(["fixes#1", "t9"]));
+    assert!(payload.get("own").is_none());
+
+    fake.run_id = Some("run-7".to_string());
+    let outcome = fake.run("queue link --own --after t1");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[1]);
+    assert_eq!(payload["own"], "run-7");
+    assert!(payload.get("reference").is_none());
+    assert_eq!(payload["after"], json!(["t1"]));
+}
+
+#[test]
+fn queue_link_usage_errors_send_nothing() {
+    let mut fake = Fake::new().with_writer(host_writer());
+    // No BONGOS_RUN_ID: `--own` is refused with a clear text.
+    let outcome = fake.run("queue link --own --before t1");
+    assert_eq!(outcome.code, EXIT_USAGE, "{outcome:?}");
+    assert!(outcome.stderr.contains("BONGOS_RUN_ID"), "{outcome:?}");
+    fake.run_id = Some("run-7".to_string());
+    for words in [
+        "queue link fixes#1 --own --before t1",
+        "queue link --before t1",
+        "queue link fixes#1",
+        "queue link --own",
+    ] {
+        assert_eq!(fake.run(words).code, EXIT_USAGE, "{words}");
+    }
+    assert!(fake.sent().is_empty());
+}
+
+#[test]
+fn a_refused_link_reaches_the_error_text() {
+    let fake = Fake::new().with_writer(host_writer()).replying(|_| {
+        Err(RequestError::Refused(
+            "fixes#4 must come after fixes#1".to_string(),
+        ))
+    });
+    for words in [
+        "queue push build --before fixes#1",
+        "queue link fixes#4 --after fixes#1",
+    ] {
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_REFUSED, "{words}");
+        assert_eq!(
+            outcome.stderr, "fixes#4 must come after fixes#1\n",
+            "{words}"
+        );
+    }
 }
 
 #[test]
