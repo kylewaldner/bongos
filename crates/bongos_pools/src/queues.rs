@@ -378,13 +378,15 @@ pub(crate) fn settle_trigger_claim(
     max_attempts: impl Fn(&str) -> u32,
     now: &str,
 ) -> Result<Option<Item>> {
-    settle_claim(tx, run, end, limits, max_attempts, now, |by| {
+    let holds = |item: &Item| held_task_names(item, None);
+    settle_claim(tx, run, end, limits, max_attempts, now, holds, |by| {
         matches!(by, ClaimBy::Trigger(_))
     })
 }
 
 /// [`settle_trigger_claim`] for the item a lane claimed for run `run`, when no lane holds the run
-/// any more (so no job end settles it): the same settling, by `queues`.
+/// any more (so no job end settles it): the same settling, by `queues`, `holds` naming the tasks
+/// an item it exhausts holds.
 pub(crate) fn settle_unheld_lane_claim(
     tx: &mut StateTx,
     run: &str,
@@ -392,12 +394,14 @@ pub(crate) fn settle_unheld_lane_claim(
     limits: QueueLimits,
     max_attempts: impl Fn(&str) -> u32,
     now: &str,
+    holds: impl Fn(&Item) -> Vec<String>,
 ) -> Result<Option<Item>> {
-    settle_claim(tx, run, end, limits, max_attempts, now, |by| {
+    settle_claim(tx, run, end, limits, max_attempts, now, holds, |by| {
         matches!(by, ClaimBy::Lane(_))
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn settle_claim(
     tx: &mut StateTx,
     run: &str,
@@ -405,6 +409,7 @@ fn settle_claim(
     limits: QueueLimits,
     max_attempts: impl Fn(&str) -> u32,
     now: &str,
+    holds: impl Fn(&Item) -> Vec<String>,
     claimed_by: impl Fn(&ClaimBy) -> bool,
 ) -> Result<Option<Item>> {
     let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
@@ -445,7 +450,7 @@ fn settle_claim(
                 now.to_string(),
             );
             if item.state == ItemState::Exhausted {
-                owe_exhausted_notice(tx, &item)?;
+                owe_exhausted_notice(tx, &item, &holds(&item))?;
             }
         }
         TriggerRunEnd::Cancelled { failure: None } => {
@@ -684,22 +689,96 @@ pub fn exhausted_text(queue: &str) -> String {
     format!("queue {queue}: item exhausted")
 }
 
-/// Records in `tx` that the exhaustion of `item` is still to be told.
-fn owe_exhausted_notice(tx: &mut StateTx, item: &Item) -> Result<()> {
+/// An exhaustion notice owed, as [`take_exhausted_notices`] takes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExhaustedNotice {
+    pub queue: String,
+    /// The item's sequence number.
+    pub item: u64,
+    /// The names of the tasks the item held when it became exhausted; empty when it held none.
+    pub holds: Vec<String>,
+}
+
+impl ExhaustedNotice {
+    /// The text a person is told.
+    pub fn text(&self) -> String {
+        let told = format!(
+            "queue {}: item {} exhausted its attempts",
+            self.queue, self.item
+        );
+        if self.holds.is_empty() {
+            told
+        } else {
+            format!("{told}; it holds {}", self.holds.join(", "))
+        }
+    }
+}
+
+/// The names of the tasks exhausted fix `item` holds: its `before` task links not marked
+/// `started` and, over `graph` when there is one, whose task exists and has not started (the
+/// holds of the links' plan). Without a graph every such link counts.
+pub(crate) fn held_task_names(item: &Item, graph: Option<&PickGraph>) -> Vec<String> {
+    let held: Option<BTreeSet<String>> = graph.map(|graph| {
+        queue_plan(graph, std::slice::from_ref(item))
+            .holds
+            .into_keys()
+            .collect()
+    });
+    let mut names: Vec<String> = Vec::new();
+    for link in &item.before {
+        if link.kind == LinkKind::Task
+            && !link.started
+            && held.as_ref().is_none_or(|held| held.contains(&link.id))
+            && !names.contains(&link.name)
+        {
+            names.push(link.name.clone());
+        }
+    }
+    names
+}
+
+/// Records in `tx` that the exhaustion of `item` is still to be told, with `holds`, the names of
+/// the tasks it holds (stored only when there are some).
+fn owe_exhausted_notice(tx: &mut StateTx, item: &Item, holds: &[String]) -> Result<()> {
     let mut notice = toml::Table::new();
     notice.insert("queue".to_string(), toml::Value::String(item.queue.clone()));
     let seq = i64::try_from(item.seq).context("the sequence of the item is too large")?;
     notice.insert("item".to_string(), toml::Value::Integer(seq));
+    if !holds.is_empty() {
+        notice.insert(
+            "holds".to_string(),
+            toml::Value::Array(
+                holds
+                    .iter()
+                    .map(|name| toml::Value::String(name.clone()))
+                    .collect(),
+            ),
+        );
+    }
     tx.kv(QUEUES_NAMESPACE).put(
         &format!("{EXHAUSTED_PREFIX}{}", item.id),
         toml::Value::Table(notice),
     )
 }
 
+/// The held task names of an owed notice record; none for a record written without them.
+fn notice_holds(value: &toml::Value) -> Vec<String> {
+    value
+        .get("holds")
+        .and_then(toml::Value::as_array)
+        .map(|holds| {
+            holds
+                .iter()
+                .filter_map(|name| name.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Takes the exhaustion notices owed in the store `writer` writes, in one transaction, and
-/// returns them as `(queue, item)`, leaving out an item no longer exhausted (requeued or closed
-/// meanwhile). A store with none is not written.
-pub fn take_exhausted_notices(writer: &StateWriter) -> Result<Vec<(String, u64)>> {
+/// returns them, leaving out an item no longer exhausted (requeued or closed meanwhile). A store
+/// with none is not written.
+pub fn take_exhausted_notices(writer: &StateWriter) -> Result<Vec<ExhaustedNotice>> {
     let any =
         writer.read(|read| Ok(!read.kv(QUEUES_NAMESPACE).scan(EXHAUSTED_PREFIX)?.is_empty()))?;
     if !any {
@@ -717,7 +796,11 @@ pub fn take_exhausted_notices(writer: &StateWriter) -> Result<Vec<(String, u64)>
                 .iter()
                 .find(|item| item.id == id && item.state == ItemState::Exhausted)
             {
-                notices.push((item.queue.clone(), item.seq));
+                notices.push(ExhaustedNotice {
+                    queue: item.queue.clone(),
+                    item: item.seq,
+                    holds: notice_holds(value),
+                });
             } else {
                 log::debug!("queues: the exhaustion notice {key} ({value}) is no longer owed");
             }
@@ -1428,6 +1511,9 @@ pub struct QueuePulls {
     /// Each project's lane table, as its last pick gave it: the lanes an exhausted item of a
     /// `stop` queue stops are those whose kind pulls from it.
     tables: Mutex<BTreeMap<String, Arc<LaneTable>>>,
+    /// Each project's pick graph, as its last pick gave it: the tasks an item exhausted outside
+    /// a pick holds are read over it.
+    graphs: Mutex<BTreeMap<String, Arc<PickGraph>>>,
     /// The projects whose items are taken from the remote authority's queues.
     remotes: RemoteQueues,
     /// `queues.links`: pulls follow the items' links (see [`QueuePulls::set_links`]).
@@ -1468,6 +1554,7 @@ impl QueuePulls {
             claims: None,
             limits: Mutex::new(QueueLimits::default()),
             tables: Mutex::new(BTreeMap::new()),
+            graphs: Mutex::new(BTreeMap::new()),
             remotes: RemoteQueues::default(),
             links: Arc::new(AtomicBool::new(false)),
             views: RemoteViews::default(),
@@ -1555,6 +1642,10 @@ impl QueuePulls {
             .lock()
             .unwrap()
             .insert(context.project.clone(), context.table.clone());
+        self.graphs
+            .lock()
+            .unwrap()
+            .insert(context.project.clone(), context.graph.clone());
         if priority == Priority::BeforePicker {
             match self.stopping_queue(tx, lane, &context) {
                 Ok(Some(queue)) => return ExtensionPick::StopLane(exhausted_text(&queue)),
@@ -1603,7 +1694,24 @@ impl QueuePulls {
         Ok(None)
     }
 
-    /// What follows from `item` being exhausted in `tx` of `project`: the notice is owed, and for
+    /// The names of the tasks exhausted `item` of `project` holds, for its notice: none while
+    /// `queues.links` is off (no fix holds a task then); else read over the graph of the pick
+    /// being made, or of the project's last pick ([`held_task_names`]).
+    fn held_task_names(&self, project: Option<&str>, item: &Item) -> Vec<String> {
+        if !self.links() {
+            return Vec::new();
+        }
+        let graph = project.and_then(|project| {
+            pick_context()
+                .filter(|context| context.project == project)
+                .map(|context| context.graph)
+                .or_else(|| self.graphs.lock().unwrap().get(project).cloned())
+        });
+        held_task_names(item, graph.as_deref())
+    }
+
+    /// What follows from `item` being exhausted in `tx` of `project`: the notice is owed, naming
+    /// the tasks it holds, and for
     /// a `stop` queue every lane whose kind pulls from it is asked to stop (a running one at its
     /// job boundary) with [`StopCause::Extension`].
     fn exhausted(
@@ -1613,7 +1721,7 @@ impl QueuePulls {
         item: &Item,
         now: &str,
     ) -> Result<()> {
-        owe_exhausted_notice(tx, item)?;
+        owe_exhausted_notice(tx, item, &self.held_task_names(project, item))?;
         let Some(project) = project else {
             return Ok(());
         };
@@ -2576,6 +2684,7 @@ impl QueuePulls {
                 self.limits(),
                 |queue| self.max_attempts(Some(project), queue),
                 &now,
+                |item| self.held_task_names(Some(project), item),
             )
         })?;
         if let Some(item) = &settled {
