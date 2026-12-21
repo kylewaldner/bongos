@@ -464,12 +464,15 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
                 bail!("say why the item is closed (--reason)");
             }
             let (queue, seq) = queues.find_item(&item)?;
-            let item = queues.close(&queue, seq, &by, &reason)?;
-            let mut reply = message(format!("item {queue}#{seq} is closed"));
-            reply["item"] = item_json(&item)?;
-            Ok(reply)
+            closed_reply(&queues.close(&queue, seq, &by, &reason)?)
         }
     }
+}
+
+fn closed_reply(item: &Item) -> Result<Value> {
+    let mut reply = message(format!("item {}#{} is closed", item.queue, item.seq));
+    reply["item"] = item_json(item)?;
+    Ok(reply)
 }
 
 /// The `pools-status 1` document of a project's pools: each pool of the two tables with its holds
@@ -892,6 +895,21 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
                 }
                 .map_err(|refused| anyhow!("{refused}"))?;
                 linked_reply(&item)
+            }))
+        }
+        // Under a remote authority the item is closed on the record, a swap to wait for.
+        QueueCommand::Close {
+            item,
+            reason,
+            person,
+        } if remote.is_some() => {
+            let by = by_of(person.as_deref(), may_attest);
+            if reason.trim().is_empty() {
+                bail!("say why the item is closed (--reason)");
+            }
+            let (queue, seq) = queues.find_item(&item)?;
+            Ok(cx.foreground_executor().spawn(async move {
+                closed_reply(&queues.close_shared(&queue, seq, &by, &reason).await?)
             }))
         }
         // Under a remote authority the plan is read over the record: one view per queue, and with
