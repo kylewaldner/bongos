@@ -48,6 +48,7 @@ fn options(forge_ref: &str) -> PassOptions {
         repo: RepoRef::parse("owner/host").unwrap(),
         git_ref: forge_ref.to_string(),
         call: CallOptions::default(),
+        queues: Vec::new(),
     }
 }
 
