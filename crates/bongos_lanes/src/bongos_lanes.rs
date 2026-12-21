@@ -130,9 +130,10 @@ pub use lane_waits::{
     read_asks, register_needs_you,
 };
 pub use lanes_rows::{
-    CapUsage, HOSTED_PLACE, HostedCapUsage, HostedLaneFacts, HostedReadProvenance, HostedRow,
-    LaneRow, LanesViewRows, NeedsYouRow, RowFacts, caps_line, hosted_rows, hosted_rows_of_status,
-    lanes_view_rows, lanes_view_rows_with, run_lifecycle_text, runs_on_text, time_in_job,
+    BranchRow, CapUsage, HOSTED_PLACE, HostedCapUsage, HostedLaneFacts, HostedReadProvenance,
+    HostedRow, LaneRow, LanesViewRows, NeedsYouRow, RowFacts, branch_link, branch_state_text,
+    caps_line, hosted_rows, hosted_rows_of_status, lanes_view_rows, lanes_view_rows_with,
+    run_lifecycle_text, runs_on_text, time_in_job,
 };
 pub use locations::{
     Fallback, LaneLocation, LaneLocations, Layer, LocationInputs, Place, RepositoryPlace,

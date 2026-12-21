@@ -45,6 +45,8 @@ pub struct RunRow {
     pub system: Option<String>,
     /// The link to a hosted run's page.
     pub run_url: Option<String>,
+    /// The branches of the run's fans placed in hosted jobs, drawn beneath the row.
+    pub branches: Vec<BranchJob>,
 }
 
 /// Where a hosted run runs and its page, by run id; set by whatever knows the hosted runs, read
@@ -72,6 +74,32 @@ impl HostedRunInfos {
             }
         }
         rows
+    }
+}
+
+/// The links of placed branches, by the request they were placed under and their index: the job's
+/// log link, or the round's run link until the job is listed. Set by whatever reads the lanes'
+/// progress, read by the Runs panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostedBranchLinks(pub std::collections::BTreeMap<(String, u32), String>);
+
+impl gpui::Global for HostedBranchLinks {}
+
+impl HostedBranchLinks {
+    pub fn set(links: std::collections::BTreeMap<(String, u32), String>, cx: &mut gpui::App) {
+        cx.set_global(Self(links));
+    }
+
+    /// `rows` with each branch's link filled in.
+    pub fn apply(&self, rows: Vec<RunRow>) -> Vec<RunRow> {
+        rows.into_iter()
+            .map(|row| {
+                row.with_branch_links(&|request, key| {
+                    let index = key.branch.last()?.1;
+                    self.0.get(&(request.to_string(), index)).cloned()
+                })
+            })
+            .collect()
     }
 }
 
@@ -151,7 +179,24 @@ impl RunRow {
             unattended: record.unattended,
             system: None,
             run_url: None,
+            branches: lifecycle.shown_branches(run),
         })
+    }
+
+    /// The lines of the row's branches ([`BranchJob::text`]), one per branch, drawn beneath it.
+    pub fn branch_lines(&self) -> Vec<String> {
+        self.branches.iter().map(BranchJob::text).collect()
+    }
+
+    /// The row with each branch's link from `link_of` (its request and key; see [`branch_jobs`]).
+    pub fn with_branch_links(
+        mut self,
+        link_of: &dyn Fn(&str, &bongos_workflow_model::NodeKey) -> Option<String>,
+    ) -> Self {
+        for job in &mut self.branches {
+            job.link = link_of(&job.request, &job.key);
+        }
+        self
     }
 
     /// What the row says of its status: the status, or for a run the start preflight refused,
@@ -203,6 +248,127 @@ pub fn env_wait_text(state: &RunState) -> Option<String> {
     state
         .attention()
         .map(|attention| attention.text().to_string())
+}
+
+/// Where one branch of a placed fan-out stands in a run's log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchStage {
+    /// Placed in a hosted job.
+    Placed,
+    /// Its job was lost (`lost`) or given back; it starts again here, as a first try.
+    Returned { lost: bool, reason: String },
+    /// The run runs it itself.
+    InsideTheRun,
+    /// Its result came back.
+    Done,
+    /// It finished with a failure; `label` is the failure's reason (`runner lost`,
+    /// `job time limit reached`, ...).
+    Failed { label: String },
+}
+
+/// One branch of a placed fan-out, as the Runs view lists it under its run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchJob {
+    pub key: bongos_workflow_model::NodeKey,
+    /// The placement request the branch was last placed under.
+    pub request: String,
+    pub index: u32,
+    pub stage: BranchStage,
+    /// The branch's job link, or its round's run link until the job is listed.
+    pub link: Option<String>,
+}
+
+impl BranchJob {
+    /// The state as the row says it.
+    pub fn state_text(&self) -> String {
+        match &self.stage {
+            BranchStage::Placed => "running in a hosted job".to_string(),
+            BranchStage::Returned { lost: true, reason } if !reason.is_empty() => {
+                format!("lost, running again ({reason})")
+            }
+            BranchStage::Returned { lost: true, .. } => "lost, running again".to_string(),
+            BranchStage::Returned {
+                lost: false,
+                reason,
+            } if !reason.is_empty() => {
+                format!("given back, running again ({reason})")
+            }
+            BranchStage::Returned { lost: false, .. } => "given back, running again".to_string(),
+            BranchStage::InsideTheRun => "inside the run".to_string(),
+            BranchStage::Done => "done".to_string(),
+            BranchStage::Failed { label } => format!("failed ({label})"),
+        }
+    }
+
+    /// The row: "branch  each  1  lost, running again (runner lost)  https://...".
+    pub fn text(&self) -> String {
+        let mut parts = vec![
+            "branch".to_string(),
+            self.key.node.clone(),
+            self.index.to_string(),
+            self.state_text(),
+        ];
+        parts.extend(self.link.clone());
+        parts.join("  ")
+    }
+}
+
+/// The branch jobs listed under a run, from its log: each key of a `FanPlaced`, in key order, with
+/// what became of it (`FanReturned`, a later start in the run itself, its finish). `link_of`
+/// gives a branch's job link from its request and key, from the progress the lane published.
+pub fn branch_jobs(
+    events: &[bongos_workflow_model::Event],
+    link_of: &dyn Fn(&str, &bongos_workflow_model::NodeKey) -> Option<String>,
+) -> Vec<BranchJob> {
+    use bongos_workflow_model::Event;
+    let mut jobs: std::collections::BTreeMap<
+        bongos_workflow_model::NodeKey,
+        (String, BranchStage),
+    > = std::collections::BTreeMap::new();
+    for event in events {
+        match event {
+            Event::FanPlaced { request, keys, .. } => {
+                for key in keys {
+                    jobs.insert(key.clone(), (request.clone(), BranchStage::Placed));
+                }
+            }
+            Event::FanReturned { key, reason, lost } => {
+                if let Some((_, stage)) = jobs.get_mut(key) {
+                    *stage = BranchStage::Returned {
+                        lost: *lost,
+                        reason: reason.clone(),
+                    };
+                }
+            }
+            Event::NodeStarted { key, .. } => {
+                if let Some((_, stage)) = jobs.get_mut(key)
+                    && matches!(stage, BranchStage::Returned { .. })
+                {
+                    *stage = BranchStage::InsideTheRun;
+                }
+            }
+            Event::NodeFinished { key, failure, .. } => {
+                if let Some((_, stage)) = jobs.get_mut(key) {
+                    *stage = match failure {
+                        Some(failure) => BranchStage::Failed {
+                            label: failure.reason.label().to_string(),
+                        },
+                        None => BranchStage::Done,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    jobs.into_iter()
+        .map(|(key, (request, stage))| BranchJob {
+            index: key.branch.last().map_or(0, |(_, index)| *index),
+            link: link_of(&request, &key),
+            key,
+            request,
+            stage,
+        })
+        .collect()
 }
 
 /// The cap reason `render_row` draws in the warning color, if the run halted on the cost cap.

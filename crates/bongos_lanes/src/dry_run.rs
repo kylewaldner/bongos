@@ -253,6 +253,8 @@ pub enum HostedWait {
     CapFull { name: String },
     /// A switch (`dispatch` or `health_actions`) is off.
     SwitchOff { name: String },
+    /// A fan-out waits because a cap has no room for its jobs.
+    FanCapFull { name: String },
 }
 
 impl HostedWait {
@@ -264,6 +266,7 @@ impl HostedWait {
             HostedWait::FinishedWaitingToMerge => "finished, waiting to merge".to_string(),
             HostedWait::CapFull { name } => format!("cap {name} is full"),
             HostedWait::SwitchOff { name } => format!("switch {name} is off"),
+            HostedWait::FanCapFull { name } => format!("fan-out waits: cap {name} is full"),
         }
     }
 }

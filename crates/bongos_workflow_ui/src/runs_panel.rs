@@ -59,8 +59,12 @@ impl RunsPanel {
                 })
             })
             .unwrap_or_default();
-        match cx.try_global::<bongos_workflow::runs_panel::HostedRunInfos>() {
+        let rows = match cx.try_global::<bongos_workflow::runs_panel::HostedRunInfos>() {
             Some(infos) => infos.apply(rows),
+            None => rows,
+        };
+        match cx.try_global::<bongos_workflow::runs_panel::HostedBranchLinks>() {
+            Some(links) => links.apply(rows),
             None => rows,
         }
     }
@@ -269,7 +273,13 @@ impl Render for RunsPanel {
             v_flex()
                 .children(rows.iter().map(|row| {
                     let is_selected = selected.as_ref() == Some(&row.run);
-                    self.render_row(row, is_selected, cx)
+                    v_flex()
+                        .child(self.render_row(row, is_selected, cx))
+                        .children(row.branch_lines().into_iter().map(|line| {
+                            div()
+                                .pl_6()
+                                .child(Label::new(line).size(LabelSize::Small).color(Color::Muted))
+                        }))
                 }))
                 .into_any_element()
         };

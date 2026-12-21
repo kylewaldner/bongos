@@ -209,6 +209,8 @@ mod runner_claude_usage_tests;
 #[cfg(test)]
 mod runner_codex_tests;
 #[cfg(test)]
+mod runs_panel_tests;
+#[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
 mod sandbox_scenario_tests;
