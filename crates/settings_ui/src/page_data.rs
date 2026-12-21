@@ -1232,7 +1232,7 @@ fn work_page_with(
         items
     }
 
-    fn github_lanes_section() -> [SettingsPageItem; 4] {
+    fn github_lanes_section() -> [SettingsPageItem; 5] {
         macro_rules! github_item {
             ($title:expr, $description:expr, $key:ident) => {
                 SettingsPageItem::SettingItem(SettingItem {
@@ -1269,6 +1269,11 @@ fn work_page_with(
                 "Status Refresh Seconds",
                 "Seconds between two refreshes of the status of hosted lanes.",
                 status_refresh_seconds
+            ),
+            github_item!(
+                "Spread Fan-Outs Over Hosted Jobs",
+                "Whether a hosted lane may spread a fan-out marked spread over several GitHub-hosted jobs, one per item.",
+                fan_out
             ),
         ]
     }
@@ -13498,6 +13503,35 @@ mod tests {
             .collect();
         for key in &keys {
             let path = format!("work.{key}");
+            assert!(paths.contains(&path.as_str()), "no Work item for {path}");
+        }
+        assert_eq!(paths.len(), keys.len(), "{paths:?} against {keys:?}");
+    }
+
+    /// Every key of the `github_lanes` block of `default.json`, `fan_out` among them, has an
+    /// item on the Work page.
+    #[test]
+    fn test_work_page_covers_the_github_lanes_settings() {
+        let (content, _) = settings::parse_json::<SettingsContent>(&settings::default_settings());
+        let default = serde_json::to_value(content.expect("default.json parses")).unwrap();
+        let keys: Vec<&String> = default["github_lanes"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect();
+        assert!(keys.iter().any(|key| *key == "fan_out"));
+        let page = work_page(false, false, (false, true), None);
+        let paths: Vec<&str> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                _ => None,
+            })
+            .filter(|path| path.starts_with("github_lanes."))
+            .collect();
+        for key in &keys {
+            let path = format!("github_lanes.{key}");
             assert!(paths.contains(&path.as_str()), "no Work item for {path}");
         }
         assert_eq!(paths.len(), keys.len(), "{paths:?} against {keys:?}");

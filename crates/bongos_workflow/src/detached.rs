@@ -296,7 +296,9 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
                         reason: BRACES_REASON.to_string(),
                     };
                 }
-                if let Err(error) = fs::write(&file, text) {
+                // The copy keeps the mode of its source, and a materialized project layer's files
+                // are read-only: the rendered prompt replaces the copy rather than writing into it.
+                if let Err(error) = fs::remove_file(&file).and_then(|()| fs::write(&file, text)) {
                     discard(&request, &path);
                     return setup_failure(error.to_string());
                 }
@@ -330,6 +332,13 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
         setup: RunSetup {
             env: request.env.clone(),
             facts: request.facts,
+            // A detached node has no task on this machine: its agent's context names none (an
+            // empty goal), rather than failing to read a `task.toml` that is not there.
+            task_source: Some(crate::runtime::TaskSource {
+                task_toml: run_dir.join("task").join("task.toml"),
+                file: bongos_work_model::TaskFile::new("", bongos_work_model::Kind::Other),
+                parent_goal: None,
+            }),
             ..RunSetup::default()
         },
     };

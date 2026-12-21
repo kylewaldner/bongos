@@ -304,6 +304,7 @@ fn one_read() -> bongos_hosted::dispatch::Records {
             url: "https://example.invalid/run/77".into(),
         },
         rounds: Vec::new(),
+        started_by: String::new(),
     };
     records.insert(
         request_record(&request.id()),

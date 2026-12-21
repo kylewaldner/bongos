@@ -2224,8 +2224,7 @@ pub struct HostedView {
     pub(crate) waits: Vec<crate::dry_run::HostedWait>,
     pub(crate) held: Vec<(String, crate::remote_claims::TaskClaim)>,
     pub(crate) runs: BTreeMap<String, (String, Option<String>)>,
-    /// The progress the lane refs among the records carry, by lane (a desktop read lists only the
-    /// tasks' refs, so it has none).
+    /// The progress the lane refs among the records carry, by lane.
     pub(crate) progress: Vec<(bongos_lanes_model::LaneId, Progress)>,
     /// Where the records were read; `None` for a pass, which reads them live.
     pub(crate) provenance: Option<Provenance>,
@@ -2298,8 +2297,9 @@ pub(crate) fn desktop_hosted_view<'a>(
 
 /// Reads what the hosted views show from the remote, for the desktop's `github: status` and
 /// `github: sync` (on a runner only the dispatcher pass fills them): the remote records of the
-/// project's tasks and the runs of the lane workflows. Its forge calls block, so it runs on a
-/// background thread.
+/// project's tasks, of every planned lane slot (whose progress carries the fan branches the Lanes
+/// view and the Runs panel show) and of the fans, and the runs of the lane workflows. Its forge
+/// calls block, so it runs on a background thread.
 pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
     let loaded = load(repo, true).await?;
     let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
@@ -2308,8 +2308,7 @@ pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
         .walk()
         .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
         .collect();
-    let fresh = repo
-        .read_fresh(&keys)
+    let records = read_records_with_status(repo, keys, &planned_kinds(&loaded), fan_cap(&loaded))
         .await
         .context("reading the tasks' shared state")?;
     let kinds: Vec<String> = loaded
@@ -2326,10 +2325,9 @@ pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
         .opened_authority()
         .map_or(Provenance::Live, |system| system.provenance("hosted"));
     Ok(desktop_hosted_view(
-        fresh
-            .records
+        records
             .iter()
-            .map(|(key, record)| (key, record.body.as_str())),
+            .map(|(key, stored)| (key, stored.body.as_str())),
         runs,
         &loaded.hosted,
         &kinds,
@@ -2983,21 +2981,54 @@ pub async fn read_status_records(
     planned: &[(String, u32)],
     fan_cap: u32,
 ) -> Result<Records> {
-    let keys = bongos_hosted::github_words::status_keys(planned);
+    read_records_with_status(repo, Vec::new(), planned, fan_cap).await
+}
+
+/// Reads `keys` fresh together with what [`read_status_records`] reads.
+async fn read_records_with_status(
+    repo: &ProjectRepo,
+    keys: Vec<RecordKey>,
+    planned: &[(String, u32)],
+    fan_cap: u32,
+) -> Result<Records> {
+    let remote = repo
+        .opened_authority()
+        .and_then(|system| match system.shared() {
+            SharedWrites::Remote(state) => Some(state),
+            SharedWrites::InTransaction => None,
+        });
+    match remote {
+        Some(state) => remote_records_with_status(state.as_ref(), keys, planned, fan_cap).await,
+        None => {
+            let mut keys = keys;
+            keys.extend(bongos_hosted::github_words::status_keys(planned));
+            Ok(records_of(
+                repo.read_fresh(&keys)
+                    .await
+                    .context("reading the shared state")?,
+            ))
+        }
+    }
+}
+
+/// Reads `keys`, the status keys of `planned` and, with a `fan_cap` above 0, the fan records
+/// `state` lists, all from the remote `state`.
+pub(crate) async fn remote_records_with_status(
+    state: &dyn bongos_project_repo::SharedState,
+    mut keys: Vec<RecordKey>,
+    planned: &[(String, u32)],
+    fan_cap: u32,
+) -> Result<Records> {
+    keys.extend(bongos_hosted::github_words::status_keys(planned));
     let mut records = records_of(
-        repo.read_fresh(&keys)
+        state
+            .read_fresh(&keys)
             .await
             .context("reading the shared state")?,
     );
     if fan_cap == 0 {
         return Ok(records);
     }
-    let Some(system) = repo.opened_authority() else {
-        return Ok(records);
-    };
-    let SharedWrites::Remote(state) = system.shared() else {
-        return Ok(records);
-    };
     // The list sees the records the fresh read above mirrored.
     let fan_keys: Vec<RecordKey> = state
         .list(RecordKind::Hosted)
@@ -3010,7 +3041,7 @@ pub async fn read_status_records(
         })
         .collect();
     if !fan_keys.is_empty() {
-        let fan = repo
+        let fan = state
             .read_fresh(&fan_keys)
             .await
             .context("reading the fan records")?;

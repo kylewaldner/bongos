@@ -36,7 +36,7 @@ impl Settings for GithubLanesSettings {
                 .status_refresh_seconds
                 .unwrap_or(DEFAULT_STATUS_REFRESH_SECONDS)
                 .max(1),
-            fan_out: settings.fan_out.unwrap_or(false),
+            fan_out: settings.fan_out.unwrap_or(true),
         }
     }
 }
@@ -57,7 +57,7 @@ mod tests {
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
         let settings = GithubLanesSettings::from_settings(&content);
         assert!(settings.enabled);
-        assert!(!settings.fan_out);
+        assert!(settings.fan_out);
         assert_eq!(settings.pr_poll_seconds, DEFAULT_PR_POLL_SECONDS);
         assert_eq!(
             settings.status_refresh_seconds,
@@ -77,10 +77,10 @@ mod tests {
     }
 
     #[test]
-    fn fan_out_is_off_by_default_and_can_be_turned_on() {
-        assert!(!settings_from(r#"{ "github_lanes": { "enabled": true } }"#).fan_out);
+    fn fan_out_is_on_by_default_and_can_be_turned_off() {
+        assert!(settings_from(r#"{ "github_lanes": { "enabled": true } }"#).fan_out);
         assert!(
-            settings_from(r#"{ "github_lanes": { "enabled": true, "fan_out": true } }"#).fan_out
+            !settings_from(r#"{ "github_lanes": { "enabled": true, "fan_out": false } }"#).fan_out
         );
     }
 

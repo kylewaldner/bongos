@@ -237,6 +237,7 @@ fn request() -> FanRequest {
             url: "https://example.invalid/runs/4242".to_string(),
         },
         rounds: Vec::new(),
+        started_by: String::new(),
     }
 }
 

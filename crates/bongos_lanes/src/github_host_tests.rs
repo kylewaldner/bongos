@@ -903,6 +903,7 @@ fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
             url: "https://example.invalid/run/77".into(),
         },
         rounds: Vec::new(),
+        started_by: String::new(),
     };
     let key = request_record(&request.id());
     let body = request.to_toml_string();
@@ -963,6 +964,7 @@ fn two_dispatched_fan_request() -> bongos_hosted_model::fan::FanRequest {
             url: "https://example.invalid/run/77".into(),
         },
         rounds: Vec::new(),
+        started_by: String::new(),
     }
 }
 
@@ -1016,4 +1018,107 @@ fn a_runs_listing_error_leaves_out_the_fan_out_wait_too() {
         wait,
         HostedWait::FanCapFull { .. } | HostedWait::CapFull { .. }
     )));
+}
+
+// A desktop read reads the planned lane slots and the fan records with the tasks' records, so the
+// lane's progress and its fan branches' links show without waiting for a pass.
+#[gpui::test]
+fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAppContext) {
+    use crate::github_host::{desktop_hosted_view, remote_records_with_status};
+    use bongos_hosted_model::fan::request_record;
+    use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, LaneId};
+    use bongos_project_repo_model::authority::Provenance;
+
+    let remote = FakeRemote::default();
+    let t1 = RecordKey::Task("t1".into());
+    remote.put(t1.clone(), HELD_T1.to_string());
+    let request = two_dispatched_fan_request();
+    let progress = Progress {
+        lifecycle: ProgressLifecycle::Running,
+        fans: vec![FanProgress {
+            request: request.id(),
+            node: "each".into(),
+            indexes: vec![
+                IndexProgress {
+                    index: 0,
+                    item: "item 0".into(),
+                    state: BranchState::Running,
+                    round: Some(1),
+                    run_url: Some("https://example.invalid/run/90".into()),
+                    job_url: Some("https://example.invalid/job/91".into()),
+                    started_at: None,
+                },
+                IndexProgress {
+                    index: 1,
+                    item: "item 1".into(),
+                    state: BranchState::Dispatched,
+                    round: Some(1),
+                    run_url: Some("https://example.invalid/run/90".into()),
+                    job_url: None,
+                    started_at: None,
+                },
+            ],
+        }],
+        ..Progress::default()
+    };
+    let mut lane = toml::Table::new();
+    lane.insert("task".into(), "t1".into());
+    lane.insert("progress".into(), toml::Value::try_from(&progress).unwrap());
+    remote.put(
+        RecordKey::Lane {
+            engine: EngineId::new("hosted-build-1").unwrap(),
+            lane: "build-1".into(),
+        },
+        toml::to_string(&lane).unwrap(),
+    );
+    remote.put(request_record(&request.id()), request.to_toml_string());
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 4;
+    settings.caps.fan_out = 2;
+    settings.caps.kinds.insert("build".into(), 1);
+    let kinds = vec!["build".to_string()];
+
+    let records = block_on(remote_records_with_status(
+        &remote,
+        vec![t1],
+        &[("build".to_string(), 1)],
+        2,
+    ))
+    .unwrap();
+    let view = desktop_hosted_view(
+        records
+            .iter()
+            .map(|(key, stored)| (key, stored.body.as_str())),
+        Ok(Vec::new()),
+        &settings,
+        &kinds,
+        Provenance::Remote { at: 1_800_000_000 },
+    );
+    assert!(
+        view.caps
+            .iter()
+            .any(|cap| cap.name == "fan-out" && cap.live == 2),
+        "the fan record is read: {:?}",
+        view.caps
+    );
+    cx.update(|cx| publish_hosted_view(view, cx));
+
+    cx.update(|cx| {
+        let lanes = crate::remote_claims::HostedLaneProgress::get(cx);
+        assert_eq!(lanes.len(), 1);
+        assert_eq!(lanes[0].0, LaneId::new("build", 1));
+        assert_eq!(lanes[0].1.fans[0].indexes.len(), 2);
+        let links = &cx
+            .global::<bongos_workflow::runs_panel::HostedBranchLinks>()
+            .0;
+        assert_eq!(
+            links.get(&(request.id(), 0)).map(String::as_str),
+            Some("https://example.invalid/job/91")
+        );
+        assert_eq!(
+            links.get(&(request.id(), 1)).map(String::as_str),
+            Some("https://example.invalid/run/90"),
+            "a branch whose job is not listed links its round's run"
+        );
+    });
 }

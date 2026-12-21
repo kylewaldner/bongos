@@ -611,7 +611,9 @@ impl RunWorker<'_> {
             ));
         }
         let run_branch = spec.branch.clone();
-        let node = spec.node.clone();
+        // A fan-out branch is named for the fan's node, as the run names the branches it runs
+        // itself, so the join merges a placed branch as it merges its own.
+        let fan_node = spec.fan.node.clone();
         let hosted = driver_fan::FanSpec {
             run: spec.run.clone(),
             attempt: spec.attempt,
@@ -627,7 +629,12 @@ impl RunWorker<'_> {
             inputs: spec.inputs.clone(),
             upstream: spec.upstream.clone(),
             driver,
-            local_branch: Box::new(move |index| fan_out_branch_name(&run_branch, &node, index)),
+            started_by: spec
+                .started_by
+                .and_then(|started_by| serde_json::to_value(started_by).ok())
+                .and_then(|value| value.as_str().map(str::to_string))
+                .unwrap_or_default(),
+            local_branch: Box::new(move |index| fan_out_branch_name(&run_branch, &fan_node, index)),
         };
         match self.driver.place(hosted) {
             driver_fan::Placed::Kept(reason) => Placed::Kept(reason),
@@ -668,8 +675,9 @@ impl RunWorker<'_> {
             return;
         }
         let run_branch = fan.branch.clone();
-        let node = fan.node.clone();
-        let local_branch = Box::new(move |index| fan_out_branch_name(&run_branch, &node, index));
+        let fan_node = fan.fan.node.clone();
+        let local_branch =
+            Box::new(move |index| fan_out_branch_name(&run_branch, &fan_node, index));
         let adopted = if self.ending.contains(&fan.request) {
             Err(format!("request {} is being ended", fan.request))
         } else {

@@ -1025,6 +1025,24 @@ impl RunEntry {
 /// environment edits from the record, whether the tree is a snapshot, and for a project subject
 /// the project of `tree` with its files folder (`project_dir`) and the definitions to point its
 /// agents at.
+/// The repositories the task `id` works in, the primary first: its own, else the one it inherits
+/// (the nearest ancestor's, else its project's only one), as its worktree was cut from. Empty when
+/// none is named.
+pub(crate) fn run_repositories(tree: &WorkTree, id: &str) -> Vec<String> {
+    let Some(file) = tree.task_by_id(id).and_then(|task| task.file.as_ref()) else {
+        return Vec::new();
+    };
+    let own = bongos_graph_model::repos::task_repositories(file);
+    if !own.is_empty() {
+        return own;
+    }
+    bongos_work_model::rules::Place::locate(tree, id)
+        .ok()
+        .and_then(|place| place.inherited_repository())
+        .into_iter()
+        .collect()
+}
+
 fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
     let snapshot = match &record.tree {
         Some(RunTreeRecord::Snapshot { path }) => Some(path.clone()),
@@ -1077,9 +1095,7 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
         repositories: record
             .subject
             .task_id()
-            .and_then(|id| tree.task_by_id(id))
-            .and_then(|task| task.file.as_ref())
-            .map(bongos_graph_model::repos::task_repositories)
+            .map(|id| run_repositories(tree, id))
             .unwrap_or_default(),
         repos: record.repos.clone(),
         gate: None,

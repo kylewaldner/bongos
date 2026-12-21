@@ -87,6 +87,9 @@ pub struct FanSpec {
     /// The task's primary repository (the first of its repositories), else its checkout's slug;
     /// empty for a run with no binding.
     pub repository: String,
+    /// Who started the run, from its facts or its record; `None` when neither was read. A branch
+    /// run elsewhere runs under it, so a heal run's branch is held to a heal run's rules.
+    pub started_by: Option<bongos_workflow_model::record::StartedBy>,
 }
 
 /// What a placement did with a [`FanSpec`].
@@ -282,6 +285,9 @@ pub(crate) fn spec_for(
             .map(|binding| binding.worktree.branch.clone())
             .unwrap_or_default(),
         repository: binding.map(repository_of).unwrap_or_default(),
+        started_by: binding
+            .and_then(|binding| binding.setup.facts.started_by)
+            .or_else(|| record.as_ref().map(|record| record.started_by)),
     })
 }
 
