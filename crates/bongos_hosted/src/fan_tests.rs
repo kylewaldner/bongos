@@ -271,6 +271,7 @@ fn spec(items: Vec<Value>) -> FanSpec {
             url: "https://example.invalid/runs/4242".to_string(),
         },
         local_branch: Box::new(|index| format!("fan/tests/{index}")),
+        started_by: String::new(),
     }
 }
 

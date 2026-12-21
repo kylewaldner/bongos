@@ -275,6 +275,11 @@ pub struct FanRequest {
     pub driver: HostedRun,
     #[serde(default)]
     pub rounds: Vec<Round>,
+    /// Who started the run, as its record words it (`lane`, `person`, `healer`, ...); empty when
+    /// it was not known. A branch job runs its node under it, so a branch of a run whose starter
+    /// is unknown or the healer is refused until the rules added to such a run are read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub started_by: String,
 }
 
 impl FanRequest {

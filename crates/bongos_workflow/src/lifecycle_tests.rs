@@ -2832,3 +2832,24 @@ fn attempts_record_the_version_of_the_process_that_created_them() {
     assert_eq!(attempts[0].bongos_version.as_deref(), Some("1.2.3"));
     assert_eq!(attempts[1].bongos_version.as_deref(), Some("4.5.6"));
 }
+
+// A task that names no repository runs in the one it inherits, as its worktree was cut from: the
+// project's only one. One that names its own keeps it.
+#[test]
+fn a_task_that_names_no_repository_runs_in_its_projects_only_one() {
+    use bongos_work_model::fixtures::{file_mut, id_of, pr_ship, tree};
+    let mut work = tree(vec![pr_ship("bare"), pr_ship("named")]);
+    work.projects[0].file.as_mut().unwrap().repositories = vec!["demo".to_string()];
+    let named = work.projects[0]
+        .task
+        .children
+        .iter_mut()
+        .find(|task| task.slug == "named")
+        .unwrap();
+    file_mut(named).repository = Some("app".to_string());
+    let bare = id_of(&work, "bare");
+    let named = id_of(&work, "named");
+    assert_eq!(crate::lifecycle::run_repositories(&work, &bare), ["demo"]);
+    assert_eq!(crate::lifecycle::run_repositories(&work, &named), ["app"]);
+    assert!(crate::lifecycle::run_repositories(&work, "no-such-task").is_empty());
+}

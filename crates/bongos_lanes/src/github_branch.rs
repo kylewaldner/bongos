@@ -48,6 +48,13 @@ use crate::profile::LaneProfiles;
 /// The folder of the state directory that holds the branch jobs' work directories.
 const WORK_DIR: &str = "fan-branches";
 
+/// How long a branch job waits for the agent's health to be read before it runs its node anyway
+/// (an agent node then finds it not checked and the branch is unavailable here).
+const AGENT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How often that wait looks again.
+const AGENT_POLL: std::time::Duration = std::time::Duration::from_millis(200);
+
 /// Where an input of a branch comes from, as its run records it.
 const INPUT_SOURCE: &str = "fan request";
 
@@ -92,11 +99,21 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
     let engine = WorkflowEngine::ensure(cx);
     let profiles = LaneProfiles::source(cx);
     let definitions_dir = WorkflowsSettings::get_global(cx).definitions_dir.clone();
-    cx.spawn(async move |_| {
+    cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
         let remote = remote?.ok_or_else(|| anyhow!(AUTHORITY_REFUSAL))?;
+        // A host that just started writes nothing until its first refresh reached the remote and
+        // the adoption of the remote main that refresh started decided, so both are waited for:
+        // the result is written right after a short node, often within the first second.
+        if let Some(system) = repo.opened_authority() {
+            system
+                .refresh()
+                .await
+                .context("refreshing the project's shared state")?;
+            system.settled().await;
+        }
         let engine = engine.context("workflows are off (workflows.enabled)")?;
         let loaded = load(&repo, true).await?;
         let project = repo.location().id.clone();
@@ -138,6 +155,17 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
             None => Err("the request is not read".to_string()),
         };
         let repositories = declared(&loaded.plan);
+        // An agent node starts only once the agent's health was read, and an engine with no run
+        // reads it into its runner only when asked: wait for the first check, then read it in.
+        let waited = std::time::Instant::now();
+        while cx
+            .update(|cx| bongos_workflow::engine::claude_check_now(cx))
+            .is_none()
+            && waited.elapsed() < AGENT_WAIT
+        {
+            cx.background_executor().timer(AGENT_POLL).await;
+        }
+        cx.update(|cx| engine.refresh_inputs(cx));
         let host = HostBranch {
             store,
             engine,
@@ -448,7 +476,8 @@ impl BranchHost for HostBranch {
             env: run.env.clone(),
             facts: RunFacts {
                 unattended: true,
-                started_by: None,
+                started_by: serde_json::from_value(Value::String(run.request.started_by.clone()))
+                    .ok(),
                 test_mode: false,
             },
             resume_session: None,

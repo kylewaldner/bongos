@@ -627,6 +627,11 @@ impl RunWorker<'_> {
             inputs: spec.inputs.clone(),
             upstream: spec.upstream.clone(),
             driver,
+            started_by: spec
+                .started_by
+                .and_then(|started_by| serde_json::to_value(started_by).ok())
+                .and_then(|value| value.as_str().map(str::to_string))
+                .unwrap_or_default(),
             local_branch: Box::new(move |index| fan_out_branch_name(&run_branch, &node, index)),
         };
         match self.driver.place(hosted) {

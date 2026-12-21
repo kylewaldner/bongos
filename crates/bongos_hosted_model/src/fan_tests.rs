@@ -34,6 +34,7 @@ fn fixture(run: &str, head: &str, items: Vec<serde_json::Value>) -> FanRequest {
             url: "https://example.invalid/runs/4242".to_string(),
         },
         rounds: Vec::new(),
+        started_by: String::new(),
     }
 }
 

@@ -44,6 +44,7 @@ fn request(indexes: Vec<IndexState>, rounds: Vec<Round>, age_minutes: u64) -> Fa
             url: "https://example.invalid/run/77".into(),
         },
         rounds,
+        started_by: String::new(),
     }
 }
 

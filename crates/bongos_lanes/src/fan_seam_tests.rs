@@ -834,6 +834,7 @@ fn a_request_still_being_ended_is_not_placed_again() {
         upstream: BTreeMap::new(),
         branch: "run-branch".to_string(),
         repository: "acme/app".to_string(),
+        started_by: None,
     });
     match again {
         Placed::Kept(reason) => assert!(reason.contains("still being ended"), "{reason}"),
