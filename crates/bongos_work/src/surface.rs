@@ -21,6 +21,9 @@ impl SurfaceView for WorkPanel {
     const KIND: &'static str = "WorkPanel";
 }
 
+/// The major mode of a task detail view.
+pub const TASK_DETAIL_MODE: &str = "task-detail-mode";
+
 /// The width the surface was last registered with.
 struct RegisteredWidth(f32);
 
@@ -38,6 +41,17 @@ pub(crate) fn register_work_surface(cx: &mut App) {
                 mode,
                 ModeKind::Major,
                 "The Work tree, shown beside the main window",
+            ))
+            .log_err();
+    }
+    let detail = ModeName::new(TASK_DETAIL_MODE);
+    let registry = cx.default_global::<ModeRegistry>();
+    if !registry.contains(&detail) {
+        registry
+            .register(Mode::new(
+                detail,
+                ModeKind::Major,
+                "One task of the Work tree, with its todos and artifacts",
             ))
             .log_err();
     }

@@ -56,7 +56,7 @@ pub(crate) fn dump_view(
     cx: &mut Context<Workspace>,
 ) {
     let view = workspace.items_of_type::<InboxView>(cx).next().or_else(|| {
-        let panel = workspace.panel::<InboxSidebar>(cx)?;
+        let panel = workspace::buffers::surface::<InboxSidebar>(workspace, cx)?;
         Some(panel.read(cx).view().clone())
     });
     let text = match view {

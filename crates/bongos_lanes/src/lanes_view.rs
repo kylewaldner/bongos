@@ -25,6 +25,7 @@ use gpui::{
 };
 use settings::Settings as _;
 use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, v_flex};
+use util::ResultExt as _;
 use workspace::Workspace;
 use workspace::item::{Item, ItemEvent};
 
@@ -792,6 +793,24 @@ impl Render for LanesView {
     }
 }
 
+/// The major mode of the Lanes view.
+pub const LANES_MODE: &str = "lanes-mode";
+
+/// Registers `lanes-mode`.
+pub(crate) fn register_mode(cx: &mut App) {
+    let registry = cx.default_global::<bongos_buffers_core::modes::ModeRegistry>();
+    let mode = bongos_buffers_model::ModeName::new(LANES_MODE);
+    if !registry.contains(&mode) {
+        registry
+            .register(bongos_buffers_core::modes::Mode::new(
+                mode,
+                bongos_buffers_core::modes::ModeKind::Major,
+                "The lanes and what each is doing",
+            ))
+            .log_err();
+    }
+}
+
 impl Item for LanesView {
     type Event = ();
 
@@ -801,6 +820,10 @@ impl Item for LanesView {
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
         Some(Icon::new(IconName::ListTree))
+    }
+
+    fn major_mode(&self, _cx: &App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new(LANES_MODE))
     }
 
     fn to_item_events(_event: &(), _f: &mut dyn FnMut(ItemEvent)) {}

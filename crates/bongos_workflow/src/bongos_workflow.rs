@@ -57,6 +57,7 @@ mod start_preflight;
 pub mod start_refusal;
 pub mod status_item;
 pub mod summary;
+mod surface;
 pub mod task_link;
 pub mod tool_policy;
 pub mod wait_arrival;
