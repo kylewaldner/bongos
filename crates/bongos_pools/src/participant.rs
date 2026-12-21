@@ -1079,13 +1079,24 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
         .clone()
         .spawn(async move {
             let mut events = events;
-            if let Ok(Some(verified)) = repo.verified_commit() {
-                match read(verified.0).await {
-                    Ok(texts) => cx.update(|cx| queues.commit(&texts.queues, false, cx)),
-                    Err(error) => {
-                        log::warn!("queues: reading the queues of {}: {error}", queues.project)
+            let read_first = match repo.verified_commit() {
+                Ok(Some(verified)) => match read(verified.0).await {
+                    Ok(texts) => {
+                        cx.update(|cx| queues.commit(&texts.queues, false, cx));
+                        true
                     }
-                }
+                    Err(error) => {
+                        log::warn!("queues: reading the queues of {}: {error}", queues.project);
+                        false
+                    }
+                },
+                _ => false,
+            };
+            if !read_first {
+                // No queue is declared until a verified commit's are read, and the lanes that wait
+                // for the book (the holds of `QueuePulls`) pick without them.
+                queues.book.set(&queues.project, Vec::new());
+                cx.update(|cx| (queues.wake)(&queues.project, cx));
             }
             // The links' reconcile of the newest commit runs on its own, so a slow remote never
             // holds up the next commit's queues; a newer commit drops the one still running.

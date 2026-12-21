@@ -1216,6 +1216,8 @@ async fn with_links_on_and_no_links_the_picks_are_as_before(cx: &mut TestAppCont
     let _started = empty.start(cx).await;
     assert_eq!(empty.engine.job_tasks(), ["a"], "no item");
 
+    // A project whose verified commit declares no queue: its book is set, and empty.
+    book.set_text("q", "");
     let undeclared = LaneBench::new("q", &pulls_table(1, "before_picker", ""), &["a"]);
     put_linked(&undeclared, "fixes", 1, NOW, |_| {});
     let _started = undeclared.start(cx).await;
