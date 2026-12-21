@@ -28,7 +28,7 @@ use settings::{Settings as _, SettingsStore};
 
 use bongos_supervision_model::router::WakeMode;
 
-use crate::alert_router::{Router, RouterConfig, RouterSeams};
+use crate::alert_router::{Router, RouterConfig, RouterSeams, lock_router, run_pass};
 use crate::router_store::RouterStore;
 use crate::snapshot_writer::{
     Observed, ProgramHostSpawner, SnapshotWriter, SystemLiveness, WriterConfig, WriterIdentity,
@@ -189,7 +189,7 @@ impl SupervisionParticipant {
         let project = project.to_string();
         cx.background_executor()
             .spawn(async move {
-                if let Err(error) = lock_router(&router).pass(epoch, now, live) {
+                if let Err(error) = run_pass(&router, epoch, now, live) {
                     log::error!("supervision: routing the alerts of {project}: {error}");
                 }
             })
@@ -365,7 +365,7 @@ fn resume_router(inner: &Rc<Inner>, project: &str, cx: &mut App) {
                 let project = project.clone();
                 cx.background_executor()
                     .spawn(async move {
-                        if let Err(error) = lock_router(&router).pass(epoch, now, live) {
+                        if let Err(error) = run_pass(&router, epoch, now, live) {
                             log::error!("supervision: routing the alerts of {project}: {error}");
                         }
                     })
@@ -374,10 +374,6 @@ fn resume_router(inner: &Rc<Inner>, project: &str, cx: &mut App) {
             cx.background_executor().timer(interval).await;
         }
     }));
-}
-
-fn lock_router(router: &Mutex<Router>) -> std::sync::MutexGuard<'_, Router> {
-    router.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 fn follow_setting(inner: &Rc<Inner>, cx: &mut App) {

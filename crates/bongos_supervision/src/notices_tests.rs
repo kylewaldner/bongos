@@ -2,7 +2,7 @@
 //! data, a desktop notification and `notices.md`.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use bongos_hosted_model::healing::{Filed, StopFacts, StopSource};
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
@@ -12,7 +12,7 @@ use bongos_supervision_model::router::{
 use bongos_supervision_model::watchers::{Severity, Target, To};
 use tempfile::TempDir;
 
-use crate::alert_router::{Router, RouterConfig, RouterSeams, notices_path};
+use crate::alert_router::{PassStep, Router, RouterConfig, RouterSeams, notices_path, run_pass};
 use crate::notices::{InboxOff, NoticeFanout, promotion_notice};
 use crate::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, FixQueueOff, HealAlertSink,
@@ -208,6 +208,9 @@ struct FakeQueue {
     /// Every filed item is person-only.
     person: Mutex<bool>,
     calls: Mutex<u32>,
+    /// The router lock each filing checks; whether it was free at each filing.
+    router: Mutex<Option<Weak<Mutex<Router>>>>,
+    lock_free: Mutex<Vec<bool>>,
 }
 
 impl FakeQueue {
@@ -234,6 +237,10 @@ impl FixQueueFiler for FakeQueue {
 
     fn file(&self, _project: &str, stop: &StopFacts) -> Result<Filed, String> {
         *self.calls.lock().unwrap() += 1;
+        if let Some(router) = self.router.lock().unwrap().as_ref().and_then(Weak::upgrade) {
+            let free = router.try_lock().is_ok();
+            self.lock_free.lock().unwrap().push(free);
+        }
         let mut fail = self.fail.lock().unwrap();
         if *fail > 0 {
             *fail -= 1;
@@ -848,4 +855,78 @@ fn an_owed_row_waits_while_self_healing_is_off() {
     assert_eq!(off.queue.calls(), 0);
     assert!(fix_queue_owed(&off.row(&alert_key(1))));
     assert_eq!(off.told(), (0, 0));
+}
+
+#[test]
+fn the_fix_queue_is_filed_with_the_router_lock_released() {
+    let engine = Engine::new(FakeQueue::on());
+    *engine.queue.fail.lock().unwrap() = 1;
+    engine.append(&[watcher_line(
+        1,
+        "starved",
+        "starved:task:t9",
+        Target::Project,
+    )]);
+    let (router, epoch) = engine.router(WakeMode::Alerts);
+    let router = Arc::new(Mutex::new(router));
+    *engine.queue.router.lock().unwrap() = Some(Arc::downgrade(&router));
+
+    // The first filing fails and the row stays owed; the second pass files the owed row.
+    run_pass(&router, epoch, T0 + 1000, false).unwrap();
+    assert!(fix_queue_owed(&engine.row(&alert_key(1))));
+    run_pass(&router, epoch, T0 + 2000, false).unwrap();
+    assert_filed(&engine.row(&alert_key(1)));
+    assert_eq!(*engine.queue.lock_free.lock().unwrap(), vec![true, true]);
+}
+
+#[test]
+fn a_concurrent_pass_that_marks_a_row_first_wins_and_nothing_is_delivered_twice() {
+    let engine = Engine::new(FakeQueue::on());
+    *engine.queue.person.lock().unwrap() = true;
+    engine.append(&[watcher_line(
+        1,
+        "starved",
+        "starved:task:t9",
+        Target::Project,
+    )]);
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    let PassStep::File(pending) = router.route_pass(epoch, T0 + 1000, false).unwrap() else {
+        panic!("the pass has a row to file");
+    };
+    let filed = pending.file();
+    // Another pass runs while the first files: it files the owed row again and marks it.
+    router.pass(epoch, T0 + 1500, false).unwrap();
+    assert_eq!(engine.told(), (1, 1));
+    let marked = engine.row(&alert_key(1));
+    assert_eq!(marked.routed_to, RoutedTo::Person);
+
+    router.finish_pass(filed);
+    assert_eq!(engine.row(&alert_key(1)), marked);
+    assert_eq!(engine.told(), (1, 1), "the person is told once");
+    let items = engine.queue.items();
+    assert_eq!(items.len(), 1, "the double filing folds into one item");
+    assert_eq!(items[0].2.len(), 2);
+}
+
+#[test]
+fn a_pass_gone_stale_while_filing_leaves_its_rows_owed() {
+    let engine = Engine::new(FakeQueue::on());
+    engine.append(&[watcher_line(
+        1,
+        "starved",
+        "starved:task:t9",
+        Target::Project,
+    )]);
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    let PassStep::File(pending) = router.route_pass(epoch, T0 + 1000, false).unwrap() else {
+        panic!("the pass has a row to file");
+    };
+    let filed = pending.file();
+    let next_epoch = router.open();
+    router.finish_pass(filed);
+    assert!(fix_queue_owed(&engine.row(&alert_key(1))));
+
+    router.pass(next_epoch, T0 + 2000, false).unwrap();
+    assert_filed(&engine.row(&alert_key(1)));
+    assert_eq!(engine.queue.items().len(), 1);
 }
