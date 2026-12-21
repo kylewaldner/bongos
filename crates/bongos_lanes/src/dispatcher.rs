@@ -1000,6 +1000,7 @@ pub(crate) fn pick_options_with(
         stamp,
         claimed_elsewhere: BTreeMap::new(),
         hosted: None,
+        holds: BTreeMap::new(),
     }
 }
 

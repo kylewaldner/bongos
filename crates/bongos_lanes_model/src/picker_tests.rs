@@ -2570,3 +2570,126 @@ fn stacking_off_leaves_a_local_kinds_ahead_alone() {
     );
     assert_eq!(assignment(&outcome).owner_change[0].to, OwnerState::Ahead);
 }
+
+fn fix_hold(task: &str, exhausted: bool) -> PickOptions {
+    PickOptions {
+        holds: BTreeMap::from([(
+            id(task),
+            WaitReason::Fix {
+                fix: "fixes#3".to_string(),
+                exhausted,
+            },
+        )]),
+        ..PickOptions::default()
+    }
+}
+
+fn fix_reason(exhausted: bool) -> WaitReason {
+    WaitReason::Fix {
+        fix: "fixes#3".to_string(),
+        exhausted,
+    }
+}
+
+#[test]
+fn a_held_leaf_waits_with_the_fix_text_in_pick_and_explain() {
+    let graph = graph(&["a"], vec![w("a")]);
+    let table = builds(1);
+    let opts = fix_hold("a", false);
+    let outcome = pick(
+        &graph,
+        &LanesState::default(),
+        &table,
+        &lane("build", 1),
+        &opts,
+    );
+    assert_eq!(
+        reasons(&outcome),
+        vec![("a".to_string(), fix_reason(false))]
+    );
+    assert_eq!(fix_reason(false).to_string(), "fix fixes#3 comes before it");
+    assert_eq!(
+        fix_reason(true).to_string(),
+        "held by exhausted fix fixes#3"
+    );
+
+    let dry = explain(&graph, &LanesState::default(), &table, &opts);
+    assert_eq!(dry.waiting.len(), 1);
+    assert_eq!(dry.waiting[0].reason, fix_reason(false));
+    assert_eq!(reasons(&dry.per_lane[0].1), reasons(&outcome));
+}
+
+#[test]
+fn a_held_group_holds_its_unstarted_leaves() {
+    let mut started = w("g2");
+    started.active_run = Some("run-1".to_string());
+    let graph = graph(
+        &["G"],
+        vec![PickTask::group("G", &["g1", "g2"]), w("g1"), started],
+    );
+    let outcome = pick(
+        &graph,
+        &LanesState::default(),
+        &builds(1),
+        &lane("build", 1),
+        &fix_hold("G", true),
+    );
+    let waits = reasons(&outcome);
+    assert!(waits.contains(&("g1".to_string(), fix_reason(true))));
+    // A started leaf is never paused by a hold.
+    assert!(
+        !waits
+            .iter()
+            .any(|(task, reason)| task == "g2" && *reason == fix_reason(true))
+    );
+}
+
+#[test]
+fn an_owning_lane_takes_another_leaf_while_one_is_held() {
+    let table = builds(1);
+    let state = owners(&[("A", OwnerState::Active, Some(lane("build", 1)))]);
+    let graph = graph(
+        &["A"],
+        vec![PickTask::group("A", &["a1", "a2"]), w("a1"), w("a2")],
+    );
+    let outcome = pick(
+        &graph,
+        &state,
+        &table,
+        &lane("build", 1),
+        &fix_hold("a1", false),
+    );
+    assert_eq!(picked(&outcome), pair("a2", "w"));
+
+    let both = pick(
+        &graph,
+        &state,
+        &table,
+        &lane("build", 1),
+        &fix_hold("A", false),
+    );
+    assert!(reasons(&both).iter().all(|(_, r)| *r == fix_reason(false)));
+}
+
+#[test]
+fn claim_candidates_omit_a_held_task() {
+    let graph = graph(&["a", "b"], vec![w("a"), w("b")]);
+    let table = builds(1);
+    let state = LanesState::default();
+    let free = claim_candidates(
+        &graph,
+        &state,
+        &table,
+        &lane("build", 1),
+        &PickOptions::default(),
+    );
+    assert_eq!(free.len(), 2);
+    let held = claim_candidates(
+        &graph,
+        &state,
+        &table,
+        &lane("build", 1),
+        &fix_hold("a", false),
+    );
+    assert_eq!(held, vec![id("b")]);
+}
