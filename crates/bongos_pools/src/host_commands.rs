@@ -838,7 +838,6 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
         // Under a remote authority the plan is read over the record: one view per queue, and with
         // a queue that cannot be read, over this store's items.
         QueueCommand::List { queue, state } if links_on && remote.is_some() => {
-            let remote = remote.clone();
             Ok(cx.foreground_executor().spawn(async move {
                 let mut record: Vec<Item> = Vec::new();
                 let mut complete = true;

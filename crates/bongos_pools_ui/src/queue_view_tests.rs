@@ -59,7 +59,7 @@ fn a_free_item_shows_no_reason() {
     let without = row(
         &QueueData {
             reasons: BTreeMap::new(),
-            ..data.clone()
+            ..data
         },
         2,
     );
