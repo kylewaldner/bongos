@@ -2250,7 +2250,7 @@ mod evidence_writes {
             writer: writer.clone(),
             healing: on(),
             sources: BTreeMap::from([(TASK.to_string(), source)]),
-            scrub: Scrub::default(),
+            scrub: Ok(Scrub::default()),
             now,
             waiter: Arc::new(InstantWaiter::default()),
         }

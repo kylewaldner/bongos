@@ -11,7 +11,7 @@
 //!    that fails ends the give-back there, with the claim left held: a claim is never released
 //!    with unpushed work. When a claim is held, the final evidence record of the lane's run of
 //!    its task is then written ([`GiveBackSeams::push_evidence`], forced, only with self-healing
-//!    on); a write that fails is reported in the notes and the release goes on.
+//!    on, never at [`Caller::Start`]); a write that fails is reported in the notes and the release goes on.
 //! 2. Release: when the engine's lane still holds a claim, it is released in one
 //!    compare-and-swap, with the class of how the job ended ([`Release`]): the note the release
 //!    writes comes from `note::after` over the note the record holds; a halted or deferred job
@@ -384,8 +384,11 @@ pub fn give_back(
         done.pushed.push(task);
     }
     // The run's final evidence, after its work is pushed and before its claim goes: a failure
-    // is reported, never a reason to keep the claim.
-    if let Ok(Some(held)) = &held {
+    // is reported, never a reason to keep the claim. A start writes none: the run it gives back
+    // is another job's, and the job's own scrub source is not set up yet.
+    if request.caller != Caller::Start
+        && let Ok(Some(held)) = &held
+    {
         match seams.push_evidence(&held.task) {
             Ok(written) => done.evidence_written = written,
             Err(error) => done

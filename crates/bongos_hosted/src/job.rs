@@ -474,9 +474,12 @@ fn watch(
             last_progress = Some(progress);
         }
         // The evidence of the live run, the same way: the host writes it when due and changed; a
-        // failed write is recorded and the loop goes on (the host offers it again later).
+        // failed write is recorded and the loop goes on (the host offers it again later). Off,
+        // nothing is recorded.
         let evidence = host.evidence(&options.kind).unwrap_or_else(|text| text);
-        if last_evidence.as_deref() != Some(evidence.as_str()) {
+        if evidence != crate::evidence::OFF_TEXT
+            && last_evidence.as_deref() != Some(evidence.as_str())
+        {
             host.record("evidence", &evidence);
             last_evidence = Some(evidence);
         }

@@ -478,6 +478,10 @@ pub fn build(input: &EvidenceInput, scrub: &Scrub, max_kib: u32) -> String {
     finished(&facts, &truncated, all)
 }
 
+/// What the host answers for a tick while self-healing is off; the job's detail file does not
+/// record it.
+pub const OFF_TEXT: &str = "self-healing is off: no evidence written";
+
 /// What one tick of the writer did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {

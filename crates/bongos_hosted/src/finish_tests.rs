@@ -1017,3 +1017,18 @@ fn evidence_with_no_claim_a_give_back_asks_for_no_evidence() {
     }
     assert!(fake.evidence_written.is_empty());
 }
+
+#[test]
+fn evidence_a_start_giving_back_another_runs_claim_writes_no_evidence() {
+    let mut fake = Fake::holding(run("8", 1), run("7", 1));
+    fake.local.clear();
+    fake.evidence = Some(false);
+    let done = give_back(&mut fake, &request(Caller::Start, JobOutcome::AtRest)).unwrap();
+    assert_eq!(
+        done.released.as_ref().map(|(task, _)| task.as_str()),
+        Some(TASK)
+    );
+    assert!(!done.evidence_written);
+    assert!(fake.evidence_written.is_empty());
+    assert!(!fake.calls.iter().any(|call| call.starts_with("evidence")));
+}
