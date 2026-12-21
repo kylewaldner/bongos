@@ -102,13 +102,19 @@ struct Pattern {
 
 /// The values the record must not show, and what each reads instead.
 ///
-/// Matching is plain substring matching, longest pattern first at each place, left to right, and
-/// a replacement is never matched again. A repository name is replaced wherever it appears, also
-/// inside a longer word; the workflow host's name is kept whole even when another repository's
-/// name is part of it.
+/// Secrets are found first: every place where any form of any secret starts is marked, and
+/// marks that overlap or touch merge into one span that reads `<secret>`, so no secret is hidden
+/// by an earlier match. Repository names are matched only in the text outside those spans, as
+/// plain substrings, longest first at each place, left to right, and a replacement is never
+/// matched again. A repository name is replaced wherever it appears, also inside a longer word;
+/// the workflow host's name is kept whole even when another repository's name is part of it,
+/// but never shields a secret.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scrub {
-    patterns: Vec<Pattern>,
+    /// Every form of every secret.
+    secrets: Vec<String>,
+    /// The repository names and the workflow host (which reads as itself), longest first.
+    names: Vec<Pattern>,
 }
 
 impl Scrub {
@@ -126,21 +132,22 @@ impl Scrub {
         S: AsRef<str>,
         R: AsRef<str>,
     {
-        // (pattern, kind, replacement); kind orders ties: secrets win over names.
-        let mut all: Vec<(String, u8, String)> = Vec::new();
+        let mut secret_forms: Vec<String> = Vec::new();
         for secret in secrets {
             let secret = secret.as_ref();
             if secret.is_empty() {
                 continue;
             }
-            for form in forms(secret) {
-                all.push((form, 0, SECRET.to_string()));
-            }
+            secret_forms.extend(forms(secret));
         }
+        secret_forms.sort();
+        secret_forms.dedup();
+        // (pattern, kind, replacement); kind orders ties: the host wins over other names.
+        let mut all: Vec<(String, u8, String)> = Vec::new();
         if let Some(host) = workflow_host {
             if !host.is_empty() {
                 for form in forms(host) {
-                    all.push((form.clone(), 1, form));
+                    all.push((form.clone(), 0, form));
                 }
             }
             let mut named: Vec<String> = Vec::new();
@@ -152,7 +159,7 @@ impl Scrub {
                 named.push(name.to_string());
                 let replacement = format!("<repository {}>", named.len());
                 for form in forms(name) {
-                    all.push((form, 2, replacement.clone()));
+                    all.push((form, 1, replacement.clone()));
                 }
             }
         }
@@ -162,24 +169,59 @@ impl Scrub {
                 .then(a.1.cmp(&b.1))
                 .then(a.0.cmp(&b.0))
         });
-        let mut patterns: Vec<Pattern> = Vec::new();
+        let mut names: Vec<Pattern> = Vec::new();
         for (text, _, replacement) in all {
-            if !patterns.iter().any(|pattern| pattern.text == text) {
-                patterns.push(Pattern { text, replacement });
+            if !names.iter().any(|pattern| pattern.text == text) {
+                names.push(Pattern { text, replacement });
             }
         }
-        Self { patterns }
+        Self {
+            secrets: secret_forms,
+            names,
+        }
     }
 
-    /// The places of `value` the scrub replaces: `(start, end, replacement)`, in order and
-    /// never overlapping.
-    fn matches<'a>(&'a self, value: &str) -> Vec<(usize, usize, &'a str)> {
-        let mut found = Vec::new();
-        let mut at = 0;
-        while at < value.len() {
-            let rest = &value[at..];
+    fn is_empty(&self) -> bool {
+        self.secrets.is_empty() && self.names.is_empty()
+    }
+
+    /// The spans of `value` that hold part of a secret: every occurrence of every secret form,
+    /// at every start, with overlapping or touching ones merged. In order, never overlapping.
+    fn secret_spans(&self, value: &str) -> Vec<(usize, usize)> {
+        let mut spans: Vec<(usize, usize)> = Vec::new();
+        for form in &self.secrets {
+            let mut from = 0;
+            while let Some(found) = value[from..].find(form.as_str()) {
+                let start = from + found;
+                spans.push((start, start + form.len()));
+                from = start + value[start..].chars().next().map_or(1, char::len_utf8);
+            }
+        }
+        spans.sort();
+        let mut merged: Vec<(usize, usize)> = Vec::new();
+        for (start, end) in spans {
+            match merged.last_mut() {
+                Some(last) if start <= last.1 => last.1 = last.1.max(end),
+                _ => merged.push((start, end)),
+            }
+        }
+        merged
+    }
+
+    /// The places of `value[from..to]` where a repository name or the host stands, matched
+    /// longest first, left to right.
+    fn name_matches<'a>(
+        &'a self,
+        value: &str,
+        from: usize,
+        to: usize,
+        found: &mut Vec<(usize, usize, &'a str)>,
+    ) {
+        let mut at = from;
+        while at < to {
+            let rest = &value[at..to];
             match self
-                .patterns
+                .names
                 .iter()
                 .find(|pattern| rest.starts_with(&pattern.text))
             {
@@ -190,6 +232,19 @@ impl Scrub {
                 None => at += rest.chars().next().map_or(1, char::len_utf8),
             }
         }
+    }
+
+    /// The places of `value` the scrub replaces: `(start, end, replacement)`, in order and
+    /// never overlapping. Secret spans come first; names are matched only between them.
+    fn matches<'a>(&'a self, value: &str) -> Vec<(usize, usize, &'a str)> {
+        let mut found = Vec::new();
+        let mut copied = 0;
+        for (start, end) in self.secret_spans(value) {
+            self.name_matches(value, copied, start, &mut found);
+            found.push((start, end, SECRET));
+            copied = end;
+        }
+        self.name_matches(value, copied, value.len(), &mut found);
         found
     }
 
@@ -208,7 +263,7 @@ impl Scrub {
 
     /// The largest place at or before `at` (a char boundary of `value`) that does not split a
     /// replaced value, so a cut there leaves no part of a secret behind.
-    fn safe_cut(&self, value: &str, at: usize) -> usize {
+    pub(crate) fn safe_cut(&self, value: &str, at: usize) -> usize {
         self.matches(value)
             .into_iter()
             .find(|(start, end, _)| *start < at && at < *end)
@@ -220,7 +275,7 @@ impl Scrub {
     /// [`Self::text`] and escaped again, so a secret split across an escape is still caught and
     /// the text stays valid TOML.
     pub fn document(&self, document: &str) -> String {
-        if self.patterns.is_empty() {
+        if self.is_empty() {
             return document.to_string();
         }
         let mut out = String::with_capacity(document.len());
@@ -346,8 +401,19 @@ pub fn build(input: &EvidenceInput, scrub: &Scrub, max_kib: u32) -> String {
         .filter(|line| !line.trim().is_empty())
         .collect();
     let mut facts = input.facts();
+    // The `truncated` list holds field names only: it is added after the scrub, so a secret
+    // or repository name that matches a field name never changes it.
     let finished = |facts: &[&str; 8], truncated: &[&str], dropped: usize| {
-        scrub.document(&render(facts, truncated, &events[dropped..], dropped))
+        let scrubbed = scrub.document(&render(facts, &[], &events[dropped..], dropped));
+        if truncated.is_empty() {
+            return scrubbed;
+        }
+        let names: Vec<String> = truncated.iter().map(|key| format!("\"{key}\"")).collect();
+        scrubbed.replacen(
+            "\ntruncated = []\n",
+            &format!("\ntruncated = [{}]\n", names.join(", ")),
+            1,
+        )
     };
     let fits = |text: &String| text.len() <= cap;
 

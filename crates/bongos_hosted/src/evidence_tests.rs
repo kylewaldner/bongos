@@ -169,6 +169,57 @@ fn longer_secrets_win_and_replacements_are_not_matched_again() {
 }
 
 #[test]
+fn overlapping_secrets_are_both_hidden() {
+    assert_eq!(secrets(&["ab", "bcdef"]).text("abcdef"), "<secret>");
+    assert_eq!(secrets(&["ab", "bcdef"]).text("xabcdefx"), "x<secret>x");
+    assert_eq!(
+        secrets(&["bcdef", "ab"]).text("ab bcdef"),
+        "<secret> <secret>"
+    );
+}
+
+#[test]
+fn a_repository_name_never_hides_a_secret() {
+    let scrub = Scrub::new(["hatoken"], ["host", "alpha"], Some("host"));
+    assert_eq!(scrub.text("alphatoken"), "alp<secret>");
+    assert!(!scrub.text("alphatoken").contains("token"));
+}
+
+#[test]
+fn the_workflow_host_name_never_shields_a_secret() {
+    let scrub = Scrub::new(["workflows-tok"], ["app-workflows"], Some("app-workflows"));
+    assert_eq!(scrub.text("app-workflows-tok"), "app-<secret>");
+    assert_eq!(scrub.text("app-workflows runs"), "app-workflows runs");
+}
+
+#[test]
+fn a_cut_never_splits_an_overlapping_secret() {
+    let scrub = secrets(&["ab", "bcdef"]);
+    for at in 1..6 {
+        assert_eq!(scrub.safe_cut("abcdef", at), 0, "{at}");
+    }
+    assert_eq!(scrub.safe_cut("abcdef", 6), 6);
+    let scrub = Scrub::new(["workflows-tok"], ["app-workflows"], Some("app-workflows"));
+    assert_eq!(scrub.safe_cut("app-workflows-tok", 10), 4);
+}
+
+#[test]
+fn truncated_names_are_not_scrubbed() {
+    let mut run = input();
+    run.task = "x".repeat(3_000);
+    let record = build(&run, &secrets(&["task"]), 1);
+    let table = parse(&record);
+    let truncated: Vec<&str> = table["truncated"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key.as_str().unwrap())
+        .collect();
+    assert!(truncated.contains(&"task"), "{truncated:?}");
+    assert_eq!(string(&table, "class"), "<secret>");
+}
+
+#[test]
 fn empty_secret_is_ignored() {
     let record = build(&input(), &secrets(&[""]), 256);
     assert_eq!(record, build(&input(), &none(), 256));
