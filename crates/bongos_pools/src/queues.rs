@@ -51,7 +51,7 @@ use bongos_lanes_model::{
 };
 use bongos_pools_model::{
     Claim, ClaimBy, Ended, ExhaustedAction, Failure, Item, ItemRefusal, ItemStanding, ItemState,
-    Priority, PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp, UnattendedFrom, check_fields,
+    LinkKind, Priority, PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp, UnattendedFrom, check_fields,
     item_inputs, item_prefix, lane_fields, oldest_takeable, parse_pulls, parse_pulls_entry,
     parse_queues, queue_unattended, secret_field, seq_key,
 };
@@ -1478,8 +1478,16 @@ impl QueuePulls {
     /// picker, takes the oldest item the links let go across the pulled queues, and the live
     /// fixes hold the tasks they come before. With it off the pulls are as they were.
     /// Answers whether the setting changed.
+    /// Turning it off forgets the cached remote views, so turning it on again starts over.
     pub fn set_links(&self, links: bool) -> bool {
-        self.links.swap(links, Ordering::SeqCst) != links
+        let changed = self.links.swap(links, Ordering::SeqCst) != links;
+        if changed && !links {
+            self.views
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clear();
+        }
+        changed
     }
 
     fn links(&self) -> bool {
@@ -1828,7 +1836,7 @@ impl QueuePulls {
     }
 
     /// [`QueuePulls::take_linked`] under a remote authority: each pulled queue (the one whose
-    /// oldest takeable item in the cache is oldest first, then `pulls` order) is one
+    /// oldest pickable item in the cache is oldest first, then `pulls` order) is one
     /// [`RemoteQueueStore::take_planned`], which decides on the record it read, with the other
     /// queues' items as the cache has them, until one takes. Each record read updates the cache.
     fn take_linked_remote(
@@ -1849,13 +1857,19 @@ impl QueuePulls {
             .filter(|item| item.refused.is_some())
             .map(|item| item.id)
             .collect();
+        let all_cached: Vec<Item> = cached.values().flatten().cloned().collect();
+        let cached_plan = queue_plan(&context.graph, &all_cached);
         let oldest = |index: usize| {
             cached
                 .get(&pulled[index].1.name)
                 .and_then(|items| {
                     items
                         .iter()
-                        .filter(|item| item.is_takeable())
+                        .filter(|item| {
+                            item.is_takeable()
+                                && !refused.contains(&item.id)
+                                && cached_plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
+                        })
                         .map(|item| item.pushed.at.clone())
                         .min()
                 })
@@ -1886,6 +1900,23 @@ impl QueuePulls {
                     |read| {
                         let mut items = others.clone();
                         items.extend(read.iter().cloned());
+                        // The other queues are as the cache has them, which may not hold an item
+                        // pushed since (or anything before the first refresh): an `after` item
+                        // in neither the record read nor the cache is not known to be done, so
+                        // the item linked after it is not taken.
+                        let known: BTreeSet<&str> =
+                            items.iter().map(|item| item.id.as_str()).collect();
+                        let mut skip = refused.clone();
+                        skip.extend(
+                            read.iter()
+                                .filter(|item| {
+                                    item.after.iter().any(|link| {
+                                        link.kind == LinkKind::Item
+                                            && !known.contains(link.id.as_str())
+                                    })
+                                })
+                                .map(|item| item.id.clone()),
+                        );
                         match self.choose_linked(
                             tx,
                             lane,
@@ -1895,7 +1926,7 @@ impl QueuePulls {
                             &items,
                             Some(index),
                             &mut room,
-                            &refused,
+                            &skip,
                         ) {
                             Ok(chosen) => chosen.map(|(_, item)| item.id),
                             Err(error) => {
