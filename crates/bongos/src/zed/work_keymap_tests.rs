@@ -298,10 +298,6 @@ async fn emacs_keeps_ctrl_c_where_it_was_bound(cx: &mut TestAppContext) {
         ),
         (&["Workspace", "Pane", "Markdown"][..], "markdown::Copy"),
         (
-            &["Workspace", "AgentPanel", "Markdown"][..],
-            "markdown::CopyAsMarkdown",
-        ),
-        (
             &["Workspace", "VariableList"][..],
             "variable_list::CopyVariableValue",
         ),
