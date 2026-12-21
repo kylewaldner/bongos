@@ -10,6 +10,7 @@
 
 pub mod condition;
 pub mod decl;
+pub mod dedupe;
 pub mod grant;
 pub mod holder;
 pub mod links;
@@ -26,6 +27,7 @@ pub use decl::{
     Parsed, PoolDecl, PoolKind, PoolScope, QueueDecl, RunResult, TriggerDecl, lane_fields,
     parse_pools, parse_queues, parse_triggers,
 };
+pub use dedupe::{fold, target};
 pub use grant::{
     Admit, Blocked, Blockers, Grant, GrantedPool, GuardReading, GuardReadings, GuardState,
     GuardValue, Hold, PoolState, PoolTable, PoolWait, QueueError, Request, RequestId, Satisfied,
@@ -60,6 +62,8 @@ pub use wait_for::{
 mod condition_tests;
 #[cfg(test)]
 mod decl_tests;
+#[cfg(test)]
+mod dedupe_tests;
 #[cfg(test)]
 mod grant_prop_tests;
 #[cfg(test)]

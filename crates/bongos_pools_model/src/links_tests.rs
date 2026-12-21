@@ -250,6 +250,26 @@ fn before_holds_an_unstarted_task_and_not_a_started_one() {
 }
 
 #[test]
+fn a_stopped_link_holds_a_started_task_until_the_fix_is_done() {
+    let mut facts = FakeFacts::default();
+    facts.add("A", "Alpha", None).started = true;
+    let link = |started| {
+        let mut link = task_link("A");
+        link.started = started;
+        link.stopped = true;
+        link
+    };
+    for started in [false, true] {
+        let mut fix = item(1, ItemState::Open);
+        fix.before = vec![link(started)];
+        let held = plan(&[fix.clone()], &facts).holds;
+        assert_eq!(held["A"][0].item, "id-1");
+        fix.state = ItemState::Done;
+        assert!(plan(&[fix], &facts).holds.is_empty());
+    }
+}
+
+#[test]
 fn a_done_task_is_not_held() {
     let mut facts = FakeFacts::default();
     facts.add("A", "Alpha", None).done = true;
