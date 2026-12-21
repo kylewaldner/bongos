@@ -49,6 +49,22 @@ pub fn init_test(cx: &mut gpui::TestAppContext) {
     });
 }
 
+/// The debug panel of the window's workspace, wherever it is shown.
+pub fn debug_panel(multi: &MultiWorkspace, cx: &gpui::App) -> Option<Entity<DebugPanel>> {
+    workspace::buffers::surface::<DebugPanel>(multi.workspace().read(cx), cx)
+}
+
+/// Shows the debug panel of the window's workspace and focuses it.
+pub fn show_debug_panel(
+    multi: &mut MultiWorkspace,
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<MultiWorkspace>,
+) {
+    multi.workspace().clone().update(cx, |workspace, cx| {
+        workspace::buffers::show_surface::<DebugPanel>(workspace, true, window, cx);
+    });
+}
+
 pub async fn init_test_workspace(
     project: &Entity<Project>,
     cx: &mut TestAppContext,
@@ -98,7 +114,7 @@ pub fn active_debug_session_panel(
     workspace
         .update(cx, |multi, _window, cx| {
             multi.workspace().update(cx, |workspace, cx| {
-                let debug_panel = workspace.panel::<DebugPanel>(cx).unwrap();
+                let debug_panel = workspace::buffers::surface::<DebugPanel>(workspace, cx).unwrap();
                 debug_panel
                     .update(cx, |this, _| this.active_session())
                     .unwrap()
@@ -128,10 +144,7 @@ pub fn start_debug_session_with<T: Fn(&Arc<DebugAdapterClient>) + 'static>(
     })?;
     cx.run_until_parked();
     let session = workspace.read_with(cx, |workspace, cx| {
-        workspace
-            .workspace()
-            .read(cx)
-            .panel::<DebugPanel>(cx)
+        workspace::buffers::surface::<DebugPanel>(workspace.workspace().read(cx), cx)
             .and_then(|panel| {
                 panel
                     .read(cx)

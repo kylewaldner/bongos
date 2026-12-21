@@ -2112,6 +2112,7 @@ dependencies = [
  "copilot_chat",
  "copilot_ui",
  "csv_preview",
+ "dap",
  "dap_adapters",
  "db",
  "debug_adapter_extension",

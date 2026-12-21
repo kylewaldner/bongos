@@ -841,8 +841,9 @@ impl RunningState {
                         let panel = this
                             .workspace
                             .update(cx, |workspace, cx| {
-                                workspace.open_panel::<crate::DebugPanel>(window, cx);
-                                workspace.panel::<crate::DebugPanel>(cx)
+                                workspace::buffers::show_surface::<crate::DebugPanel>(
+                                    workspace, false, window, cx,
+                                )
                             })
                             .log_err()
                             .flatten();
@@ -2028,7 +2029,8 @@ mod tests {
         let running_state = workspace
             .update(cx, |multi_workspace, _window, cx| {
                 multi_workspace.workspace().update(cx, |workspace, cx| {
-                    let debug_panel = workspace.panel::<DebugPanel>(cx).expect("debug panel");
+                    let debug_panel = workspace::buffers::surface::<DebugPanel>(workspace, cx)
+                        .expect("debug panel");
                     let active_session = debug_panel
                         .read(cx)
                         .active_session()
