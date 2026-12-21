@@ -2890,7 +2890,7 @@
     "pr_poll_seconds": 120,
     "status_refresh_seconds": 60,
     // Whether a hosted lane may fan its work out over several hosted jobs.
-    "fan_out": false,
+    "fan_out": true,
   },
   "chats": {
     // Whether chat sessions are on. While they are off, bongos neither indexes

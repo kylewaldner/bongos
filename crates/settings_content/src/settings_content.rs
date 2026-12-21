@@ -1651,7 +1651,7 @@ pub struct GithubLanesSettingsContent {
     pub status_refresh_seconds: Option<u32>,
     /// Whether a hosted lane may fan its work out over several hosted jobs.
     ///
-    /// Default: false
+    /// Default: true
     pub fan_out: Option<bool>,
 }
 
