@@ -477,7 +477,7 @@ fn watch(
         // failed write is recorded and the loop goes on (the host offers it again later). Off,
         // nothing is recorded.
         let evidence = host.evidence(&options.kind).unwrap_or_else(|text| text);
-        if evidence != crate::evidence::OFF_TEXT
+        if evidence.trim_end() != crate::evidence::OFF_TEXT
             && last_evidence.as_deref() != Some(evidence.as_str())
         {
             host.record("evidence", &evidence);

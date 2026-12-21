@@ -215,7 +215,8 @@ impl JobHost for FakeHost {
         let now = self.now.as_ref().map_or(Duration::ZERO, |now| now.get());
         match self.evidence.as_mut() {
             Some(evidence) => evidence.tick(now),
-            None => Ok("self-healing is off: no evidence written".to_string()),
+            // The real host answers with the command's stdout, a trailing newline included.
+            None => Ok(format!("{}\n", crate::evidence::OFF_TEXT)),
         }
     }
 
