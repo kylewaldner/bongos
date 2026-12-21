@@ -2031,7 +2031,6 @@ name = "bongos"
 version = "0.1.0"
 dependencies = [
  "acp_thread",
- "acp_tools",
  "action_log",
  "activity_indicator",
  "agent",
@@ -2197,7 +2196,6 @@ dependencies = [
  "settings_profile_selector",
  "settings_ui",
  "shellexpand",
- "sidebar",
  "smol",
  "snippet_provider",
  "snippets_ui",

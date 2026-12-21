@@ -78,20 +78,6 @@ const NATIVE: &[(&str, &[&str])] = &[
             "Editor mode=full",
         ],
     ),
-    (
-        "dock agent editor",
-        &[
-            "Workspace",
-            "Dock",
-            "AgentPanel",
-            "AcpThread",
-            "Editor mode=full",
-        ],
-    ),
-    (
-        "center agent editor",
-        &["Workspace", "Pane", "AcpThread", "Editor mode=full"],
-    ),
     ("project panel", &["Workspace", "Dock", "ProjectPanel"]),
     (
         "completions",
@@ -219,7 +205,6 @@ async fn the_menus_and_modes_that_own_an_arrow_keep_it(cx: &mut TestAppContext) 
             ("left", "pane single-line editor", "editor::MoveLeft"),
             ("left", "dock editor", "editor::MoveLeft"),
             ("left", "dock pane editor", "editor::MoveLeft"),
-            ("up", "center agent editor", "editor::MoveUp"),
             ("up", "minibuffer", "minibuffer::SelectPrev"),
             (
                 "left",

@@ -39,11 +39,9 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
         "Editor mode=full in_snippet has_next_tabstop has_previous_tabstop",
     ],
     &["Workspace", "Pane", "Editor mode=auto_height"],
-    &["Workspace", "Pane", "Editor mode=full editor_agent_diff"],
     &["Workspace", "Pane", "Editor mode=full multibuffer"],
     &["Workspace", "Pane", "Editor mode=full scratch_buffer"],
     &["Workspace", "Pane", "Editor mode=full wait_buffer"],
-    &["Workspace", "Pane", "AgentDiff"],
     &["Workspace", "Pane", "Markdown"],
     &["Workspace", "Pane", "MarkdownPreview"],
     &["Workspace", "Pane", "ImageViewer"],
@@ -189,52 +187,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
         "DebugConsole",
         "Editor mode=single_line",
     ],
-    &["Workspace", "Dock", "ThreadsSidebar"],
-    &["Workspace", "Dock", "ThreadsSidebar not_searching"],
-    &[
-        "Workspace",
-        "Dock",
-        "ThreadsSidebar",
-        "Editor mode=single_line",
-    ],
-    &["Workspace", "Dock", "AgentPanel"],
-    &["Workspace", "Dock", "AgentPanel", "Markdown"],
-    &["Workspace", "Dock", "AgentPanel", "Terminal"],
-    &["Workspace", "Dock", "AgentPanel", "AcpThread"],
-    &[
-        "Workspace",
-        "Dock",
-        "AgentPanel",
-        "AcpThread",
-        "Editor mode=full start_of_input end_of_input",
-    ],
-    &[
-        "Workspace",
-        "Dock",
-        "AgentPanel",
-        "AcpThread",
-        "Editor mode=full use_modifier_to_send",
-    ],
-    &[
-        "Workspace",
-        "Dock",
-        "AgentPanel",
-        "AcpThread",
-        "ModeSelector",
-    ],
-    &["Workspace", "Dock", "AgentPanel", "AgentConfiguration"],
-    &[
-        "Workspace",
-        "Dock",
-        "AgentPanel",
-        "AcpThreadSearchBar",
-        "Editor mode=single_line",
-    ],
-    &["Workspace", "Dock", "AgentPanel", "ThreadHistory"],
-    &["Workspace", "ThreadsArchiveView"],
-    &["Workspace", "ThreadSwitcher"],
     &["Workspace", "ApplicationMenu"],
-    &["Workspace", "InlineAssistant", "Editor mode=auto_height"],
     &["Workspace", "Prompt"],
     &[
         "Workspace",
@@ -301,10 +254,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
 /// the reason.
 pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
     (
-        "AgentFeedbackMessageEditor",
-        "transient feedback editor inside agent diff, not a focus path users type Emacs keys in",
-    ),
-    (
         "GitCommit",
         "commit message modal is covered through the CommitEditor stack",
     ),
@@ -339,10 +288,6 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
     (
         "DiagramSearch",
         "prompt of a diagram box search, a minibuffer whose rows are C-s, C-r and M-r for the next, previous and regexp switch",
-    ),
-    (
-        "agent_diff",
-        "named only negated (`!agent_diff`); every stack models it absent, as in a plain editor",
     ),
     (
         "vim_mode",
