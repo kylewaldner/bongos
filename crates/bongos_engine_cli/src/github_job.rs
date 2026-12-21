@@ -158,6 +158,10 @@ impl JobHost for CliJobHost<'_> {
         self.github("progress", json!({ "kind": kind }))
     }
 
+    fn evidence(&mut self, kind: &str) -> Result<String, String> {
+        self.github("evidence-write", json!({ "kind": kind }))
+    }
+
     fn cancel_requested(&mut self) -> Result<bool, String> {
         let text = self.github("cancel-check", json!({}))?;
         Ok(Self::json(&text)?["cancel"].as_bool().unwrap_or(false))

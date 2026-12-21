@@ -5,11 +5,13 @@ use std::time::Duration;
 use bongos_hosted_model::note::EndClass;
 use serde_json::{Value, json};
 
+use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
     EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, JobClock, JobHost, JobOptions, JobTiming, LaneView,
     LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES, USAGE_LIMIT_KEY, run_job,
 };
+use crate::progress::WriteResult;
 
 /// A goal and a task id the fake host puts in every answer; the job's log must never hold them.
 const TASK_TEXT: &str = "Write the secret billing note";
@@ -67,6 +69,63 @@ struct FakeHost {
     /// How many times the cancel record was read, and when (the fake clock's time).
     cancel_reads: Vec<Duration>,
     now: Option<std::rc::Rc<Cell<Duration>>>,
+    /// How many times the driver asked the host to write the evidence.
+    evidence_calls: u32,
+    /// The host's evidence writer and its store, while self-healing is on.
+    evidence: Option<FakeEvidence>,
+}
+
+/// The host side of the evidence while self-healing is on: the real writer over a store that
+/// keeps one record whole, and a run whose record changes at every tick.
+struct FakeEvidence {
+    writer: EvidenceWriter,
+    /// The ticks seen, which the run's record names (it grows every tick).
+    ticks: u32,
+    /// The record the store holds.
+    stored: Option<String>,
+    /// When each write that took was made, by the fake clock.
+    written_at: Vec<Duration>,
+    /// What each write that took carried, in order.
+    written: Vec<String>,
+    /// How many writes fail before one takes.
+    fail_writes: u32,
+}
+
+impl FakeEvidence {
+    fn every(minutes: u32) -> Self {
+        Self {
+            writer: EvidenceWriter::new(minutes),
+            ticks: 0,
+            stored: None,
+            written_at: Vec::new(),
+            written: Vec::new(),
+            fail_writes: 0,
+        }
+    }
+
+    fn tick(&mut self, now: Duration) -> Result<String, String> {
+        self.ticks += 1;
+        let current = format!("run = \"run-1\"\nticks = {}\n", self.ticks);
+        match self.writer.begin(now.as_secs(), Some(&current), false) {
+            Begin::Skip(outcome) => Ok(outcome.text()),
+            Begin::Write(record) => {
+                let result = if self.fail_writes > 0 {
+                    self.fail_writes -= 1;
+                    WriteResult::Failed("the swap was refused".to_string())
+                } else {
+                    self.stored = Some(record.clone());
+                    self.written_at.push(now);
+                    self.written.push(record.clone());
+                    WriteResult::Written
+                };
+                self.writer.finish(record, &result);
+                match EvidenceOutcome::from(result) {
+                    failed @ EvidenceOutcome::Failed(_) => Err(failed.text()),
+                    outcome => Ok(outcome.text()),
+                }
+            }
+        }
+    }
 }
 
 impl FakeHost {
@@ -147,6 +206,16 @@ impl JobHost for FakeHost {
             Err(format!("progress refused for task {TASK_ID}"))
         } else {
             Ok("progress written".to_string())
+        }
+    }
+
+    fn evidence(&mut self, kind: &str) -> Result<String, String> {
+        assert_eq!(kind, "build");
+        self.evidence_calls += 1;
+        let now = self.now.as_ref().map_or(Duration::ZERO, |now| now.get());
+        match self.evidence.as_mut() {
+            Some(evidence) => evidence.tick(now),
+            None => Ok("self-healing is off: no evidence written".to_string()),
         }
     }
 
@@ -895,6 +964,146 @@ fn job_with_a_firing_fires_it_once_before_its_lane_starts() {
     let preflight = host.calls.iter().position(|c| c == "preflight").unwrap();
     assert!(preflight < fired[0] && fired[0] < lanes);
     assert_no_task_text(&log);
+}
+
+/// A clock the fake host reads too, so its evidence writer sees the driver's time.
+struct SharedClock(std::rc::Rc<Cell<Duration>>);
+
+impl JobClock for SharedClock {
+    fn now(&self) -> Duration {
+        self.0.get()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        self.0.set(self.0.get() + duration);
+    }
+}
+
+/// Runs the job over `host` with a clock the host shares; its exit code and its log.
+fn run_shared(host: &mut FakeHost) -> (i32, Vec<String>) {
+    let clock = std::rc::Rc::new(Cell::new(Duration::ZERO));
+    host.now = Some(clock.clone());
+    let mut log = Vec::new();
+    let code = run_job(host, &SharedClock(clock), &options(), &mut |line| {
+        log.push(line.to_string())
+    });
+    (code, log)
+}
+
+/// The `evidence:` lines the host kept in its detail file.
+fn evidence_lines(host: &FakeHost) -> Vec<String> {
+    host.recorded
+        .iter()
+        .filter(|line| line.starts_with("evidence: "))
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn job_evidence_ticks_write_at_the_interval_by_the_clock() {
+    // Working for five minutes (stop_new_work_minutes), one evidence write a minute at most.
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1")))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        timing: Some((30, 5)),
+        evidence: Some(FakeEvidence::every(1)),
+        ..FakeHost::default()
+    };
+    let (code, log) = run_shared(&mut host);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    let evidence = host.evidence.as_ref().unwrap();
+    assert_eq!(host.evidence_calls, evidence.ticks, "asked once per tick");
+    assert!(host.evidence_calls > 100, "{}", host.evidence_calls);
+    assert_eq!(evidence.written_at.first(), Some(&Duration::ZERO));
+    assert!(
+        (5..=6).contains(&evidence.written_at.len()),
+        "{:?}",
+        evidence.written_at
+    );
+    for pair in evidence.written_at.windows(2) {
+        assert!(pair[1] - pair[0] >= Duration::from_secs(60), "{pair:?}");
+    }
+    assert_eq!(evidence.stored.as_ref(), evidence.written.last());
+    // Recorded only when the answer changes, never twice the same in a row.
+    let lines = evidence_lines(&host);
+    assert!(lines.len() < host.evidence_calls as usize, "{lines:#?}");
+    for pair in lines.windows(2) {
+        assert_ne!(pair[0], pair[1]);
+    }
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_evidence_a_job_cut_at_the_deadline_leaves_the_last_ticks_record() {
+    // job_minutes 21: the deadline is at one minute.
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1")))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        job_minutes: Some(21),
+        evidence: Some(FakeEvidence::every(1)),
+        ..FakeHost::default()
+    };
+    let (code, log) = run_shared(&mut host);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(host.calls.contains(&"cancel run-1".to_string()));
+    let evidence = host.evidence.as_ref().unwrap();
+    // The tick at the deadline wrote before the run was cancelled; the store holds that record,
+    // whole.
+    assert_eq!(
+        evidence.written_at,
+        [Duration::ZERO, Duration::from_secs(60)]
+    );
+    let last = evidence.written.last().cloned().unwrap();
+    assert_eq!(evidence.stored, Some(last.clone()));
+    assert!(last.starts_with("run = \"run-1\"\n") && last.ends_with('\n'));
+}
+
+#[test]
+fn job_evidence_a_failed_write_is_recorded_and_retried_at_a_later_tick() {
+    let mut evidence = FakeEvidence::every(1);
+    evidence.fail_writes = 1;
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1")))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        timing: Some((30, 2)),
+        evidence: Some(evidence),
+        ..FakeHost::default()
+    };
+    let (code, log) = run_shared(&mut host);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    let lines = evidence_lines(&host);
+    assert!(
+        lines[0].starts_with("evidence: the evidence write failed"),
+        "{lines:#?}"
+    );
+    let evidence = host.evidence.as_ref().unwrap();
+    // The first write (at 0) was dropped; the loop went on and the next due tick wrote.
+    assert_eq!(evidence.written_at.first(), Some(&Duration::from_secs(60)));
+    assert!(evidence.stored.is_some());
+    assert!(evidence.ticks > 30, "the loop went on: {}", evidence.ticks);
+}
+
+#[test]
+fn job_evidence_off_nothing_is_written_and_the_answer_is_kept_once() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Ok(status("running", Some("run-1"))),
+            Ok(status("stopped", None)),
+        ]),
+        ..FakeHost::default()
+    };
+    let (code, log) = run_shared(&mut host);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(host.evidence_calls, 3, "once per status read");
+    assert_eq!(
+        evidence_lines(&host),
+        ["evidence: self-healing is off: no evidence written"]
+    );
+    assert!(
+        !log.iter().any(|line| line.contains("evidence")),
+        "{log:#?}"
+    );
 }
 
 #[test]

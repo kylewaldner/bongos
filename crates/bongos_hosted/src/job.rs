@@ -12,7 +12,7 @@
 //! the lane; a run the status shows waiting on a usage limit ([`USAGE_LIMIT_KEY`]) is ended the
 //! same way with `UsageLimit`, and its reset time goes to the give-back, which pauses lane starts
 //! until then. At each tick the driver also asks the host to publish the live run's progress
-//! ([`crate::progress`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
+//! ([`crate::progress`]) and its evidence record ([`crate::evidence`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
 //! `hosted/cancel-<run id>`; when it is there the run is ended the same way with `Cancelled`, and
 //! the give-back that honors it deletes the record. When the lane is at rest it runs the give-back of [`crate::finish`] (the job's end)
 //! in the host, stops the host and exits.
@@ -138,6 +138,11 @@ pub trait JobHost {
     /// ([`crate::progress`]): it writes at most every `progress_seconds`, only when the progress
     /// changed, and never waits for the write budget. Answers what it did, for the detail file.
     fn progress(&mut self, kind: &str) -> Result<String, String>;
+    /// Asks the host to write the evidence record of this engine's live or just-ended run for
+    /// `kind`'s lane ([`crate::evidence`]): only while self-healing is on, at most every
+    /// `evidence_every_minutes`, only when the record changed. A failed write is offered again at
+    /// a later tick. Answers what it did, for the detail file.
+    fn evidence(&mut self, kind: &str) -> Result<String, String>;
     /// Whether `hosted/cancel-<run id>` exists for the hosted run this job belongs to (a fresh
     /// read, not the mirror of the last pruning fetch). `false` for a job with no run identity.
     fn cancel_requested(&mut self) -> Result<bool, String>;
@@ -431,6 +436,8 @@ fn watch(
     let mut cancel_read_at: Option<Duration> = None;
     // What the host last said of the progress, recorded when it changes.
     let mut last_progress: Option<String> = None;
+    // What the host last said of the evidence, recorded when it changes.
+    let mut last_evidence: Option<String> = None;
     let outcome = |code: i32, halted: bool, ended: Option<(EndClass, Option<u64>)>| match ended {
         Some((class, until)) => (code, JobOutcome::Ended(class), until),
         None if halted => (code, JobOutcome::Halted, None),
@@ -465,6 +472,13 @@ fn watch(
         if last_progress.as_deref() != Some(progress.as_str()) {
             host.record("progress", &progress);
             last_progress = Some(progress);
+        }
+        // The evidence of the live run, the same way: the host writes it when due and changed; a
+        // failed write is recorded and the loop goes on (the host offers it again later).
+        let evidence = host.evidence(&options.kind).unwrap_or_else(|text| text);
+        if last_evidence.as_deref() != Some(evidence.as_str()) {
+            host.record("evidence", &evidence);
+            last_evidence = Some(evidence);
         }
         let cancelled = ended.is_none()
             && cancel_read_at.is_none_or(|at| now.saturating_sub(at) >= CANCEL_READ_EVERY)

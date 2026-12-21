@@ -573,6 +573,16 @@ impl EvidenceWriter {
         self.in_flight
     }
 
+    /// Whether an unforced [`Self::begin`] at `now` could hand out a write: none is in flight and
+    /// the interval from the last attempt has passed. A caller that is not due skips building the
+    /// record.
+    pub fn due(&self, now: u64) -> bool {
+        !self.in_flight
+            && self
+                .last_attempt
+                .is_none_or(|last| now.saturating_sub(last) >= self.interval)
+    }
+
     /// Decides at `now` what to do with `current`, the record of the live or just-ended run
     /// (`None` when there is none). `force` (at give-back) skips the interval only: an unchanged
     /// record is still not written, and never while a write is in flight. A [`Begin::Write`]

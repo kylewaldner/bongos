@@ -203,9 +203,8 @@ pub fn answer(
                 Ok(status_text(&loaded, json))
             }
         }
-        "prepare" | "give-back" | "preflight" | "progress" | "cancel-check" | "firing" => {
-            Err(Refusal::refused(format!("github {verb} {HOST_ONLY}")))
-        }
+        "prepare" | "give-back" | "preflight" | "progress" | "evidence-write" | "cancel-check"
+        | "firing" => Err(Refusal::refused(format!("github {verb} {HOST_ONLY}"))),
         "job" => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
         "dispatch" => Err(Refusal::refused(format!(
             "github dispatch {DISPATCH_PROCESS}"
