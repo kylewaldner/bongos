@@ -33,6 +33,7 @@ mod env;
 mod exporter;
 pub mod fan_seam;
 mod gate_notify;
+mod github_branch;
 pub mod github_host;
 mod hooks;
 mod host;

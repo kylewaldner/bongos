@@ -2049,7 +2049,7 @@ fn a_start_word_for_a_checkout_starts_a_host() {
     );
 }
 
-const GITHUB_VERBS: [&str; 7] = [
+const GITHUB_VERBS: [&str; 8] = [
     "requirements",
     "status",
     "dispatch",
@@ -2057,7 +2057,13 @@ const GITHUB_VERBS: [&str; 7] = [
     "finish",
     "prepare",
     "verify-job",
+    "branch",
 ];
+
+#[test]
+fn the_github_verbs_of_the_word_are_the_hosted_verbs() {
+    assert_eq!(GITHUB_VERBS, bongos_hosted::github_words::VERBS);
+}
 
 #[test]
 fn there_are_eleven_words_and_the_usage_lists_each() {
@@ -2170,11 +2176,16 @@ fn the_runner_settings_are_those_of_the_one_profile_listing_the_label() {
 #[test]
 fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
-    // `job`, `dispatch`, `verify-job` and `finish` are process modes of their own: they start the
-    // host (see below).
+    // `job`, `dispatch`, `verify-job`, `finish` and `branch` are process modes of their own: they
+    // start the host (see below).
     let verbs: Vec<&str> = GITHUB_VERBS
         .into_iter()
-        .filter(|verb| !matches!(*verb, "job" | "dispatch" | "verify-job" | "finish"))
+        .filter(|verb| {
+            !matches!(
+                *verb,
+                "job" | "dispatch" | "verify-job" | "finish" | "branch"
+            )
+        })
         .collect();
     for verb in &verbs {
         let outcome = fake.run(&format!("github {verb}"));
@@ -2341,6 +2352,66 @@ fn github_finish_refuses_an_unknown_class_and_starts_nothing() {
 }
 
 #[test]
+fn github_branch_needs_its_three_values_and_starts_nothing_without_them() {
+    let fake = Fake::new();
+    for args in [
+        "",
+        "--request f0123456789abcdef0123",
+        "--request f0123456789abcdef0123 --round 1",
+        "--round 1 --index 0",
+    ] {
+        let outcome = fake.run(&format!("github branch {args}"));
+        assert_eq!(outcome.code, EXIT_USAGE, "{args}");
+        assert!(
+            outcome.stderr.contains("--index <index>"),
+            "{}",
+            outcome.stderr
+        );
+    }
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+#[test]
+fn github_branch_prepares_the_writer_then_sends_the_branch() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("github branch --request f0123456789abcdef0123 --round 2 --index 3");
+    assert_eq!(outcome.code, EXIT_DONE, "{}", outcome.stderr);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    let verbs: Vec<Value> = sent
+        .iter()
+        .map(|command| extension_of(command).1["verb"].clone())
+        .collect();
+    assert_eq!(
+        verbs,
+        [json!("prepare"), json!("preflight"), json!("branch")]
+    );
+    let (namespace, payload) = extension_of(&sent[2]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["request"], "f0123456789abcdef0123");
+    assert_eq!(payload["round"], 2);
+    assert_eq!(payload["index"], 3);
+    // The node may run for an hour: the answer is waited for longer than that.
+    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(3600));
+    assert!(
+        !fake.log().iter().any(|line| line.starts_with("start_host")),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_branch_with_no_writer_starts_a_host_for_the_branch() {
+    let fake = Fake::new();
+    fake.run("github branch --request f0123456789abcdef0123 --round 1 --index 0");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github branch hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
 fn github_job_needs_a_kind_and_starts_nothing_without_one() {
     let fake = Fake::new();
     let outcome = fake.run("github job");
@@ -2386,6 +2457,25 @@ fn the_generated_workflows_command_shapes_parse() {
         panic!("not a verify job");
     };
     assert_eq!(args, ["--nonce", "n1"]);
+    // The fan workflow's step, its variables expanded by the shell.
+    let branch =
+        parse("github branch --project /p --request f0123456789abcdef0123 --round 2 --index 5")
+            .unwrap();
+    assert_eq!(branch.project.as_deref(), Some("/p"));
+    let Word::Github {
+        verb:
+            GithubWord::Branch {
+                request,
+                round,
+                index,
+            },
+    } = branch.word
+    else {
+        panic!("not a branch");
+    };
+    assert_eq!(request.as_deref(), Some("f0123456789abcdef0123"));
+    assert_eq!(round, Some(2));
+    assert_eq!(index, Some(5));
     let finish = parse("github finish").unwrap();
     assert!(matches!(
         finish.word,
@@ -2402,6 +2492,7 @@ fn a_hosted_process_on_a_checkout_under_local_authority_is_refused_before_any_ho
         "github dispatch",
         "github verify-job --nonce n",
         "github finish",
+        "github branch --request f0123456789abcdef0123 --round 1 --index 0",
     ] {
         let mut fake = Fake::new();
         fake.under_github = Some(false);
