@@ -232,9 +232,27 @@ impl RemoteQueueStore {
         unattended: Option<bool>,
         by: &str,
     ) -> Result<Item> {
+        self.enqueue_linked(queue, id, fields, unattended, by, |_, _| Ok(()))
+            .await
+    }
+
+    /// [`RemoteQueueStore::enqueue_with`] whose item `link` may change (give its links) before it
+    /// is written, from the record read for the swap: `link` gets the new item and the queue's
+    /// items as read. The item and its links are one swap. An error from `link` (such as a
+    /// [`LinkRefusal`](crate::queue_links::LinkRefusal)) writes nothing and is returned as it is;
+    /// after a lost swap `link` decides again on the new read.
+    pub async fn enqueue_linked(
+        &self,
+        queue: &str,
+        id: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        by: &str,
+        mut link: impl FnMut(&mut Item, &[Item]) -> Result<()>,
+    ) -> Result<Item> {
         let at = self.now_stamp();
         self.change(queue, "pushing onto", |record| {
-            let item = Item {
+            let mut item = Item {
                 id: id.to_string(),
                 queue: queue.to_string(),
                 seq: record.sequence,
@@ -254,6 +272,12 @@ impl RemoteQueueStore {
                 after: Vec::new(),
                 link_notes: Vec::new(),
             };
+            let items: Vec<Item> = record
+                .items
+                .iter()
+                .map(|remote| remote.item.clone())
+                .collect();
+            link(&mut item, &items)?;
             record.items.push(RemoteItem {
                 holder: None,
                 item: item.clone(),
@@ -262,6 +286,33 @@ impl RemoteQueueStore {
         })
         .await?
         .context("a push always writes")
+    }
+
+    /// Changes the links of the item of `queue` that `select` picks, with `link`, as one swap of
+    /// the record read: `link` gets the item and the queue's items as read. `None` when no item
+    /// is picked, with nothing written. An error from `link` writes nothing and is returned as it
+    /// is; after a lost swap both decide again on the new read.
+    pub async fn relink(
+        &self,
+        queue: &str,
+        mut select: impl FnMut(&Item) -> bool,
+        mut link: impl FnMut(&mut Item, &[Item]) -> Result<()>,
+    ) -> Result<Option<Item>> {
+        self.change(queue, "linking an item of", |record| {
+            let items: Vec<Item> = record
+                .items
+                .iter()
+                .map(|remote| remote.item.clone())
+                .collect();
+            let Some(remote) = record.items.iter_mut().find(|remote| select(&remote.item)) else {
+                return Ok(None);
+            };
+            let mut item = remote.item.clone();
+            link(&mut item, &items)?;
+            remote.item = item.clone();
+            Ok(Some(item))
+        })
+        .await
     }
 
     /// Takes the oldest takeable item of `queue` (by commit position) for this engine, claimed by

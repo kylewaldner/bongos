@@ -32,9 +32,10 @@ use serde_json::{Value, json};
 use settings::Settings as _;
 
 use crate::broker::PoolBroker;
+use crate::queue_links::Links;
 use crate::queues::{Queues, QueuesParts, RemoteQueues, state_name, system_clock};
 use crate::triggers::{FireOutcome, Firing, TriggerRecord, Triggers, TriggersCommand, stamp};
-use crate::{PoolsSettings, queue_book, trigger_book};
+use crate::{PoolsSettings, QueuesSettings, queue_book, trigger_book};
 
 /// The namespace of the pools' host commands.
 pub const POOL_NAMESPACE: &str = "pool";
@@ -209,7 +210,7 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
         } => {
             let by = by_of(person.as_deref(), may_attest);
             let item = queues
-                .push(&queue, fields, unattended, &by)
+                .push(&queue, fields, unattended, Links::default(), &by)
                 .map_err(|refused| anyhow!("{refused}"))?;
             pushed_reply(&item)
         }
@@ -560,7 +561,8 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
         secret_patterns,
         now: system_clock(),
     })
-    .with_remote(remote.clone());
+    .with_remote(remote.clone())
+    .with_links(QueuesSettings::try_get(cx).is_some_and(|settings| settings.links));
     let may_attest = peer.may_attest_person();
     match command {
         QueueCommand::Push {
@@ -572,7 +574,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
             let by = by_of(person.as_deref(), may_attest);
             Ok(cx.foreground_executor().spawn(async move {
                 let item = queues
-                    .push_shared(&queue, fields, unattended, &by)
+                    .push_shared(&queue, fields, unattended, Links::default(), &by)
                     .await
                     .map_err(|refused| anyhow!("{refused}"))?;
                 pushed_reply(&item)

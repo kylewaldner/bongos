@@ -69,7 +69,13 @@ async fn remote_authority_push_lands_in_the_remote_queue_only(_cx: &mut TestAppC
     let shared = queues("p", &bench.writer, &book).with_remote(Some(store(&remote, "desk")));
 
     let item = shared
-        .push_shared("fixes", text("a"), Some(true), "kim")
+        .push_shared(
+            "fixes",
+            text("a"),
+            Some(true),
+            crate::queue_links::Links::default(),
+            "kim",
+        )
         .await
         .unwrap();
 
@@ -82,7 +88,13 @@ async fn remote_authority_push_lands_in_the_remote_queue_only(_cx: &mut TestAppC
 
     // A refused push writes nothing anywhere.
     shared
-        .push_shared("fixes", BTreeMap::new(), None, "kim")
+        .push_shared(
+            "fixes",
+            BTreeMap::new(),
+            None,
+            crate::queue_links::Links::default(),
+            "kim",
+        )
         .await
         .unwrap_err();
     assert_eq!(remote_items(&remote).unwrap().items.len(), 1);
@@ -96,7 +108,13 @@ async fn local_authority_push_stays_in_the_local_file(_cx: &mut TestAppContext) 
     let local = queues("p", &bench.writer, &book);
 
     local
-        .push_shared("fixes", text("a"), None, "kim")
+        .push_shared(
+            "fixes",
+            text("a"),
+            None,
+            crate::queue_links::Links::default(),
+            "kim",
+        )
         .await
         .unwrap();
 

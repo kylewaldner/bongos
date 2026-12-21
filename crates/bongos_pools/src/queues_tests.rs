@@ -147,6 +147,7 @@ async fn a_push_is_in_the_store_at_once_and_makes_no_working_copy(_cx: &mut Test
             "fixes",
             fields(&[("test", "crates/a::b"), ("task", "top")]),
             Some(false),
+            crate::queue_links::Links::default(),
             "kim",
         )
         .unwrap();
@@ -174,7 +175,13 @@ async fn a_push_is_in_the_store_at_once_and_makes_no_working_copy(_cx: &mut Test
     );
 
     let second = queues
-        .push("fixes", fields(&[("test", "c")]), None, "a script")
+        .push(
+            "fixes",
+            fields(&[("test", "c")]),
+            None,
+            crate::queue_links::Links::default(),
+            "a script",
+        )
         .unwrap();
     assert_eq!(second.seq, 2);
     assert_eq!(
@@ -194,7 +201,15 @@ async fn a_refused_push_writes_nothing(_cx: &mut TestAppContext) {
     let generation = bench.writer.generation().unwrap();
 
     let refused = |pairs: &[(&str, &str)], queue: &str| {
-        queues.push(queue, fields(pairs), None, "kim").unwrap_err()
+        queues
+            .push(
+                queue,
+                fields(pairs),
+                None,
+                crate::queue_links::Links::default(),
+                "kim",
+            )
+            .unwrap_err()
     };
     assert_eq!(
         refused(&[("test", "a")], "nope"),
@@ -238,7 +253,13 @@ async fn concurrent_pushes_each_get_their_own_place(_cx: &mut TestAppContext) {
                 for n in 0..5 {
                     let test = format!("pusher {pusher} test {n}");
                     queues
-                        .push("fixes", fields(&[("test", &test)]), None, "a script")
+                        .push(
+                            "fixes",
+                            fields(&[("test", &test)]),
+                            None,
+                            crate::queue_links::Links::default(),
+                            "a script",
+                        )
                         .unwrap();
                 }
             });
@@ -261,7 +282,13 @@ async fn a_before_picker_item_is_taken_before_a_ready_leaf(cx: &mut TestAppConte
     let book = book("p", FIXES);
     register(cx, &book);
     queues("p", &bench.writer, &book)
-        .push("fixes", fields(&[("test", "crates/a::b")]), None, "kim")
+        .push(
+            "fixes",
+            fields(&[("test", "crates/a::b")]),
+            None,
+            crate::queue_links::Links::default(),
+            "kim",
+        )
         .unwrap();
 
     let _started = bench.start(cx).await;
@@ -302,7 +329,13 @@ async fn an_after_picker_item_waits_until_the_picker_has_nothing(cx: &mut TestAp
     let book = book("p", FIXES);
     register(cx, &book);
     queues("p", &bench.writer, &book)
-        .push("fixes", fields(&[("test", "t")]), None, "kim")
+        .push(
+            "fixes",
+            fields(&[("test", "t")]),
+            None,
+            crate::queue_links::Links::default(),
+            "kim",
+        )
         .unwrap();
 
     let _started = bench.start(cx).await;
@@ -442,7 +475,13 @@ async fn lanes_take_items_of_their_own_project(cx: &mut TestAppContext) {
     book.set_text("p2", FIXES);
     register(cx, &book);
     queues("p1", &first.writer, &book)
-        .push("fixes", fields(&[("test", "t")]), None, "kim")
+        .push(
+            "fixes",
+            fields(&[("test", "t")]),
+            None,
+            crate::queue_links::Links::default(),
+            "kim",
+        )
         .unwrap();
 
     let _first = first.start(cx).await;
@@ -530,7 +569,13 @@ async fn the_unattended_choice_follows_start_item_pulls_queue_kind_project(
         let bench = LaneBench::new(&project, &table, &[]);
         book.set_text(&project, &case.queue);
         queues(&project, &bench.writer, &book)
-            .push("fixes", fields(&[("test", "t")]), case.item, "kim")
+            .push(
+                "fixes",
+                fields(&[("test", "t")]),
+                case.item,
+                crate::queue_links::Links::default(),
+                "kim",
+            )
             .unwrap();
         let request = StartLanes {
             bound: None,

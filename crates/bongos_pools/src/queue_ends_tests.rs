@@ -632,7 +632,13 @@ async fn a_push_wakes_the_idle_lanes(cx: &mut TestAppContext) {
     assert_eq!(bench.lane(1).state, LaneState::Idle);
 
     queues("p", &bench.writer, &book)
-        .push("fixes", fields(&[("test", "t")]), None, "kim")
+        .push(
+            "fixes",
+            fields(&[("test", "t")]),
+            None,
+            crate::queue_links::Links::default(),
+            "kim",
+        )
         .unwrap();
     cx.run_until_parked();
 
