@@ -930,3 +930,58 @@ fn a_pass_gone_stale_while_filing_leaves_its_rows_owed() {
     assert_filed(&engine.row(&alert_key(1)));
     assert_eq!(engine.queue.items().len(), 1);
 }
+
+#[test]
+fn a_failed_filing_keeps_the_person_row_a_concurrent_pass_marked_in_the_notices() {
+    let engine = Engine::new(FakeQueue::on());
+    *engine.queue.person.lock().unwrap() = true;
+    let line = watcher_line(1, "starved", "starved:task:t9", Target::Project);
+    engine.append(std::slice::from_ref(&line));
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    let PassStep::File(pending) = router.route_pass(epoch, T0 + 1000, false).unwrap() else {
+        panic!("the pass has a row to file");
+    };
+    // Another pass files the owed row, marks it person-only and writes `notices.md`.
+    router.pass(epoch, T0 + 1500, false).unwrap();
+    assert_eq!(engine.row(&alert_key(1)).routed_to, RoutedTo::Person);
+    assert!(engine.notices().contains(&line.text));
+
+    // The first pass's filing then fails: it marks nothing and keeps the row in the notices.
+    *engine.queue.fail.lock().unwrap() = 1;
+    router.finish_pass(pending.file());
+    assert!(
+        engine.notices().contains(&line.text),
+        "{}",
+        engine.notices()
+    );
+    assert_eq!(engine.told(), (1, 1));
+}
+
+#[test]
+fn a_sealed_or_stale_pass_does_not_write_the_notices() {
+    for sealed in [true, false] {
+        let engine = Engine::new(FakeQueue::on());
+        engine.append(&[watcher_line(
+            1,
+            "starved",
+            "starved:task:t9",
+            Target::Project,
+        )]);
+        let (mut router, epoch) = engine.router(WakeMode::Alerts);
+        let PassStep::File(pending) = router.route_pass(epoch, T0 + 1000, false).unwrap() else {
+            panic!("the pass has a row to file");
+        };
+        let filed = pending.file();
+        if sealed {
+            router.seal();
+        } else {
+            router.open();
+        }
+        let _ = std::fs::remove_file(notices_path(&engine.state_dir));
+        router.finish_pass(filed);
+        assert!(
+            !notices_path(&engine.state_dir).exists(),
+            "sealed: {sealed}"
+        );
+    }
+}

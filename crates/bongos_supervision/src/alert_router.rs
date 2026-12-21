@@ -434,8 +434,6 @@ impl Router {
             filer: self.seams.fix_queue.clone(),
             to_file,
             routed,
-            before: rows,
-            commit,
         };
         if pending.to_file.is_empty() {
             return Ok(PassStep::Done(self.finish_pass(pending.file())));
@@ -449,8 +447,9 @@ impl Router {
     /// still the owed row that was filed: a concurrent pass that marked it first (or retention
     /// that deleted it) wins, so nothing is marked or delivered twice. A row whose filing failed
     /// is not marked and stays owed; when the marking itself fails, or the pass went stale while
-    /// filing, every row stays owed, and a later pass files them again (folding). Returns what
-    /// was routed.
+    /// filing, every row stays owed, and a later pass files them again (folding). `notices.md` is
+    /// rewritten from the rows read again here, never from the pass's own earlier read, and not
+    /// at all by a stale or sealed pass. Returns what was routed.
     pub fn finish_pass(&mut self, filed: FiledRows) -> Vec<Routed> {
         let FiledRows { pending, marks } = filed;
         let PendingFilings {
@@ -458,35 +457,33 @@ impl Router {
             project,
             now,
             mut routed,
-            before,
-            commit,
             ..
         } = pending;
-        let unmarked = |router: &Self, routed: Vec<Routed>| {
-            router.write_notices(&before, &commit, &[]);
-            routed
-        };
-        if marks.is_empty() {
-            return unmarked(self, routed);
-        }
+        // A stale or sealed pass writes nothing: the pass that took over owns `notices.md`.
         if self.sealed || epoch != self.epoch {
             log::info!(
                 "supervision: the pass of {project} went stale while filing; its filed alerts are marked by a later pass"
             );
-            return unmarked(self, routed);
+            return routed;
         }
         let Some(store) = self.store.clone() else {
-            return unmarked(self, routed);
+            return routed;
         };
+        // Read again under the lock: a concurrent pass may have marked rows (and rewritten
+        // `notices.md`) since this pass read its rows, and `notices.md` must keep them.
         let current = match store.load() {
             Ok(current) => current,
             Err(error) => {
                 log::error!(
                     "supervision: reading the alerts of {project} to mark them filed: {error}; they are filed again next pass"
                 );
-                return unmarked(self, routed);
+                return routed;
             }
         };
+        if marks.is_empty() {
+            self.write_notices(&current, &RouterCommit::default(), &[]);
+            return routed;
+        }
         let marks: Vec<Mark> = marks
             .into_iter()
             .filter(|mark| {
@@ -616,9 +613,6 @@ pub struct PendingFilings {
     /// This pass's fix-queue rows and the owed rows of earlier passes, each key once.
     to_file: Vec<(String, AlertRow)>,
     routed: Vec<Routed>,
-    /// The rows the pass read, and what it committed over them.
-    before: RouterRows,
-    commit: RouterCommit,
 }
 
 /// One filed row: the owed row filed, the row it becomes and whether it gets today's person
