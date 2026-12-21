@@ -1076,6 +1076,48 @@ async fn remote_links_a_fix_after_an_item_of_an_unread_queue_is_not_taken_on_sta
     assert!(items(&bench.writer).is_empty());
 }
 
+// On engine start a live fix of an unread queue linked before an item of a pulled queue (which
+// has no `after` link back) keeps that item from being taken: nothing is taken before the first
+// refresh lands, then the item is held until the fix is done.
+#[gpui::test]
+async fn remote_links_an_item_a_fix_of_an_unread_queue_comes_before_is_not_taken_on_start(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &queues_table(1, &["docs"]), &[]);
+    let book = book("p", &two_queues());
+    let (remote, _desk, remotes) = desk_remote();
+    register_linked(cx, &book, &remotes);
+    let before_docs = |item: &mut Item| item.before = vec![item_link("docs-1")];
+    put_record(
+        &remote,
+        "fixes",
+        vec![open(fix("fixes", 1, NOW, before_docs))],
+    );
+    put_record(&remote, "docs", vec![open(fix("docs", 1, EARLIER, |_| {}))]);
+    let gate = remote.gate_next_read_of(queue_key("fixes").unwrap(), &cx.background_executor);
+
+    let started = bench.start(cx).await;
+    let dispatcher = started.dispatcher.unwrap();
+    assert!(!docs_taken(&remote), "fixes not read yet");
+
+    gate.send(()).unwrap();
+    cx.run_until_parked();
+    assert!(!docs_taken(&remote), "fixes-1 is open");
+    pick_now(&dispatcher, cx);
+    assert!(!docs_taken(&remote), "fixes-1 is still open");
+
+    put_record(
+        &remote,
+        "fixes",
+        vec![open(fix("fixes", 1, NOW, |item| {
+            before_docs(item);
+            item.state = ItemState::Done;
+        }))],
+    );
+    pick_now(&dispatcher, cx);
+    assert!(docs_taken(&remote), "fixes-1 is done");
+}
+
 // After a refresh, an item pushed to another queue since, with a fix linked after it, keeps that
 // fix from being taken although the cache does not hold the item yet; once it is done the fix is
 // taken.
@@ -1153,13 +1195,25 @@ async fn remote_links_the_oldest_pickable_item_across_queues_is_taken_first(
 async fn remote_links_turned_off_and_on_again_wait_for_a_new_refresh(cx: &mut TestAppContext) {
     let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &["a"]);
     let book = book("p", FIXES);
-    let (_remote, _desk, remotes) = desk_remote();
+    let (remote, _desk, remotes) = desk_remote();
     let pulls = QueuePulls::new(book, clock()).with_remotes(remotes);
     pulls.set_links(true);
     assert!(refresh(&pulls, cx).await);
     assert_eq!(holds_of(&pulls, &bench), Holds::default());
 
     assert!(pulls.set_links(false));
+    assert!(pulls.set_links(true));
+    assert_eq!(
+        holds_of(&pulls, &bench),
+        Holds::NotReady("queue fixes not read yet".to_string())
+    );
+
+    // A refresh that lands after the links were turned off keeps nothing.
+    let gate = remote.gate_next_read_of(queue_key("fixes").unwrap(), &cx.background_executor);
+    let landing = cx.update(|cx| pulls.refresh("p", cx));
+    assert!(pulls.set_links(false));
+    gate.send(()).unwrap();
+    assert!(!landing.await);
     assert!(pulls.set_links(true));
     assert_eq!(
         holds_of(&pulls, &bench),

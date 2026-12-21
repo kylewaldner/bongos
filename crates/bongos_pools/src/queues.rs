@@ -1431,7 +1431,7 @@ pub struct QueuePulls {
     /// The projects whose items are taken from the remote authority's queues.
     remotes: RemoteQueues,
     /// `queues.links`: pulls follow the items' links (see [`QueuePulls::set_links`]).
-    links: AtomicBool,
+    links: Arc<AtomicBool>,
     /// The remote queues as the last refresh or take read them, which the holds of a remote
     /// project plan over ([`QueuePulls::refresh`]).
     views: RemoteViews,
@@ -1467,7 +1467,7 @@ impl QueuePulls {
             limits: Mutex::new(QueueLimits::default()),
             tables: Mutex::new(BTreeMap::new()),
             remotes: RemoteQueues::default(),
-            links: AtomicBool::new(false),
+            links: Arc::new(AtomicBool::new(false)),
             views: RemoteViews::default(),
             #[cfg(test)]
             fail_link_reads: AtomicBool::new(false),
@@ -1849,6 +1849,11 @@ impl QueuePulls {
         store: &RemoteQueueStore,
     ) -> Result<Option<Assignment>> {
         let project = &context.project;
+        // Until each queue's first refresh landed the cache may lack a live fix whose `before`
+        // link holds an item of a pulled queue, so nothing is taken ([`QueuePulls::remote_holds`]).
+        if !self.all_refreshed(project, queues) {
+            return Ok(None);
+        }
         let cached = self.cached_items(project);
         // A refused start stays on this engine's copy of the item ([`RemoteQueueStore::settle`]).
         let refused: BTreeSet<String> = self
@@ -1903,7 +1908,8 @@ impl QueuePulls {
                         // The other queues are as the cache has them, which may not hold an item
                         // pushed since (or anything before the first refresh): an `after` item
                         // in neither the record read nor the cache is not known to be done, so
-                        // the item linked after it is not taken.
+                        // the item linked after it is not taken. Under a remote authority such an
+                        // `after` item counts as open.
                         let known: BTreeSet<&str> =
                             items.iter().map(|item| item.id.as_str()).collect();
                         let mut skip = refused.clone();
@@ -1951,6 +1957,20 @@ impl QueuePulls {
             }
         }
         Ok(None)
+    }
+
+    /// Whether each queue of `queues` of `project` had its first refresh land.
+    fn all_refreshed(&self, project: &str, queues: &[QueueDecl]) -> bool {
+        let views = self
+            .views
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let cached = views.get(project);
+        queues.iter().all(|queue| {
+            cached
+                .and_then(|cached| cached.get(&queue.name))
+                .is_some_and(|cached| cached.refreshed)
+        })
     }
 
     /// The items of each remote queue of `project` as the cache has them, by queue.
@@ -2687,6 +2707,7 @@ impl PickExtension for QueuePulls {
             return Task::ready(false);
         }
         let views = self.views.clone();
+        let links = self.links.clone();
         let project = project.to_string();
         cx.foreground_executor().spawn(async move {
             let reads =
@@ -2694,6 +2715,10 @@ impl PickExtension for QueuePulls {
             let mut views = views
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
+            // Links turned off while the reads ran: the cache was forgotten, keep it so.
+            if !links.load(Ordering::SeqCst) {
+                return false;
+            }
             let cached = views.entry(project.clone()).or_default();
             let mut changed = false;
             for (queue, read) in queues.iter().zip(reads) {
