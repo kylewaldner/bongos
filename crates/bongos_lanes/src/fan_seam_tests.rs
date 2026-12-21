@@ -755,6 +755,36 @@ fn a_restarted_engine_whose_request_is_gone_runs_the_keys_itself() {
 }
 
 #[test]
+fn a_restarted_engine_whose_request_is_corrupt_runs_the_keys_itself_and_ends_it() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (mut runtime, slot, id) = placed(&root, &world);
+    runtime.quit();
+    drop(runtime);
+    drop(slot);
+    world.finish(&id, 0);
+    world.put(request_record(&id), "not = [toml".to_string());
+
+    let mut slot = SeamSlot::default();
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    slot.install(&mut reloaded, &all_present(), |_| world.seam());
+    reloaded.load(run_spec(&root)).unwrap();
+    reloaded.bind(RUN, binding(&root));
+    settle(&mut reloaded);
+    let seam = slot.seam().unwrap().clone();
+    assert!(seam.wait_stopped(RUN, HANG_GUARD), "the worker ends it");
+    settle(&mut reloaded);
+
+    assert_eq!(
+        started_each(&reloaded),
+        (0..3).map(each).collect::<Vec<_>>()
+    );
+    assert!(succeeded(&reloaded));
+    assert!(world.records.lock().unwrap().is_empty());
+    assert!(world.refs.lock().unwrap().is_empty());
+}
+
+#[test]
 fn a_project_run_whose_record_names_no_definition_commit_keeps_its_fan() {
     let root = TempDir::new().unwrap();
     let world = World::new();

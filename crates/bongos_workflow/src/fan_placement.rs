@@ -150,6 +150,8 @@ pub trait FanPlacement: Send {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Adopt {
     pub run: String,
+    /// As in [`FanSpec::attempt`].
+    pub attempt: u32,
     /// The request the fan was placed under.
     pub request: String,
     /// The fan-out instance.
@@ -188,6 +190,7 @@ pub(crate) fn adoptions(
         })
         .map(|(fan, request, keys)| Adopt {
             run: id.to_string(),
+            attempt: attempt_of(binding),
             request: request.clone(),
             fan: fan.clone(),
             node: keys.first().map(|key| key.node.clone()).unwrap_or_default(),
@@ -198,6 +201,13 @@ pub(crate) fn adoptions(
             repository: binding.map(repository_of).unwrap_or_default(),
         })
         .collect()
+}
+
+/// The number the run's attempt directory is named with, 1 when it has none.
+fn attempt_of(binding: Option<&RunBinding>) -> u32 {
+    binding
+        .and_then(|binding| binding.attempt_dir.file_name()?.to_str()?.parse().ok())
+        .unwrap_or(1)
 }
 
 /// The task's primary repository (the first of its repositories), else its checkout's slug.
@@ -246,9 +256,7 @@ pub(crate) fn spec_for(
     let record = binding
         .and_then(|binding| std::fs::read_to_string(binding.run_dir.join(RUN_FILE)).ok())
         .and_then(|text| RunToml::parse(&text).ok());
-    let attempt = binding
-        .and_then(|binding| binding.attempt_dir.file_name()?.to_str()?.parse().ok())
-        .unwrap_or(1);
+    let attempt = attempt_of(binding);
     Ok(FanSpec {
         run: run.to_string(),
         attempt,

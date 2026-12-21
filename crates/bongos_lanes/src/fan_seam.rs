@@ -396,8 +396,11 @@ impl FanPlacement for FanSeam {
         {
             return Placed::Kept("the placement worker stopped".to_string());
         }
+        // An answer sent just as the wait ran out is taken: once `answer` drops, a later one
+        // fails to send and the worker ends that request.
         answer
             .recv_timeout(PLACE_LIMIT)
+            .or_else(|_| answer.try_recv())
             .unwrap_or_else(|_| Placed::Kept("the placement worker did not answer".to_string()))
     }
 
@@ -670,7 +673,8 @@ impl RunWorker<'_> {
         let adopted = if self.ending.contains(&fan.request) {
             Err(format!("request {} is being ended", fan.request))
         } else {
-            self.driver.adopt(&fan.request, local_branch)
+            self.driver
+                .adopt(&fan.request, &fan.run, fan.attempt, local_branch)
         };
         match adopted {
             Ok(items) => self.track(

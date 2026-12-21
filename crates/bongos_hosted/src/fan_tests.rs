@@ -5,8 +5,8 @@ use std::sync::Arc;
 use bongos_forge::{CallOptions, FakeForge, ForgeError, JobInfo, RepoRef, RunInfo};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::fan::{
-    FAN_FILE, Failure, FanRequest, FanResult, IndexState, branch_ref, head_ref, mark_dispatched,
-    ref_prefix, request_record, result_record, round_run_name,
+    FAN_FILE, Failure, FanRequest, FanResult, IndexState, branch_ref, cancel_all, head_ref,
+    mark_dispatched, ref_prefix, request_record, result_record, round_run_name,
 };
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_project_repo_model::authority::RecordKey;
@@ -1199,4 +1199,59 @@ fn fan_cleanup_deletes_results_when_the_request_is_gone() {
     fake.records.borrow_mut().remove(&request_record(&id));
     assert!(driver.cleanup(&id).is_empty());
     assert!(fake.records.borrow().is_empty());
+}
+
+#[test]
+fn fan_cancel_of_a_request_that_is_not_toml_deletes_its_refs_results_and_record() {
+    let fake = Fake::new();
+    let id = placed(&mut driver(&fake), 3);
+    for index in 0..2 {
+        fake.put_result(&finished(&id, index));
+        fake.refs
+            .borrow_mut()
+            .insert(branch_ref(&id, index, 1), "b".repeat(40));
+    }
+    fake.put(request_record(&id), "not = [toml".to_string());
+    // A driver that never knew the request: only the refs tell how many results it has.
+    let mut fresh = driver(&fake);
+    assert_eq!(fresh.cancel(&id), Vec::<String>::new());
+    assert!(fake.records.borrow().is_empty());
+    assert!(fake.refs.borrow().is_empty());
+    assert!(fake.canceled_runs().is_empty(), "its rounds are unknown");
+}
+
+#[test]
+fn fan_cancel_of_a_request_that_does_not_parse_deletes_the_results_its_indexes_name() {
+    let fake = Fake::new();
+    let id = placed(&mut driver(&fake), 3);
+    fake.put_result(&finished(&id, 2));
+    fake.put(
+        request_record(&id),
+        "indexes = [\"requested\", \"requested\", \"requested\"]\n".to_string(),
+    );
+    let mut fresh = driver(&fake);
+    assert_eq!(fresh.cancel(&id), Vec::<String>::new());
+    assert!(fake.records.borrow().is_empty());
+    assert!(fake.refs.borrow().is_empty());
+}
+
+#[test]
+fn fan_adopt_takes_up_only_its_own_attempt_with_an_index_left_to_run() {
+    let fake = Fake::new();
+    let id = placed(&mut driver(&fake), 3);
+    let branch = || -> Box<dyn Fn(u32) -> String> { Box::new(|index| format!("fan/{index}")) };
+
+    let other_attempt = driver(&fake).adopt(&id, "run-one", 2, branch());
+    assert!(other_attempt.unwrap_err().contains("attempt 1"));
+    let other_run = driver(&fake).adopt(&id, "run-two", 1, branch());
+    assert!(other_run.unwrap_err().contains("run run-one"));
+    assert_eq!(
+        driver(&fake).adopt(&id, "run-one", 1, branch()),
+        Ok(items(3))
+    );
+
+    let canceled = cancel_all(&fake.request(&id));
+    fake.put(request_record(&id), canceled.to_toml_string());
+    let ended = driver(&fake).adopt(&id, "run-one", 1, branch());
+    assert!(ended.unwrap_err().contains("no index is left"));
 }

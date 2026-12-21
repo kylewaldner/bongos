@@ -2913,10 +2913,6 @@ impl<R: Runner> Runtime<R> {
         )
     }
 
-    /// Takes what the placement heard of the keys it placed, on the runtime's thread: a finish
-    /// of a placed key is appended as a local try's would be, a returned key gets only its
-    /// `FanReturned` (the scheduler starts it again here, as a first try), a fan still waiting
-    /// is logged. News of a key no run has placed changes nothing. Whether anything changed.
     /// Offers the placement the fans each run loaded from disk still has placed, once per run
     /// ([`FanPlacement::adopt`]); with no placement set they wait for one.
     fn adopt_placed(&mut self) {
@@ -2943,6 +2939,10 @@ impl<R: Runner> Runtime<R> {
         }
     }
 
+    /// Takes what the placement heard of the keys it placed, on the runtime's thread: a finish
+    /// of a placed key is appended as a local try's would be, a returned key gets only its
+    /// `FanReturned` (the scheduler starts it again here, as a first try), a fan still waiting
+    /// is logged. News of a key no run has placed changes nothing. Whether anything changed.
     fn take_fan_news(&mut self) -> bool {
         let Some(placement) = self.fan_placement.as_mut() else {
             return false;

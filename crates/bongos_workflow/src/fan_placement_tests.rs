@@ -647,6 +647,7 @@ fn a_reloaded_run_with_placed_keys_is_not_interrupted() {
         adopted,
         vec![Adopt {
             run: RUN.to_string(),
+            attempt: 1,
             request: "req-1".to_string(),
             fan: NodeKey::new("split", 1),
             node: "each".to_string(),
