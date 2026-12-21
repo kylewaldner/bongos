@@ -923,6 +923,7 @@ pub(crate) fn task_link(task: &str) -> Link {
         id: task.to_string(),
         name: task.to_string(),
         started: false,
+        stopped: false,
         added: Stamp {
             by: "kim".to_string(),
             at: NOW.to_string(),
@@ -957,6 +958,7 @@ pub(crate) fn put_linked(
         before: Vec::new(),
         after: Vec::new(),
         link_notes: Vec::new(),
+        healing: None,
     };
     change(&mut item);
     bench

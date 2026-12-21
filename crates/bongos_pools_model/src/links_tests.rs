@@ -116,6 +116,7 @@ pub(crate) fn item(seq: u64, state: ItemState) -> Item {
         before: Vec::new(),
         after: Vec::new(),
         link_notes: Vec::new(),
+        healing: None,
     }
 }
 
@@ -125,6 +126,7 @@ pub(crate) fn task_link(id: &str) -> Link {
         id: id.to_string(),
         name: format!("link name of {id}"),
         started: false,
+        stopped: false,
         added: Stamp {
             by: "kim".to_string(),
             at: "t1".to_string(),
@@ -138,6 +140,7 @@ pub(crate) fn item_link(seq: u64) -> Link {
         id: format!("id-{seq}"),
         name: format!("fixes#{seq}"),
         started: false,
+        stopped: false,
         added: Stamp {
             by: "kim".to_string(),
             at: "t1".to_string(),

@@ -283,6 +283,7 @@ fn a_record_round_trips_an_item_with_links() {
         id: id.to_string(),
         name: id.to_string(),
         started,
+        stopped: false,
         added: stamp.clone(),
     };
     let item = Item {
@@ -304,6 +305,7 @@ fn a_record_round_trips_an_item_with_links() {
         ],
         after: vec![link(LinkKind::Task, "0190next", false)],
         link_notes: Vec::new(),
+        healing: None,
     };
     let mut item = item;
     item.push_note("linked", "2026-03-02T09:00:00Z");
@@ -476,4 +478,57 @@ async fn a_failed_take_planned_swap_takes_nothing(_cx: &mut TestAppContext) {
     assert_eq!(planned.record, None, "nothing was read");
     remote.set_unreachable(false);
     assert_eq!(record(&remote).unwrap(), before);
+}
+
+#[test]
+fn a_record_round_trips_an_item_with_healing() {
+    let mut item = Item {
+        id: "0190item".to_string(),
+        queue: QUEUE.to_string(),
+        seq: 1,
+        fields: fields("t"),
+        state: ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: Stamp {
+            by: "kim".to_string(),
+            at: "2026-03-02T09:00:00Z".to_string(),
+        },
+        ended: None,
+        unattended: None,
+        refused: None,
+        before: Vec::new(),
+        after: Vec::new(),
+        link_notes: Vec::new(),
+        healing: None,
+    };
+    let plain = QueueRecord {
+        sequence: 1,
+        items: vec![RemoteItem {
+            holder: None,
+            item: item.clone(),
+        }],
+    };
+    assert!(!toml::to_string(&plain).unwrap().contains("healing"));
+    item.healing = Some(bongos_pools_model::Healing {
+        stops: vec![bongos_pools_model::StopEntry {
+            run: "0190run".to_string(),
+            task: "0190task".to_string(),
+            at: "2026-03-02T10:00:00Z".to_string(),
+            evidence: Some("exit 1".to_string()),
+        }],
+        count: 1,
+        depth: 0,
+        subject: None,
+        person: Some("kim".to_string()),
+        heals: 0,
+    });
+    let record = QueueRecord {
+        sequence: 2,
+        items: vec![RemoteItem { holder: None, item }],
+    };
+    let body = toml::to_string(&record).unwrap();
+    let back: QueueRecord = toml::from_str(&body).unwrap();
+    assert_eq!(back, record);
 }
