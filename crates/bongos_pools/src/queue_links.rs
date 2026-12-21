@@ -200,6 +200,7 @@ fn item_reference(reference: &str, queue: &str, items: &[Item]) -> Option<Result
                 id: item.id.clone(),
                 name: format!("{queue}#{seq}"),
                 started: false,
+                stopped: false,
                 added: Stamp {
                     by: String::new(),
                     at: String::new(),
@@ -229,6 +230,7 @@ fn resolve_one(
                 name: tasks.name(&id).unwrap_or_else(|| id.clone()),
                 id,
                 started: false,
+                stopped: false,
                 added: added.clone(),
             }
         }

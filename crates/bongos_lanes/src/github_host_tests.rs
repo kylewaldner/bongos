@@ -559,6 +559,7 @@ fn fix(seq: u64, before: &[(&str, &str)], after: &[(&str, &str)]) -> bongos_pool
                 id: id.to_string(),
                 name: name.to_string(),
                 started: false,
+                stopped: false,
                 added: stamp(),
             })
             .collect()
@@ -579,6 +580,7 @@ fn fix(seq: u64, before: &[(&str, &str)], after: &[(&str, &str)]) -> bongos_pool
         before: links(before),
         after: links(after),
         link_notes: Vec::new(),
+        healing: None,
     }
 }
 

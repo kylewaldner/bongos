@@ -311,6 +311,7 @@ fn queue_item(seq: u64, state: ItemState, claim: Option<Claim>) -> Item {
         before: Vec::new(),
         after: Vec::new(),
         link_notes: Vec::new(),
+        healing: None,
     }
 }
 

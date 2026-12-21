@@ -889,6 +889,7 @@ pub(crate) fn push_in(
         before: Vec::new(),
         after: Vec::new(),
         link_notes: Vec::new(),
+        healing: None,
     };
     if !links.is_empty() {
         let items = read_items(&tx.as_read().kv(QUEUES_NAMESPACE), queue)?;
