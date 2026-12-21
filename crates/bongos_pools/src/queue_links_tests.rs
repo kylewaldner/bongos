@@ -20,11 +20,11 @@ use crate::queues_tests::{FIXES, NOW, book, items, pulls_table, queues};
 use crate::remote_queues::{QueueRecord, RemoteQueueStore, queue_key};
 use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
 
-fn text(title: &str) -> BTreeMap<String, String> {
+pub(crate) fn text(title: &str) -> BTreeMap<String, String> {
     BTreeMap::from([("test".to_string(), title.to_string())])
 }
 
-fn links(before: &[&str], after: &[&str]) -> Links {
+pub(crate) fn links(before: &[&str], after: &[&str]) -> Links {
     Links {
         before: before.iter().map(|text| text.to_string()).collect(),
         after: after.iter().map(|text| text.to_string()).collect(),
@@ -53,7 +53,7 @@ fn graph() -> Arc<PickGraph> {
     Arc::new(PickGraph::new(top, tasks))
 }
 
-fn source() -> TasksSource {
+pub(crate) fn source() -> TasksSource {
     let graph = graph();
     Arc::new(move || Some(graph.clone()))
 }
@@ -65,7 +65,7 @@ fn linked(writer: &Arc<StateWriter>) -> Queues {
         .with_tasks(Some(source()))
 }
 
-fn bench() -> LaneBench {
+pub(crate) fn bench() -> LaneBench {
     LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[])
 }
 
@@ -102,7 +102,7 @@ fn refusal(refused: PushRefused) -> String {
 }
 
 /// Writes `item` over its stored copy, as a claim would.
-fn put(writer: &StateWriter, item: &Item) {
+pub(crate) fn put(writer: &StateWriter, item: &Item) {
     writer
         .transact(|tx| {
             tx.kv(QUEUES_NAMESPACE)
