@@ -19,7 +19,10 @@
 //! [`route`]). Such a row commits owed (`Shown`, `FixQueue`) with the rest; after the commit the
 //! pass files it ([`file_alert`]) and only then marks it filed in a second transaction, so a crash
 //! or a failed filing in between leaves it owed and the next pass files it again, folding into
-//! the item already filed. Every pass also files the owed rows of earlier passes. A person-only
+//! the item already filed. Filing blocks, so [`run_pass`] files with the router lock released
+//! and takes it again to mark, marking only rows still owed as filed (a concurrent pass that
+//! marked a row first wins; its double filing folds). Every pass also files the owed rows of
+//! earlier passes. A person-only
 //! item also gets today's person row and delivery (see [`crate::notices`]). While self-healing is
 //! off, owed rows wait and nothing is filed.
 //!
@@ -40,8 +43,8 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use bongos_supervision_model::alert::{AlertLine, RepeatState};
 use bongos_supervision_model::router::{
@@ -207,14 +210,32 @@ impl Router {
         });
     }
 
-    /// One pass of the timer whose epoch is `epoch`, at `now`; `live`: work of the project is
-    /// live. Returns what was routed (and delivered).
+    /// One whole pass of the timer whose epoch is `epoch`, at `now`; `live`: work of the project
+    /// is live. Returns what was routed (and delivered). It files in the fix queue while `self`
+    /// is borrowed, so a router shared behind a mutex runs its passes through [`run_pass`]
+    /// instead, which files with the lock released.
     pub fn pass(&mut self, epoch: u64, now: Timestamp, live: bool) -> Result<Vec<Routed>, String> {
+        Ok(match self.route_pass(epoch, now, live)? {
+            PassStep::Done(routed) => routed,
+            PassStep::File(pending) => self.finish_pass(pending.file()),
+        })
+    }
+
+    /// The first step of a pass: routes, commits the rows (fix-queue rows owed) and the offset,
+    /// and delivers. When rows are to be filed in the fix queue it returns them, to be filed by
+    /// [`PendingFilings::file`] (with no router lock held) and finished by
+    /// [`Self::finish_pass`].
+    pub fn route_pass(
+        &mut self,
+        epoch: u64,
+        now: Timestamp,
+        live: bool,
+    ) -> Result<PassStep, String> {
         if self.sealed || epoch != self.epoch {
-            return Ok(Vec::new());
+            return Ok(PassStep::Done(Vec::new()));
         }
         let Some(store) = self.store.clone() else {
-            return Ok(Vec::new());
+            return Ok(PassStep::Done(Vec::new()));
         };
         let rows = store.load()?;
         let bytes = match std::fs::read(&self.alerts_path) {
@@ -383,7 +404,7 @@ impl Router {
             self.publish_offset(commit.offset.unwrap_or(stored));
             self.pending_halts.clear();
             self.pending_jobs.clear();
-            return Ok(Vec::new());
+            return Ok(PassStep::Done(Vec::new()));
         }
         if !commit.is_empty() {
             store.commit(&commit)?;
@@ -397,71 +418,112 @@ impl Router {
         for item in &routed {
             self.deliver(item, now);
         }
-        let marks = self.file_owed(&mut routed, &owed, wake, now);
-        self.write_notices(&rows, &commit, &marks);
-        Ok(routed)
-    }
-
-    /// Files the fix-queue rows of this pass (`routed`) and the rows still `owed` from earlier
-    /// ones, then marks the filed ones in one transaction, and only then gives a person-only item
-    /// today's person delivery. A row whose filing failed is not marked and stays owed; when the
-    /// marking itself fails every row stays owed, and the next pass files them again (folding).
-    /// Returns the marked rows.
-    fn file_owed(
-        &self,
-        routed: &mut [Routed],
-        owed: &[(String, AlertRow)],
-        wake: WakeMode,
-        now: Timestamp,
-    ) -> Vec<(String, AlertRow)> {
-        let project = &self.config.project;
-        let mut marks: Vec<(String, AlertRow)> = Vec::new();
-        let mut people: Vec<AlertRow> = Vec::new();
-        let to_file = routed
+        // This pass's fix-queue rows, then the owed rows of earlier passes (never the same key:
+        // `owed` leaves out every key the commit wrote).
+        let to_file: Vec<(String, AlertRow)> = routed
             .iter()
             .filter(|item| item.deliveries.contains(&Delivery::FixQueue))
-            .map(|item| (&item.key, &item.row))
-            .chain(owed.iter().map(|(key, row)| (key, row)));
-        for (key, row) in to_file {
-            let outcome = file_alert(&*self.seams.fix_queue, project, row);
-            if let FixQueueOutcome::Owed(error) = &outcome {
-                log::warn!(
-                    "supervision: filing {} ({}) of {project} in the fix queue: {error}; it is filed again next pass",
-                    row.line.text,
-                    row.line.key
-                );
-            }
-            if let Some((marked, person)) = row_after_filing(row, &outcome, wake) {
-                if person {
-                    people.push(marked.clone());
-                }
-                marks.push((key.clone(), marked));
-            }
-        }
-        if marks.is_empty() {
-            return marks;
-        }
-        let Some(store) = &self.store else {
-            return Vec::new();
+            .map(|item| (item.key.clone(), item.row.clone()))
+            .chain(owed)
+            .collect();
+        let pending = PendingFilings {
+            epoch,
+            project,
+            wake,
+            now,
+            filer: self.seams.fix_queue.clone(),
+            to_file,
+            routed,
+            before: rows,
+            commit,
         };
+        if pending.to_file.is_empty() {
+            return Ok(PassStep::Done(self.finish_pass(pending.file())));
+        }
+        Ok(PassStep::File(pending))
+    }
+
+    /// The last step of a pass, with the router lock held again after [`PendingFilings::file`]:
+    /// marks the filed rows in one transaction, and only then gives a person-only item today's
+    /// person delivery, then rewrites `notices.md`. A row is marked only while its stored row is
+    /// still the owed row that was filed: a concurrent pass that marked it first (or retention
+    /// that deleted it) wins, so nothing is marked or delivered twice. A row whose filing failed
+    /// is not marked and stays owed; when the marking itself fails, or the pass went stale while
+    /// filing, every row stays owed, and a later pass files them again (folding). Returns what
+    /// was routed.
+    pub fn finish_pass(&mut self, filed: FiledRows) -> Vec<Routed> {
+        let FiledRows { pending, marks } = filed;
+        let PendingFilings {
+            epoch,
+            project,
+            now,
+            mut routed,
+            before,
+            commit,
+            ..
+        } = pending;
+        let unmarked = |router: &Self, routed: Vec<Routed>| {
+            router.write_notices(&before, &commit, &[]);
+            routed
+        };
+        if marks.is_empty() {
+            return unmarked(self, routed);
+        }
+        if self.sealed || epoch != self.epoch {
+            log::info!(
+                "supervision: the pass of {project} went stale while filing; its filed alerts are marked by a later pass"
+            );
+            return unmarked(self, routed);
+        }
+        let Some(store) = self.store.clone() else {
+            return unmarked(self, routed);
+        };
+        let current = match store.load() {
+            Ok(current) => current,
+            Err(error) => {
+                log::error!(
+                    "supervision: reading the alerts of {project} to mark them filed: {error}; they are filed again next pass"
+                );
+                return unmarked(self, routed);
+            }
+        };
+        let marks: Vec<Mark> = marks
+            .into_iter()
+            .filter(|mark| {
+                current
+                    .alerts
+                    .iter()
+                    .any(|(key, row)| *key == mark.key && *row == mark.filed)
+            })
+            .collect();
+        let puts: Vec<(String, AlertRow)> = marks
+            .iter()
+            .map(|mark| (mark.key.clone(), mark.marked.clone()))
+            .collect();
+        if puts.is_empty() {
+            self.write_notices(&current, &RouterCommit::default(), &[]);
+            return routed;
+        }
         if let Err(error) = store.commit(&RouterCommit {
-            puts: marks.clone(),
+            puts: puts.clone(),
             ..RouterCommit::default()
         }) {
             log::error!(
                 "supervision: marking the fix-queue alerts of {project} filed: {error}; they are filed again next pass"
             );
-            return Vec::new();
+            self.write_notices(&current, &RouterCommit::default(), &[]);
+            return routed;
         }
         for item in routed.iter_mut() {
-            if let Some((_, marked)) = marks.iter().find(|(key, _)| *key == item.key) {
+            if let Some((_, marked)) = puts.iter().find(|(key, _)| *key == item.key) {
                 item.row = marked.clone();
             }
         }
-        for row in &people {
-            self.deliver_person(&row.line, now);
+        for mark in marks.iter().filter(|mark| mark.person) {
+            self.deliver_person(&mark.marked.line, now);
         }
-        marks
+        self.write_notices(&current, &RouterCommit::default(), &puts);
+        routed
     }
 
     fn deliver(&self, item: &Routed, now: Timestamp) {
@@ -532,6 +594,100 @@ impl Router {
             );
         }
     }
+}
+
+/// What [`Router::route_pass`] leaves to do.
+pub enum PassStep {
+    /// The pass is over; what was routed.
+    Done(Vec<Routed>),
+    /// Rows to file in the fix queue before the pass finishes.
+    File(PendingFilings),
+}
+
+/// The fix-queue filings of a pass whose rows are committed (owed). Filing blocks (it may reach
+/// a remote queue), so [`Self::file`] runs with no router lock held: the UI thread takes that
+/// lock and must never wait on a filing.
+pub struct PendingFilings {
+    epoch: u64,
+    project: String,
+    wake: WakeMode,
+    now: Timestamp,
+    filer: Arc<dyn FixQueueFiler>,
+    /// This pass's fix-queue rows and the owed rows of earlier passes, each key once.
+    to_file: Vec<(String, AlertRow)>,
+    routed: Vec<Routed>,
+    /// The rows the pass read, and what it committed over them.
+    before: RouterRows,
+    commit: RouterCommit,
+}
+
+/// One filed row: the owed row filed, the row it becomes and whether it gets today's person
+/// delivery.
+struct Mark {
+    key: String,
+    filed: AlertRow,
+    marked: AlertRow,
+    person: bool,
+}
+
+/// The filings of a pass done, for [`Router::finish_pass`].
+pub struct FiledRows {
+    pending: PendingFilings,
+    marks: Vec<Mark>,
+}
+
+impl PendingFilings {
+    /// Files every row, in order. A row whose filing failed gets no mark and stays owed.
+    pub fn file(self) -> FiledRows {
+        let project = &self.project;
+        let mut marks = Vec::new();
+        for (key, row) in &self.to_file {
+            let outcome = file_alert(&*self.filer, project, row);
+            if let FixQueueOutcome::Owed(error) = &outcome {
+                log::warn!(
+                    "supervision: filing {} ({}) of {project} in the fix queue: {error}; it is filed again next pass",
+                    row.line.text,
+                    row.line.key
+                );
+            }
+            if let Some((marked, person)) = row_after_filing(row, &outcome, self.wake) {
+                marks.push(Mark {
+                    key: key.clone(),
+                    filed: row.clone(),
+                    marked,
+                    person,
+                });
+            }
+        }
+        FiledRows {
+            pending: self,
+            marks,
+        }
+    }
+}
+
+/// One pass of the router behind `router`, as [`Router::pass`], but filing in the fix queue with
+/// the lock released: routing and committing under the lock, filing without it, and marking
+/// under it again.
+pub fn run_pass(
+    router: &Mutex<Router>,
+    epoch: u64,
+    now: Timestamp,
+    live: bool,
+) -> Result<Vec<Routed>, String> {
+    let step = lock_router(router).route_pass(epoch, now, live)?;
+    Ok(match step {
+        PassStep::Done(routed) => routed,
+        PassStep::File(pending) => {
+            let filed = pending.file();
+            lock_router(router).finish_pass(filed)
+        }
+    })
+}
+
+/// Locks `router`, also after a pass panicked under the lock.
+pub fn lock_router(router: &Mutex<Router>) -> MutexGuard<'_, Router> {
+    router.lock().unwrap_or_else(|error| error.into_inner())
 }
 
 /// Whether `alerts.jsonl` was cut since the offset `stored` was written: the offset is past the
