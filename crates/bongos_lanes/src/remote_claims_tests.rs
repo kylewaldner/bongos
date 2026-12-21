@@ -112,7 +112,7 @@ impl FakeRemote {
         Ok(Swapped { versions })
     }
 
-    fn put(&self, key: RecordKey, body: String) {
+    pub(crate) fn put(&self, key: RecordKey, body: String) {
         let version = self
             .records
             .lock()
@@ -192,6 +192,21 @@ impl SharedState for FakeRemote {
             }),
             None => Task::ready(swapped),
         }
+    }
+
+    fn list(
+        &self,
+        kind: bongos_project_repo_model::authority::RecordKind,
+    ) -> Task<Result<Vec<RecordKey>>> {
+        use bongos_project_repo_model::authority::RecordKind;
+        let keys = self
+            .records
+            .lock()
+            .keys()
+            .filter(|key| matches!((&kind, key), (RecordKind::Hosted, RecordKey::Hosted(_))))
+            .cloned()
+            .collect();
+        Task::ready(Ok(keys))
     }
 
     fn append(&self, _append: LedgerAppend) -> Task<Result<(), StateError>> {
