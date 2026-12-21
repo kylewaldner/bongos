@@ -36,10 +36,10 @@ pub use holder::{
 };
 pub use needs::{Need, NeedMode, parse_need};
 pub use queue::{
-    Claim, ClaimBy, Ended, Failure, Item, ItemRefusal, ItemState, NO_SECRET, Priority, PullsEntry,
-    QUEUES_NAMESPACE, Stamp, Unattended, UnattendedFrom, check_fields, item_inputs, item_key,
-    item_prefix, oldest_takeable, parse_pulls, parse_pulls_entry, queue_unattended, secret_field,
-    seq_key, unattended_choice,
+    Claim, ClaimBy, Ended, Failure, Item, ItemRefusal, ItemState, Link, LinkKind, LinkNote,
+    MAX_LINK_NOTES, NO_SECRET, Priority, PullsEntry, QUEUES_NAMESPACE, Stamp, Unattended,
+    UnattendedFrom, check_fields, item_inputs, item_key, item_prefix, oldest_takeable, parse_pulls,
+    parse_pulls_entry, queue_unattended, secret_field, seq_key, unattended_choice,
 };
 pub use schedule::{
     EffectiveSchedule, GuardFigure, ProfileSchedule, Schedule, ScheduleLayer, SlotDecision,

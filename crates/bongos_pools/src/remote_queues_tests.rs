@@ -1,13 +1,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bongos_pools_model::{ClaimBy, ItemState};
+use bongos_pools_model::{ClaimBy, Item, ItemState, Link, LinkKind, Stamp};
 use bongos_project_repo::StateError;
 use bongos_project_repo_model::authority::{Provenance, RetryPolicy};
 use gpui::TestAppContext;
 
 use crate::remote_ledgers::ledger_key;
-use crate::remote_queues::{QueueRecord, RemoteQueueStore, RemoteQueueView, queue_key};
+use crate::remote_queues::{QueueRecord, RemoteItem, RemoteQueueStore, RemoteQueueView, queue_key};
 use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
 
 const QUEUE: &str = "fixes";
@@ -270,4 +270,49 @@ async fn an_item_taken_by_a_quiet_engine_is_shown_stale_with_its_holder_and_neve
         laptop.view(QUEUE).await.unwrap().items[0].holder,
         Some(engine("laptop"))
     );
+}
+
+#[test]
+fn a_record_round_trips_an_item_with_links() {
+    let stamp = Stamp {
+        by: "kim".to_string(),
+        at: "2026-03-02T09:00:00Z".to_string(),
+    };
+    let link = |kind, id: &str, started| Link {
+        kind,
+        id: id.to_string(),
+        name: id.to_string(),
+        started,
+        added: stamp.clone(),
+    };
+    let item = Item {
+        id: "0190item".to_string(),
+        queue: QUEUE.to_string(),
+        seq: 1,
+        fields: fields("t"),
+        state: ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: stamp.clone(),
+        ended: None,
+        unattended: None,
+        refused: None,
+        before: vec![
+            link(LinkKind::Task, "0190task", true),
+            link(LinkKind::Item, "0190other", false),
+        ],
+        after: vec![link(LinkKind::Task, "0190next", false)],
+        link_notes: Vec::new(),
+    };
+    let mut item = item;
+    item.push_note("linked", "2026-03-02T09:00:00Z");
+    let record = QueueRecord {
+        sequence: 2,
+        items: vec![RemoteItem { holder: None, item }],
+    };
+    let body = toml::to_string(&record).unwrap();
+    assert_eq!(body.matches("started").count(), 1);
+    let back: QueueRecord = toml::from_str(&body).unwrap();
+    assert_eq!(back, record);
 }
