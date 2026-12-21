@@ -50,7 +50,6 @@ crates/context_server/src/oauth.rs zed.dev
 
 # ACP registry and docs link (Question 2). The registry host is deliberately absent from the bongos_net block list, so
 # the guard passes requests to it; blocking it is one more entry in BLOCKED_HOSTS
-crates/agent_ui/src/agent_configuration.rs agentclientprotocol.com
 crates/project/src/agent_registry_store.rs cdn.agentclientprotocol.com
 crates/settings_ui/src/pages/external_agents_page.rs agentclientprotocol.com
 
@@ -65,7 +64,6 @@ assets/settings/initial_local_settings.json zed.dev
 assets/settings/initial_server_settings.json zed.dev
 assets/settings/initial_tasks.json zed.dev
 assets/settings/initial_user_settings.json zed.dev
-crates/agent_ui/src/ui/mention_crease.rs zed.dev
 crates/debugger_ui/src/debugger_panel.rs zed.dev
 crates/editor/src/hover_links.rs zed.dev
 crates/extension_api/src/extension_api.rs zed.dev
