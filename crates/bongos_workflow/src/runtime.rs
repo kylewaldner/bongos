@@ -84,7 +84,9 @@ use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
 use crate::env_waits::{NodeGo, StartGateQueue, WaitDue};
 use crate::fan_placement::{self, FanNews, FanPlacement, FanSpec, Placed};
-use crate::gate_policy::{BY_POLICY, GateFacts, GateRuleSource, closing_rule};
+use crate::gate_policy::{
+    BY_POLICY, GateClose, GateFacts, GateRuleSource, UNATTENDED_REASON, closing_rule,
+};
 use crate::graph_edits::{
     GRAPH_EDITS_OFF, GraphEditReceipt, graph_edit_fields, refs_of_others, refused_detail,
     run_end_batches,
@@ -1036,15 +1038,21 @@ impl<R: Runner> Runtime<R> {
         self.fan_placement = Some(placement);
     }
 
-    /// The rule that closes the gate about to open on `key` of run `index`, described; `None`
-    /// when it asks: no source, the key's node has no gate of its own, the run's record was not
-    /// read, or no rule matches.
-    fn gate_policy(&self, index: usize, key: &NodeKey) -> Option<String> {
+    /// How the gate about to open on `key` of run `index` closes (a matching rule, else the
+    /// project's unattended approvals); `None` when it asks: no source, the key's node has no
+    /// gate of its own, the run's record was not read, or nothing closes it.
+    fn gate_policy(&self, index: usize, key: &NodeKey) -> Option<GateClose> {
         let source = self.gate_rules.as_ref()?;
         let run = &self.runs[index];
         run.definition.node(&key.node)?.gate.as_ref()?;
         let facts = run.binding.as_ref()?.setup.gate.as_ref()?;
-        closing_rule(&source.rules(&run.id), facts, &key.node)
+        let unattended = source.unattended(&run.id);
+        closing_rule(
+            &source.rules(&run.id),
+            facts,
+            &key.node,
+            unattended.as_deref(),
+        )
     }
 
     /// Asks `admission` before every start of a key from now on ([`NodeAdmission`]).
@@ -2762,21 +2770,36 @@ impl<R: Runner> Runtime<R> {
                     .unwrap_or_default();
                 let opened = Event::GateOpened {
                     key: key.clone(),
-                    question,
+                    question: question.clone(),
                     person_only: false,
                 };
                 match self.gate_policy(index, &key) {
-                    // A matching rule: the gate opens and closes in one write, so a log that ends
-                    // after the open alone replays as an open gate that asks.
-                    Some(rule) => self.runs[index].append_all(vec![
-                        opened,
-                        Event::GateClosed {
-                            key,
+                    // A close by policy: the gate opens and closes in one write, so a log that
+                    // ends after the open alone replays as an open gate that asks. An unattended
+                    // close also records the decision, for a person to review later.
+                    Some(close) => {
+                        let mut events = vec![opened];
+                        events.push(Event::GateClosed {
+                            key: key.clone(),
                             by: BY_POLICY.to_string(),
                             edit: None,
-                            comment: Some(rule),
-                        },
-                    ]),
+                            comment: Some(close.comment.clone()),
+                        });
+                        if close.unattended {
+                            events.push(Event::DecisionRecorded {
+                                key,
+                                decision_id: bongos_work_model::new_id(),
+                                decision: bongos_workflow_model::record::DecisionEntry {
+                                    question,
+                                    options: vec!["approve".to_string(), "cancel".to_string()],
+                                    default: "approve".to_string(),
+                                    why: UNATTENDED_REASON.to_string(),
+                                },
+                                resumes: false,
+                            });
+                        }
+                        self.runs[index].append_all(events)
+                    }
                     None => self.runs[index].append(opened),
                 }
             }
