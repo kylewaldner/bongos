@@ -27,7 +27,6 @@ use bongos_hosted_model::fan::{
     self, Failure, FanRequest, FanResult, IndexState, branch_ref, head_ref, request_record,
     result_record,
 };
-use bongos_hosted_model::plan::{HostedPlan, SecretRole};
 use bongos_project_profile_model::format::Variable;
 use bongos_project_repo_model::DeclaredRepository;
 use bongos_project_repo_model::authority::RecordKey;
@@ -159,28 +158,6 @@ impl BranchEnd {
 /// The local branch the node of `index` works on in `round`.
 pub fn local_branch(id: &str, index: u32, round: u32) -> String {
     format!("bongos-fan/{id}/branch-{index}-r{round}")
-}
-
-/// The secret names a branch job's engine reads for the request on `repository`: the project
-/// token and the project repository's URL (the records) and that code repository's token (the
-/// head fetch and the branch push). Exactly what a lane job's engine holds for one task (65), and
-/// no Actions credential, wake token, read token or profile secret.
-pub fn engine_secrets(plan: &HostedPlan, repository: &str) -> BTreeSet<String> {
-    let token = plan
-        .repositories
-        .iter()
-        .find(|declared| declared.name == repository)
-        .map(|declared| declared.token.as_str());
-    plan.secrets
-        .iter()
-        .filter(|secret| secret.in_lane_env)
-        .filter(|secret| match secret.role {
-            SecretRole::ProjectToken | SecretRole::ProjectRepository => true,
-            SecretRole::RepositoryToken => Some(secret.name.as_str()) == token,
-            _ => false,
-        })
-        .map(|secret| secret.name.clone())
-        .collect()
 }
 
 /// The profile variable an environment edit stands for, as [`fan::branch_dropped`] reads it.

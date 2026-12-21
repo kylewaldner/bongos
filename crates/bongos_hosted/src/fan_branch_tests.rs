@@ -745,49 +745,6 @@ fn the_node_environment_holds_no_write_token_whatever_the_profile_binds() {
 }
 
 #[test]
-fn the_engine_token_set_is_a_lane_engines_and_no_more() {
-    let cases: [(Fixture, &str, &[&str]); 3] = [
-        (
-            host_is_project(),
-            "app",
-            &["APP_TOKEN", "PROJECT_REPOSITORY", "PROJECT_TOKEN"],
-        ),
-        (
-            private_with_host(),
-            "app",
-            &["APP_TOKEN", "PROJECT_REPOSITORY", "PROJECT_TOKEN"],
-        ),
-        (
-            private_with_host(),
-            "actions-host",
-            &["HOST_TOKEN", "PROJECT_REPOSITORY", "PROJECT_TOKEN"],
-        ),
-    ];
-    for (fixture, repository, expected) in cases {
-        let plan = fixture.build().unwrap();
-        let held = engine_secrets(&plan, repository);
-        let expected: BTreeSet<String> = expected.iter().map(|name| name.to_string()).collect();
-        assert_eq!(held, expected, "{repository}");
-        // A lane job's engine holds each of them in 65 (the lane workflow maps them into its env).
-        let lane: BTreeSet<&str> = plan.lane_env_names().into_iter().collect();
-        assert!(
-            held.iter().all(|name| lane.contains(name.as_str())),
-            "{held:?} {lane:?}"
-        );
-        // No Actions credential, wake token, read token, agent credential or profile secret.
-        for absent in [
-            "ACTIONS_TOKEN",
-            "WAKE_TOKEN",
-            "APP_READ_TOKEN",
-            "AGENT_TOKEN",
-            "DEPLOY_TOKEN",
-        ] {
-            assert!(!held.contains(absent), "{absent}");
-        }
-    }
-}
-
-#[test]
 fn the_branch_env_drops_by_name_and_keeps_the_rest_in_order() {
     let fixture = private_with_host();
     let repositories = declared_repositories(&fixture.project);

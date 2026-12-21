@@ -9,13 +9,14 @@
 //! clone `github prepare` made of the request's code repository (that repository's token, set for
 //! each git command alone), and the node through [`WorkflowEngine::run_detached_node`].
 //!
-//! The engine holds what a lane job's engine holds ([`fan_branch::engine_secrets`]). The node's
+//! The engine holds what the fan workflow maps into the job's environment, which is a lane job's
+//! less its Actions credential, read tokens and profile secrets. The node's
 //! environment is built from nothing but `PATH`, `HOME`, `LANG` and `TMPDIR` and the edits it is
 //! given, which are the profile's less every variable [`bongos_hosted_model::fan::branch_dropped`]
 //! drops ([`fan_branch::branch_env`]).
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
 
 use anyhow::{Context as _, Result, anyhow, bail};
@@ -36,7 +37,7 @@ use bongos_workflow::detached::{DetachedNode, DetachedOutcome, read_definition_d
 use bongos_workflow::worktrees::Git;
 use bongos_workflow::{RunFacts, WorkflowEngine, WorkflowsSettings};
 use bongos_workflow_model::inputs::{Input, InputValue};
-use bongos_workflow_model::{Definition, EnvEdit, NodeKey};
+use bongos_workflow_model::{Definition, EnvEdit, LayerDirs, NodeKey};
 use gpui::{App, Task};
 use serde_json::{Value, json};
 use settings::Settings as _;
@@ -52,7 +53,8 @@ const INPUT_SOURCE: &str = "fan request";
 
 /// The definition a branch runs, read before the sequence.
 struct BranchDefinition {
-    /// The commit it was read at (the project layer's), empty for a shipped or profile one.
+    /// The project layer's commit, whichever layer the definition resolved in (what the run's
+    /// attempt records as its definition commit); empty when no project layer was read.
     commit: String,
     definition: Definition,
     /// Its directory, absolute: [`DetachedNode::definition_dir`] joined to an absolute path is
@@ -98,17 +100,14 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
         let engine = engine.context("workflows are off (workflows.enabled)")?;
         let loaded = load(&repo, true).await?;
         let project = repo.location().id.clone();
-        let mut label_env: BTreeMap<String, Vec<EnvEdit>> = BTreeMap::new();
-        for kind in &loaded.plan.kinds {
-            let Some(lane) = LaneId::parse(&format!("{}-1", kind.name)) else {
-                continue;
-            };
+        let label_env = label_env_of(loaded.plan.kinds.iter().filter_map(|kind| {
+            let lane = LaneId::parse(&format!("{}-1", kind.name))?;
             let edits = profiles
                 .as_ref()
                 .map(|profiles| profiles.env(&project, &lane))
                 .unwrap_or_default();
-            label_env.entry(kind.label.clone()).or_insert(edits);
-        }
+            Some((kind.label.clone(), edits))
+        }));
         let store = PassState {
             state: remote.state.clone(),
         };
@@ -183,6 +182,26 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
     })
 }
 
+/// The profile's environment edits of a branch job of each runner label, from each hosted kind's
+/// label and edits. A request names its label, not its kind, so of kinds that share a label the
+/// branch keeps only the edits every one of them gives, in the first kind's order: a variable
+/// scoped to one kind never reaches the node of another, and a variable the kinds set differently
+/// is not set at all (the node sees it unset rather than with another kind's value).
+fn label_env_of(
+    kinds: impl IntoIterator<Item = (String, Vec<EnvEdit>)>,
+) -> BTreeMap<String, Vec<EnvEdit>> {
+    let mut out: BTreeMap<String, Vec<EnvEdit>> = BTreeMap::new();
+    for (label, edits) in kinds {
+        match out.get_mut(&label) {
+            Some(kept) => kept.retain(|edit| edits.contains(edit)),
+            None => {
+                out.insert(label, edits);
+            }
+        }
+    }
+    out
+}
+
 /// The declared code repositories of the plan, as [`bongos_hosted_model::fan::branch_dropped`]
 /// reads them (their token names).
 fn declared(plan: &HostedPlan) -> Vec<DeclaredRepository> {
@@ -229,12 +248,35 @@ fn definition_of(
             .map_err(|error| format!("the project's workflows: {error:#}"))?,
         )
     };
-    if let Some(layer) = &layer {
-        dirs.project = Some(layer.dir.clone());
-    }
     if let Some(definitions_dir) = definitions_dir {
         dirs.profile = Some(definitions_dir);
     }
+    let read = resolve_in(
+        dirs,
+        layer
+            .as_ref()
+            .map(|layer| (layer.dir.clone(), layer.commit.0.clone())),
+        request,
+    )?;
+    Ok((read, layer))
+}
+
+/// The definition `request` names in `dirs`, with the project layer `project` (its directory and
+/// commit) when one was materialized. The commit is the project layer's whichever layer the
+/// workflow resolves in, as a run's attempt records it ([`WorkflowEngine::dirs_at`]): empty only
+/// when no project layer was read.
+fn resolve_in(
+    mut dirs: LayerDirs,
+    project: Option<(PathBuf, String)>,
+    request: &FanRequest,
+) -> Result<BranchDefinition, String> {
+    let commit = match project {
+        Some((dir, commit)) => {
+            dirs.project = Some(dir);
+            commit
+        }
+        None => String::new(),
+    };
     let resolved = bongos_workflow::definitions::find_definition(&dirs, Some(&request.workflow))
         .map_err(|error| error.to_string())?;
     if resolved.layer.label() != request.layer {
@@ -245,18 +287,11 @@ fn definition_of(
         ));
     }
     let definition = read_definition_dir(&resolved.dir)?;
-    let commit = match (&layer, resolved.layer.label()) {
-        (Some(layer), "project") => layer.commit.0.clone(),
-        _ => String::new(),
-    };
-    Ok((
-        BranchDefinition {
-            commit,
-            definition,
-            dir: resolved.dir,
-        },
-        layer,
-    ))
+    Ok(BranchDefinition {
+        commit,
+        definition,
+        dir: resolved.dir,
+    })
 }
 
 /// The branch job's seams over this engine host. Each call blocks the branch's own thread.
@@ -279,19 +314,37 @@ impl HostBranch {
     }
 
     /// An empty work directory for the node, outside every repository.
-    fn work_dir(&self, run: &BranchRun) -> Result<PathBuf, String> {
-        let dir = self
-            .state_dir
+    fn work_dir(&self, run: &BranchRun) -> PathBuf {
+        self.state_dir
             .join(WORK_DIR)
-            .join(format!("{}-{}-r{}", run.id, run.index, run.round));
-        if std::fs::symlink_metadata(&dir).is_ok() {
-            std::fs::remove_dir_all(&dir)
-                .map_err(|error| format!("clearing {}: {error}", dir.display()))?;
-        }
-        std::fs::create_dir_all(&dir)
-            .map_err(|error| format!("creating {}: {error}", dir.display()))?;
-        Ok(dir)
+            .join(format!("{}-{}-r{}", run.id, run.index, run.round))
     }
+}
+
+/// Makes `dir` an empty directory and takes away what an earlier job of the same request, index
+/// and round left in `repository` on this machine: the worktree registration under `dir` is pruned
+/// and the local `branch` deleted, so `git worktree add -b` can create both again.
+fn fresh_work_dir(git: &Git, repository: &Path, dir: &Path, branch: &str) -> Result<(), String> {
+    if std::fs::symlink_metadata(dir).is_ok() {
+        std::fs::remove_dir_all(dir)
+            .map_err(|error| format!("clearing {}: {error}", dir.display()))?;
+    }
+    let run = |args: &[&str]| smol::block_on(git.run(repository, args));
+    run(&["worktree", "prune"]).map_err(|error| format!("pruning the worktrees: {error}"))?;
+    let local = format!("refs/heads/{branch}");
+    if run(&[
+        "rev-parse",
+        "--verify",
+        "--quiet",
+        "--end-of-options",
+        &local,
+    ])
+    .is_ok()
+    {
+        run(&["branch", "-D", "--end-of-options", branch])
+            .map_err(|error| format!("deleting the branch {branch}: {error}"))?;
+    }
+    std::fs::create_dir_all(dir).map_err(|error| format!("creating {}: {error}", dir.display()))
 }
 
 impl FanStore for HostBranch {
@@ -372,12 +425,13 @@ impl BranchHost for HostBranch {
                 }
             }
         }
-        let work_dir = match self.work_dir(run) {
-            Ok(dir) => dir,
-            Err(reason) => return NodeOutcome::Unavailable(reason),
-        };
+        let git = Git::new("git");
+        let work_dir = self.work_dir(run);
+        if let Err(reason) = fresh_work_dir(&git, &repository, &work_dir, &run.branch) {
+            return NodeOutcome::Unavailable(reason);
+        }
         let node = DetachedNode {
-            git: Git::new("git"),
+            git,
             repository,
             commit: run.head.clone(),
             branch: run.branch.clone(),

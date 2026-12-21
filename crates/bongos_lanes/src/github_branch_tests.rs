@@ -99,6 +99,199 @@ fn an_item_and_the_frozen_inputs_reach_the_node_as_a_run_gives_them() {
     );
 }
 
+const DEFINITION_TOML: &str = "schema = 1\n\
+name = \"ship\"\n\
+description = \"Ship\"\n\
+start = \"work\"\n\
+\n\
+[inputs]\n\
+goal = { type = \"text\", from = \"task.goal\" }\n\
+\n\
+[nodes.work]\n\
+kind = \"agent\"\n\
+purpose = \"Do the work\"\n\
+prompt = \"work.md\"\n\
+output = { summary = { type = \"text\" } }\n\
+routes = [{ to = \"done\" }]\n\
+\n\
+[ends.done]\n\
+kind = \"success\"\n";
+
+/// A layer directory holding the definition `ship`.
+fn layer_with_ship(root: &Path, layer: &str) -> PathBuf {
+    let dir = root.join(layer);
+    std::fs::create_dir_all(dir.join("ship")).unwrap();
+    std::fs::write(dir.join("ship").join("workflow.toml"), DEFINITION_TOML).unwrap();
+    dir
+}
+
+#[test]
+fn the_definition_commit_is_the_project_layers_whichever_layer_the_workflow_is_in() {
+    let root = tempfile::tempdir().unwrap();
+    let shipped = layer_with_ship(root.path(), "shipped");
+    let profile = layer_with_ship(root.path(), "profile");
+    let empty_project = root.path().join("empty-project");
+    std::fs::create_dir_all(&empty_project).unwrap();
+    let project = layer_with_ship(root.path(), "project");
+    let commit = "d".repeat(40);
+    let layered = |profile: Option<&PathBuf>| LayerDirs {
+        shipped: Some(shipped.clone()),
+        profile: profile.cloned(),
+        project: None,
+    };
+    // A shipped workflow of a project with a repository: the attempt recorded the project
+    // layer's commit, and so does the branch.
+    let shipped_request = FanRequest {
+        layer: "shipped".to_string(),
+        ..request()
+    };
+    let read = resolve_in(
+        layered(None),
+        Some((empty_project.clone(), commit.clone())),
+        &shipped_request,
+    )
+    .unwrap();
+    assert_eq!(read.commit, commit);
+    assert_eq!(read.dir, shipped.join("ship"));
+    assert_eq!(read.definition.name, "ship");
+    // A profile one too.
+    let profile_request = FanRequest {
+        layer: "profile".to_string(),
+        ..request()
+    };
+    let read = resolve_in(
+        layered(Some(&profile)),
+        Some((empty_project, commit.clone())),
+        &profile_request,
+    )
+    .unwrap();
+    assert_eq!(
+        (read.commit.as_str(), read.dir),
+        (commit.as_str(), profile.join("ship"))
+    );
+    // A project one.
+    let read = resolve_in(
+        layered(Some(&profile)),
+        Some((project.clone(), commit.clone())),
+        &request(),
+    )
+    .unwrap();
+    assert_eq!(
+        (read.commit.as_str(), read.dir),
+        (commit.as_str(), project.join("ship"))
+    );
+    // No project layer read: no commit.
+    let read = resolve_in(layered(None), None, &shipped_request).unwrap();
+    assert_eq!(read.commit, "");
+    // The workflow resolves in another layer than the request recorded.
+    let error = resolve_in(layered(None), Some((project, commit)), &shipped_request)
+        .err()
+        .unwrap();
+    assert_eq!(
+        error,
+        "the workflow is in the project layer here, not the shipped layer"
+    );
+}
+
+#[test]
+fn kinds_sharing_a_label_give_a_branch_only_the_edits_they_all_give() {
+    let set = |name: &str, value: &str| EnvEdit::Set {
+        name: name.to_string(),
+        value: value.to_string(),
+    };
+    let path = EnvEdit::PrependPath {
+        dirs: vec!["/opt/bin".into()],
+    };
+    let env = label_env_of([
+        (
+            "ubuntu-24.04".to_string(),
+            vec![
+                set("SHARED", "1"),
+                set("ONLY_IMPLEMENT", "x"),
+                path.clone(),
+                set("DIFFERS", "a"),
+            ],
+        ),
+        ("ubuntu-latest".to_string(), vec![set("OTHER", "y")]),
+        (
+            "ubuntu-24.04".to_string(),
+            vec![path.clone(), set("DIFFERS", "b"), set("SHARED", "1")],
+        ),
+    ]);
+    assert_eq!(
+        env,
+        BTreeMap::from([
+            ("ubuntu-24.04".to_string(), vec![set("SHARED", "1"), path]),
+            ("ubuntu-latest".to_string(), vec![set("OTHER", "y")]),
+        ])
+    );
+}
+
+fn git() -> Git {
+    Git::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+}
+
+fn run_git(dir: &Path, args: &[&str]) -> String {
+    smol::block_on(git().run(dir, args)).unwrap()
+}
+
+#[test]
+fn a_rerun_of_one_index_and_round_on_one_machine_can_add_its_worktree_again() {
+    let root = tempfile::tempdir().unwrap();
+    let repository = root.path().join("clone");
+    std::fs::create_dir_all(&repository).unwrap();
+    run_git(&repository, &["init", "--quiet"]);
+    run_git(
+        &repository,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.invalid",
+            "commit",
+            "--quiet",
+            "--allow-empty",
+            "-m",
+            "one",
+        ],
+    );
+    let head = run_git(&repository, &["rev-parse", "HEAD"]);
+    let branch = fan_branch::local_branch("f0123456789abcdef0123", 2, 1);
+    let dir = root.path().join("work");
+    let add = |dir: &Path| {
+        smol::block_on(git().run(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                &branch,
+                &dir.join("tree").to_string_lossy(),
+                &head,
+            ],
+        ))
+    };
+    // Nothing there yet.
+    fresh_work_dir(&git(), &repository, &dir, &branch).unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    add(&dir).unwrap();
+    std::fs::write(dir.join("records.json"), "{}").unwrap();
+    // The same index and round again: the old worktree and branch are in the way.
+    assert!(add(&dir).is_err());
+    fresh_work_dir(&git(), &repository, &dir, &branch).unwrap();
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let local = format!("refs/heads/{branch}");
+    assert!(
+        smol::block_on(git().run(&repository, &["rev-parse", "--verify", "--quiet", &local]))
+            .is_err()
+    );
+    add(&dir).unwrap();
+    assert_eq!(run_git(&dir.join("tree"), &["rev-parse", "HEAD"]), head);
+}
+
 fn request() -> FanRequest {
     let items = vec![json!("alpha")];
     FanRequest {
