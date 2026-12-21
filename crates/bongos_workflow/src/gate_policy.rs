@@ -6,8 +6,9 @@
 //! then, not from the commit the run's definition was read at: a rule withdrawn while a run is live
 //! asks at its next gate. A rule matches on the workflow's name, the run's layer, the attempt's
 //! definition hash, the node, and when it names one the task's repository. A failed read asks.
-//! Only a node's own gate is matched: the engine's gates and a built-in's start gate open by
-//! other paths and always ask. The whole of it is off while `github_lanes.enabled` is off, and then
+//! Only a node's own gate is matched by a rule: a built-in's start gate opens by another path and
+//! always asks, and the engine's run-end gates are settled without asking only by the project's
+//! unattended approvals ([`run_end_close`]), which an `ask` rule naming the gate overrides. The whole of it is off while `github_lanes.enabled` is off, and then
 //! every gate asks as before.
 
 #[cfg(any(test, feature = "test-support"))]
@@ -19,8 +20,10 @@ pub use bongos_project_repo_model::GateRule;
 pub use bongos_workflow_model::record::BY_POLICY;
 
 use bongos_project_repo::StateHandle;
+use bongos_workflow_model::FailureReason;
 
 use crate::project_sources::RunProjects;
+use crate::task_link::{DEPLOY_GATE, MERGE_GATE, REFUSED_GATE, TODO_GATE};
 
 /// What a run's gate is matched on besides its node, as the run's record has it.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -135,6 +138,46 @@ pub fn closing_rule(
                 _ => None,
             }
         }
+    }
+}
+
+/// The reason a run ends with when its `@deploy` gate would open under unattended approvals.
+pub const DEPLOY_NOT_CONFIRMED: &str = "deploy not confirmed";
+
+/// What one of the engine's run-end gates ([`crate::task_link`]) does instead of asking.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunEndClose {
+    /// `@merge` or `@todo`: it opens and closes by policy.
+    Close(GateClose),
+    /// `@refused` or `@deploy`: it does not open; the run ends failed with this reason and text.
+    /// Closing `@refused` would loop (a completion approved by it is refused again), and closing
+    /// `@deploy` would confirm a deploy nothing showed.
+    Fail(FailureReason, String),
+}
+
+/// How the run-end gate `gate` with `question` is settled without asking: only with the run's
+/// project switched on at `unattended`, and only when [`closing_rule`] would close it (the rules
+/// were read and no `ask` rule names it). `None` asks, as on main.
+pub fn run_end_close(
+    rules: &GateRules,
+    facts: &GateFacts,
+    gate: &str,
+    question: &str,
+    unattended: Option<&str>,
+) -> Option<RunEndClose> {
+    unattended?;
+    let close = closing_rule(rules, facts, gate, unattended)?;
+    match gate {
+        MERGE_GATE | TODO_GATE => Some(RunEndClose::Close(close)),
+        REFUSED_GATE => Some(RunEndClose::Fail(
+            FailureReason::UnfinishedWork,
+            question.to_string(),
+        )),
+        DEPLOY_GATE => Some(RunEndClose::Fail(
+            FailureReason::ClaimNotVerified,
+            DEPLOY_NOT_CONFIRMED.to_string(),
+        )),
+        _ => None,
     }
 }
 

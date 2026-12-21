@@ -13,9 +13,16 @@ use bongos_workflow_model::state_doc::{self, Paths, RunIdentity};
 use bongos_workflow_model::{RunState, parse};
 use gpui::TestAppContext;
 
+use std::sync::atomic::{AtomicUsize, Ordering};
+
 use super::*;
+use crate::builtin_merge::{MergeRefusal, MergeRequest};
+use crate::gate_policy::{BY_POLICY, DEPLOY_NOT_CONFIRMED, FixedGateRules, GateRule, GateRules};
 use crate::gates;
-use crate::task_link::{self, Completed, DEPLOY_GATE, MERGE_GATE, TODO_GATE, TODO_MOVED, gate_key};
+use crate::task_link::{
+    self, Completed, DEPLOY_GATE, MERGE_GATE, TODO_GATE, TODO_MOVED, TaskWrites, WriteCommand,
+    gate_key,
+};
 pub(super) use crate::test_world::{Linked, MemoryWrites, SharedRunner, auto_runner, linked};
 
 /// The leaf's todos: design (done), implement (open, `single`), ship (open, ships).
@@ -437,4 +444,253 @@ fn task_link_a_human_only_artifact_never_reaches_a_node() {
     assert!(system.contains("design.md"));
     assert!(system.contains("Goal: Add login"));
     assert!(hidden(&system), "{system}");
+}
+
+// The run-end gates with the run's project's unattended approvals switched on (the source set
+// on the engine's runtime): `@merge` and `@todo` close by policy with one pending decision each,
+// `@refused` and `@deploy` end the run failed instead of opening.
+
+const UNATTENDED_AT: &str = "0123456789abcdef0123";
+
+/// Switches unattended approvals on for every run of `linked`, with `rules` read.
+fn switch_on(linked: &Linked, rules: GateRules) -> FixedGateRules {
+    let source = FixedGateRules::new(rules);
+    source.set_unattended(Some(UNATTENDED_AT));
+    linked
+        .engine
+        .lifecycle()
+        .runtime_mut()
+        .set_gate_rules(Box::new(source.clone()));
+    source
+}
+
+/// The engine gates of `run`'s pending decisions, in order.
+fn decided(linked: &Linked, run: &str) -> Vec<String> {
+    let state = linked.engine.lifecycle().state(run).unwrap();
+    state
+        .decisions
+        .iter()
+        .map(|decision| decision.key.node.clone())
+        .collect()
+}
+
+/// The engine gates of `run` closed by policy, in order.
+fn closed_by_policy(linked: &Linked, run: &str) -> Vec<String> {
+    let state = linked.engine.lifecycle().state(run).unwrap();
+    state
+        .closed_gates
+        .iter()
+        .filter(|closed| closed.by == BY_POLICY)
+        .map(|closed| closed.key.node.clone())
+        .collect()
+}
+
+fn failure_of(linked: &Linked, run: &str) -> bongos_workflow_model::Failure {
+    let state = linked.engine.lifecycle().state(run).unwrap();
+    state.ended.unwrap().1.expect("a failure")
+}
+
+#[gpui::test]
+fn unattended_a_run_without_a_merge_node_merges_after_the_merge_gate_closes(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new();
+    three_todos(&mut world);
+    let linked = linked(&world, auto_runner(), cx);
+    switch_on(&linked, GateRules::Read(Vec::new()));
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+
+    assert_eq!(linked.status(&run), RunStatus::Succeeded);
+    assert!(linked.open_gates(&run).is_empty());
+    assert_eq!(closed_by_policy(&linked, &run), [MERGE_GATE]);
+    assert_eq!(decided(&linked, &run), [MERGE_GATE], "one pending decision");
+    // The merge went through the engine's merger, the landing every check judges.
+    assert_eq!(linked.merges.lock().unwrap().len(), 1);
+    assert_eq!(linked.writes.todo_states()[1].1, TodoState::Done);
+}
+
+#[gpui::test]
+fn unattended_a_refused_landing_after_the_merge_close_fails_the_run(cx: &mut TestAppContext) {
+    let mut world = World::new();
+    three_todos(&mut world);
+    let mut linked = linked(&world, auto_runner(), cx);
+    // The landing is refused (its checks did not approve it): the close approved nothing more.
+    linked.engine = linked
+        .engine
+        .clone()
+        .with_merger(Arc::new(|_: &MergeRequest| {
+            Err::<String, MergeRefusal>(MergeRefusal::NotFastForward)
+        }));
+    switch_on(&linked, GateRules::Read(Vec::new()));
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+
+    assert_eq!(linked.status(&run), RunStatus::Failed);
+    assert_eq!(
+        failure_of(&linked, &run).detail,
+        MergeRefusal::NotFastForward.to_string()
+    );
+    assert_eq!(decided(&linked, &run), [MERGE_GATE]);
+    assert_eq!(linked.writes.todo_states()[1].1, TodoState::Open);
+}
+
+#[gpui::test]
+fn unattended_a_todo_done_by_hand_closes_the_todo_gate_the_same_way(cx: &mut TestAppContext) {
+    let mut world = World::new();
+    three_todos(&mut world);
+    let linked = linked(&world, auto_runner(), cx);
+    switch_on(&linked, GateRules::Read(Vec::new()));
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked
+        .writes
+        .edit_leaf(|file| file.todos[1].state = TodoState::Done);
+    let before = linked.writes.leaf().file.unwrap().todos;
+    linked.drive(cx);
+
+    assert_eq!(linked.status(&run), RunStatus::Succeeded);
+    assert_eq!(closed_by_policy(&linked, &run), [MERGE_GATE, TODO_GATE]);
+    assert_eq!(decided(&linked, &run), [MERGE_GATE, TODO_GATE]);
+    assert_eq!(linked.writes.leaf().file.unwrap().todos, before);
+}
+
+const REFUSAL: &str = "login cannot ship before api is Done (it is In Progress)";
+
+/// Task writes through `inner` that refuse every todo completion with [`REFUSAL`], counting them.
+struct RefusingWrites {
+    inner: Arc<MemoryWrites>,
+    refused: AtomicUsize,
+}
+
+impl TaskWrites for RefusingWrites {
+    fn tree(&self, cx: &gpui::App) -> Option<Arc<WorkTree>> {
+        self.inner.tree(cx)
+    }
+
+    fn write(
+        &self,
+        ctx: bongos_work_model::commands::Context,
+        command: WriteCommand,
+        cx: &mut gpui::App,
+    ) -> gpui::Task<Result<bongos_work_model::commands::Change, WriteError>> {
+        let completes = {
+            let tree = self.inner.tree.lock().unwrap();
+            command(&tree, &ctx).is_ok_and(|change| change.entry.event == "todo done")
+        };
+        if completes {
+            self.refused.fetch_add(1, Ordering::SeqCst);
+            return gpui::Task::ready(Err(WriteError::Refused(REFUSAL.to_string())));
+        }
+        self.inner.write(ctx, command, cx)
+    }
+
+    fn merge_is_ship(&self, task: &Task, cx: &gpui::App) -> bool {
+        self.inner.merge_is_ship(task, cx)
+    }
+}
+
+#[gpui::test]
+fn unattended_a_persistent_refusal_ends_the_run_failed_without_looping(cx: &mut TestAppContext) {
+    let mut world = World::new();
+    three_todos(&mut world);
+    let mut linked = linked(&world, auto_runner(), cx);
+    let refusing = Arc::new(RefusingWrites {
+        inner: linked.writes.clone(),
+        refused: AtomicUsize::new(0),
+    });
+    linked.engine = linked.engine.clone().with_task_writes(refusing.clone());
+    switch_on(&linked, GateRules::Read(Vec::new()));
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+
+    assert_eq!(linked.status(&run), RunStatus::Failed);
+    assert!(
+        failure_of(&linked, &run).detail.contains(REFUSAL),
+        "{:?}",
+        failure_of(&linked, &run)
+    );
+    assert!(linked.open_gates(&run).is_empty(), "@refused never opens");
+    assert_eq!(closed_by_policy(&linked, &run), [MERGE_GATE]);
+    // No decision for the refusal, and the completion was tried once: no loop.
+    assert_eq!(decided(&linked, &run), [MERGE_GATE]);
+    assert_eq!(refusing.refused.load(Ordering::SeqCst), 1);
+    assert_eq!(linked.writes.todo_states()[1].1, TodoState::Open);
+}
+
+#[gpui::test]
+fn unattended_an_unconfirmed_deploy_ends_the_run_failed_and_leaves_the_ship_todo_open(
+    cx: &mut TestAppContext,
+) {
+    let mut world = ship_world();
+    world.leaf_file().todos[2].workflow = Some("single".to_string());
+    let linked = linked(&world, auto_runner(), cx);
+    switch_on(&linked, GateRules::Read(Vec::new()));
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+
+    assert_eq!(linked.status(&run), RunStatus::Failed);
+    assert_eq!(failure_of(&linked, &run).detail, DEPLOY_NOT_CONFIRMED);
+    assert!(linked.open_gates(&run).is_empty(), "@deploy never opens");
+    assert_eq!(decided(&linked, &run), [MERGE_GATE]);
+    assert_eq!(linked.merges.lock().unwrap().len(), 1, "merged once");
+    assert_eq!(linked.writes.todo_states()[2].1, TodoState::Open);
+}
+
+#[gpui::test]
+fn unattended_an_ask_rule_keeps_the_merge_gate_asking(cx: &mut TestAppContext) {
+    let mut world = World::new();
+    three_todos(&mut world);
+    let linked = linked(&world, auto_runner(), cx);
+    let source = switch_on(&linked, GateRules::Read(Vec::new()));
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    let rule = {
+        let lifecycle = linked.engine.lifecycle();
+        let record = lifecycle.record(&run).unwrap();
+        GateRule {
+            workflow: record.workflow.clone(),
+            layer: record.layer.clone(),
+            hash: record.attempts.last().unwrap().definition_hash.clone(),
+            node: MERGE_GATE.to_string(),
+            repository: None,
+            ask: true,
+        }
+    };
+    source.set(GateRules::Read(vec![rule]));
+    linked.drive(cx);
+
+    assert_eq!(linked.status(&run), RunStatus::WaitingOnYou);
+    assert_eq!(
+        linked.open_gates(&run),
+        [(
+            MERGE_GATE.to_string(),
+            task_link::MERGE_QUESTION.to_string()
+        )]
+    );
+    assert!(decided(&linked, &run).is_empty());
+    assert!(linked.merges.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn unattended_a_run_of_a_project_not_switched_on_asks_as_on_main(cx: &mut TestAppContext) {
+    let mut world = World::new();
+    three_todos(&mut world);
+    let linked = linked(&world, auto_runner(), cx);
+    // The engine's own source: another project is switched on, this run's is not.
+    linked
+        .engine
+        .set_unattended_approvals("another-project", Some(UNATTENDED_AT.to_string()));
+    let run = linked.start(StartRequest::new(LEAF), cx);
+    linked.drive(cx);
+
+    assert_eq!(linked.status(&run), RunStatus::WaitingOnYou);
+    assert_eq!(
+        linked.open_gates(&run),
+        [(
+            MERGE_GATE.to_string(),
+            task_link::MERGE_QUESTION.to_string()
+        )]
+    );
+    assert!(decided(&linked, &run).is_empty());
+    assert!(closed_by_policy(&linked, &run).is_empty());
+    assert!(linked.merges.lock().unwrap().is_empty());
 }
