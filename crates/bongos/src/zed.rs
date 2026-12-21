@@ -3354,7 +3354,6 @@ mod tests {
         multi_workspace_1
             .update(cx, |multi_workspace, _window, cx| {
                 assert_eq!(multi_workspace.workspaces().count(), 2);
-                assert!(multi_workspace.sidebar_open());
                 let workspace = multi_workspace.workspace().read(cx);
                 assert_eq!(
                     workspace
@@ -6483,20 +6482,110 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_new_workspace_has_no_sidebar(cx: &mut gpui::TestAppContext) {
-        let app_state = init_test(cx);
+    async fn test_no_sidebar_action_registers_and_no_keymap_names_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
         cx.update(init);
-        let project = Project::test(app_state.fs.clone(), [], cx).await;
-        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        cx.update(|cx| {
+            let sidebar_actions = cx
+                .all_action_names()
+                .iter()
+                .filter(|name| name.starts_with("multi_workspace::") && name.contains("Sidebar"))
+                .collect::<Vec<_>>();
+            assert!(
+                sidebar_actions.is_empty(),
+                "sidebar actions still registered: {sidebar_actions:?}"
+            );
+        });
 
+        let keymaps_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps");
+        let mut checked = 0;
+        for path in walkdir_json(&keymaps_dir) {
+            let text = std::fs::read_to_string(&path).unwrap();
+            for removed in [
+                "ToggleWorkspaceSidebar",
+                "FocusWorkspaceSidebar",
+                "CloseWorkspaceSidebar",
+            ] {
+                assert!(
+                    !text.contains(removed),
+                    "{} still binds {removed}",
+                    path.display()
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
+    #[gpui::test]
+    async fn test_directory_opened_from_an_open_window_joins_it(cx: &mut gpui::TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "first": { "a.txt": "" }, "second": { "b.txt": "" } }),
+            )
+            .await;
+
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/root/first"))],
+                app_state.clone(),
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+
+        // With the default `cli_default_open_behavior`, another directory joins the open window.
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/root/second"))],
+                app_state.clone(),
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
         cx.run_until_parked();
-
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+        let window = cx
+            .read(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .unwrap();
         window
-            .update(cx, |multi_workspace, _, _cx| {
-                assert!(multi_workspace.sidebar().is_none());
-                assert!(!multi_workspace.sidebar_open());
+            .update(cx, |multi_workspace, _, _| {
+                assert_eq!(multi_workspace.workspaces().count(), 2);
             })
             .unwrap();
+
+        // A window opened with `add_dirs_to_sidebar` off does not take the directory.
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root3"), json!({ "c.txt": "" }))
+            .await;
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/root3"))],
+                app_state.clone(),
+                workspace::OpenOptions {
+                    add_dirs_to_sidebar: false,
+                    ..Default::default()
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.windows().len()), 2);
     }
 
     #[gpui::test]
@@ -6596,7 +6685,7 @@ mod tests {
         });
         window
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -6804,7 +6893,7 @@ mod tests {
         });
         window1
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -6835,7 +6924,7 @@ mod tests {
         });
         window2
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -7099,7 +7188,7 @@ mod tests {
 
         window_a
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -7131,7 +7220,7 @@ mod tests {
 
         window_b
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -7309,7 +7398,7 @@ mod tests {
 
         window
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -7454,7 +7543,9 @@ mod tests {
             .await
             .expect("failed to open workspace");
 
-        window.update(cx, |mw, _, cx| mw.open_sidebar(cx)).unwrap();
+        window
+            .update(cx, |mw, _, cx| mw.retain_active_workspace(cx))
+            .unwrap();
 
         window
             .update(cx, |mw, window, cx| {
@@ -7596,7 +7687,9 @@ mod tests {
             .await
             .unwrap();
 
-        window.update(cx, |mw, _, cx| mw.open_sidebar(cx)).unwrap();
+        window
+            .update(cx, |mw, _, cx| mw.retain_active_workspace(cx))
+            .unwrap();
         cx.background_executor.run_until_parked();
 
         let project_key = ProjectGroupKey::new(None, PathList::new(&[path!("/my-project")]));

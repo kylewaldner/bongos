@@ -2838,7 +2838,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project1.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         multi_workspace.update_in(cx, |mw, _, cx| {
@@ -4620,8 +4620,6 @@ mod tests {
             MultiWorkspaceState {
                 active_workspace_id: Some(WorkspaceId(2)),
                 project_groups: vec![],
-                sidebar_open: true,
-                sidebar_state: None,
             },
         )
         .await;
@@ -4632,8 +4630,6 @@ mod tests {
             MultiWorkspaceState {
                 active_workspace_id: Some(WorkspaceId(3)),
                 project_groups: vec![],
-                sidebar_open: false,
-                sidebar_state: None,
             },
         )
         .await;
@@ -4671,23 +4667,57 @@ mod tests {
         // Should produce 3 results: window 10, window 20, and the orphan.
         assert_eq!(results.len(), 3);
 
-        // Window 10: active_workspace_id = 2 picks workspace 2 (paths /b), sidebar open.
+        // Window 10: active_workspace_id = 2 picks workspace 2 (paths /b).
         let group_10 = &results[0];
         assert_eq!(group_10.active_workspace.workspace_id, WorkspaceId(2));
         assert_eq!(group_10.state.active_workspace_id, Some(WorkspaceId(2)));
-        assert_eq!(group_10.state.sidebar_open, true);
 
-        // Window 20: active_workspace_id = 3 picks workspace 3 (paths /c), sidebar closed.
+        // Window 20: active_workspace_id = 3 picks workspace 3 (paths /c).
         let group_20 = &results[1];
         assert_eq!(group_20.active_workspace.workspace_id, WorkspaceId(3));
         assert_eq!(group_20.state.active_workspace_id, Some(WorkspaceId(3)));
-        assert_eq!(group_20.state.sidebar_open, false);
 
         // Orphan: no active_workspace_id, falls back to first workspace (id 4).
         let group_none = &results[2];
         assert_eq!(group_none.active_workspace.workspace_id, WorkspaceId(4));
         assert_eq!(group_none.state.active_workspace_id, None);
-        assert_eq!(group_none.state.sidebar_open, false);
+    }
+
+    #[gpui::test]
+    async fn test_old_multi_workspace_state_with_sidebar_fields_is_read_past(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let window = WindowId::from(11u64);
+        let kvp = cx.update(|cx| KeyValueStore::global(cx));
+        // A row written before the sidebar slot was deleted: both sidebar fields are present.
+        kvp.scoped("multi_workspace_state")
+            .write(
+                window.as_u64().to_string(),
+                r#"{"active_workspace_id":2,"sidebar_open":true,"project_group_keys":[],"sidebar_state":"{\"width\":300}"}"#
+                    .to_string(),
+            )
+            .await
+            .unwrap();
+
+        let session_workspaces = vec![
+            SessionWorkspace {
+                workspace_id: WorkspaceId(1),
+                location: SerializedWorkspaceLocation::Local,
+                paths: PathList::new(&["/a"]),
+                window_id: Some(window),
+            },
+            SessionWorkspace {
+                workspace_id: WorkspaceId(2),
+                location: SerializedWorkspaceLocation::Local,
+                paths: PathList::new(&["/b"]),
+                window_id: Some(window),
+            },
+        ];
+        let results = cx.update(|cx| read_serialized_multi_workspaces(session_workspaces, cx));
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].state.active_workspace_id, Some(WorkspaceId(2)));
+        assert_eq!(results[0].active_workspace.workspace_id, WorkspaceId(2));
     }
 
     #[gpui::test]
@@ -4795,7 +4825,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project1.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         multi_workspace.update_in(cx, |mw, _, cx| {
@@ -4894,7 +4924,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project1.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         multi_workspace.update_in(cx, |mw, _, cx| {
@@ -4995,7 +5025,7 @@ mod tests {
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project1.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         multi_workspace.update_in(cx, |mw, _, cx| {
@@ -5684,7 +5714,7 @@ mod tests {
             .add_window_view(|window, cx| MultiWorkspace::test_new(project_2.clone(), window, cx));
 
         multi_workspace.update(cx, |mw, cx| {
-            mw.open_sidebar(cx);
+            mw.retain_active_workspace(cx);
         });
 
         multi_workspace.update_in(cx, |mw, window, cx| {
@@ -5803,6 +5833,90 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_restored_window_cycles_its_workspaces_with_next_project(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        crate::tests::init_test(cx);
+        let fs = fs::FakeFs::new(cx.executor());
+        let dir_a = unique_test_dir(&fs, "restore-a").await;
+        let dir_b = unique_test_dir(&fs, "restore-b").await;
+        let project_a = Project::test(fs.clone(), [dir_a.as_path()], cx).await;
+        let project_b = Project::test(fs.clone(), [dir_b.as_path()], cx).await;
+
+        let (multi_workspace, cx) = cx
+            .add_window_view(|window, cx| MultiWorkspace::test_new(project_a.clone(), window, cx));
+        multi_workspace.update(cx, |mw, cx| mw.retain_active_workspace(cx));
+        let workspace_b = multi_workspace.update_in(cx, |mw, window, cx| {
+            mw.test_add_workspace(project_b.clone(), window, cx)
+        });
+        let tasks =
+            multi_workspace.update_in(cx, |mw, window, cx| mw.flush_all_serialization(window, cx));
+        cx.run_until_parked();
+        for task in tasks {
+            task.await;
+        }
+        cx.run_until_parked();
+
+        let session_id = multi_workspace
+            .read_with(cx, |mw, cx| mw.workspace().read(cx).session_id())
+            .unwrap();
+        let db = cx.update(|_, cx| WorkspaceDb::global(cx));
+        let session_workspaces = db
+            .last_session_workspace_locations(&session_id, None, fs.as_ref())
+            .await
+            .unwrap();
+        let mut multi_workspaces =
+            cx.update(|_, cx| read_serialized_multi_workspaces(session_workspaces, cx));
+        assert_eq!(multi_workspaces.len(), 1);
+        let serialized = multi_workspaces.pop().unwrap();
+        assert_eq!(
+            serialized.active_workspace.workspace_id,
+            workspace_b.read_with(cx, |ws, _| ws.database_id()).unwrap()
+        );
+        assert_eq!(serialized.state.project_groups.len(), 2);
+
+        let app_state =
+            multi_workspace.read_with(cx, |mw, cx| mw.workspace().read(cx).app_state().clone());
+        let restored: gpui::WindowHandle<MultiWorkspace> = cx
+            .update(|_, cx| {
+                cx.spawn(async move |mut cx| {
+                    crate::restore_multiworkspace(serialized, app_state, &mut cx).await
+                })
+            })
+            .await
+            .expect("restore_multiworkspace should succeed");
+        cx.run_until_parked();
+
+        // The restored window has its active workspace, keeps both project groups, and
+        // `NextProject` cycles whatever workspaces the window holds without leaving it.
+        let count = restored
+            .read_with(cx, |mw: &MultiWorkspace, _| mw.workspaces().count())
+            .unwrap();
+        assert!(count >= 1);
+        assert_eq!(
+            restored
+                .read_with(cx, |mw: &MultiWorkspace, _| mw.project_group_keys().len())
+                .unwrap(),
+            2
+        );
+        let mut seen = Vec::new();
+        for _ in 0..count {
+            restored
+                .update(cx, |mw, window, cx| mw.cycle_workspace(true, window, cx))
+                .unwrap();
+            cx.run_until_parked();
+            seen.push(
+                restored
+                    .read_with(cx, |mw: &MultiWorkspace, _| mw.workspace().entity_id())
+                    .unwrap(),
+            );
+        }
+        seen.sort();
+        seen.dedup();
+        assert_eq!(seen.len(), count, "NextProject reaches every workspace");
+    }
+
+    #[gpui::test]
     async fn test_remove_project_group_falls_back_to_neighbor(cx: &mut gpui::TestAppContext) {
         crate::tests::init_test(cx);
 
@@ -5821,7 +5935,7 @@ mod tests {
         let (multi_workspace, cx) = cx
             .add_window_view(|window, cx| MultiWorkspace::test_new(project_a.clone(), window, cx));
 
-        multi_workspace.update(cx, |mw, cx| mw.open_sidebar(cx));
+        multi_workspace.update(cx, |mw, cx| mw.retain_active_workspace(cx));
 
         let workspace_b = multi_workspace.update_in(cx, |mw, window, cx| {
             mw.test_add_workspace(project_b.clone(), window, cx)
@@ -5928,7 +6042,7 @@ mod tests {
         let (multi_workspace, cx) = cx
             .add_window_view(|window, cx| MultiWorkspace::test_new(project_a.clone(), window, cx));
 
-        multi_workspace.update(cx, |mw, cx| mw.open_sidebar(cx));
+        multi_workspace.update(cx, |mw, cx| mw.retain_active_workspace(cx));
 
         let workspace_b = multi_workspace.update_in(cx, |mw, window, cx| {
             mw.test_add_workspace(project_b.clone(), window, cx)
