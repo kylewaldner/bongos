@@ -609,6 +609,7 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
         Ok(crate::fan_seam::SeamParts {
             store: Box::new(PassState {
                 state: state.clone(),
+                code: None,
             }),
             git: Box::new(crate::fan_seam::RepositoryGit::new(
                 git_dir,
