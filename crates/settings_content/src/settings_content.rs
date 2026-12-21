@@ -2176,6 +2176,10 @@ pub struct QueuesSettingsContent {
     ///
     /// Default: 10
     pub failures_kept: Option<u32>,
+    /// Whether queue items link to each other and to what they were made from; off by default.
+    ///
+    /// Default: false
+    pub links: Option<bool>,
 }
 
 /// Settings for triggers.
