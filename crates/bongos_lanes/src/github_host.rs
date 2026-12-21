@@ -2762,7 +2762,7 @@ async fn run(
     enabled: bool,
 ) -> Result<String, Refusal> {
     let local = in_transaction(repo).await;
-    let loaded = if !local && matches!(verb, "requirements" | "status") {
+    let mut loaded = if !local && matches!(verb, "requirements" | "status") {
         Some(load(repo, enabled).await.map_err(|error| Refusal {
             code: 1,
             message: format!("{error:#}"),
@@ -2770,6 +2770,21 @@ async fn run(
     } else {
         None
     };
+    if verb == "status"
+        && let Some(loaded) = loaded.as_mut()
+    {
+        // Blocking, so `loaded` is not held across an await.
+        let records = smol::block_on(read_status_records(
+            repo,
+            &planned_kinds(loaded),
+            fan_cap(loaded),
+        ))
+        .map_err(|error| Refusal {
+            code: 1,
+            message: format!("{error:#}"),
+        })?;
+        loaded.live = Some(live_counts(loaded, &records));
+    }
     answer(
         verb,
         args,
@@ -2956,5 +2971,75 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
             "shipped" => bongos_workflow::definitions::shipped_definition_hash(workflow),
             _ => None,
         }),
+        live: None,
     })
+}
+
+/// The one fresh read `status` shows: the last pass, the last verify, every lane slot of
+/// `planned` (kind and cap) and, with a `fan_cap` above 0, the fan requests with their results.
+/// The word and the window both count from it, so they agree.
+pub async fn read_status_records(
+    repo: &ProjectRepo,
+    planned: &[(String, u32)],
+    fan_cap: u32,
+) -> Result<Records> {
+    let keys = bongos_hosted::github_words::status_keys(planned);
+    let mut records = records_of(
+        repo.read_fresh(&keys)
+            .await
+            .context("reading the shared state")?,
+    );
+    if fan_cap == 0 {
+        return Ok(records);
+    }
+    let Some(system) = repo.opened_authority() else {
+        return Ok(records);
+    };
+    let SharedWrites::Remote(state) = system.shared() else {
+        return Ok(records);
+    };
+    // The list sees the records the fresh read above mirrored.
+    let fan_keys: Vec<RecordKey> = state
+        .list(RecordKind::Hosted)
+        .await
+        .context("listing the fan records")?
+        .into_iter()
+        .filter(|key| {
+            matches!(key, RecordKey::Hosted(name)
+                if bongos_hosted_model::fan::parse_record_name(name).is_some())
+        })
+        .collect();
+    if !fan_keys.is_empty() {
+        let fan = repo
+            .read_fresh(&fan_keys)
+            .await
+            .context("reading the fan records")?;
+        records.extend(records_of(fan));
+    }
+    Ok(records)
+}
+
+/// The live counts of `loaded`'s plan from `records` ([`read_status_records`]).
+pub fn live_counts(loaded: &Loaded, records: &Records) -> bongos_hosted::github_words::LiveCounts {
+    let planned: Vec<(String, u32)> = planned_kinds(loaded);
+    bongos_hosted::github_words::LiveCounts::from_records(&planned, fan_cap(loaded), records)
+}
+
+/// The `caps.fan_out` of `loaded`'s plan; 0 when the plan has no fan file.
+pub fn fan_cap(loaded: &Loaded) -> u32 {
+    if loaded.plan.has_fan_file() {
+        loaded.plan.caps.fan_out
+    } else {
+        0
+    }
+}
+
+/// The hosted kinds of `loaded`'s plan with their caps.
+pub fn planned_kinds(loaded: &Loaded) -> Vec<(String, u32)> {
+    loaded
+        .plan
+        .kinds
+        .iter()
+        .map(|kind| (kind.name.clone(), kind.cap))
+        .collect()
 }
