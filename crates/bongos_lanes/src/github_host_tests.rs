@@ -618,6 +618,7 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
         repo: RepoRef::parse("owner/project").unwrap(),
         git_ref: "main".into(),
         call: CallOptions::default(),
+        queues: Vec::new(),
     };
     let report = bongos_hosted::dispatch::run_pass(
         &Held(records),
