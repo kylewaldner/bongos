@@ -45,6 +45,7 @@ pub mod nodes;
 mod participant;
 mod project_pools;
 mod project_store;
+pub mod queue_links;
 pub mod queues;
 mod queues_exporter;
 mod read_modes;
@@ -130,6 +131,7 @@ pub use project_store::{
     POOL_KEY_PREFIX, POOLS_NAMESPACE, ProjectPoolsReader, ProjectStore, TABLE_KEY,
     read_project_table,
 };
+pub use queue_links::{LINKS_OFF, LinkRefusal, LinkTasks, Links, TasksSource};
 pub use queues::{
     CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, PushRefused, QUEUE_WORK, QueueBook, QueueClaims,
     QueueClaimsSource, QueueEvent, QueueEvents, QueueLimits, QueuePulls, Queues, QueuesParts,
@@ -643,6 +645,8 @@ mod pools_tests;
 mod project_store_tests;
 #[cfg(test)]
 mod queue_ends_tests;
+#[cfg(test)]
+mod queue_links_tests;
 #[cfg(test)]
 mod queue_recovery_tests;
 #[cfg(test)]

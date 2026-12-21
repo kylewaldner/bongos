@@ -64,6 +64,9 @@ use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
 use gpui::{App, Global};
 
 use crate::lanes::{ArrivedCheck, ArrivedFirst};
+use crate::queue_links::{
+    LINKS_OFF, LinkRefusal, LinkTasks, Links, TasksSource, add_links, link_refusal,
+};
 use crate::remote_queues::RemoteQueueStore;
 
 /// The kind of the work a queue item gives a lane (`AssignedWork::Extension`).
@@ -756,13 +759,19 @@ fn count_failure(
     }
 }
 
-/// Writes, in `tx`, an open item with `fields` at the end of `queue`, pushed by `by` at `at`, and
-/// the queue's sequence number; the fields are not checked here ([`Queues::check_push`] does).
+/// Writes, in `tx`, an open item with `fields` and `links` at the end of `queue`, pushed by `by`
+/// at `at`, and the queue's sequence number; the fields are not checked here
+/// ([`Queues::check_push`] does). The links are resolved and checked against the queue's items as
+/// this transaction reads them ([`add_links`]); a refusal is a [`LinkRefusal`] error, and the
+/// transaction then writes nothing.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_in(
     tx: &mut StateTx,
     queue: &str,
     fields: BTreeMap<String, String>,
     unattended: Option<bool>,
+    links: &Links,
+    tasks: &LinkTasks,
     by: &str,
     at: String,
 ) -> Result<Item> {
@@ -771,7 +780,7 @@ pub(crate) fn push_in(
         _ => 0,
     };
     let seq = last + 1;
-    let item = Item {
+    let mut item = Item {
         id: bongos_work_model::new_id(),
         queue: queue.to_string(),
         seq,
@@ -791,6 +800,11 @@ pub(crate) fn push_in(
         after: Vec::new(),
         link_notes: Vec::new(),
     };
+    if !links.is_empty() {
+        let items = read_items(&tx.as_read().kv(QUEUES_NAMESPACE), queue)?;
+        let added = item.pushed.clone();
+        add_links(&mut item, links, &items, tasks, &added).map_err(LinkRefusal)?;
+    }
     let seq_value = i64::try_from(seq).context("the sequence of the queue ran out")?;
     tx.kv(QUEUES_NAMESPACE)
         .put(&seq_key(queue), toml::Value::Integer(seq_value))?;
@@ -811,6 +825,19 @@ pub enum PushRefused {
     Patterns(String),
     /// The store could not be written.
     Store(String),
+    /// The links are off, name nothing, or contradict each other or what they link; the reason.
+    Links(String),
+}
+
+impl PushRefused {
+    /// The refusal of a write that failed with `error`: its links' refusal when they refused it,
+    /// the store's error otherwise.
+    fn of_write(error: anyhow::Error) -> PushRefused {
+        match link_refusal(&error) {
+            Some(reason) => PushRefused::Links(reason),
+            None => PushRefused::Store(format!("{error:#}")),
+        }
+    }
 }
 
 impl fmt::Display for PushRefused {
@@ -827,6 +854,7 @@ impl fmt::Display for PushRefused {
                 write!(f, "the secret patterns do not compile: {error}")
             }
             PushRefused::Store(error) => write!(f, "writing the item: {error}"),
+            PushRefused::Links(reason) => f.write_str(reason),
         }
     }
 }
@@ -880,6 +908,10 @@ impl RemoteQueues {
 pub struct Queues {
     parts: QueuesParts,
     remote: Option<Arc<RemoteQueueStore>>,
+    /// The setting `queues.links`: while off, a push or link with links is refused.
+    links_on: bool,
+    /// The pick graph task links resolve against; with none only items can be linked.
+    tasks: Option<TasksSource>,
 }
 
 impl Queues {
@@ -887,6 +919,8 @@ impl Queues {
         Queues {
             parts,
             remote: None,
+            links_on: false,
+            tasks: None,
         }
     }
 
@@ -896,23 +930,68 @@ impl Queues {
         self
     }
 
+    /// Queues that take links (the setting `queues.links`) when `on`; off by default.
+    pub fn with_links(mut self, on: bool) -> Queues {
+        self.links_on = on;
+        self
+    }
+
+    /// Queues whose task links resolve against the graph `tasks` gives; with none (the default)
+    /// only items can be linked.
+    pub fn with_tasks(mut self, tasks: Option<TasksSource>) -> Queues {
+        self.tasks = tasks;
+        self
+    }
+
+    /// The tasks links resolve against now: the source's graph, with the slugs of the master
+    /// definitions.
+    fn link_tasks(&self) -> LinkTasks {
+        let graph = self.tasks.as_ref().and_then(|source| source());
+        LinkTasks::new(graph, &self.parts.writer.definitions())
+    }
+
+    fn check_links_on(&self, links: &Links) -> Result<(), PushRefused> {
+        if !links.is_empty() && !self.links_on {
+            return Err(PushRefused::Links(LINKS_OFF.to_string()));
+        }
+        Ok(())
+    }
+
     /// [`Queues::push`] on a project whose queues are on the remote authority: the checks are the
-    /// same, and the item lands in the remote queue, never in this process's store.
+    /// same, and the item lands in the remote queue, never in this process's store. The links are
+    /// checked against the remote queue as read for the swap that writes the item and its links;
+    /// a swap that fails queues nothing and says why.
     pub async fn push_shared(
         &self,
         queue: &str,
         fields: BTreeMap<String, String>,
         unattended: Option<bool>,
+        links: Links,
         by: &str,
     ) -> Result<Item, PushRefused> {
         let Some(remote) = &self.remote else {
-            return self.push(queue, fields, unattended, by);
+            return self.push(queue, fields, unattended, links, by);
         };
-        self.check_push(queue, &fields)?;
+        self.check_push(queue, &fields, &links)?;
+        let tasks = self.link_tasks();
         let item = remote
-            .enqueue_with(queue, &bongos_work_model::new_id(), fields, unattended, by)
+            .enqueue_linked(
+                queue,
+                &bongos_work_model::new_id(),
+                fields,
+                unattended,
+                by,
+                |item, items| {
+                    if links.is_empty() {
+                        return Ok(());
+                    }
+                    let added = item.pushed.clone();
+                    add_links(item, &links, items, &tasks, &added)
+                        .map_err(|reason| anyhow::Error::new(LinkRefusal(reason)))
+                },
+            )
             .await
-            .map_err(|error| PushRefused::Store(format!("{error:#}")))?;
+            .map_err(PushRefused::of_write)?;
         log::info!(
             "queues: {by} pushed item {} onto {queue} of {} on the remote",
             item.seq,
@@ -922,21 +1001,29 @@ impl Queues {
     }
 
     /// Pushes an item with `fields` (by name, as text) onto `queue`, by `by`; see the module
-    /// documentation. `unattended` is the item's own unattended choice, when given.
+    /// documentation. `unattended` is the item's own unattended choice, when given. `links` are
+    /// resolved and checked in the transaction that writes the item with them, so the check sees
+    /// the queue it writes over; a refusal writes nothing.
     pub fn push(
         &self,
         queue: &str,
         fields: BTreeMap<String, String>,
         unattended: Option<bool>,
+        links: Links,
         by: &str,
     ) -> Result<Item, PushRefused> {
         let parts = &self.parts;
-        self.check_push(queue, &fields)?;
+        self.check_push(queue, &fields, &links)?;
+        let tasks = if links.is_empty() {
+            LinkTasks::default()
+        } else {
+            self.link_tasks()
+        };
         let at = (parts.now)();
         let item = parts
             .writer
-            .transact(|tx| push_in(tx, queue, fields, unattended, by, at))
-            .map_err(|error| PushRefused::Store(format!("{error:#}")))?;
+            .transact(|tx| push_in(tx, queue, fields, unattended, &links, &tasks, by, at))
+            .map_err(PushRefused::of_write)?;
         log::info!(
             "queues: {by} pushed item {} onto {queue} of {}",
             item.seq,
@@ -946,13 +1033,16 @@ impl Queues {
     }
 
     /// Whether `fields` may be pushed onto `queue`: the queue is declared, the fields follow its
-    /// declaration and none holds a secret. Writes nothing.
+    /// declaration and none holds a secret, and `links` are given only while links are on (the
+    /// links themselves are checked in the write). Writes nothing.
     pub fn check_push(
         &self,
         queue: &str,
         fields: &BTreeMap<String, String>,
+        links: &Links,
     ) -> Result<(), PushRefused> {
         let parts = &self.parts;
+        self.check_links_on(links)?;
         let decl = parts
             .book
             .queue(&parts.project, queue)
@@ -1029,6 +1119,190 @@ impl Queues {
         Ok(item)
     }
 
+    /// `queue: link`: adds `links` to the item `reference` names (see [`Queues::find_item`]), by
+    /// `by`. The item must be open or claimed; links are only added, each checked with the item's
+    /// others against its queue in the one transaction that writes them. A refusal (links off,
+    /// an unknown reference, a closed item, a contradiction) is [`PushRefused::Links`] and
+    /// writes nothing.
+    pub fn link(&self, reference: &str, links: Links, by: &str) -> Result<Item, PushRefused> {
+        self.check_link(&links)?;
+        let (queue, seq) = self
+            .find_item(reference)
+            .map_err(|error| PushRefused::Links(format!("{error:#}")))?;
+        self.link_local(
+            &queue,
+            |item| item.seq == seq,
+            format!("queue {queue} has no item {seq}"),
+            links,
+            by,
+        )
+    }
+
+    /// `queue: link --own`: [`Queues::link`] on the item claimed by run `run` (the caller's
+    /// `BONGOS_RUN_ID`), in whichever queue it is.
+    pub fn link_own(&self, run: &str, links: Links, by: &str) -> Result<Item, PushRefused> {
+        self.check_link(&links)?;
+        let item = self
+            .all_items()
+            .map_err(|error| PushRefused::Store(format!("{error:#}")))?
+            .into_iter()
+            .find(|item| claimed_by_run(item, run))
+            .ok_or_else(|| PushRefused::Links(no_claim_of(run)))?;
+        self.link_local(
+            &item.queue,
+            |item| claimed_by_run(item, run),
+            no_claim_of(run),
+            links,
+            by,
+        )
+    }
+
+    /// [`Queues::link`] on a project whose queues are on the remote authority: the item is
+    /// changed in one swap of its queue's record, checked against that record as read. An item
+    /// is named `<queue>#<seq>` there.
+    pub async fn link_shared(
+        &self,
+        reference: &str,
+        links: Links,
+        by: &str,
+    ) -> Result<Item, PushRefused> {
+        let Some(remote) = &self.remote else {
+            return self.link(reference, links, by);
+        };
+        self.check_link(&links)?;
+        let (queue, seq) = self
+            .find_item(reference)
+            .map_err(|error| PushRefused::Links(format!("{error:#}")))?;
+        self.link_remote(
+            remote,
+            &queue,
+            |item| item.seq == seq,
+            format!("queue {queue} has no item {seq}"),
+            links,
+            by,
+        )
+        .await
+    }
+
+    /// [`Queues::link_own`] on a project whose queues are on the remote authority: the declared
+    /// queues are read for the item claimed by run `run`, which is then changed in one swap.
+    pub async fn link_own_shared(
+        &self,
+        run: &str,
+        links: Links,
+        by: &str,
+    ) -> Result<Item, PushRefused> {
+        let Some(remote) = &self.remote else {
+            return self.link_own(run, links, by);
+        };
+        self.check_link(&links)?;
+        let mut found = None;
+        for decl in self.parts.book.queues(&self.parts.project).iter() {
+            let view = remote
+                .view(&decl.name)
+                .await
+                .map_err(|error| PushRefused::Store(format!("{error:#}")))?;
+            if view
+                .items
+                .iter()
+                .any(|shown| claimed_by_run(&shown.item, run))
+            {
+                found = Some(decl.name.clone());
+                break;
+            }
+        }
+        let queue = found.ok_or_else(|| PushRefused::Links(no_claim_of(run)))?;
+        self.link_remote(
+            remote,
+            &queue,
+            |item| claimed_by_run(item, run),
+            no_claim_of(run),
+            links,
+            by,
+        )
+        .await
+    }
+
+    fn check_link(&self, links: &Links) -> Result<(), PushRefused> {
+        self.check_links_on(links)?;
+        if links.is_empty() {
+            return Err(PushRefused::Links(
+                "name a link to add (before or after)".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    fn link_stamp(&self, by: &str) -> Stamp {
+        Stamp {
+            by: by.to_string(),
+            at: (self.parts.now)(),
+        }
+    }
+
+    /// Adds `links` to the item of `queue` that `select` picks, in one transaction; `missing` is
+    /// the refusal when none is picked.
+    fn link_local(
+        &self,
+        queue: &str,
+        select: impl Fn(&Item) -> bool,
+        missing: String,
+        links: Links,
+        by: &str,
+    ) -> Result<Item, PushRefused> {
+        let tasks = self.link_tasks();
+        let added = self.link_stamp(by);
+        let item = self
+            .parts
+            .writer
+            .transact(|tx| {
+                let items = read_items(&tx.as_read().kv(QUEUES_NAMESPACE), queue)?;
+                let mut item = items
+                    .iter()
+                    .find(|item| select(item))
+                    .cloned()
+                    .ok_or(LinkRefusal(missing))?;
+                add_links(&mut item, &links, &items, &tasks, &added).map_err(LinkRefusal)?;
+                put_item(tx, &item)?;
+                Ok(item)
+            })
+            .map_err(PushRefused::of_write)?;
+        log::info!(
+            "queues: {by} linked item {} of {queue} of {}",
+            item.seq,
+            self.parts.project
+        );
+        Ok(item)
+    }
+
+    /// [`Queues::link_local`] on the remote queue `queue`, as one swap.
+    async fn link_remote(
+        &self,
+        remote: &RemoteQueueStore,
+        queue: &str,
+        select: impl Fn(&Item) -> bool,
+        missing: String,
+        links: Links,
+        by: &str,
+    ) -> Result<Item, PushRefused> {
+        let tasks = self.link_tasks();
+        let added = self.link_stamp(by);
+        let item = remote
+            .relink(queue, select, |item, items| {
+                add_links(item, &links, items, &tasks, &added)
+                    .map_err(|reason| anyhow::Error::new(LinkRefusal(reason)))
+            })
+            .await
+            .map_err(PushRefused::of_write)?
+            .ok_or(PushRefused::Links(missing))?;
+        log::info!(
+            "queues: {by} linked item {} of {queue} of {} on the remote",
+            item.seq,
+            self.parts.project
+        );
+        Ok(item)
+    }
+
     /// Changes item `seq` of `queue` with `change` in one transaction; nothing is written when
     /// `change` refuses.
     fn change_item(
@@ -1089,6 +1363,15 @@ impl Queues {
             .writer
             .read(|read| read_items(&read.kv(QUEUES_NAMESPACE), queue))
     }
+}
+
+/// Whether `item` is claimed by run `run`.
+fn claimed_by_run(item: &Item, run: &str) -> bool {
+    item.state == ItemState::Claimed && item.claim.as_ref().is_some_and(|claim| claim.run == run)
+}
+
+fn no_claim_of(run: &str) -> String {
+    format!("no queue item is claimed by run {run}")
 }
 
 pub fn state_name(state: ItemState) -> &'static str {
