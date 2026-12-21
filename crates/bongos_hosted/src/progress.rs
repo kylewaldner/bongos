@@ -126,6 +126,7 @@ pub fn build(input: &RunInput) -> Progress {
         branch_tip: input.branch_tip.clone(),
         phase,
         nodes,
+        fans: Vec::new(),
     }
 }
 

@@ -31,6 +31,7 @@ mod dry_run;
 mod engine_scope;
 mod env;
 mod exporter;
+pub mod fan_seam;
 mod gate_notify;
 mod github_branch;
 pub mod github_host;
@@ -249,6 +250,8 @@ mod engine_scope_tests;
 mod env_tests;
 #[cfg(test)]
 mod exporter_tests;
+#[cfg(test)]
+mod fan_seam_tests;
 #[cfg(test)]
 mod github_host_tests;
 #[cfg(test)]

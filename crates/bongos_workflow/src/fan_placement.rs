@@ -137,6 +137,87 @@ pub trait FanPlacement: Send {
     /// The run was cancelled, or ended after placing branches (a join that takes its first
     /// branch ends the rest): whatever of it is placed is given up. Called once per run.
     fn cancel(&mut self, run: &str);
+    /// A run loaded from disk (the engine restarted) has keys still placed under `fan`'s
+    /// request: the placement takes the request up again and tells its news as before, or
+    /// returns the keys it cannot follow. Called once per such fan, before its run's next step.
+    /// A placement that cannot adopt leaves the keys placed.
+    fn adopt(&mut self, fan: Adopt) {
+        let _ = fan;
+    }
+}
+
+/// A fan a run placed before the engine restarted, whose keys are still placed there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adopt {
+    pub run: String,
+    /// As in [`FanSpec::attempt`].
+    pub attempt: u32,
+    /// The request the fan was placed under.
+    pub request: String,
+    /// The fan-out instance.
+    pub fan: NodeKey,
+    /// The node each branch runs.
+    pub node: String,
+    /// The branch keys the fan placed, in branch order (finished ones among them).
+    pub keys: Vec<NodeKey>,
+    /// As in [`FanSpec::branch`].
+    pub branch: String,
+    /// As in [`FanSpec::repository`].
+    pub repository: String,
+}
+
+/// The fans of run `id` whose keys are still placed, as [`FanPlacement::adopt`] is handed them.
+pub(crate) fn adoptions(
+    id: &str,
+    events: &[bongos_workflow_model::Event],
+    binding: Option<&RunBinding>,
+    state: &RunState,
+) -> Vec<Adopt> {
+    if state.is_over() {
+        return Vec::new();
+    }
+    events
+        .iter()
+        .filter_map(|event| match event {
+            bongos_workflow_model::Event::FanPlaced { fan, request, keys } => {
+                Some((fan, request, keys))
+            }
+            _ => None,
+        })
+        .filter(|(_, request, keys)| {
+            keys.iter()
+                .any(|key| state.placed.get(key) == Some(*request))
+        })
+        .map(|(fan, request, keys)| Adopt {
+            run: id.to_string(),
+            attempt: attempt_of(binding),
+            request: request.clone(),
+            fan: fan.clone(),
+            node: keys.first().map(|key| key.node.clone()).unwrap_or_default(),
+            keys: keys.clone(),
+            branch: binding
+                .map(|binding| binding.worktree.branch.clone())
+                .unwrap_or_default(),
+            repository: binding.map(repository_of).unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The number the run's attempt directory is named with, 1 when it has none.
+fn attempt_of(binding: Option<&RunBinding>) -> u32 {
+    binding
+        .and_then(|binding| binding.attempt_dir.file_name()?.to_str()?.parse().ok())
+        .unwrap_or(1)
+}
+
+/// The task's primary repository (the first of its repositories), else its checkout's slug.
+fn repository_of(binding: &RunBinding) -> String {
+    binding
+        .setup
+        .repositories
+        .first()
+        .cloned()
+        .unwrap_or_else(|| binding.checkout.slug.clone())
 }
 
 /// What a placement is handed for the spread `fan` (branch keys `keys`) of run `run`, or why it
@@ -175,9 +256,7 @@ pub(crate) fn spec_for(
     let record = binding
         .and_then(|binding| std::fs::read_to_string(binding.run_dir.join(RUN_FILE)).ok())
         .and_then(|text| RunToml::parse(&text).ok());
-    let attempt = binding
-        .and_then(|binding| binding.attempt_dir.file_name()?.to_str()?.parse().ok())
-        .unwrap_or(1);
+    let attempt = attempt_of(binding);
     Ok(FanSpec {
         run: run.to_string(),
         attempt,
@@ -202,16 +281,7 @@ pub(crate) fn spec_for(
         branch: binding
             .map(|binding| binding.worktree.branch.clone())
             .unwrap_or_default(),
-        repository: binding
-            .map(|binding| {
-                binding
-                    .setup
-                    .repositories
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| binding.checkout.slug.clone())
-            })
-            .unwrap_or_default(),
+        repository: binding.map(repository_of).unwrap_or_default(),
     })
 }
 

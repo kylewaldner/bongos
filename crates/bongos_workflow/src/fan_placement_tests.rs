@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::fan_placement::{
-    self, FanNews, FanPlacement, FanSpec, Placed, set_spread_limit, static_check,
+    self, Adopt, FanNews, FanPlacement, FanSpec, Placed, set_spread_limit, static_check,
 };
 use crate::runtime::fake::FakeRunner;
 use crate::runtime::{RunSpec, Runtime};
@@ -52,6 +52,7 @@ struct Seam {
     specs: Vec<FanSpec>,
     news: Vec<FanNews>,
     cancelled: Vec<String>,
+    adopted: Vec<Adopt>,
 }
 
 #[derive(Clone, Default)]
@@ -87,6 +88,10 @@ impl FanPlacement for FakePlacement {
 
     fn cancel(&mut self, run: &str) {
         self.seam().cancelled.push(run.to_string());
+    }
+
+    fn adopt(&mut self, fan: Adopt) {
+        self.seam().adopted.push(fan);
     }
 }
 
@@ -635,6 +640,21 @@ fn a_reloaded_run_with_placed_keys_is_not_interrupted() {
         placement.seam().specs.len(),
         1,
         "a placed fan is never offered again"
+    );
+    // The reloaded run's fan is offered for adoption once, with its keys in branch order.
+    let adopted = placement.seam().adopted.clone();
+    assert_eq!(
+        adopted,
+        vec![Adopt {
+            run: RUN.to_string(),
+            attempt: 1,
+            request: "req-1".to_string(),
+            fan: NodeKey::new("split", 1),
+            node: "each".to_string(),
+            keys: keys(),
+            branch: String::new(),
+            repository: String::new(),
+        }]
     );
 }
 
