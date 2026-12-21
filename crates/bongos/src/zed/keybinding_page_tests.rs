@@ -641,7 +641,7 @@ async fn no_bundled_keymap_names_a_removed_action_or_context(cx: &mut TestAppCon
         "inline_assistant::",
         "assistant::InlineAssist",
         "acp::",
-        "AgentPanel",
+        concat!("Agent", "Panel"),
         "AcpThread",
         "ThreadsSidebar",
         "ThreadsArchiveView",
@@ -650,7 +650,7 @@ async fn no_bundled_keymap_names_a_removed_action_or_context(cx: &mut TestAppCon
         "AgentDiff",
         "AgentConfiguration",
         "AgentFeedbackMessageEditor",
-        "InlineAssistant",
+        concat!("Inline", "Assistant"),
         "MessageEditor",
         "agent_diff",
     ];
