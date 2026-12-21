@@ -1386,6 +1386,10 @@ impl Queues {
             ),
         })?;
         log::info!("queues: {by} closed item {seq} of {queue}: {reason}");
+        // A closed fix no longer holds the tasks it stopped; with no remote there is none held.
+        if let Some(remote) = &self.remote {
+            futures::executor::block_on(remote.release_held_tasks(&item));
+        }
         Ok(item)
     }
 

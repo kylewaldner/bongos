@@ -1549,3 +1549,106 @@ async fn an_old_notice_record_without_held_tasks_still_parses(_cx: &mut TestAppC
         "queue fixes: item 1 exhausted its attempts"
     );
 }
+
+/// This engine's queues on `remote`, by the test's clock, never sleeping between lost swaps.
+fn remote_store(
+    remote: &Arc<crate::remote_test_support::FakeRemote>,
+) -> Arc<crate::remote_queues::RemoteQueueStore> {
+    let clock = crate::remote_test_support::Clock::new();
+    Arc::new(crate::remote_queues::RemoteQueueStore::new(
+        crate::remote_test_support::engine("desk"),
+        remote.clone(),
+        Arc::new(move || clock.seconds()),
+        bongos_project_repo_model::authority::RetryPolicy::default(),
+        Arc::new(crate::remote_test_support::InstantWaiter),
+        600,
+    ))
+}
+
+/// Gives `item` a self-healing record (or none) and a `before` link to the stopped task `t1`.
+fn healing_fix(item: &mut Item, healing: bool) {
+    item.healing = healing.then(bongos_pools_model::Healing::default);
+    item.before = vec![crate::remote_queues_tests::task_before(
+        "t1",
+        true,
+        &item.pushed,
+    )];
+}
+
+#[gpui::test]
+async fn a_lane_settling_its_fix_done_releases_the_task_the_fix_held(cx: &mut TestAppContext) {
+    use crate::remote_queues_tests::{held_for, put_halted_for, released_by_fix};
+
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let remote = Arc::new(crate::remote_test_support::FakeRemote::default());
+    let remotes = crate::queues::RemoteQueues::default();
+    let desk = remote_store(&remote);
+    remotes.set("p", Some(desk.clone()));
+    let pulls = Arc::new(QueuePulls::new(book.clone(), clock()).with_remotes(remotes.clone()));
+    cx.update(|cx| bongos_lanes::PickExtensions::register(pulls, cx));
+    let fields =
+        std::collections::BTreeMap::from([("test".to_string(), "crates/a::b".to_string())]);
+    desk.enqueue("fixes", "id-1", fields, "kim").await.unwrap();
+    desk.change_items("fixes", "linking", |items| {
+        healing_fix(&mut items[0], true);
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+    put_halted_for(&remote, "t1", "fixes#1");
+    let _started = bench.start(cx).await;
+    let run = job_run(&bench, 1);
+    assert_eq!(held_for(&remote, "t1"), Some("fixes#1".to_string()));
+
+    set(&bench, &run, RunStatus::Succeeded, cx);
+
+    assert_eq!(stored(&bench.writer, 1).state, ItemState::Done);
+    let view = desk.view("fixes").await.unwrap();
+    assert_eq!(view.items[0].item.state, ItemState::Done);
+    assert!(
+        released_by_fix(&remote, "t1"),
+        "the task is free for a lane"
+    );
+}
+
+#[gpui::test]
+async fn closing_a_fix_by_hand_releases_the_task_it_held_only_under_a_remote_authority(
+    _cx: &mut TestAppContext,
+) {
+    use crate::remote_queues_tests::{held_for, put_halted_for, released_by_fix};
+
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    for seq in [1, 2, 3] {
+        put_item(&bench.writer, seq, &[("test", "t")]);
+        let mut item = stored(&bench.writer, seq);
+        healing_fix(&mut item, seq != 2);
+        put(&bench.writer, &item);
+    }
+
+    // A purely local project has no remote to release on: the close goes through quietly.
+    let local = queues("p", &bench.writer, &book);
+    assert_eq!(
+        local.close("fixes", 3, "kim", "fixed").unwrap().state,
+        ItemState::Closed
+    );
+
+    let remote = Arc::new(crate::remote_test_support::FakeRemote::default());
+    let shared = queues("p", &bench.writer, &book).with_remote(Some(remote_store(&remote)));
+    // An item without a self-healing record releases nothing.
+    put_halted_for(&remote, "t1", "fixes#2");
+    shared.close("fixes", 2, "kim", "fixed").unwrap();
+    assert_eq!(held_for(&remote, "t1"), Some("fixes#2".to_string()));
+
+    put_halted_for(&remote, "t1", "fixes#1");
+    let closed = shared.close("fixes", 1, "kim", "fixed").unwrap();
+
+    assert_eq!(closed.state, ItemState::Closed);
+    assert_eq!(
+        stored(&bench.writer, 1),
+        closed,
+        "the item's own write comes first"
+    );
+    assert!(released_by_fix(&remote, "t1"));
+}

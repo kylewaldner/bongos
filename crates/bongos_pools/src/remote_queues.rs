@@ -26,7 +26,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
-use bongos_pools_model::{Claim, ClaimBy, Item, ItemState, Stamp};
+use bongos_lanes::remote_claims::release_held;
+use bongos_lanes_model::TaskId;
+use bongos_pools_model::{Claim, ClaimBy, Item, ItemState, LinkKind, Stamp};
 use bongos_project_repo::{
     Decision, Fresh, RecordWrite, RetryWaiter, SharedState, SwapOutcome, swap_with_retry,
 };
@@ -549,7 +551,41 @@ impl RemoteQueueStore {
                 Ok(Some(()))
             })
             .await?;
+        if settled.is_some() {
+            self.release_held_tasks(item).await;
+        }
         Ok(settled.is_some())
+    }
+
+    /// Releases each task that the fix `item` held halted while it worked on it, now that the item
+    /// is written settled: for an item with a self-healing record that ended done or closed, every
+    /// stopped task it comes before ([`release_held`]). Nothing for any other item. A release that
+    /// fails is logged and the item stays settled; the task stays held for a later pass.
+    pub async fn release_held_tasks(&self, item: &Item) {
+        if item.healing.is_none() || !matches!(item.state, ItemState::Done | ItemState::Closed) {
+            return;
+        }
+        let name = format!("{}#{}", item.queue, item.seq);
+        for link in &item.before {
+            if link.kind != LinkKind::Task || !link.stopped {
+                continue;
+            }
+            let task = TaskId::new(&link.id);
+            let released = release_held(
+                self.state.as_ref(),
+                &task,
+                &name,
+                self.retry,
+                self.waiter.as_ref(),
+            )
+            .await;
+            if let Err(error) = released {
+                log::warn!(
+                    "queues: releasing task {} held by fix {name}: {error:#}",
+                    link.id
+                );
+            }
+        }
     }
 
     /// A person releases item `seq` of `queue`, whoever holds it and stale or not: it is open
