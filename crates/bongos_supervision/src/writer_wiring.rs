@@ -8,13 +8,15 @@
 //! starts the projects already held; while it is off every hook is inert (no snapshot, no watcher
 //! host, no alert routed).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::UNIX_EPOCH;
 
 use bongos_engine_host::WriterParticipant as _;
+use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::healing::{Filed, StopFacts, StopSink};
 use bongos_inbox_model::format::{Item, SUPPORTED_VERSION};
 use bongos_inbox_model::maildir;
 use bongos_lanes::status_from_read;
@@ -47,8 +49,8 @@ use crate::heal_store::StateWriterHealStore;
 use crate::heal_wiring::{HealContext, MainQueue};
 use crate::roll_rollout::INBOX_SOURCE;
 use crate::router_seams::{
-    ClientPresence, DesktopNotifier, EnvironmentSink, HealingOff, InboxAlert, InboxSink,
-    LoggingHealSink,
+    ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, HealingOff, InboxAlert,
+    InboxSink, LoggingHealSink,
 };
 use crate::router_store::{RouterStore, SUPERVISION_NAMESPACE, StateWriterStore};
 use crate::snapshot_writer::{Observed, ObservedRun};
@@ -600,6 +602,79 @@ impl DesktopNotifier for SystemDesktop {
     }
 }
 
+/// The sink of one project's fix queue.
+struct ProjectSink {
+    queue: String,
+    sink: Arc<Mutex<Box<dyn StopSink + Send>>>,
+}
+
+/// The fix queue the router files watcher stops in (D13), by project: the hosted stop sink
+/// (`bongos_lanes::github_host::stop_sink`) made on the main thread from the project's hosted
+/// settings each time they are read, only with `[self_healing] enabled` and a queue named. A
+/// project with none has self-healing off, so its router routes as before. Filing blocks (the
+/// sink may reach a remote authority); the router calls it from its pass, off the UI thread.
+#[derive(Default)]
+pub struct HostedFixQueue {
+    sinks: Mutex<BTreeMap<String, ProjectSink>>,
+}
+
+impl HostedFixQueue {
+    /// Remakes the sink of `project` from its hosted `settings` (`None`: no hosted settings).
+    pub fn refresh(&self, project: &str, settings: Option<&HostedSettings>, cx: &mut App) {
+        let made = settings
+            .map(|settings| &settings.self_healing)
+            .filter(|self_healing| self_healing.enabled)
+            .and_then(|self_healing| {
+                let queue = self_healing.queue.clone()?;
+                let sink = bongos_lanes::github_host::stop_sink(project, self_healing, cx)?;
+                Some(ProjectSink {
+                    queue,
+                    sink: Arc::new(Mutex::new(sink)),
+                })
+            });
+        let mut sinks = self.sinks.lock().unwrap_or_else(|error| error.into_inner());
+        match made {
+            Some(sink) => {
+                sinks.insert(project.to_string(), sink);
+            }
+            None => {
+                sinks.remove(project);
+            }
+        }
+    }
+
+    /// Remakes the sink of every project open here from its hosted settings as last read.
+    pub fn refresh_open(&self, cx: &mut App) {
+        let projects: Vec<String> = OpenProjectRepos::listed(cx)
+            .into_iter()
+            .map(|loaded| loaded.repo().location().id.clone())
+            .collect();
+        for project in projects {
+            let settings = bongos_lanes::github_host::last_hosted_settings(&project, cx);
+            self.refresh(&project, settings.as_ref(), cx);
+        }
+    }
+}
+
+impl FixQueueFiler for HostedFixQueue {
+    fn fix_queue(&self, project: &str) -> Option<String> {
+        let sinks = self.sinks.lock().unwrap_or_else(|error| error.into_inner());
+        sinks.get(project).map(|sink| sink.queue.clone())
+    }
+
+    fn file(&self, project: &str, stop: &StopFacts) -> Result<Filed, String> {
+        let sink = {
+            let sinks = self.sinks.lock().unwrap_or_else(|error| error.into_inner());
+            sinks.get(project).map(|sink| sink.sink.clone())
+        };
+        let Some(sink) = sink else {
+            return Err(format!("self-healing is off for {project}"));
+        };
+        let mut sink = sink.lock().unwrap_or_else(|error| error.into_inner());
+        sink.file(stop)
+    }
+}
+
 /// The inbox item of a supervision notice of `project`: grouped by its run when it is about one.
 pub fn inbox_item(project: &str, alert: &InboxAlert) -> Item {
     let run = alert.target.strip_prefix("run:").map(str::to_string);
@@ -650,8 +725,13 @@ pub fn context_inbox(context: &Arc<HealContext>) -> Arc<MaildirInbox> {
 }
 
 /// The router's base seams of this process, before the heal hub takes the healer and the healing
-/// policy. `window`: this process is a window (its own client).
-pub fn router_seams(window: bool, context: &Arc<HealContext>) -> RouterSeams {
+/// policy. `window`: this process is a window (its own client); `fix_queue`: where watcher stops
+/// are filed while self-healing is on.
+pub fn router_seams(
+    window: bool,
+    context: &Arc<HealContext>,
+    fix_queue: Arc<dyn FixQueueFiler>,
+) -> RouterSeams {
     RouterSeams {
         healing: Arc::new(HealingOff),
         healer: Arc::new(LoggingHealSink),
@@ -659,6 +739,7 @@ pub fn router_seams(window: bool, context: &Arc<HealContext>) -> RouterSeams {
         presence: Arc::new(ProcessPresence { window }),
         desktop: Arc::new(SystemDesktop),
         inbox: context_inbox(context),
+        fix_queue,
     }
 }
 
@@ -693,8 +774,16 @@ pub fn init_writer(window: bool, cx: &mut App) {
     // The window flag is set before `install`, whose background coordinator build reads it once.
     crate::heal_wiring::HealContext::global(cx).set_window(window);
     let context = crate::heal_wiring::install(cx);
+    // The fix queue follows the hosted settings: remade each time they are read (and differ).
+    let fix_queue = Arc::new(HostedFixQueue::default());
+    fix_queue.refresh_open(cx);
+    let observed = fix_queue.clone();
+    bongos_lanes::github_host::on_hosted_settings(
+        Rc::new(move |_, cx| observed.refresh_open(cx)),
+        cx,
+    );
     let wiring = HealHubGlobal::get(cx).router_wiring(RouterWiring {
-        seams: router_seams(window, &context),
+        seams: router_seams(window, &context, fix_queue),
         store_for: Rc::new(store_of),
     });
     let participant = SupervisionParticipant::new(Rc::new(EngineSnapshotSource))

@@ -2,18 +2,21 @@
 //! data, a desktop notification and `notices.md`.
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
+use bongos_hosted_model::healing::{Filed, StopFacts, StopSource};
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
-use bongos_supervision_model::router::WakeMode;
+use bongos_supervision_model::router::{
+    AlertRow, AlertState, RoutedTo, WakeMode, alert_key, fix_queue_owed, synthetic_alert_key,
+};
 use bongos_supervision_model::watchers::{Severity, Target, To};
 use tempfile::TempDir;
 
-use crate::alert_router::{Router, RouterConfig, RouterSeams, notices_path};
+use crate::alert_router::{PassStep, Router, RouterConfig, RouterSeams, notices_path, run_pass};
 use crate::notices::{InboxOff, NoticeFanout, promotion_notice};
 use crate::router_seams::{
-    ClientPresence, DesktopNotifier, EnvironmentSink, HealAlertSink, HealingPolicy, INBOX_KIND,
-    InboxAlert, InboxSink,
+    ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, FixQueueOff, HealAlertSink,
+    HealingPolicy, INBOX_KIND, InboxAlert, InboxSink,
 };
 use crate::router_store::{RouterCommit, RouterRows, RouterStore};
 use crate::sections::{SectionsInput, SupervisionSections};
@@ -51,10 +54,10 @@ struct Seams {
 }
 
 impl HealAlertSink for Seams {
-    fn alert(&self, _: &str, _: &bongos_supervision_model::router::AlertRow) {}
+    fn alert(&self, _: &str, _: &AlertRow) {}
 }
 impl EnvironmentSink for Seams {
-    fn alert(&self, _: &str, _: &bongos_supervision_model::router::AlertRow) {}
+    fn alert(&self, _: &str, _: &AlertRow) {}
 }
 impl HealingPolicy for Seams {
     fn healing_on(&self, _: &str, _: &str) -> bool {
@@ -131,6 +134,7 @@ fn without_the_inbox_a_heal_notice_a_promotion_and_an_alert_still_reach_the_pers
             presence: seams.clone(),
             desktop: seams.clone(),
             inbox: off,
+            fix_queue: Arc::new(FixQueueOff),
         },
     );
     router.set_store(Some(store.clone()));
@@ -183,6 +187,801 @@ fn without_the_inbox_a_heal_notice_a_promotion_and_an_alert_still_reach_the_pers
         assert!(
             sections.alerts.iter().any(|alert| alert.text == text),
             "{text}"
+        );
+    }
+}
+
+// D13: with self-healing on, the person alerts of six watchers (and an untaken halt) are filed in
+// the fix queue instead of telling the person.
+
+const FIX: &str = "fixes";
+
+/// A fix queue that dedupes stops by signature, as the real one does.
+#[derive(Default)]
+struct FakeQueue {
+    /// `Some(FIX)` while self-healing is on.
+    queue: Option<String>,
+    /// Items by signature: the item and its stops.
+    items: Mutex<Vec<(String, String, Vec<StopFacts>)>>,
+    /// Filings to fail before the next one succeeds.
+    fail: Mutex<u32>,
+    /// Every filed item is person-only.
+    person: Mutex<bool>,
+    calls: Mutex<u32>,
+    /// The router lock each filing checks; whether it was free at each filing.
+    router: Mutex<Option<Weak<Mutex<Router>>>>,
+    lock_free: Mutex<Vec<bool>>,
+}
+
+impl FakeQueue {
+    fn on() -> Arc<Self> {
+        Arc::new(Self {
+            queue: Some(FIX.into()),
+            ..Self::default()
+        })
+    }
+
+    fn items(&self) -> Vec<(String, String, Vec<StopFacts>)> {
+        self.items.lock().unwrap().clone()
+    }
+
+    fn calls(&self) -> u32 {
+        *self.calls.lock().unwrap()
+    }
+}
+
+impl FixQueueFiler for FakeQueue {
+    fn fix_queue(&self, _project: &str) -> Option<String> {
+        self.queue.clone()
+    }
+
+    fn file(&self, _project: &str, stop: &StopFacts) -> Result<Filed, String> {
+        *self.calls.lock().unwrap() += 1;
+        if let Some(router) = self.router.lock().unwrap().as_ref().and_then(Weak::upgrade) {
+            let free = router.try_lock().is_ok();
+            self.lock_free.lock().unwrap().push(free);
+        }
+        let mut fail = self.fail.lock().unwrap();
+        if *fail > 0 {
+            *fail -= 1;
+            return Err("the fix queue cannot be reached".into());
+        }
+        let mut items = self.items.lock().unwrap();
+        let signature = stop.signature();
+        let found = items
+            .iter()
+            .position(|(existing, _, _)| *existing == signature);
+        let (index, new) = match found {
+            Some(index) => (index, false),
+            None => {
+                let item = format!("{FIX}#{}", items.len() + 1);
+                items.push((signature, item, Vec::new()));
+                (items.len() - 1, true)
+            }
+        };
+        items[index].2.push(stop.clone());
+        let stops = items[index].2.len() as u32;
+        Ok(Filed {
+            id: format!("{}.{stops}", items[index].1),
+            item: items[index].1.clone(),
+            new,
+            person: *self.person.lock().unwrap(),
+            stops,
+        })
+    }
+}
+
+/// A store whose commit number `fail_at` (counting from 1) fails.
+#[derive(Default)]
+struct FlakyStore {
+    inner: MemoryStore,
+    commits: Mutex<usize>,
+    fail_at: Mutex<Option<usize>>,
+}
+
+impl RouterStore for FlakyStore {
+    fn load(&self) -> Result<RouterRows, String> {
+        self.inner.load()
+    }
+
+    fn commit(&self, commit: &RouterCommit) -> Result<(), String> {
+        let mut commits = self.commits.lock().unwrap();
+        *commits += 1;
+        if *self.fail_at.lock().unwrap() == Some(*commits) {
+            return Err("the transaction failed".into());
+        }
+        self.inner.commit(commit)
+    }
+}
+
+/// The person's side: desktop notices and inbox items; and the healer's.
+#[derive(Default)]
+struct People {
+    desktop: Mutex<Vec<String>>,
+    inbox: Mutex<Vec<String>>,
+    healer: Mutex<Vec<String>>,
+    environment: Mutex<Vec<String>>,
+    healing_on: Mutex<bool>,
+}
+
+impl HealAlertSink for People {
+    fn alert(&self, _: &str, row: &AlertRow) {
+        self.healer.lock().unwrap().push(row.line.key.clone());
+    }
+}
+impl EnvironmentSink for People {
+    fn alert(&self, _: &str, row: &AlertRow) {
+        self.environment.lock().unwrap().push(row.line.key.clone());
+    }
+}
+impl HealingPolicy for People {
+    fn healing_on(&self, _: &str, _: &str) -> bool {
+        *self.healing_on.lock().unwrap()
+    }
+}
+impl ClientPresence for People {
+    fn client_attached(&self, _: &str) -> bool {
+        false
+    }
+}
+impl DesktopNotifier for People {
+    fn notify(&self, _: &str, body: &str) {
+        self.desktop.lock().unwrap().push(body.to_string());
+    }
+}
+impl InboxSink for People {
+    fn deliver(&self, _: &str, item: &InboxAlert) -> Result<(), String> {
+        self.inbox.lock().unwrap().push(item.summary.clone());
+        Ok(())
+    }
+}
+
+struct Engine {
+    _root: TempDir,
+    state_dir: PathBuf,
+    store: Arc<FlakyStore>,
+    people: Arc<People>,
+    queue: Arc<FakeQueue>,
+}
+
+impl Engine {
+    fn new(queue: Arc<FakeQueue>) -> Self {
+        let root = TempDir::new().unwrap();
+        let state_dir = root.path().join("state");
+        std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
+        Self {
+            _root: root,
+            state_dir,
+            store: Arc::new(FlakyStore::default()),
+            people: Arc::new(People::default()),
+            queue,
+        }
+    }
+
+    fn router(&self, wake: WakeMode) -> (Router, u64) {
+        let people = self.people.clone();
+        let mut router = Router::new(
+            &self.state_dir,
+            RouterConfig {
+                project: "p1".into(),
+                heartbeat_minutes: 10,
+                debounce_seconds: 30,
+                repeat_minutes: 30,
+                retention_days: 0,
+                initial_wake: wake,
+            },
+            RouterSeams {
+                healing: people.clone(),
+                healer: people.clone(),
+                environment: people.clone(),
+                presence: people.clone(),
+                desktop: people.clone(),
+                inbox: people,
+                fix_queue: self.queue.clone(),
+            },
+        );
+        router.set_store(Some(self.store.clone()));
+        let epoch = router.open();
+        (router, epoch)
+    }
+
+    fn append(&self, lines: &[AlertLine]) {
+        use std::io::Write as _;
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(HostPaths::new(&self.state_dir).alerts())
+            .unwrap();
+        for line in lines {
+            writeln!(file, "{}", line.to_json()).unwrap();
+        }
+    }
+
+    fn row(&self, key: &str) -> AlertRow {
+        self.store
+            .load()
+            .unwrap()
+            .alerts
+            .into_iter()
+            .find(|(existing, _)| existing == key)
+            .map(|(_, row)| row)
+            .expect("the alert row")
+    }
+
+    fn notices(&self) -> String {
+        std::fs::read_to_string(notices_path(&self.state_dir)).unwrap_or_default()
+    }
+
+    fn told(&self) -> (usize, usize) {
+        (
+            self.people.desktop.lock().unwrap().len(),
+            self.people.inbox.lock().unwrap().len(),
+        )
+    }
+}
+
+fn watcher_line(seq: u64, watcher: &str, key: &str, target: Target) -> AlertLine {
+    AlertLine {
+        schema: ALERT_SCHEMA.into(),
+        seq,
+        at: T0 + seq as i64,
+        watcher: watcher.into(),
+        kind: Severity::Alert,
+        key: key.into(),
+        target,
+        severity: Severity::Alert,
+        to: To::Person,
+        text: format!("{watcher} alert {seq}"),
+        late: false,
+        again: false,
+        notified: false,
+    }
+}
+
+fn run(id: &str) -> Target {
+    Target::Run(id.into())
+}
+
+fn six_lines() -> Vec<AlertLine> {
+    vec![
+        watcher_line(1, "starved", "starved:task:t9", Target::Project),
+        watcher_line(2, "queue-exhausted", "queue:other:other#3", Target::Project),
+        watcher_line(3, "waiting-too-long", "waiting:network:r1", run("r1")),
+        watcher_line(4, "stuck-holder", "stuck:t1:pool-a", run("r2")),
+        watcher_line(5, "dead-process", "dead:run:build:compile", run("r3")),
+        watcher_line(6, "heartbeat", "heartbeat", Target::Project),
+    ]
+}
+
+fn assert_filed(row: &AlertRow) {
+    assert_eq!(
+        (row.state.clone(), row.routed_to),
+        (AlertState::Woke, RoutedTo::FixQueue),
+        "{row:?}"
+    );
+}
+
+#[test]
+fn each_of_the_six_watchers_files_one_item_and_writes_no_person_row() {
+    for wake in [WakeMode::Alerts, WakeMode::Never] {
+        let engine = Engine::new(FakeQueue::on());
+        engine.append(&six_lines());
+        let (mut router, epoch) = engine.router(wake);
+        router.pass(epoch, T0 + 1000, false).unwrap();
+
+        let items = engine.queue.items();
+        assert_eq!(items.len(), 6, "{wake:?}");
+        for (seq, line) in (1..).zip(six_lines()) {
+            assert_filed(&engine.row(&alert_key(seq)));
+            let stop = &items[seq as usize - 1].2[0];
+            assert_eq!(stop.source, StopSource::Watcher(line.watcher.clone()));
+            assert_eq!(stop.run, run_of(&line.target));
+        }
+        // The stuck holder names its task; the others name none.
+        let tasks: Vec<Option<String>> = items
+            .iter()
+            .map(|(_, _, stops)| stops[0].task.clone())
+            .collect();
+        assert_eq!(tasks[3].as_deref(), Some("t1"));
+        assert_eq!(tasks.iter().filter(|task| task.is_some()).count(), 1);
+        // No person row, desktop notice or inbox item; `notices.md` lists none.
+        assert_eq!(engine.told(), (0, 0));
+        let rows = engine.store.load().unwrap().alerts;
+        assert!(
+            rows.iter()
+                .all(|(_, row)| row.routed_to != RoutedTo::Person)
+        );
+        let notices = engine.notices();
+        for line in six_lines() {
+            assert!(!notices.contains(&line.text), "{notices}");
+        }
+    }
+}
+
+fn run_of(target: &Target) -> Option<String> {
+    match target {
+        Target::Run(id) => Some(id.clone()),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_person_only_filing_writes_the_item_and_todays_person_row() {
+    let engine = Engine::new(FakeQueue::on());
+    *engine.queue.person.lock().unwrap() = true;
+    let line = watcher_line(1, "starved", "starved:task:t9", Target::Project);
+    engine.append(std::slice::from_ref(&line));
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + 1000, false).unwrap();
+
+    assert_eq!(engine.queue.items().len(), 1);
+    let row = engine.row(&alert_key(1));
+    assert_eq!(
+        (row.state, row.routed_to),
+        (AlertState::Woke, RoutedTo::Person)
+    );
+    assert_eq!(
+        *engine.people.desktop.lock().unwrap(),
+        vec![line.text.clone()]
+    );
+    assert_eq!(
+        *engine.people.inbox.lock().unwrap(),
+        vec![line.text.clone()]
+    );
+    assert!(engine.notices().contains(&line.text));
+
+    // Delivered once: a later pass neither files it again nor tells the person again.
+    router.pass(epoch, T0 + 2000, false).unwrap();
+    assert_eq!(engine.queue.calls(), 1);
+    assert_eq!(engine.told(), (1, 1));
+}
+
+#[test]
+fn a_repeat_of_the_same_alert_folds_into_one_item() {
+    let engine = Engine::new(FakeQueue::on());
+    let first = watcher_line(1, "stuck-holder", "stuck:t1:pool-a", run("r2"));
+    let repeat = AlertLine {
+        seq: 2,
+        at: T0 + 40 * 60_000,
+        text: "stuck again".into(),
+        ..first.clone()
+    };
+    engine.append(&[first]);
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + 1000, false).unwrap();
+    engine.append(&[repeat]);
+    router.pass(epoch, T0 + 41 * 60_000, false).unwrap();
+
+    let items = engine.queue.items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].2.len(), 2);
+    assert_filed(&engine.row(&alert_key(1)));
+    assert_filed(&engine.row(&alert_key(2)));
+}
+
+#[test]
+fn two_engines_alerting_fold_into_one_item() {
+    let queue = FakeQueue::on();
+    let line = watcher_line(1, "dead-process", "dead:run:build:compile", run("r3"));
+    for engine in [Engine::new(queue.clone()), Engine::new(queue.clone())] {
+        engine.append(std::slice::from_ref(&line));
+        let (mut router, epoch) = engine.router(WakeMode::Alerts);
+        router.pass(epoch, T0 + 1000, false).unwrap();
+        assert_filed(&engine.row(&alert_key(1)));
+        assert_eq!(engine.told(), (0, 0));
+    }
+    let items = queue.items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].2.len(), 2);
+}
+
+#[test]
+fn the_fix_queues_own_exhaustion_is_not_filed() {
+    let engine = Engine::new(FakeQueue::on());
+    let own = watcher_line(1, "queue-exhausted", "queue:fixes:fixes#4", Target::Project);
+    engine.append(std::slice::from_ref(&own));
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + 1000, false).unwrap();
+
+    assert_eq!(engine.queue.calls(), 0);
+    let row = engine.row(&alert_key(1));
+    assert_eq!(
+        (row.state, row.routed_to),
+        (AlertState::Woke, RoutedTo::Person)
+    );
+    assert_eq!(engine.told(), (1, 1));
+    assert!(engine.notices().contains(&own.text));
+}
+
+#[test]
+fn healer_environment_stall_and_overrun_routes_are_unchanged() {
+    let engine = Engine::new(FakeQueue::on());
+    *engine.people.healing_on.lock().unwrap() = true;
+    let lines = vec![
+        AlertLine {
+            to: To::Healer,
+            ..watcher_line(1, "stall", "stall:r1", run("r1"))
+        },
+        AlertLine {
+            to: To::Environment,
+            ..watcher_line(2, "waiting-too-long", "waiting:network:r1", run("r1"))
+        },
+        watcher_line(3, "stall", "stall:r2", Target::Project),
+        watcher_line(4, "overrun", "overrun:r1", run("r1")),
+    ];
+    engine.append(&lines);
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + 1000, false).unwrap();
+
+    assert_eq!(engine.queue.calls(), 0);
+    let routes: Vec<RoutedTo> = (1..=4)
+        .map(|seq| engine.row(&alert_key(seq)).routed_to)
+        .collect();
+    assert_eq!(
+        routes,
+        vec![
+            RoutedTo::Healer,
+            RoutedTo::Environment,
+            RoutedTo::Person,
+            RoutedTo::Person
+        ]
+    );
+    assert_eq!(*engine.people.healer.lock().unwrap(), vec!["stall:r1"]);
+    assert_eq!(
+        *engine.people.environment.lock().unwrap(),
+        vec!["waiting:network:r1"]
+    );
+    assert_eq!(engine.told(), (2, 2));
+}
+
+#[test]
+fn with_self_healing_off_every_alert_goes_where_it_went_before() {
+    let mut lines = six_lines();
+    lines.push(watcher_line(
+        7,
+        "queue-exhausted",
+        "queue:fixes:fixes#4",
+        Target::Project,
+    ));
+    let off = Engine::new(Arc::new(FakeQueue::default()));
+    off.append(&lines);
+    let (mut router, epoch) = off.router(WakeMode::Alerts);
+    let mut routed = router.pass(epoch, T0 + 1000, false).unwrap();
+    router.run_failed("r9", "boom", "the run failed", T0 + 1500);
+    routed.extend(router.pass(epoch, T0 + 2000, false).unwrap());
+
+    assert_eq!(off.queue.calls(), 0);
+    assert_eq!(routed.len(), 8);
+    for item in &routed {
+        let expected = if item.row.line.watcher == "halt" {
+            (AlertState::Shown, RoutedTo::Shown)
+        } else {
+            (AlertState::Woke, RoutedTo::Person)
+        };
+        assert_eq!(
+            (item.row.state.clone(), item.row.routed_to),
+            expected,
+            "{item:?}"
+        );
+    }
+    assert_eq!(off.told(), (7, 7));
+    for line in &lines {
+        assert!(off.notices().contains(&line.text));
+    }
+}
+
+#[test]
+fn self_healing_off_matches_the_router_without_a_fix_queue_seam() {
+    let with_off_queue = Engine::new(Arc::new(FakeQueue::default()));
+    with_off_queue.append(&six_lines());
+    let (mut router, epoch) = with_off_queue.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + 1000, false).unwrap();
+
+    let state = TempDir::new().unwrap();
+    let state_dir = state.path().join("state");
+    std::fs::create_dir_all(HostPaths::new(&state_dir).dir).unwrap();
+    let store = Arc::new(MemoryStore::default());
+    let people = Arc::new(People::default());
+    let mut plain = Router::new(
+        &state_dir,
+        RouterConfig {
+            project: "p1".into(),
+            heartbeat_minutes: 10,
+            debounce_seconds: 30,
+            repeat_minutes: 30,
+            retention_days: 0,
+            initial_wake: WakeMode::Alerts,
+        },
+        RouterSeams {
+            healing: people.clone(),
+            healer: people.clone(),
+            environment: people.clone(),
+            presence: people.clone(),
+            desktop: people.clone(),
+            inbox: people.clone(),
+            fix_queue: Arc::new(FixQueueOff),
+        },
+    );
+    plain.set_store(Some(store.clone()));
+    let plain_epoch = plain.open();
+    std::fs::copy(
+        HostPaths::new(&with_off_queue.state_dir).alerts(),
+        HostPaths::new(&state_dir).alerts(),
+    )
+    .unwrap();
+    plain.pass(plain_epoch, T0 + 1000, false).unwrap();
+
+    assert_eq!(store.load().unwrap(), with_off_queue.store.load().unwrap());
+    assert_eq!(
+        *people.desktop.lock().unwrap(),
+        *with_off_queue.people.desktop.lock().unwrap()
+    );
+    assert_eq!(
+        std::fs::read_to_string(notices_path(&state_dir)).unwrap(),
+        with_off_queue.notices()
+    );
+}
+
+#[test]
+fn an_untaken_halt_is_filed_and_a_taken_halt_stays_with_the_healer() {
+    let engine = Engine::new(FakeQueue::on());
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    router.run_failed("r9", "tests failed", "the run failed", T0);
+    router.pass(epoch, T0 + 1000, false).unwrap();
+    let untaken = engine.row(&synthetic_alert_key(1));
+    assert_filed(&untaken);
+    let items = engine.queue.items();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].2[0].source, StopSource::Watcher("halt".into()));
+    assert_eq!(items[0].2[0].run.as_deref(), Some("r9"));
+    assert!(engine.people.healer.lock().unwrap().is_empty());
+
+    *engine.people.healing_on.lock().unwrap() = true;
+    router.run_failed("r10", "tests failed", "the run failed", T0 + 2000);
+    router.pass(epoch, T0 + 3000, false).unwrap();
+    let taken = engine.row(&synthetic_alert_key(2));
+    assert_eq!(taken.routed_to, RoutedTo::Healer);
+    assert_eq!(engine.people.healer.lock().unwrap().len(), 1);
+    assert_eq!(engine.queue.items().len(), 1);
+    assert_eq!(engine.told(), (0, 0));
+}
+
+#[test]
+fn with_no_alert_nothing_is_filed() {
+    let engine = Engine::new(FakeQueue::on());
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    assert!(router.pass(epoch, T0 + 1000, false).unwrap().is_empty());
+    assert!(router.pass(epoch, T0 + 2000, false).unwrap().is_empty());
+    assert_eq!(engine.queue.calls(), 0);
+    assert!(engine.store.load().unwrap().alerts.is_empty());
+    assert_eq!(engine.told(), (0, 0));
+}
+
+#[test]
+fn a_failed_filing_leaves_the_row_owed_until_a_pass_files_it() {
+    let engine = Engine::new(FakeQueue::on());
+    *engine.queue.fail.lock().unwrap() = 2;
+    let line = watcher_line(1, "starved", "starved:task:t9", Target::Project);
+    engine.append(std::slice::from_ref(&line));
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+
+    for (pass, now) in [(1, T0 + 1000), (2, T0 + 2000)] {
+        router.pass(epoch, now, false).unwrap();
+        let row = engine.row(&alert_key(1));
+        assert!(fix_queue_owed(&row), "pass {pass}: {row:?}");
+        assert_eq!(engine.queue.calls(), pass);
+        assert!(engine.queue.items().is_empty());
+        // No person row meanwhile.
+        assert_eq!(engine.told(), (0, 0));
+        assert!(!engine.notices().contains(&line.text));
+    }
+
+    router.pass(epoch, T0 + 3000, false).unwrap();
+    assert_filed(&engine.row(&alert_key(1)));
+    assert_eq!(engine.queue.items().len(), 1);
+    // Once filed it is delivered: no later pass files it again.
+    router.pass(epoch, T0 + 4000, false).unwrap();
+    assert_eq!(engine.queue.calls(), 3);
+    assert_eq!(engine.told(), (0, 0));
+}
+
+#[test]
+fn an_owed_row_is_filed_by_the_router_that_takes_over() {
+    let engine = Engine::new(FakeQueue::on());
+    *engine.queue.fail.lock().unwrap() = 1;
+    engine.append(&[watcher_line(1, "heartbeat", "heartbeat", Target::Project)]);
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + 1000, false).unwrap();
+    assert!(fix_queue_owed(&engine.row(&alert_key(1))));
+    drop(router);
+
+    let (mut next, next_epoch) = engine.router(WakeMode::Alerts);
+    next.pass(next_epoch, T0 + 2000, false).unwrap();
+    assert_filed(&engine.row(&alert_key(1)));
+    assert_eq!(engine.queue.items().len(), 1);
+}
+
+#[test]
+fn the_filing_precedes_the_mark_and_a_lost_mark_folds_on_the_next_pass() {
+    let engine = Engine::new(FakeQueue::on());
+    // The first commit routes the line; the second, the mark after the filing, fails, as a
+    // crash between the two would leave it.
+    *engine.store.fail_at.lock().unwrap() = Some(2);
+    engine.append(&[watcher_line(
+        1,
+        "waiting-too-long",
+        "waiting:network:r1",
+        run("r1"),
+    )]);
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + 1000, false).unwrap();
+    assert_eq!(engine.queue.items().len(), 1);
+    assert!(fix_queue_owed(&engine.row(&alert_key(1))));
+
+    router.pass(epoch, T0 + 2000, false).unwrap();
+    assert_filed(&engine.row(&alert_key(1)));
+    let items = engine.queue.items();
+    assert_eq!(
+        items.len(),
+        1,
+        "the second filing folds into the first item"
+    );
+    assert_eq!(items[0].2.len(), 2);
+    assert_eq!(engine.told(), (0, 0));
+}
+
+#[test]
+fn an_owed_row_waits_while_self_healing_is_off() {
+    let queue = FakeQueue::on();
+    *queue.fail.lock().unwrap() = 1;
+    let engine = Engine::new(queue);
+    engine.append(&[watcher_line(
+        1,
+        "starved",
+        "starved:task:t9",
+        Target::Project,
+    )]);
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + 1000, false).unwrap();
+    assert!(fix_queue_owed(&engine.row(&alert_key(1))));
+
+    // Self-healing turned off: the same store under a router with no fix queue files nothing.
+    let off = Engine {
+        queue: Arc::new(FakeQueue::default()),
+        ..engine
+    };
+    let (mut router, epoch) = off.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + 2000, false).unwrap();
+    assert_eq!(off.queue.calls(), 0);
+    assert!(fix_queue_owed(&off.row(&alert_key(1))));
+    assert_eq!(off.told(), (0, 0));
+}
+
+#[test]
+fn the_fix_queue_is_filed_with_the_router_lock_released() {
+    let engine = Engine::new(FakeQueue::on());
+    *engine.queue.fail.lock().unwrap() = 1;
+    engine.append(&[watcher_line(
+        1,
+        "starved",
+        "starved:task:t9",
+        Target::Project,
+    )]);
+    let (router, epoch) = engine.router(WakeMode::Alerts);
+    let router = Arc::new(Mutex::new(router));
+    *engine.queue.router.lock().unwrap() = Some(Arc::downgrade(&router));
+
+    // The first filing fails and the row stays owed; the second pass files the owed row.
+    run_pass(&router, epoch, T0 + 1000, false).unwrap();
+    assert!(fix_queue_owed(&engine.row(&alert_key(1))));
+    run_pass(&router, epoch, T0 + 2000, false).unwrap();
+    assert_filed(&engine.row(&alert_key(1)));
+    assert_eq!(*engine.queue.lock_free.lock().unwrap(), vec![true, true]);
+}
+
+#[test]
+fn a_concurrent_pass_that_marks_a_row_first_wins_and_nothing_is_delivered_twice() {
+    let engine = Engine::new(FakeQueue::on());
+    *engine.queue.person.lock().unwrap() = true;
+    engine.append(&[watcher_line(
+        1,
+        "starved",
+        "starved:task:t9",
+        Target::Project,
+    )]);
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    let PassStep::File(pending) = router.route_pass(epoch, T0 + 1000, false).unwrap() else {
+        panic!("the pass has a row to file");
+    };
+    let filed = pending.file();
+    // Another pass runs while the first files: it files the owed row again and marks it.
+    router.pass(epoch, T0 + 1500, false).unwrap();
+    assert_eq!(engine.told(), (1, 1));
+    let marked = engine.row(&alert_key(1));
+    assert_eq!(marked.routed_to, RoutedTo::Person);
+
+    router.finish_pass(filed);
+    assert_eq!(engine.row(&alert_key(1)), marked);
+    assert_eq!(engine.told(), (1, 1), "the person is told once");
+    let items = engine.queue.items();
+    assert_eq!(items.len(), 1, "the double filing folds into one item");
+    assert_eq!(items[0].2.len(), 2);
+}
+
+#[test]
+fn a_pass_gone_stale_while_filing_leaves_its_rows_owed() {
+    let engine = Engine::new(FakeQueue::on());
+    engine.append(&[watcher_line(
+        1,
+        "starved",
+        "starved:task:t9",
+        Target::Project,
+    )]);
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    let PassStep::File(pending) = router.route_pass(epoch, T0 + 1000, false).unwrap() else {
+        panic!("the pass has a row to file");
+    };
+    let filed = pending.file();
+    let next_epoch = router.open();
+    router.finish_pass(filed);
+    assert!(fix_queue_owed(&engine.row(&alert_key(1))));
+
+    router.pass(next_epoch, T0 + 2000, false).unwrap();
+    assert_filed(&engine.row(&alert_key(1)));
+    assert_eq!(engine.queue.items().len(), 1);
+}
+
+#[test]
+fn a_failed_filing_keeps_the_person_row_a_concurrent_pass_marked_in_the_notices() {
+    let engine = Engine::new(FakeQueue::on());
+    *engine.queue.person.lock().unwrap() = true;
+    let line = watcher_line(1, "starved", "starved:task:t9", Target::Project);
+    engine.append(std::slice::from_ref(&line));
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    let PassStep::File(pending) = router.route_pass(epoch, T0 + 1000, false).unwrap() else {
+        panic!("the pass has a row to file");
+    };
+    // Another pass files the owed row, marks it person-only and writes `notices.md`.
+    router.pass(epoch, T0 + 1500, false).unwrap();
+    assert_eq!(engine.row(&alert_key(1)).routed_to, RoutedTo::Person);
+    assert!(engine.notices().contains(&line.text));
+
+    // The first pass's filing then fails: it marks nothing and keeps the row in the notices.
+    *engine.queue.fail.lock().unwrap() = 1;
+    router.finish_pass(pending.file());
+    assert!(
+        engine.notices().contains(&line.text),
+        "{}",
+        engine.notices()
+    );
+    assert_eq!(engine.told(), (1, 1));
+}
+
+#[test]
+fn a_sealed_or_stale_pass_does_not_write_the_notices() {
+    for sealed in [true, false] {
+        let engine = Engine::new(FakeQueue::on());
+        engine.append(&[watcher_line(
+            1,
+            "starved",
+            "starved:task:t9",
+            Target::Project,
+        )]);
+        let (mut router, epoch) = engine.router(WakeMode::Alerts);
+        let PassStep::File(pending) = router.route_pass(epoch, T0 + 1000, false).unwrap() else {
+            panic!("the pass has a row to file");
+        };
+        let filed = pending.file();
+        if sealed {
+            router.seal();
+        } else {
+            router.open();
+        }
+        let _ = std::fs::remove_file(notices_path(&engine.state_dir));
+        router.finish_pass(filed);
+        assert!(
+            !notices_path(&engine.state_dir).exists(),
+            "sealed: {sealed}"
         );
     }
 }
