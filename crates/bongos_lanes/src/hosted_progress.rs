@@ -228,6 +228,8 @@ pub(crate) fn input_of(
 pub(crate) struct Observed {
     pub input: RunInput,
     pub branch: Option<String>,
+    /// The run's id.
+    pub run: String,
 }
 
 /// The input of the progress of the live run of `project`'s lane whose job runs `job_run`, or of
@@ -262,7 +264,11 @@ pub(crate) fn observe(project: &str, job_run: &str, cx: &App) -> Option<Observed
         .filter(|branch| !branch.is_empty());
     let attempt = lifecycle.current_attempt_dir(run);
     let input = input_of(&facts, &state, attempt.as_deref(), WaitBounds::read(cx));
-    Some(Observed { input, branch })
+    Some(Observed {
+        input,
+        branch,
+        run: run.clone(),
+    })
 }
 
 /// The commit at the tip of the run branch `branch`, read in the project's repository (the run

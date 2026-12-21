@@ -176,12 +176,22 @@ pub struct BranchProgress {
     pub url: String,
 }
 
+/// What the driver last knew of a placed request: each index's state, as last read or written,
+/// and the link of each round's run it saw.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FanView {
+    pub states: Vec<IndexState>,
+    pub run_urls: BTreeMap<u32, String>,
+}
+
 /// A placed fan as the driver keeps it.
 struct Fan {
     head: String,
     branch_list: String,
     definition_commit: String,
     count: u32,
+    /// Each index's state, as last read or written.
+    states: Vec<IndexState>,
     local_branch: Box<dyn Fn(u32) -> String>,
     /// The indexes whose news was emitted.
     reported: BTreeSet<u32>,
@@ -330,6 +340,7 @@ impl<'a> Driver<'a> {
             branch_list: new.branch_list,
             definition_commit: new.definition_commit,
             count: new.indexes.len() as u32,
+            states: new.indexes,
             local_branch: spec.local_branch,
             reported: BTreeSet::new(),
             runs: BTreeMap::new(),
@@ -385,6 +396,26 @@ impl<'a> Driver<'a> {
             .unwrap_or_default()
     }
 
+    /// The index states of the request `id` as last read or written, and the run link of each
+    /// round seen; `None` when it is not placed here.
+    pub fn view(&self, id: &str) -> Option<FanView> {
+        let fan = self.fans.get(id)?;
+        Some(FanView {
+            states: fan.states.clone(),
+            run_urls: fan
+                .runs
+                .iter()
+                .map(|(round, run)| (*round, run.url.clone()))
+                .collect(),
+        })
+    }
+
+    fn keep_states(&mut self, id: &str, request: &FanRequest) {
+        if let Some(fan) = self.fans.get_mut(id) {
+            fan.states = request.indexes.clone();
+        }
+    }
+
     /// Reads the placed requests, the fan workflow's runs and the dispatched results, at most
     /// once per `fan.poll_seconds`; an earlier call reads nothing and finds nothing.
     pub fn poll(&mut self) -> PollReport {
@@ -436,6 +467,7 @@ impl<'a> Driver<'a> {
             Some(Vec::new())
         };
         for (id, request, version) in live {
+            self.keep_states(&id, &request);
             let runs = self.see_runs(&id, &request, listing.as_deref(), &mut report);
             self.poll_request(&id, request, version, &runs, now, &mut report);
         }
@@ -629,6 +661,7 @@ impl<'a> Driver<'a> {
             }]);
             match swapped {
                 Ok(()) => {
+                    self.keep_states(id, &next);
                     self.emit(id, decided.after, report);
                     for run_id in decided.cancel_runs {
                         if let Err(error) =
@@ -653,6 +686,7 @@ impl<'a> Driver<'a> {
                         .and_then(|records| self.checked_request(id, &records));
                     match fresh {
                         Ok((fresh, fresh_version)) => {
+                            self.keep_states(id, &fresh);
                             request = fresh;
                             version = fresh_version;
                         }
