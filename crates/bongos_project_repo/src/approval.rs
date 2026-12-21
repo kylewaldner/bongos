@@ -29,7 +29,8 @@ use bongos_project_repo_model::checks::{
     CheckOutcome, Judgment, LiveFacts, PersonApproval, WeakerRule, judge, own_subtree, person_line,
     rollback_opinion,
 };
-use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
+use bongos_project_repo_model::hosted_approvals::{unattended_approvals, unattended_line};
+use bongos_project_repo_model::layout::{DEFINITIONS_DIR, GITHUB_DIR, PROJECT_FILE};
 use bongos_project_repo_model::{AuthorKind, ChangeMeta, ChangeSummary, DefinitionTree, RelPath};
 use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, SecondsFormat, SubsecRound as _, Utc};
@@ -148,6 +149,13 @@ pub trait ApprovalHook: Send + Sync + 'static {
 
     fn rule(&self) -> Option<AutomaticRule> {
         None
+    }
+
+    /// Whether the hook judges only while approvals are given elsewhere
+    /// ([`crate::AuthoritySystem::approvals_here`] is false); under a local authority it is not
+    /// asked.
+    fn deferred_only(&self) -> bool {
+        false
     }
 
     fn judge(&self, input: &ApprovalInput) -> ApprovalOpinion;
@@ -1372,7 +1380,11 @@ impl ProjectRepo {
                     change_root: check_input.root,
                     stamp_paths: &stamp_paths,
                 };
+                let approvals_here = self.approvals_here();
                 for hook in &run.registry.approval_hooks {
+                    if hook.deferred_only() && approvals_here {
+                        continue;
+                    }
                     match hook.rule() {
                         None => hook_opinions.push((hook.name().to_string(), hook.judge(&input))),
                         Some(rule) if Some(rule) == active => {
@@ -1400,14 +1412,23 @@ impl ProjectRepo {
                 });
                 // With no person's row that counts, a person's earlier grant may stand in for
                 // one, but only while approvals are given here: a grant recorded before the
-                // authority moved them elsewhere is not honored.
+                // authority moved them elsewhere is not honored. While they are given elsewhere,
+                // master's unattended-approvals setting may approve a job's change instead.
                 match verdict {
-                    ApprovalVerdict::NeedsPerson { reasons } if !held && !self.approvals_here() => {
-                        ApprovalVerdict::NeedsPerson {
-                            reasons: reasons
-                                .into_iter()
-                                .chain([APPROVALS_DEFERRED.to_string()])
-                                .collect(),
+                    ApprovalVerdict::NeedsPerson { reasons } if !held && !approvals_here => {
+                        match unattended_approval(
+                            check_input.master_root,
+                            &master,
+                            kind,
+                            &rule_opinions,
+                        ) {
+                            Some(line) => ApprovalVerdict::Approved { line },
+                            None => ApprovalVerdict::NeedsPerson {
+                                reasons: reasons
+                                    .into_iter()
+                                    .chain([APPROVALS_DEFERRED.to_string()])
+                                    .collect(),
+                            },
                         }
                     }
                     ApprovalVerdict::NeedsPerson { reasons } if !held => {
@@ -1472,6 +1493,49 @@ impl ProjectRepo {
         };
         Ok((verdict, result, landed))
     }
+}
+
+/// The settings file whose `[approvals] unattended` lets a job's change land with no person while
+/// approvals are given elsewhere, under `definitions/`.
+const HOSTED_SETTINGS_FILE: &str = "github.toml";
+
+/// The approval line of a change judged as `kind` that waits only for a person while approvals
+/// are given elsewhere, when master's settings (under the materialized master tree
+/// `master_root`, at `master_commit`) have unattended approvals on: only a job's change (an
+/// agent's, a workflow's or a healer's), and only when no hook of the active rule
+/// (`rule_opinions`) asks for a person. The no-rule hooks asking for one hold the change before
+/// this is asked. The value is master's, never the change's, and a file that cannot be read
+/// leaves it off.
+fn unattended_approval(
+    master_root: &Path,
+    master_commit: &str,
+    kind: AuthorKind,
+    rule_opinions: &[(String, ApprovalOpinion)],
+) -> Option<String> {
+    if !matches!(
+        kind,
+        AuthorKind::Agent | AuthorKind::Workflow | AuthorKind::Healer
+    ) {
+        return None;
+    }
+    if rule_opinions
+        .iter()
+        .any(|(_, opinion)| matches!(opinion, ApprovalOpinion::NeedsPerson(_)))
+    {
+        return None;
+    }
+    let text = std::fs::read_to_string(
+        master_root
+            .join(DEFINITIONS_DIR)
+            .join(GITHUB_DIR)
+            .join(HOSTED_SETTINGS_FILE),
+    )
+    .ok()?;
+    let setting = unattended_approvals(Some(&text));
+    if let Some(problem) = &setting.problem {
+        log::error!("unattended approvals are off: {problem}");
+    }
+    setting.on.then(|| unattended_line(master_commit))
 }
 
 /// What a landing records as the approval of the approved verdict `line`, judged from the counted
