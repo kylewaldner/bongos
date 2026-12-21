@@ -2224,6 +2224,9 @@ pub struct HostedView {
     pub(crate) waits: Vec<crate::dry_run::HostedWait>,
     pub(crate) held: Vec<(String, crate::remote_claims::TaskClaim)>,
     pub(crate) runs: BTreeMap<String, (String, Option<String>)>,
+    /// The progress the lane refs among the records carry, by lane (a desktop read lists only the
+    /// tasks' refs, so it has none).
+    pub(crate) progress: Vec<(bongos_lanes_model::LaneId, Progress)>,
     /// Where the records were read; `None` for a pass, which reads them live.
     pub(crate) provenance: Option<Provenance>,
 }
@@ -2419,7 +2422,18 @@ pub(crate) fn hosted_view_of<'a>(
     }
 
     let mut held = Vec::new();
+    let mut progress = Vec::new();
     for (key, body) in records {
+        if let RecordKey::Lane { lane, .. } = key {
+            if let (Some(lane), Ok(claim)) = (
+                bongos_lanes_model::LaneId::parse(lane),
+                toml::from_str::<crate::remote_claims::LaneClaim>(body),
+            ) && let Some(lane_progress) = claim.progress
+            {
+                progress.push((lane, lane_progress));
+            }
+            continue;
+        }
         let RecordKey::Task(task) = key else {
             continue;
         };
@@ -2454,8 +2468,30 @@ pub(crate) fn hosted_view_of<'a>(
         waits,
         held,
         runs,
+        progress,
         provenance: None,
     }
+}
+
+/// The link of every listed branch, by its placement request and index: its job's log link, or its
+/// round's run link until the job is listed.
+pub(crate) fn branch_links(
+    progress: &[(bongos_lanes_model::LaneId, Progress)],
+) -> BTreeMap<(String, u32), String> {
+    progress
+        .iter()
+        .flat_map(|(_, progress)| &progress.fans)
+        .flat_map(|fan| {
+            fan.indexes.iter().filter_map(|index| {
+                let link = index
+                    .job_url
+                    .clone()
+                    .or_else(|| index.run_url.clone())
+                    .filter(|url| !url.is_empty())?;
+                Some(((fan.request.clone(), index.index), link))
+            })
+        })
+        .collect()
 }
 
 /// Sets the globals the Lanes view, the dry run, the worked-on section and the Runs panel read.
@@ -2464,6 +2500,8 @@ pub fn publish_hosted_view(view: HostedView, cx: &mut App) {
     crate::lanes_rows::HostedCapUsage::set(view.caps, cx);
     crate::dry_run::HostedWaits::set(view.waits, cx);
     crate::remote_claims::HeldTasks::set(view.held, cx);
+    bongos_workflow::runs_panel::HostedBranchLinks::set(branch_links(&view.progress), cx);
+    crate::remote_claims::HostedLaneProgress::set(view.progress, cx);
     bongos_workflow::runs_panel::HostedRunInfos::set(view.runs, cx);
 }
 

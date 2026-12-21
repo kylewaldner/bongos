@@ -824,8 +824,14 @@ fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut 
             lanes: vec![lane(1, "t1"), lane(2, "t1")],
         };
         let now = chrono::DateTime::from_timestamp(read_at as i64 + 4, 0).unwrap();
-        let rows =
-            crate::lanes_rows::hosted_rows_of_status(&status, &held, &provenance, now, read_at + 4);
+        let rows = crate::lanes_rows::hosted_rows_of_status(
+            &status,
+            &held,
+            &[],
+            &provenance,
+            now,
+            read_at + 4,
+        );
         assert_eq!(
             rows[0].run_url.as_deref(),
             Some("https://example.invalid/runs/77")

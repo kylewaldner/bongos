@@ -232,6 +232,25 @@ impl HeldTasks {
     }
 }
 
+/// The last progress each hosted lane published in its lane ref, which gives the Lanes view's
+/// phase and branch rows and the Runs panel's branch links; set with [`HeldTasks`].
+#[derive(Default, Clone)]
+pub struct HostedLaneProgress(pub Vec<(LaneId, Progress)>);
+
+impl gpui::Global for HostedLaneProgress {}
+
+impl HostedLaneProgress {
+    pub fn set(progress: Vec<(LaneId, Progress)>, cx: &mut gpui::App) {
+        cx.set_global(Self(progress));
+    }
+
+    pub fn get(cx: &gpui::App) -> Vec<(LaneId, Progress)> {
+        cx.try_global::<Self>()
+            .map(|progress| progress.0.clone())
+            .unwrap_or_default()
+    }
+}
+
 /// Who owns a task on the remote: a lane of an engine. The same lane name on two engines is two
 /// owners. `engine` is `None` only for a record written before the engine was recorded.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]

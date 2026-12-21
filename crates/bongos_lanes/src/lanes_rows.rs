@@ -380,8 +380,25 @@ fn branch_rows(
 
 impl HostedRow {
     /// The row as the Lanes view shows it: "build-2  github  running  task-7  phase verify  12m
-    /// https://...  (remote, 4 s ago)". Parts that are not known are left out.
+    /// https://...  (remote, 4 s ago)", then one indented line per branch ([`BranchRow::text`]).
+    /// Parts that are not known are left out.
     pub fn text(&self) -> String {
+        let mut text = self.lane_text();
+        for branch in &self.branches {
+            text.push_str("\n    ");
+            text.push_str(&branch.text());
+        }
+        text
+    }
+
+    /// The branch lines of [`Self::text`], without their indent, for views that draw each line
+    /// beneath the row.
+    pub fn branch_lines(&self) -> Vec<String> {
+        self.branches.iter().map(BranchRow::text).collect()
+    }
+
+    /// The lane's own line of [`Self::text`], without the branch lines.
+    pub fn lane_text(&self) -> String {
         let mut parts = vec![
             self.id.to_string(),
             self.place.to_string(),
@@ -445,10 +462,13 @@ pub fn hosted_rows(
 /// task has no row. `held` is the tasks' remote records as last read (the
 /// [`crate::remote_claims::HeldTasks`] a pass or a desktop read sets): the record of a lane's task
 /// gives the hosted run that holds it, and `provenance` says where those records were read. The
-/// status carries no progress, so the phase is left out.
+/// status carries no progress; `progress` is each lane's last published progress (its lane ref's,
+/// [`crate::remote_claims::HostedLaneProgress`]), which gives the phase and the branch rows. A
+/// lane with none shows neither.
 pub fn hosted_rows_of_status(
     status: &LanesStatus,
     held: &[(String, crate::remote_claims::TaskClaim)],
+    progress: &[(LaneId, Progress)],
     provenance: &Provenance,
     now: chrono::DateTime<chrono::Utc>,
     now_secs: UnixSeconds,
@@ -464,7 +484,10 @@ pub fn hosted_rows_of_status(
                 LaneClaim {
                     task,
                     runs_on: lane.runs_on.clone(),
-                    progress: None,
+                    progress: progress
+                        .iter()
+                        .find(|(id, _)| *id == lane.id)
+                        .map(|(_, progress)| progress.clone()),
                 },
             ))
         })

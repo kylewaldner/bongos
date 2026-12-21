@@ -122,9 +122,57 @@ fn only_github_lanes_holding_a_task_get_a_hosted_row() {
             lane(3, None, Some("github")),
         ],
     };
-    let rows = super::hosted_rows_of_status(&status, &[], &Provenance::Live, clock(), 0);
+    let rows = super::hosted_rows_of_status(&status, &[], &[], &Provenance::Live, clock(), 0);
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].text(), "build-1  github  running  task-7");
+
+    let progress = [(
+        LaneId::new("build", 1),
+        fan(vec![index(
+            0,
+            bongos_lanes_model::BranchState::Requested,
+            None,
+            None,
+        )]),
+    )];
+    let rows = super::hosted_rows_of_status(&status, &[], &progress, &Provenance::Live, clock(), 0);
+    assert_eq!(rows[0].branches.len(), 1);
+    assert_eq!(rows[0].lane_text(), "build-1  github  running  task-7");
+}
+
+#[test]
+fn a_hosted_row_text_has_one_indented_line_per_branch() {
+    use bongos_lanes_model::BranchState::*;
+    let lane = LaneId::new("build", 1);
+    let claim = claim(Some(fan(vec![
+        index(0, Requested, None, None),
+        index(1, Done, None, Some("https://example.test/jobs/80")),
+    ])));
+    let provenance = Provenance::Live;
+    let facts = [HostedLaneFacts {
+        lane: &lane,
+        state: LaneState::Running,
+        claim: &claim,
+        run: None,
+        started: None,
+        provenance: &provenance,
+    }];
+    let row = &hosted_rows(&facts, clock(), 0)[0];
+    let item = |n: u32| {
+        format!("item number {n} {}", "x".repeat(60))
+            .chars()
+            .take(40)
+            .collect::<String>()
+    };
+    assert_eq!(
+        row.text(),
+        format!(
+            "build-1  github  running  task-7\n    branch  review  0  {}  requested\n    branch  review  1  {}  done  https://example.test/jobs/80",
+            item(0),
+            item(1)
+        )
+    );
+    assert_eq!(row.branch_lines().len(), 2);
 }
 
 fn fan(indexes: Vec<bongos_lanes_model::IndexProgress>) -> Progress {

@@ -116,3 +116,60 @@ fn a_given_back_branch_reads_its_reason() {
         "branch  each  0  given back, running again (the job was cancelled)"
     );
 }
+
+fn row_with(branches: Vec<crate::runs_panel::BranchJob>) -> crate::runs_panel::RunRow {
+    crate::runs_panel::RunRow {
+        run: "r1".to_string(),
+        task_id: "t1".to_string(),
+        task: "task".to_string(),
+        project: String::new(),
+        workflow: "w".to_string(),
+        todo: String::new(),
+        status: crate::lifecycle::RunStatus::Running,
+        nodes: Vec::new(),
+        elapsed_ms: 0,
+        cost_usd: 0.0,
+        cap_reason: None,
+        outcomes: Vec::new(),
+        failure_class: None,
+        refusal: None,
+        env_wait: None,
+        unattended: None,
+        system: None,
+        run_url: None,
+        branches,
+    }
+}
+
+#[test]
+fn a_row_draws_its_branch_lines_with_the_links_the_lanes_published() {
+    let events = vec![Event::FanPlaced {
+        fan: NodeKey::new("split", 1),
+        request: "f1".to_string(),
+        keys: vec![each(0), each(1)],
+    }];
+    let row = row_with(branch_jobs(&events, &|_, _| None));
+    assert_eq!(
+        row.branch_lines(),
+        vec![
+            "branch  each  0  running in a hosted job",
+            "branch  each  1  running in a hosted job",
+        ]
+    );
+    let links = crate::runs_panel::HostedBranchLinks(
+        [(
+            ("f1".to_string(), 1),
+            "https://example.test/jobs/1".to_string(),
+        )]
+        .into(),
+    );
+    let rows = links.apply(vec![row]);
+    assert_eq!(
+        rows[0].branch_lines(),
+        vec![
+            "branch  each  0  running in a hosted job",
+            "branch  each  1  running in a hosted job  https://example.test/jobs/1",
+        ]
+    );
+    assert!(row_with(Vec::new()).branch_lines().is_empty());
+}

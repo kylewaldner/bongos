@@ -45,6 +45,8 @@ pub struct RunRow {
     pub system: Option<String>,
     /// The link to a hosted run's page.
     pub run_url: Option<String>,
+    /// The branches of the run's fans placed in hosted jobs, drawn beneath the row.
+    pub branches: Vec<BranchJob>,
 }
 
 /// Where a hosted run runs and its page, by run id; set by whatever knows the hosted runs, read
@@ -72,6 +74,32 @@ impl HostedRunInfos {
             }
         }
         rows
+    }
+}
+
+/// The links of placed branches, by the request they were placed under and their index: the job's
+/// log link, or the round's run link until the job is listed. Set by whatever reads the lanes'
+/// progress, read by the Runs panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostedBranchLinks(pub std::collections::BTreeMap<(String, u32), String>);
+
+impl gpui::Global for HostedBranchLinks {}
+
+impl HostedBranchLinks {
+    pub fn set(links: std::collections::BTreeMap<(String, u32), String>, cx: &mut gpui::App) {
+        cx.set_global(Self(links));
+    }
+
+    /// `rows` with each branch's link filled in.
+    pub fn apply(&self, rows: Vec<RunRow>) -> Vec<RunRow> {
+        rows.into_iter()
+            .map(|row| {
+                row.with_branch_links(&|request, key| {
+                    let index = key.branch.last()?.1;
+                    self.0.get(&(request.to_string(), index)).cloned()
+                })
+            })
+            .collect()
     }
 }
 
@@ -151,7 +179,24 @@ impl RunRow {
             unattended: record.unattended,
             system: None,
             run_url: None,
+            branches: lifecycle.shown_branches(run),
         })
+    }
+
+    /// The lines of the row's branches ([`BranchJob::text`]), one per branch, drawn beneath it.
+    pub fn branch_lines(&self) -> Vec<String> {
+        self.branches.iter().map(BranchJob::text).collect()
+    }
+
+    /// The row with each branch's link from `link_of` (its request and key; see [`branch_jobs`]).
+    pub fn with_branch_links(
+        mut self,
+        link_of: &dyn Fn(&str, &bongos_workflow_model::NodeKey) -> Option<String>,
+    ) -> Self {
+        for job in &mut self.branches {
+            job.link = link_of(&job.request, &job.key);
+        }
+        self
     }
 
     /// What the row says of its status: the status, or for a run the start preflight refused,
