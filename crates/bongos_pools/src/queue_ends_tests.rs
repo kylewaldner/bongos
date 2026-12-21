@@ -907,7 +907,11 @@ pub(crate) fn queues_table(count: u32, pulled: &[&str]) -> String {
 }
 
 /// Registers the queue pulls of `book` with `queues.links` set to `links`.
-fn register_links(cx: &mut TestAppContext, book: &QueueBook, links: bool) -> Arc<QueuePulls> {
+pub(crate) fn register_links(
+    cx: &mut TestAppContext,
+    book: &QueueBook,
+    links: bool,
+) -> Arc<QueuePulls> {
     let pulls = register(cx, book, &QueueClaims::default());
     pulls.set_links(links);
     pulls
@@ -927,7 +931,13 @@ pub(crate) fn task_link(task: &str) -> Link {
 }
 
 /// Writes item `seq` of `queue`, pushed at `at`, changed by `change`, straight into the store.
-fn put_linked(bench: &LaneBench, queue: &str, seq: u64, at: &str, change: impl FnOnce(&mut Item)) {
+pub(crate) fn put_linked(
+    bench: &LaneBench,
+    queue: &str,
+    seq: u64,
+    at: &str,
+    change: impl FnOnce(&mut Item),
+) {
     let mut item = Item {
         id: format!("{queue}-{seq}"),
         queue: queue.to_string(),
