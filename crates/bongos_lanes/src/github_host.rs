@@ -609,6 +609,7 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
         Ok(crate::fan_seam::SeamParts {
             store: Box::new(PassState {
                 state: state.clone(),
+                code: None,
             }),
             git: Box::new(crate::fan_seam::RepositoryGit::new(
                 git_dir,
@@ -1362,6 +1363,7 @@ fn claim_firing_verb(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
         std::thread::spawn(move || {
             let store = PassState {
                 state: remote.state,
+                code: None,
             };
             tx.send(bongos_hosted::triggers::claim_firing(&store, &id, claimant))
                 .ok();
@@ -1415,10 +1417,61 @@ async fn dispatch_dispatcher(repository: Option<RepoRef>) -> Result<(), String> 
         .map_err(|_| "the dispatch ended without an answer".to_string())?
 }
 
-/// The shared state of the remote authority as the dispatcher pass uses it. Each call blocks the
-/// pass's own thread on the store's task.
+/// The shared state of the remote authority as the dispatcher pass uses it, and the refs of the
+/// declared code repositories (for the fans step). Each call blocks the pass's own thread on the
+/// store's task.
 pub(crate) struct PassState {
     pub(crate) state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+    /// The code repositories whose refs the pass may delete; `None` deletes none.
+    pub(crate) code: Option<CodeRefs>,
+}
+
+/// The declared code repositories as the fans step reaches their refs: by `git ls-remote` and
+/// `git push` through `SafeGit`, each with its token from this process's environment.
+pub(crate) struct CodeRefs {
+    pub(crate) repositories: Vec<Repository>,
+    pub(crate) state_dir: std::path::PathBuf,
+    /// The headless binary, the credential helper git asks for each token.
+    pub(crate) headless: std::path::PathBuf,
+}
+
+impl PassState {
+    fn code_repository(&self, name: &str) -> Result<(&CodeRefs, &Repository), String> {
+        let code = self
+            .code
+            .as_ref()
+            .ok_or_else(|| "this pass reaches no code repository".to_string())?;
+        let repository = code
+            .repositories
+            .iter()
+            .find(|repository| repository.name == name)
+            .ok_or_else(|| format!("the code repository {name} is not declared"))?;
+        Ok((code, repository))
+    }
+}
+
+impl bongos_hosted::fan_pass::FanRefs for PassState {
+    fn list_refs(&self, repository: &str, prefix: &str) -> Result<Vec<String>, String> {
+        let (code, repository) = self.code_repository(repository)?;
+        smol::block_on(checkouts::list_remote_refs(
+            &code.state_dir,
+            &code.headless,
+            repository,
+            prefix,
+        ))
+        .map_err(|error| error.to_string())
+    }
+
+    fn delete_ref(&self, repository: &str, ref_name: &str) -> Result<(), String> {
+        let (code, repository) = self.code_repository(repository)?;
+        smol::block_on(checkouts::delete_remote_ref(
+            &code.state_dir,
+            &code.headless,
+            repository,
+            ref_name,
+        ))
+        .map_err(|error| error.to_string())
+    }
 }
 
 impl PassStore for PassState {
@@ -1677,10 +1730,12 @@ impl HostMerged {
     }
 }
 
-/// The seams of the dispatcher pass: the health step, the watchers, the merged pull requests and
-/// the triggers.
+/// The seams of the dispatcher pass: the health step, the fans step, the watchers, the merged
+/// pull requests and the triggers.
 struct HostSeams {
     health: HostHealth,
+    /// The fans step's records and code repository refs.
+    fans: PassState,
     /// The watchers step, when the supervision crate gave its rules.
     watch: Option<HostWatch>,
     merged: HostMerged,
@@ -1691,6 +1746,10 @@ struct HostSeams {
 impl PassSeams for HostSeams {
     fn health(&mut self, input: &SeamInput) -> SeamReport {
         bongos_hosted::health::give_back(&mut self.health, input)
+    }
+
+    fn fans(&mut self, input: &SeamInput) -> SeamReport {
+        bongos_hosted::fan_pass::clean_up(&self.fans, &self.fans, input)
     }
 
     fn watchers(&mut self, input: &SeamInput) -> SeamReport {
@@ -2044,11 +2103,20 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 })
                 .collect(),
         };
+        let code = CodeRefs {
+            repositories: request.repositories.clone(),
+            state_dir: paths::state_dir().clone(),
+            headless: std::env::current_exe().context("finding this executable")?,
+        };
         let triggers = cx.update(|cx| {
             let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
             factory(request, cx)
         });
         let mut seams = HostSeams {
+            fans: PassState {
+                state: remote.state.clone(),
+                code: Some(code),
+            },
             triggers,
             watch,
             health: HostHealth {
@@ -2088,6 +2156,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         };
         let state = PassState {
             state: remote.state.clone(),
+            code: None,
         };
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
@@ -2496,6 +2565,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
         };
         let state = PassState {
             state: remote.state.clone(),
+            code: None,
         };
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {

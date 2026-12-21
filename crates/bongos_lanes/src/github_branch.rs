@@ -110,12 +110,14 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
         }));
         let store = PassState {
             state: remote.state.clone(),
+            code: None,
         };
         // The request is read once here for its definition; the sequence reads it again, fresh.
         let key = request_record(&job.request);
         let first = smol::unblock({
             let store = PassState {
                 state: remote.state.clone(),
+                code: None,
             };
             let key = key.clone();
             move || store.read_fresh(std::slice::from_ref(&key))
