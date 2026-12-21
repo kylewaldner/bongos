@@ -327,7 +327,7 @@ build_seed() {
   printf '* text=auto\n' >"$SEED/.gitattributes"
   : >"$SEED/definitions/plan.md"
   PROJECT_ID=$(new_id)
-  printf 'schema = 1\nid = "%s"\ntitle = "Storefront"\nrepositories = ["storefront"]\n' "$PROJECT_ID" >"$SEED/definitions/project.toml"
+  printf 'schema = 1\nid = "%s"\ntitle = "Storefront"\nrepositories = ["storefront"]\n\n[rebalance]\non_landing = false\n' "$PROJECT_ID" >"$SEED/definitions/project.toml"
   cat >"$SEED/definitions/task.toml" <<TOML
 schema = 1
 id = "$PROJECT_ID"
