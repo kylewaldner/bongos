@@ -695,7 +695,9 @@ definition. The keys are for the Emacs keymap; every command is also in the pale
   the task: its goal, plan, artifacts or pull request), optional `[defaults]` for the settings every
   node shares, `[nodes.<name>]` and `[ends.<name>]`. A node declares typed `output` fields and
   `routes` that pick the next node from them (`when`, a `default`, a bounded `max_passes` for a loop
-  back, and `fan_out` to run a branch per item with a `join` that waits for `all` or `any`). An end
+  back, and `fan_out` to run a branch per item with a `join` that waits for `all` or `any`; a
+  `fan_out` with `spread = true` may run its branches in GitHub-hosted jobs, and `over_limit =
+  "inside"` lets one wider than the spread limit validate, see "Spreading a fan-out"). An end
   is a `success` or a `failure` and may report outcomes (`pr`, `document` or `tasks`) that the task
   takes as its own. A node can set `gate = { when = "before" | "after", question = "..." }` to stop
   for you, and `polls` to run again after an interval until its result changes.
@@ -1676,6 +1678,66 @@ says so. Every verb also refuses under local authority: run `project: hand over 
   again to disable the timer and dispatcher; run the verify job (`github verify-job`) and, once it
   passes, `github: switch` `dispatch` on. Each repository's `merge_method` must be one its settings
   allow.
+
+### Spreading a fan-out
+
+A hosted lane job can run the branches of a per-item fan-out in hosted jobs of their own, one job
+per item, instead of one after another inside its run. The join then takes the branches' results
+as if they had run in the run.
+
+- **The route.** Set `spread = true` on the `fan_out` of a route:
+
+  ```toml
+  [nodes.list_pages]
+  kind = "agent"
+  prompt = "list_pages.md"
+  output = { pages = { type = "list", of = "text" } }
+  routes = [{ fan_out = { over = "pages", to = "render_page", width = 6, spread = true } }]
+
+  [nodes.render_page]
+  kind = "agent"
+  prompt = "render_page.md"
+  output = { summary = { type = "text" } }
+  routes = [{ to = "collect" }]
+
+  [nodes.collect]
+  kind = "agent"
+  prompt = "collect.md"
+  join = { wait = "all" }
+  output = { report = { type = "text" } }
+  routes = [{ to = "published" }]
+  ```
+
+  `workflow: validate` refuses a spread whose branch is not exactly one node with one route, to the
+  join; whose branch has a fan-out of its own, or a route with `max_passes`; or whose branch node
+  is a gate, a `checks` node or a builtin (`use`) node; and a spread in a dispatcher workflow. A
+  spread whose `width` is above the spread limit is refused too, unless the route sets
+  `over_limit = "inside"`, which keeps such a fan inside the run. `over_limit` needs `spread`.
+- **The size limit.** The spread limit is `min(fan.max_branches, caps.fan_out, caps.total)` of
+  `github.toml`, and the error names the setting that set it. A fan wider than it runs inside the
+  run. The dispatcher starts a fan's branch jobs all at once or not at all: while `caps.fan_out` or
+  the total cannot hold every waiting branch of a fan, none of them starts and the Lanes view and
+  the dry run say `fan-out waits: cap fan-out is full`.
+- **Settings.** In `github.toml`, `[caps] fan_out` (8) is the most branch jobs live at once; 0
+  turns spreading off. `[fan]` holds `max_branches` (16, the widest one fan may be), `wait_minutes`
+  (30, how long the run waits for its branches; a request whose run is gone is cleaned up after
+  it), `retries` (1, how often a lost or failed branch runs again), `job_minutes` (60, the length
+  of one branch job, within `timing.provider_job_limit_minutes`), `poll_seconds` (60, how often the
+  run looks at its branches) and `cache` (`"restore"`, or `"none"` to skip restoring the profile's
+  caches). `github: set up` writes `bongos-fan.yml` once `caps.fan_out` is above 0, and
+  `github: requirements` lists what it needs.
+- **What a branch job holds.** Each matrix job runs `bongos-headless github branch --project
+  <checkout> --request <id> --round <round> --index <index>`. It holds the project token, the
+  project repository's URL secret and the code repositories' tokens (to fetch the task repository's
+  head and push its branch), and no Actions credential, read token, wake token or profile secret.
+  The node itself is given no token and no code repository's token: its environment is `PATH`,
+  `HOME`, `LANG` and `TMPDIR` and the profile's edits. The Lanes view, the Runs panel and the dry
+  run show one row per branch with a link to its job.
+- **Turning it off.** The user setting `github_lanes.fan_out` (on by default, "Spread Fan-Outs
+  Over Hosted Jobs" in the settings editor) lets a hosted lane job spread; with it off every fan
+  runs inside its run. On your own machine, or wherever no placement is installed (local
+  authority, `switches.dispatch` off, `caps.fan_out` 0), a spread fan runs inside the run as any
+  fan-out does.
 
 ## Headless binary
 
