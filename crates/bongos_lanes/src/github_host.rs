@@ -759,6 +759,96 @@ struct PushTarget {
     work: Option<bongos_work_engine::branch_sync::RunWork>,
 }
 
+/// The last run of a task as the give-back read it: what its stop facts are made of.
+pub(crate) struct LastRunRead {
+    pub run: String,
+    pub workflow: String,
+    pub state: bongos_workflow_model::record::RunState,
+}
+
+/// The facts of the stop a run ended on, from its replayed state: the failure of its end (or
+/// of a step it is held on), and the stop-list item of a blocked step. `None` when the run did
+/// not stop, or its end heals by itself (a lost runner, the job time limit, a cancel, a usage
+/// limit, a stall, an overrun).
+pub(crate) fn stop_facts_of(
+    task: &str,
+    last: &LastRunRead,
+) -> Option<bongos_hosted_model::healing::StopFacts> {
+    use bongos_hosted_model::healing::{StopFacts, StopSource};
+    let state = &last.state;
+    if state.cancelled {
+        return None;
+    }
+    let failure = match &state.ended {
+        Some((bongos_workflow_model::record::EndState::Failed, failure)) => failure.as_ref(),
+        _ => None,
+    }
+    .or_else(|| state.held.values().next());
+    let stop_item = state.blocked.values().next().map(|item| item.id.clone());
+    let (reason, class) = match (failure, &stop_item) {
+        (Some(failure), _) => (
+            failure.reason.label().to_string(),
+            failure.class.label().to_string(),
+        ),
+        (None, Some(_)) => ("blocked".to_string(), "task".to_string()),
+        (None, None) => return None,
+    };
+    if StopFacts::is_automatic(&reason) {
+        return None;
+    }
+    Some(StopFacts {
+        run: Some(last.run.clone()),
+        workflow: Some(last.workflow.clone()),
+        task: Some(task.to_string()),
+        reason,
+        class,
+        source: match stop_item {
+            Some(item) => StopSource::Deferred {
+                stop_item: Some(item),
+            },
+            None => StopSource::Halt,
+        },
+        evidence: Some(format!(
+            "hosted/{}",
+            bongos_hosted::evidence::evidence_name(&last.run)
+        )),
+    })
+}
+
+/// The newest run of each of `tasks` in the engine's lifecycle, read for the stop facts.
+fn last_runs_of(tasks: &[String], cx: &App) -> BTreeMap<String, LastRunRead> {
+    let mut reads = BTreeMap::new();
+    let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>() else {
+        return reads;
+    };
+    let lifecycle = engine.lifecycle();
+    for task in tasks {
+        let newest = lifecycle
+            .all_runs()
+            .into_iter()
+            .filter(|run| {
+                lifecycle
+                    .record(run)
+                    .is_some_and(|record| record.subject.task_id() == Some(task.as_str()))
+            })
+            .max();
+        let Some(run) = newest else { continue };
+        let (Some(record), Some(state)) = (lifecycle.record(&run), lifecycle.state(&run)) else {
+            continue;
+        };
+        let workflow = record.workflow.clone();
+        reads.insert(
+            task.clone(),
+            LastRunRead {
+                run,
+                workflow,
+                state,
+            },
+        );
+    }
+    reads
+}
+
 /// The give-back's seams over this engine host: everything the app gives is read before the
 /// give-back runs on a thread of its own, where each call blocks on the store, git or the forge.
 /// The refresh and the dispatch of the dispatcher are asked for here and made after it, in order.
@@ -779,9 +869,15 @@ struct HostGiveBack {
     /// The id of the hosted run this job belongs to, whose cancel record a cancel give-back
     /// deletes.
     run_id: Option<String>,
+    /// The last run of each task, for [`GiveBackSeams::stop_facts`].
+    last_runs: BTreeMap<String, LastRunRead>,
 }
 
 impl GiveBackSeams for HostGiveBack {
+    fn stop_facts(&mut self, task: &str) -> Option<bongos_hosted_model::healing::StopFacts> {
+        stop_facts_of(task, self.last_runs.get(task)?)
+    }
+
     fn local_tasks(&mut self) -> Vec<String> {
         self.local.clone()
     }
@@ -1078,10 +1174,12 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             }
             (targets, kept)
         });
+        let last_runs = cx.update(|cx| last_runs_of(&tasks, cx));
         let repository = std::env::var("GITHUB_REPOSITORY")
             .ok()
             .and_then(|slug| RepoRef::parse(&slug));
         let mut seams = HostGiveBack {
+            last_runs,
             remote,
             lane,
             held,

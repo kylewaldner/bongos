@@ -1511,3 +1511,117 @@ fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAp
         );
     });
 }
+
+mod stop_facts {
+    use bongos_hosted_model::healing::StopSource;
+    use bongos_workflow_model::failure::{Failure, FailureReason};
+    use bongos_workflow_model::record::{EndState, NodeKey, RunState, StopItem};
+
+    use crate::github_host::{LastRunRead, stop_facts_of};
+
+    const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0123456789ab";
+
+    fn failed(reason: FailureReason) -> LastRunRead {
+        let failure = Failure::new(reason, Some(NodeKey::new("plan", 1)), "");
+        LastRunRead {
+            run: RUN.to_string(),
+            workflow: "ship".to_string(),
+            state: RunState {
+                ended: Some((EndState::Failed, Some(failure))),
+                ..RunState::default()
+            },
+        }
+    }
+
+    fn blocked(item: &str, reason: Option<FailureReason>) -> LastRunRead {
+        let mut last = reason.map_or_else(
+            || LastRunRead {
+                run: RUN.to_string(),
+                workflow: "ship".to_string(),
+                state: RunState::default(),
+            },
+            failed,
+        );
+        last.state.blocked.insert(
+            NodeKey::new("build", 3),
+            StopItem {
+                id: item.to_string(),
+                ..StopItem::default()
+            },
+        );
+        last
+    }
+
+    #[test]
+    fn a_definition_failure_gives_its_facts() {
+        let facts = stop_facts_of("task-1", &failed(FailureReason::NodeOutputInvalid)).unwrap();
+        assert_eq!(facts.run.as_deref(), Some(RUN));
+        assert_eq!(facts.workflow.as_deref(), Some("ship"));
+        assert_eq!(facts.task.as_deref(), Some("task-1"));
+        assert_eq!(facts.reason, "node output invalid");
+        assert_eq!(
+            facts.class,
+            FailureReason::NodeOutputInvalid.class().label()
+        );
+        assert_eq!(facts.source, StopSource::Halt);
+        assert_eq!(
+            facts.evidence.as_deref(),
+            Some(format!("hosted/evidence-{RUN}").as_str())
+        );
+        assert_eq!(facts.person_must_act(), None);
+    }
+
+    #[test]
+    fn a_third_fix_round_gives_its_facts() {
+        let facts = stop_facts_of("task-1", &blocked("fix-rounds", None)).unwrap();
+        assert_eq!(
+            facts.source,
+            StopSource::Deferred {
+                stop_item: Some("fix-rounds".to_string())
+            }
+        );
+        assert_eq!(facts.reason, "blocked");
+        assert_eq!(facts.person_must_act(), None);
+        assert!(facts.evidence.is_some());
+    }
+
+    #[test]
+    fn a_missing_secret_is_for_a_person() {
+        let facts = stop_facts_of("task-1", &blocked("secret", None)).unwrap();
+        assert_eq!(facts.person_must_act(), Some("a secret or a purchase"));
+        let named = stop_facts_of("task-1", &failed(FailureReason::MissingSecret)).unwrap();
+        assert_eq!(named.person_must_act(), Some("a secret or a purchase"));
+    }
+
+    #[test]
+    fn a_question_with_no_default_is_for_a_person() {
+        let facts = stop_facts_of("task-1", &blocked("question-with-no-default", None)).unwrap();
+        assert_eq!(
+            facts.person_must_act(),
+            Some("an approval, a gate or a question with no default")
+        );
+    }
+
+    #[test]
+    fn a_runner_loss_gives_no_facts() {
+        for reason in [
+            FailureReason::RunnerLost,
+            FailureReason::JobTimeLimit,
+            FailureReason::UsageLimit,
+            FailureReason::Stalled,
+            FailureReason::Overrun,
+        ] {
+            assert_eq!(stop_facts_of("task-1", &failed(reason)), None, "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_did_not_stop_gives_no_facts() {
+        let last = LastRunRead {
+            run: RUN.to_string(),
+            workflow: "ship".to_string(),
+            state: RunState::default(),
+        };
+        assert_eq!(stop_facts_of("task-1", &last), None);
+    }
+}

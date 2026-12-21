@@ -156,6 +156,12 @@ pub trait GiveBackSeams {
     fn refresh(&mut self) -> Result<(), String>;
     /// Dispatches the dispatcher workflow.
     fn dispatch_dispatcher(&mut self) -> Result<(), String>;
+    /// What the lane's last run of `task` says of its stop; `None` when the run is unknown, did
+    /// not stop, or ended in a way that heals by itself (callers check `is_automatic` first).
+    /// By default nothing is known.
+    fn stop_facts(&mut self, _task: &str) -> Option<bongos_hosted_model::healing::StopFacts> {
+        None
+    }
 }
 
 /// What a give-back did.

@@ -9,6 +9,7 @@ pub mod checks;
 pub mod convert;
 mod declared;
 mod definitions;
+pub mod hosted_approvals;
 pub mod layout;
 pub mod moves;
 pub mod release;
@@ -45,6 +46,8 @@ mod convert_tests;
 mod declared_tests;
 #[cfg(test)]
 mod definitions_tests;
+#[cfg(test)]
+mod hosted_approvals_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
