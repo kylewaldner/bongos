@@ -183,7 +183,11 @@ fn a_lost_hosted_job_and_its_second_round_show_in_the_branch_lines() {
     }];
     let row = row_with(branch_jobs(&events, &|_, _| None));
     let retries = crate::runs_panel::HostedBranchRetries(
-        [(("f1".to_string(), 0), None), (("f1".to_string(), 1), Some(2))].into(),
+        [
+            (("f1".to_string(), 0), None),
+            (("f1".to_string(), 1), Some(2)),
+        ]
+        .into(),
     );
     let rows = retries.apply(vec![row]);
     assert_eq!(
