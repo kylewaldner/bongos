@@ -1729,10 +1729,11 @@ as if they had run in the run.
 - **What a branch job holds.** Each matrix job runs `bongos-headless github branch --project
   <checkout> --request <id> --round <round> --index <index>`. It holds the project token, the
   project repository's URL secret and the code repositories' tokens (to fetch the task repository's
-  head and push its branch) and the agent's credential (the node's agent needs it), and no Actions credential, read token, wake token or profile secret.
-  The node itself is given no token and no code repository's token: its environment is `PATH`,
-  `HOME`, `LANG` and `TMPDIR` and the profile's edits. The Lanes view, the Runs panel and the dry
-  run show one row per branch with a link to its job.
+  head and push its branch) and the agent's credential (the node's agent needs it), and no Actions
+  credential, read token, wake token or profile secret. The node itself is given no token and no
+  code repository's token: its environment is `PATH`, `HOME`, `LANG` and `TMPDIR` and the
+  profile's edits. The Lanes view, the Runs panel and the dry run show one row per branch with a
+  link to its job.
 - **Turning it off.** The user setting `github_lanes.fan_out` (on by default, "Spread Fan-Outs
   Over Hosted Jobs" in the settings editor) lets a hosted lane job spread; with it off every fan
   runs inside its run. On your own machine, or wherever no placement is installed (local

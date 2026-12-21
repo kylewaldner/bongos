@@ -113,7 +113,10 @@ pub struct HostedBranchRetries(pub std::collections::BTreeMap<(String, u32), Opt
 impl gpui::Global for HostedBranchRetries {}
 
 impl HostedBranchRetries {
-    pub fn set(retries: std::collections::BTreeMap<(String, u32), Option<u32>>, cx: &mut gpui::App) {
+    pub fn set(
+        retries: std::collections::BTreeMap<(String, u32), Option<u32>>,
+        cx: &mut gpui::App,
+    ) {
         cx.set_global(Self(retries));
     }
 

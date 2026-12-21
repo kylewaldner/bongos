@@ -681,8 +681,7 @@ impl RunWorker<'_> {
         let adopted = if self.ending.contains(&fan.request) {
             Err(format!("request {} is being ended", fan.request))
         } else {
-            self.driver
-                .adopt(
+            self.driver.adopt(
                 &fan.request,
                 &fan.run,
                 fan.attempt,

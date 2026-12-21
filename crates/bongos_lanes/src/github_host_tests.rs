@@ -994,6 +994,45 @@ fn a_full_fan_out_cap_waits_only_when_an_index_waits() {
 }
 
 #[test]
+fn branch_retries_lists_the_branches_given_another_round() {
+    use crate::github_host::branch_retries;
+    use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, LaneId};
+
+    let index = |index: u32, state: BranchState, round: Option<u32>| IndexProgress {
+        index,
+        item: format!("item {index}"),
+        state,
+        round,
+        run_url: None,
+        job_url: None,
+        started_at: None,
+    };
+    let progress = Progress {
+        fans: vec![FanProgress {
+            request: "f1".into(),
+            node: "each".into(),
+            indexes: vec![
+                index(0, BranchState::Retry, Some(1)),
+                index(1, BranchState::Dispatched, Some(2)),
+                index(2, BranchState::Running, Some(3)),
+                index(3, BranchState::Running, Some(1)),
+                index(4, BranchState::Dispatched, Some(1)),
+            ],
+        }],
+        ..Progress::default()
+    };
+    let retries = branch_retries(&[(LaneId::new("build", 1), progress)]);
+    assert_eq!(
+        retries,
+        std::collections::BTreeMap::from([
+            (("f1".to_string(), 0), None),
+            (("f1".to_string(), 1), Some(2)),
+            (("f1".to_string(), 2), Some(3)),
+        ])
+    );
+}
+
+#[test]
 fn a_demand_that_does_not_fit_the_fan_out_cap_whole_names_the_cap() {
     use crate::dry_run::HostedWait;
     use crate::github_host::hosted_view_of;
