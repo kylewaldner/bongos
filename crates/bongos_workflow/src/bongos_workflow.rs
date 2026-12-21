@@ -177,8 +177,6 @@ mod extra_policy_tests;
 #[cfg(test)]
 mod fan_placement_tests;
 #[cfg(test)]
-mod runs_panel_tests;
-#[cfg(test)]
 mod gate_policy_tests;
 #[cfg(test)]
 mod graph_edits_tests;
@@ -210,6 +208,8 @@ mod runner_claude_tests;
 mod runner_claude_usage_tests;
 #[cfg(test)]
 mod runner_codex_tests;
+#[cfg(test)]
+mod runs_panel_tests;
 #[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
