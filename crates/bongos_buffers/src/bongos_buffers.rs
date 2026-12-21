@@ -14,6 +14,7 @@ pub mod kinds;
 pub mod limit;
 pub mod quit;
 pub mod registry;
+pub mod restore;
 pub mod save;
 pub mod settings;
 pub mod side;
@@ -34,7 +35,8 @@ use gpui::App;
 /// the scratch registry, which turns untitled editors into scratch buffers while the setting is
 /// on, adds the scratch buffers to the buffer switcher and logs the quit notice when the app
 /// quits. Installs `buffer: kill buffer` as the live buffer registry's kill handler and runs the
-/// hidden buffer limits after each buffer switch. Call after
+/// hidden buffer limits after each buffer switch. Saves the hidden buffers and restores them at the
+/// next start ([`restore`]). Call after
 /// `command_palette_hooks::init` and `bongos_buffers_core::init`.
 pub fn init(cx: &mut App) {
     actions::init(cx);
@@ -48,4 +50,5 @@ pub fn init(cx: &mut App) {
     kinds::scratch::init(cx);
     kinds::item::init(cx);
     limit::init(cx);
+    restore::init(cx);
 }

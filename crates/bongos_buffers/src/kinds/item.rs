@@ -103,6 +103,8 @@ pub struct ItemBuffer {
     /// The name and mode last read from a view.
     last: RefCell<(SharedString, ModeName)>,
     spare: Spare,
+    /// The item a session restored hidden, kept here until a show takes it as its first view.
+    kept: RefCell<Option<Box<dyn ItemHandle>>>,
 }
 
 impl ItemBuffer {
@@ -156,6 +158,9 @@ impl BufferKind for ItemBuffer {
         window: &mut Window,
         _cx: &mut App,
     ) -> Option<Box<dyn ItemHandle>> {
+        if let Some(kept) = self.kept.borrow_mut().take() {
+            return Some(kept);
+        }
         let window_id = window.window_handle().window_id();
         let mut spare = self.spare.borrow_mut();
         if spare
@@ -174,6 +179,7 @@ impl BufferKind for ItemBuffer {
     fn kill(&self, _window: &mut Window, _cx: &mut App) -> Task<Result<()>> {
         // The registry drops this model with the entry, and the held views with it.
         self.spare.borrow_mut().take();
+        self.kept.borrow_mut().take();
         Task::ready(Ok(()))
     }
 
@@ -306,6 +312,7 @@ fn claim(
         show_rule,
         last: RefCell::new((item.tab_content_text(0, cx), item.major_mode(cx))),
         spare: Rc::default(),
+        kept: RefCell::new(None),
     });
     let project = workspace.read(cx).project().downgrade();
     let Some(id) = live::register(kind.clone(), Some(project), cx) else {
@@ -313,6 +320,33 @@ fn claim(
     };
     *kind.id.borrow_mut() = Some(id);
     live::adopt_view(id, workspace, &pane, item, window, cx);
+}
+
+/// Registers `item`, which no pane holds, as a hidden item buffer of `workspace`'s project: the
+/// buffer keeps the item until a show adds it to a pane. A session restore calls it with the item
+/// [`restore_item`] rebuilt. Returns `None` without the registry.
+pub fn register_hidden(
+    workspace: &Entity<Workspace>,
+    item: Box<dyn ItemHandle>,
+    cx: &mut App,
+) -> Option<BufferId> {
+    let show_rule = if item.can_split(cx) {
+        ShowRule::Twice
+    } else {
+        ShowRule::Moves
+    };
+    let kind = Rc::new(ItemBuffer {
+        id: RefCell::new(None),
+        first: item.downgrade_item(),
+        show_rule,
+        last: RefCell::new((item.tab_content_text(0, cx), item.major_mode(cx))),
+        spare: Rc::default(),
+        kept: RefCell::new(Some(item)),
+    });
+    let project = workspace.read(cx).project().downgrade();
+    let id = live::register(kind.clone(), Some(project), cx)?;
+    *kind.id.borrow_mut() = Some(id);
+    Some(id)
 }
 
 #[cfg(test)]

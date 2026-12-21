@@ -85,9 +85,9 @@ pub struct SurfaceSpec<V> {
     pub show_rule: ShowRule,
 }
 
-/// A view type whose surface items can be saved with the workspace and restored. The
-/// surface module does not register the items itself: call
-/// `workspace::register_serializable_item::<SurfaceItem<V>>`.
+/// A view type whose surface items can be saved with the workspace and restored.
+/// [`register_surface_restorer`] registers the items (`SurfaceItem<V>`) as serializable and lets
+/// the hidden surface buffer be saved with the session.
 pub trait SurfaceView: Render + Focusable {
     /// The kind the items are saved under; it must differ from every other item kind.
     const KIND: &'static str;
@@ -500,9 +500,90 @@ impl<V: Render + Focusable> BufferKind for SurfaceBuffer<V> {
         false
     }
 
-    fn restore_record(&self, _: &App) -> Option<RestoreRecord> {
-        None
+    /// A surface whose type registered with [`register_surface_restorer`] records its kind and
+    /// its view's payload (as a JSON string); any other surface is not restored.
+    fn restore_record(&self, cx: &App) -> Option<RestoreRecord> {
+        let restorer = cx
+            .try_global::<Surfaces>()?
+            .restorers
+            .get(&TypeId::of::<V>())
+            .copied()?;
+        let payload = (restorer.payload)(self, cx)?;
+        Some(RestoreRecord::Item {
+            kind: restorer.kind.to_string(),
+            payload: serde_json::Value::String(payload),
+        })
     }
+}
+
+/// The kind name of surface buffers in the live registry and in a session's saved rows.
+pub const SURFACE_KIND: &str = "surface";
+
+/// How a surface type that can be saved records and rebuilds its buffer.
+#[derive(Clone, Copy)]
+struct SurfaceRestorer {
+    kind: &'static str,
+    /// The payload of a `SurfaceBuffer<V>`'s view, or `None` once it was killed.
+    payload: fn(&dyn Any, &App) -> Option<String>,
+    /// Makes the workspace's surface of the type, hidden, with the payload restored.
+    restore: fn(&str, &Entity<Workspace>, &mut Window, &mut App) -> Option<BufferId>,
+}
+
+fn payload_of<V: SurfaceView>(buffer: &dyn Any, cx: &App) -> Option<String> {
+    let buffer = buffer.downcast_ref::<SurfaceBuffer<V>>()?;
+    Some(buffer.view()?.read(cx).payload(cx))
+}
+
+fn restore_hidden<V: SurfaceView>(
+    payload: &str,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<BufferId> {
+    let (id, buffer) = ensure::<V>(workspace, window, cx)?;
+    let view = buffer.view()?;
+    view.update(cx, |view, cx| view.restore(payload, window, cx));
+    Some(id)
+}
+
+/// Lets the hidden surface buffers of type `V` be saved with a session and restored, hidden, at
+/// the next start ([`restore_surface`]), and registers `SurfaceItem<V>` as a serializable item, so
+/// a shown surface is saved with its pane and comes back in it. Call after [`register_surface`].
+pub fn register_surface_restorer<V: SurfaceView>(cx: &mut App) {
+    let restorer = SurfaceRestorer {
+        kind: V::KIND,
+        payload: payload_of::<V>,
+        restore: restore_hidden::<V>,
+    };
+    let surfaces = cx.default_global::<Surfaces>();
+    surfaces.restorers.insert(TypeId::of::<V>(), restorer);
+    surfaces.restorer_kinds.insert(V::KIND, TypeId::of::<V>());
+    workspace::register_serializable_item::<SurfaceItem<V>>(cx);
+}
+
+/// Restores a surface buffer a session saved as `RestoreRecord::Item { kind, payload }` (see
+/// [`BufferKind::restore_record`] of a surface): the workspace's surface of that kind, made when
+/// it has none, hidden, with the payload put back in its view. Fails when no registered type has
+/// that kind or the surface cannot be made in `workspace`.
+pub fn restore_surface(
+    record: &RestoreRecord,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Result<BufferId> {
+    let RestoreRecord::Item { kind, payload } = record else {
+        bail!("not a surface record");
+    };
+    let restorer = cx
+        .try_global::<Surfaces>()
+        .and_then(|surfaces| {
+            let type_id = surfaces.restorer_kinds.get(kind.as_str())?;
+            surfaces.restorers.get(type_id).copied()
+        })
+        .with_context(|| format!("no surface of kind {kind} is registered"))?;
+    let payload = payload.as_str().unwrap_or_default();
+    (restorer.restore)(payload, workspace, window, cx)
+        .with_context(|| format!("the {kind} surface cannot be made here"))
 }
 
 /// One registered surface type.
@@ -529,6 +610,9 @@ struct Surfaces {
     watched: HashSet<EntityId>,
     side_handler: Option<SideHandler>,
     hooks_installed: bool,
+    /// The surface types a session saves, by type and by kind.
+    restorers: HashMap<TypeId, SurfaceRestorer>,
+    restorer_kinds: HashMap<&'static str, TypeId>,
 }
 
 impl Global for Surfaces {}
