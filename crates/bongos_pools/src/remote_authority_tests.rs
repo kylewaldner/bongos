@@ -997,6 +997,25 @@ async fn remote_links_pushed_by_one_engine_hold_a_task_on_the_other_after_its_re
     assert_eq!(holds_of(&off, &bench), Holds::default());
 }
 
+// With links on, no lane picks before the verified commit's queues are in the book: a fix pushed
+// before the lanes started is not passed over by a pick that does not know its queue yet.
+#[gpui::test]
+async fn links_hold_every_pick_until_the_book_has_the_projects_queues(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &["a"]);
+    let book = QueueBook::default();
+    let pulls = QueuePulls::new(book.clone(), clock());
+    pulls.set_links(true);
+    assert_eq!(
+        holds_of(&pulls, &bench),
+        Holds::NotReady("the queues of the verified commit not read yet".to_string())
+    );
+    book.set_text("p", FIXES);
+    assert_eq!(holds_of(&pulls, &bench), Holds::default());
+
+    let off = QueuePulls::new(QueueBook::default(), clock());
+    assert_eq!(holds_of(&off, &bench), Holds::default());
+}
+
 // A swap that took an item whose local transaction never committed (the engine stopped between
 // them) leaves the item taken by this engine on the remote: its holds continue until it is
 // settled.

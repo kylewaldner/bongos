@@ -11,10 +11,10 @@ fn use_default_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn queue_links_are_off_by_default(cx: &mut TestAppContext) {
+fn queue_links_are_on_by_default(cx: &mut TestAppContext) {
     use_default_settings(cx);
     cx.update(|cx| {
-        assert!(!QueuesSettings::get_global(cx).links);
+        assert!(QueuesSettings::get_global(cx).links);
     });
 }
 

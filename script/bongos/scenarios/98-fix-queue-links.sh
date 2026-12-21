@@ -6,14 +6,14 @@
 # $HOME/src/storefront in `work.repositories`, and one new-format project "storefront" built as a git
 # repository and added with `project: add existing` from a local bare remote: the pool `jobs` and
 # `merge`, ONE queue `fixes`, a lane table with three `build` lanes pulling `fixes` before the picker,
-# two fake workflows and five code tasks (started from the window). Every stage that says "shell"
+# two fake workflows and five code tasks (four started from the window). Every stage that says "shell"
 # drives the `bongos` command line with no display (DISPLAY unset).
 # The fake workflows are Python program nodes. Each one waits while the file $SCRATCH/hold-<name>
 # lists "*" (everyone) or its goal (a task's goal, a fix's `test` text) and answers "fail" while
 # $SCRATCH/fail-<name> lists "*" or its goal, so a scenario holds a job, lets it end or fails it
 # without a model. The scripts only read those files.
 # The stages, in order:
-#   setup. The project is added from a window, five code tasks are started, a free fix (no links) is
+#   setup. The project is added from a window, four code tasks are started, a free fix (no links) is
 #      pushed in window mode, and the window quits.
 #   a. `bongos lanes start`: of three lanes, one takes the free fix before the picker and two take
 #      tasks; the fix ends and its lane takes a task.
@@ -238,6 +238,7 @@ write_job() {
   cat >"$1/definitions/workflows/$2/job.py" <<PY
 import json
 import os
+import subprocess
 import time
 
 control = "$SCRATCH"
@@ -261,6 +262,14 @@ with open(os.environ["BONGOS_STATE"]) as state_file:
 print("job", token, goal, os.getpid(), flush=True)
 while named("hold-" + token):
     time.sleep(0.2)
+if token == "fake-job":
+    # Some work in the run's tree: a task run whose end state equals its start fails as no progress
+    # and keeps its lane.
+    with open("note.txt", "w") as note:
+        note.write(goal + "\n")
+    for args in (["add", "note.txt"], ["-c", "user.name=bongos", "-c", "user.email=bongos@example.invalid",
+                                       "commit", "-qm", goal]):
+        subprocess.run(["git"] + args, capture_output=True)
 with open(os.environ["BONGOS_RESULT"], "w") as out:
     json.dump({"result": "fail" if named("fail-" + token) else "ok"}, out)
 PY
@@ -382,7 +391,7 @@ kind = "program"
 purpose = "Hold, then pass or fail"
 script = "job.py"
 language = "python"
-permissions = { commands = [], network = [], mcp = [] }
+permissions = { commands = ["git"], network = [], mcp = [] }
 output = { result = { type = "choice", values = ["ok"] } }
 routes = [{ to = "merge" }]
 
@@ -420,11 +429,13 @@ TOML
 hold() {
   local token=$1
   shift
+  # Written aside and renamed, so a job never reads the file empty halfway through a rewrite.
   if [ "$#" = 0 ]; then
-    printf '*\n' >"$SCRATCH/hold-$token"
+    printf '*\n' >"$SCRATCH/.hold-$token"
   else
-    printf '%s\n' "$@" >"$SCRATCH/hold-$token"
+    printf '%s\n' "$@" >"$SCRATCH/.hold-$token"
   fi
+  mv -f "$SCRATCH/.hold-$token" "$SCRATCH/hold-$token"
 }
 release() { rm -f "$SCRATCH/hold-$1"; }
 
@@ -449,7 +460,7 @@ release_goal() {
 running_goals() { jq_get '"\n".join(l["goal"] for l in L.values() if l["workflow"] == "fake job")'; }
 
 # ---------------------------------------------------------------------------------------------
-step "setup: the code repository, the project as a repository, added in a window; five code tasks started; a free fix pushed"
+step "setup: the code repository, the project as a repository, added in a window; four code tasks started; a free fix pushed"
 mkdir -p "$RUN/config-backup"
 cp "$SETTINGS_FILE" "$RUN/config-backup/settings-98.json"
 printf '[user]\n\tname = bongos\n\temail = bongos@example.invalid\n' >"$HOME/.gitconfig"
@@ -489,10 +500,12 @@ choose "$BARE"
 poll 90 "the clone in $PROJ" test -d "$PROJ/repository/.git"
 poll 30 "the project list" test -s "$HOME/.local/state/bongos/project-repositories.toml"
 wait_listed Storefront
-for goal in "${ALL_GOALS[@]}"; do
+# The last task is left unstarted: a before link holds only a task no one started yet (stage c), and
+# the picker takes started tasks first, so no lane takes it before then.
+for goal in "${ALL_GOALS[@]:0:4}"; do
   start_task "$(printf '%s' "$goal" | tr 'A-Z' 'a-z')" "${ID_OF[$goal]}"
 done
-say "smoke: project storefront added from $BARE; five code tasks started"
+say "smoke: project storefront added from $BARE; four code tasks started, Shipping label left unstarted"
 host_mode_is "$PROJ" window || fail "the window is not the writer in window mode: $(cat "$PROJ/state/host.json")"
 push_fix free-fix
 FREE_REF=$LAST_REF
@@ -573,13 +586,10 @@ say "smoke: the two refusals changed nothing; the test items are closed"
 step "c: a before fix holds a task: it is shown held, the task starts only after the fix is done"
 cliq lanes status --json || fail "lanes status: $(cat "$CLI_ERR")"
 RUNNING=$(running_goals)
-HELD_TASK=""
-for goal in "${ALL_GOALS[@]}"; do
-  if [ "$goal" != "$FIRST_GOAL" ] && ! printf '%s\n' "$RUNNING" | grep -qxF -- "$goal"; then
-    HELD_TASK=$goal
-  fi
-done
-[ -n "$HELD_TASK" ] || fail "no task is left unstarted: running $RUNNING, finished $FIRST_GOAL"
+HELD_TASK="Shipping label"
+if [ "$HELD_TASK" = "$FIRST_GOAL" ] || printf '%s\n' "$RUNNING" | grep -qxF -- "$HELD_TASK"; then
+  fail "the unstarted task $HELD_TASK was taken early: running $RUNNING, finished $FIRST_GOAL"
+fi
 push_fix gate-fix --before "${ID_OF[$HELD_TASK]}"
 GATE_REF=$LAST_REF
 cli_ok queue list --json
