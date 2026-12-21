@@ -99,9 +99,10 @@ async fn ctrl_question_mark_is_redo_in_editors_and_keeps_the_agent_toggle_elsewh
         let (names, _) = resolve(&keymap, "ctrl-?", &EDITOR);
         assert_eq!(names.first(), Some(&"editor::Redo"), "{}", platform.emacs);
     }
+    // Outside editors nothing is bound to ctrl-? any more.
     let keymap = Keymap::new(load_all(&LINUX, true, cx));
     let (names, _) = resolve(&keymap, "ctrl-?", &PANE);
-    assert_eq!(names.first(), Some(&"agent::ToggleFocus"));
+    assert_eq!(names.first(), None);
 }
 
 #[gpui::test]

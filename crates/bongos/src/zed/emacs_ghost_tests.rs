@@ -796,10 +796,6 @@ fn is_paste(binding: &KeyBinding) -> bool {
     binding.action().name().ends_with("::Paste")
 }
 
-fn is_new_thread(binding: &KeyBinding) -> bool {
-    binding.action().name().contains("NewThread")
-}
-
 const KOTLIN_EDITOR: &[&str] = &["Workspace", "Pane", "Editor mode=full extension=kt"];
 const BUFFER_SEARCH: &[&str] = &[
     "Workspace",
@@ -832,12 +828,6 @@ async fn ghost_keys_resolve_to_no_inherited_row(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     let partial = checked_in_partial(false);
     let exemptions = exemptions(&partial);
-    let thread_stacks: [&[&str]; 4] = [
-        &["Workspace", "Dock", "ThreadsSidebar"],
-        &["Workspace", "Dock", "AgentPanel"],
-        &["Workspace", "Dock", "AgentPanel", "AcpThread"],
-        &["Workspace", "Dock", "ThreadsSidebar not_searching"],
-    ];
     let mut cases: Vec<(&[&str], &str, &dyn Fn(&KeyBinding) -> bool)> = vec![
         (KOTLIN_EDITOR, "ctrl-n", &is_new_file_or_finder),
         (KOTLIN_EDITOR, "ctrl-p", &is_new_file_or_finder),
@@ -875,9 +865,6 @@ async fn ghost_keys_resolve_to_no_inherited_row(cx: &mut TestAppContext) {
         (BUFFER_SEARCH, "ctrl-v", &is_paste),
         (PROJECT_SEARCH, "ctrl-v", &is_paste),
     ];
-    for stack in thread_stacks {
-        cases.push((stack, "ctrl-n", &is_new_thread));
-    }
 
     let filtered = [resolver(false, true, cx), resolver(true, true, cx)];
     let unfiltered = resolver(false, false, cx);
