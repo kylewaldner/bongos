@@ -103,6 +103,7 @@ pub use dry_run::{
 pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV, runs_on_label};
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
+pub use fix_facts::{GraphFacts, fix_holds, queue_plan};
 pub use gate_notify::{notify_open_gates, observe_gates};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
 pub use host::{

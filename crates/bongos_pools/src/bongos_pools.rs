@@ -369,6 +369,7 @@ fn sync_queue_limits(pulls: &QueuePulls, cx: &App) {
         max_attempts: settings.max_attempts,
         failures_kept: settings.failures_kept,
     });
+    pulls.set_links(settings.links);
 }
 
 /// Clears the refused starts of a workflow's items whenever one of its runs succeeds or is

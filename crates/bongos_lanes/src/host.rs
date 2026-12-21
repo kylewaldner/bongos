@@ -56,7 +56,8 @@ use crate::lane_tree::{LastEnd, LastRun, ResetRequest, git_tree_maker};
 use crate::locations::{LocationInputs, check_lanes};
 use crate::prepare::{PrepareRequest, system_free_space};
 use crate::profile::LaneProfiles;
-use crate::read_modes::{Pick, load, pick_answer, read_pick_state};
+use crate::pick_extension::PickExtensions;
+use crate::read_modes::{Pick, load, pick_read_answer, read_pick_state_with};
 use crate::remote_claims::{LanesAuthority, RemoteAuthority};
 use crate::staleness::PinnedTree;
 use crate::store::read_state;
@@ -303,18 +304,27 @@ fn read_pick(
         None => None,
     };
     let repo = sole_writer_repo(cx)?;
-    let read = repo
+    let state = repo
         .state()
-        .ok_or_else(|| anyhow!("the project's state is not open"))?
-        .read(read_pick_state)?;
+        .cloned()
+        .ok_or_else(|| anyhow!("the project's state is not open"))?;
     let location = repo.location().clone();
     let project = location.id.clone();
     let limit = LanesSettings::get_global(cx).dry_run_limit as usize;
+    let extensions = PickExtensions::extensions(cx);
+    let refreshes = extensions
+        .iter()
+        .map(|extension| extension.refresh(&project, cx))
+        .collect::<Vec<_>>();
     let loading = cx.background_spawn(async move { load(&location, limit).await });
     Ok(cx.spawn(async move |cx| {
+        futures::future::join_all(refreshes).await;
         let mut loaded = loading.await?;
+        // The holds are read with the state, over the graph the answer picks in.
+        let read = state
+            .read(|read| read_pick_state_with(read, &extensions, &project, &loaded.graph))?;
         cx.update(|cx| loaded.use_options_now(&read, &project, cx));
-        let (text, doc) = pick_answer(view, lane.as_ref(), &loaded, &read.state)?;
+        let (text, doc) = pick_read_answer(view, lane.as_ref(), &loaded, &read)?;
         Ok(json!({ "message": text, "pick": doc }))
     }))
 }

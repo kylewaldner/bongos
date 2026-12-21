@@ -36,20 +36,22 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result};
 use bongos_lanes::{
-    ExtensionPick, JobChange, JobEngine, LaneAfterJob, PickContext, PickExtension, StopCause,
-    instance_room, pick_context, read_state, run_failure, stop_lanes_in, task_active_run,
-    transaction_project,
+    ExtensionPick, Holds, JobChange, JobEngine, LaneAfterJob, PickContext, PickExtension,
+    StopCause, fix_holds, instance_room, pick_context, queue_plan, read_state, run_failure,
+    stop_lanes_in, task_active_run, transaction_project,
 };
 use bongos_lanes_model::{
     AssignedWork, Assignment, ExtensionTree, JobRecord, LaneId, LaneState, LaneTable, LanesState,
-    RankKey, RunSubject, TaskId, short_run,
+    PickGraph, RankKey, RunSubject, TaskId, short_run,
 };
 use bongos_pools_model::{
-    Claim, ClaimBy, Ended, ExhaustedAction, Failure, Item, ItemRefusal, ItemState, Priority,
+    Claim, ClaimBy, Ended, ExhaustedAction, Failure, Item, ItemRefusal, ItemStanding, ItemState,
+    Priority,
     PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp, UnattendedFrom, check_fields, item_inputs,
     item_prefix, lane_fields, oldest_takeable, parse_pulls, parse_pulls_entry, parse_queues,
     queue_unattended, secret_field, seq_key,
@@ -1140,6 +1142,11 @@ pub struct QueuePulls {
     tables: Mutex<BTreeMap<String, Arc<LaneTable>>>,
     /// The projects whose items are taken from the remote authority's queues.
     remotes: RemoteQueues,
+    /// `queues.links`: pulls follow the items' links (see [`QueuePulls::set_links`]).
+    links: AtomicBool,
+    /// While set, every read of the items for the links fails (a test's broken store).
+    #[cfg(test)]
+    pub(crate) fail_link_reads: AtomicBool,
 }
 
 /// The `queues` settings the settling of a job end reads.
@@ -1169,7 +1176,34 @@ impl QueuePulls {
             limits: Mutex::new(QueueLimits::default()),
             tables: Mutex::new(BTreeMap::new()),
             remotes: RemoteQueues::default(),
+            links: AtomicBool::new(false),
+            #[cfg(test)]
+            fail_link_reads: AtomicBool::new(false),
         }
+    }
+
+    /// Follows `queues.links`: with it on, a free lane pulls every `pulls` entry before the
+    /// picker, takes the oldest item the links let go across the pulled queues, and the live
+    /// fixes hold the tasks they come before. With it off the pulls are as they were.
+    pub fn set_links(&self, links: bool) {
+        self.links.store(links, Ordering::SeqCst);
+    }
+
+    fn links(&self) -> bool {
+        self.links.load(Ordering::SeqCst)
+    }
+
+    /// The items of every queue in `queues`, which the links of a project are read over.
+    fn linked_items(&self, kv: &KvRead, queues: &[QueueDecl]) -> Result<Vec<Item>> {
+        #[cfg(test)]
+        if self.fail_link_reads.load(Ordering::SeqCst) {
+            anyhow::bail!("the queue items cannot be read");
+        }
+        let declared: BTreeSet<&str> = queues.iter().map(|queue| queue.name.as_str()).collect();
+        Ok(read_all_items(kv)?
+            .into_iter()
+            .filter(|item| declared.contains(item.queue.as_str()))
+            .collect())
     }
 
     /// Takes the items of the projects in `remotes` from their remote queues.
@@ -1319,6 +1353,13 @@ impl QueuePulls {
             return Ok(None);
         };
         let queues = self.book.queues(&context.project);
+        // With links on, a local project's lane pulls every entry before the picker, whatever its
+        // priority. Remote queues keep the pulls as they were.
+        let linked = self.links() && self.remotes.get(&context.project).is_none();
+        if linked && priority != Priority::BeforePicker {
+            return Ok(None);
+        }
+        let mut pulled = Vec::new();
         for entry in parse_pulls(&pulls.value, pulls.line) {
             let entry = match entry {
                 Ok(entry) => entry,
@@ -1330,7 +1371,7 @@ impl QueuePulls {
                     continue;
                 }
             };
-            if entry.priority != priority {
+            if !linked && entry.priority != priority {
                 continue;
             }
             let Some(queue) = queues.iter().find(|queue| queue.name == entry.queue) else {
@@ -1342,11 +1383,110 @@ impl QueuePulls {
                 );
                 continue;
             };
+            if linked {
+                pulled.push((entry, queue.clone()));
+                continue;
+            }
             if let Some(assignment) = self.take(tx, lane, context, &entry, queue, &queues)? {
                 return Ok(Some(assignment));
             }
         }
+        if linked && !pulled.is_empty() {
+            return self.take_linked(tx, lane, context, &pulled, &queues);
+        }
         Ok(None)
+    }
+
+    /// With links on: claims for `lane` the oldest item by its push stamp across every queue of
+    /// `pulled` (ties by `pulls` order, then push order) that is takeable, that the links of the
+    /// project's items let go (`Pickable` in the plan over the pick's graph, built here in the
+    /// lane's transaction) and that the lane may take, if there is one.
+    fn take_linked(
+        &self,
+        tx: &mut StateTx,
+        lane: &LaneId,
+        context: &PickContext,
+        pulled: &[(PullsEntry, QueueDecl)],
+        queues: &[QueueDecl],
+    ) -> Result<Option<Assignment>> {
+        let read = tx.as_read();
+        let kv = read.kv(QUEUES_NAMESPACE);
+        let items = self.linked_items(&kv, queues)?;
+        let plan = queue_plan(&context.graph, &items);
+        let mut candidates: Vec<(&str, usize, u64, &Item)> = Vec::new();
+        for (index, (_, queue)) in pulled.iter().enumerate() {
+            for item in items.iter().filter(|item| item.queue == queue.name) {
+                if item.is_takeable() && plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
+                {
+                    candidates.push((item.pushed.at.as_str(), index, item.seq, item));
+                }
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(None);
+        }
+        // RFC 3339 stamps of one clock order as text.
+        candidates.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        let claimed = claimed_tasks(&read_all_items(&kv)?, queues);
+        let lanes = read_state(&read)?;
+        let lane_tasks: BTreeSet<&TaskId> = lanes
+            .lanes
+            .values()
+            .filter_map(|lane| match &lane.job.as_ref()?.subject {
+                RunSubject::Task(task) => Some(task),
+                RunSubject::Other(_) => None,
+            })
+            .collect();
+        let move_claims = read.kv(MOVE_CLAIMS_NAMESPACE);
+        let mut room: BTreeMap<usize, bool> = BTreeMap::new();
+        let mut chosen = None;
+        for (_, index, _, item) in candidates {
+            let (entry, queue) = &pulled[index];
+            let has_room = *room
+                .entry(index)
+                .or_insert_with(|| match instance_room(tx, &entry.workflow) {
+                    Ok(()) => true,
+                    Err(reason) => {
+                        log::debug!(
+                            "queues: {lane} takes nothing from {}: {reason:?}",
+                            queue.name
+                        );
+                        false
+                    }
+                });
+            if !has_room {
+                continue;
+            }
+            let free = match item.task(queue) {
+                None => true,
+                Some(task) => {
+                    let id = TaskId::new(task);
+                    context.graph.task(&id).is_some()
+                        && !matches!(move_claims.get(task), Ok(Some(_)))
+                        && !lane_tasks.contains(&id)
+                        && !claimed.contains_key(task)
+                        && task_active_run(task).is_none()
+                }
+            };
+            if free {
+                chosen = Some((index, item.clone()));
+                break;
+            }
+        }
+        let Some((index, item)) = chosen else {
+            return Ok(None);
+        };
+        let (entry, queue) = &pulled[index];
+        let run = bongos_work_model::new_id();
+        let mut claimed_item = item;
+        claimed_item.state = ItemState::Claimed;
+        claimed_item.claim = Some(Claim {
+            by: ClaimBy::Lane(lane.to_string()),
+            run: run.clone(),
+            since: (self.now)(),
+        });
+        self.assign(tx, lane, context, entry, queue, claimed_item, run)
+            .map(Some)
     }
 
     /// Claims the oldest eligible item of `entry`'s queue for `lane`, if there is one.
@@ -1445,6 +1585,22 @@ impl QueuePulls {
                 taken
             }
         };
+        self.assign(tx, lane, context, entry, queue, claimed_item, run)
+            .map(Some)
+    }
+
+    /// The assignment of `claimed_item` (claimed for `lane` with run `run`) by `entry`, with the
+    /// claim written in `tx` and noted.
+    fn assign(
+        &self,
+        tx: &mut StateTx,
+        lane: &LaneId,
+        context: &PickContext,
+        entry: &PullsEntry,
+        queue: &QueueDecl,
+        claimed_item: Item,
+        run: String,
+    ) -> Result<Assignment> {
         let task = claimed_item.task(queue).map(TaskId::new);
         // A job with no task has no task branch: it runs on a run branch of the entry's
         // repository from its base, merged into its `merge_into` at success.
@@ -1485,7 +1641,7 @@ impl QueuePulls {
             claimed_item.seq,
             queue.name
         );
-        Ok(Some(assignment))
+        Ok(assignment)
     }
 }
 
@@ -1907,6 +2063,27 @@ impl PickExtension for QueuePulls {
             return Vec::new();
         };
         claims.lines(project, state, table)
+    }
+
+    /// With links on, every task a live fix of `project`'s declared queues comes before (open,
+    /// claimed or exhausted, until it is done or closed), read from the store in `read`. A local
+    /// queue is always ready; a read that fails holds nothing and is logged. With links off, or
+    /// under a remote authority, nothing is held.
+    fn holds(&self, read: &StateRead, project: &str, graph: &PickGraph) -> Holds {
+        if !self.links() || self.remotes.get(project).is_some() {
+            return Holds::default();
+        }
+        let queues = self.book.queues(project);
+        if queues.is_empty() {
+            return Holds::default();
+        }
+        match self.linked_items(&read.kv(QUEUES_NAMESPACE), &queues) {
+            Ok(items) => Holds::Ready(fix_holds(&queue_plan(graph, &items))),
+            Err(error) => {
+                log::error!("queues: reading the items of {project} for their links: {error:#}");
+                Holds::default()
+            }
+        }
     }
 }
 
