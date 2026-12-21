@@ -1831,6 +1831,8 @@ mod runs_panel_tests;
 mod start_preflight_tests;
 #[path = "start_refusal_tests.rs"]
 mod start_refusal_tests;
+#[path = "surface_tests.rs"]
+mod surface_tests;
 #[path = "task_link_tests.rs"]
 mod task_link_tests;
 #[path = "verify_tests.rs"]

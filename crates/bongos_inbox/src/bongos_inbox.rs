@@ -616,6 +616,7 @@ impl Inbox {
 /// `inbox.enabled` is true.
 pub fn init(dirs: InboxDirs, fs: Arc<dyn Fs>, cx: &mut App) {
     InboxSettings::register(cx);
+    view::register_mode(cx);
     // `BONGOS_INBOX_RESCAN_SECS` lengthens the periodic rescan, so a test can show that the
     // watcher, not the rescan, delivered an item.
     let interval = std::env::var("BONGOS_INBOX_RESCAN_SECS")
@@ -1069,3 +1070,6 @@ mod actions_tests;
 
 #[cfg(test)]
 mod filter_tests;
+
+#[cfg(test)]
+mod surface_tests;

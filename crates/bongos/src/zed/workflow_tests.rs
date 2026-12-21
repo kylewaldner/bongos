@@ -103,7 +103,7 @@ async fn the_runs_panel_is_absent_while_workflows_are_off_and_follows_the_settin
     cx.run_until_parked();
     let has_panel = |cx: &mut TestAppContext| {
         workspace.read_with(cx, |workspace, cx| {
-            workspace.panel::<bongos_workflow::RunsPanel>(cx).is_some()
+            workspace::buffers::surface::<bongos_workflow::RunsPanel>(workspace, cx).is_some()
         })
     };
     assert!(!has_panel(cx), "absent while workflows.enabled is off");
@@ -308,8 +308,7 @@ async fn every_workflow_action_answers_with_no_task_and_no_run(cx: &mut TestAppC
                         workspace
                             .active_item(cx)
                             .map(|item| item.tab_content_text(0, cx)),
-                        workspace
-                            .panel::<bongos_workflow::RunsPanel>(cx)
+                        workspace::buffers::surface::<bongos_workflow::RunsPanel>(workspace, cx)
                             .map(|panel| panel.focus_handle(cx).contains_focused(window, cx)),
                     )
                 })
