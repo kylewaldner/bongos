@@ -16,20 +16,22 @@ use bongos_engine_host::{ReadModes, ReadProject};
 use bongos_pools_model::{PoolTable, QUEUES_NAMESPACE, parse_triggers};
 use bongos_project_repo::{Git, StateReader};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use gpui::{App, Task};
+use gpui::{App, AppContext as _, Task};
 use settings::Settings as _;
 
-use crate::host_commands::{POOLS_OFF, check_state, pools_doc, queue_items_doc, triggers_doc};
+use crate::host_commands::{
+    POOLS_OFF, check_state, item_reasons, pools_doc, queue_items_doc_with, triggers_doc,
+};
 use crate::machine_store::{LockWait, MACHINE_FILE, MachineStore, machine_store_dir};
 use crate::project_store::read_project_table;
 use crate::queues::read_all_items;
 use crate::store::StoreContext;
 use crate::triggers::{TriggerRecord, read_all_records};
-use crate::{PoolsSettings, TRIGGERS_FILE};
+use crate::{PoolsSettings, QueuesSettings, TRIGGERS_FILE};
 
 /// Serves the read modes `queues`, `triggers` and `pools`.
 pub fn register(cx: &mut App) {
-    ReadModes::register("queues", queues_mode, cx);
+    ReadModes::register_async("queues", queues_mode, cx);
     ReadModes::register_async("triggers", triggers_mode, cx);
     ReadModes::register("pools", pools_mode, cx);
 }
@@ -80,18 +82,43 @@ fn no_args(args: &[String]) -> Result<()> {
     }
 }
 
-fn queues_mode(args: &[String], reader: &StateReader, cx: &mut App) -> Result<String> {
-    enabled(cx)?;
-    let args = parse_queue_args(args)?;
-    check_state(args.state.as_deref())?;
-    let items = reader.read(|read| read_all_items(&read.kv(QUEUES_NAMESPACE)))?;
-    let doc = queue_items_doc(
-        &project(cx)?,
-        &items,
-        args.queue.as_deref(),
-        args.state.as_deref(),
-    )?;
-    Ok(serde_json::to_string_pretty(&doc)?)
+fn queues_mode(args: &[String], reader: &StateReader, cx: &mut App) -> Task<Result<String>> {
+    let prepared = (|| {
+        enabled(cx)?;
+        let args = parse_queue_args(args)?;
+        check_state(args.state.as_deref())?;
+        let items = reader.read(|read| read_all_items(&read.kv(QUEUES_NAMESPACE)))?;
+        let location = ReadProject::get(cx).context("no project is open for this read")?;
+        let links = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+        Ok((args, items, location, links))
+    })();
+    let (args, items, location, links) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => return Task::ready(Err(error)),
+    };
+    cx.background_spawn(async move {
+        // With links on, what the items wait on and hold back, over the graph the lanes load; when
+        // none can be loaded the items are listed without reasons.
+        let reasons = if links {
+            match bongos_lanes::read_modes::load(&location, 0).await {
+                Ok(loaded) => Some(item_reasons(&loaded.graph, &items)),
+                Err(error) => {
+                    log::warn!("queue list: no task graph for the links: {error:#}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let doc = queue_items_doc_with(
+            &location.id,
+            &items,
+            args.queue.as_deref(),
+            args.state.as_deref(),
+            reasons.as_ref(),
+        )?;
+        Ok(serde_json::to_string_pretty(&doc)?)
+    })
 }
 
 fn pools_mode(args: &[String], reader: &StateReader, cx: &mut App) -> Result<String> {

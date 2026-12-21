@@ -41,3 +41,5 @@ pub fn init(cx: &mut App) {
 mod actions_tests;
 #[cfg(test)]
 mod lanes_sections_tests;
+#[cfg(test)]
+mod queue_view_tests;

@@ -8,7 +8,7 @@
 //! window that is a client of an engine host shows the same items the writer has. The lines are
 //! made by [`queue_lines`], a plain function of the data and the time they are measured to.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -31,6 +31,7 @@ use workspace::item::{Item as WorkspaceItem, ItemEvent};
 
 use crate::queue;
 use bongos_pools::QueuesSettings;
+use bongos_pools::host_commands::ItemReasons;
 use bongos_pools::lanes_sections::{PoolsViewSource, duration_text};
 use bongos_pools::queues::state_name;
 use bongos_pools::triggers::parse_stamp;
@@ -57,6 +58,8 @@ pub struct QueueData {
     pub items: Vec<Item>,
     /// The attempts at an item: the queue's `max_attempts`, else the setting.
     pub max_attempts: u32,
+    /// What each item (by seq) waits on and holds back; empty while `queues.links` is off.
+    pub reasons: BTreeMap<u64, ItemReasons>,
 }
 
 /// Where the view reads its queue from.
@@ -85,6 +88,13 @@ impl QueueSource for HostQueueSource {
             let answer = listing.await?;
             let items: Vec<Item> = serde_json::from_value(answer["items"]["items"].clone())
                 .context("reading the items of the queue")?;
+            // The writer adds the reasons only while `queues.links` is on.
+            let reasons: BTreeMap<u64, ItemReasons> = answer["items"]["items"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|item| Some((item["seq"].as_u64()?, ItemReasons::from_json(item))))
+                .collect();
             let max_attempts = facts
                 .await
                 .ok()
@@ -100,6 +110,7 @@ impl QueueSource for HostQueueSource {
                 queue,
                 items,
                 max_attempts,
+                reasons,
             })
         })
     }
@@ -153,7 +164,12 @@ fn fields_text(item: &Item) -> String {
 }
 
 /// The text of an item's line.
-pub fn item_text(item: &Item, max_attempts: u32, now: DateTime<Utc>) -> String {
+pub fn item_text(
+    item: &Item,
+    max_attempts: u32,
+    reasons: Option<&ItemReasons>,
+    now: DateTime<Utc>,
+) -> String {
     let mut text = format!("#{}  {}", item.seq, fields_text(item));
     text.push_str(&format!("  attempts {} of {max_attempts}", item.attempts));
     if let Some(age) = age_of(&item.pushed.at, now) {
@@ -179,6 +195,9 @@ pub fn item_text(item: &Item, max_attempts: u32, now: DateTime<Utc>) -> String {
             ended.by,
             ended.why
         ));
+    }
+    if let Some(reasons) = reasons.and_then(ItemReasons::text) {
+        text.push_str(&format!("  {reasons}"));
     }
     text
 }
@@ -208,7 +227,7 @@ pub fn queue_lines(
         for item in items {
             lines.push(QueueLine::Item {
                 seq: item.seq,
-                text: item_text(item, data.max_attempts, now),
+                text: item_text(item, data.max_attempts, data.reasons.get(&item.seq), now),
                 run: item.claim.as_ref().map(|claim| claim.run.clone()),
             });
             if expanded.contains(&item.seq) {

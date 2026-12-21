@@ -205,6 +205,86 @@ async fn a_refused_links_reason_is_the_error_text(_cx: &mut TestAppContext) {
     assert!(items(&bench.writer).is_empty());
 }
 
+/// Items pushed with links over the graph of `source` (t1 Build, t2 Ship): a free one, one that
+/// comes after Build, and one that comes before Ship.
+fn linked_fixes(bench: &crate::lanes_tests::LaneBench) {
+    let on = queues("p", &bench.writer, &book("p", FIXES))
+        .with_links(true)
+        .with_tasks(Some(source()));
+    push_linked(&on, "free", &[], &[]).unwrap();
+    push_linked(&on, "waiting", &[], &["t1"]).unwrap();
+    push_linked(&on, "holding", &["t2"], &[]).unwrap();
+}
+
+fn list_with(queues: &Queues) -> Value {
+    list(queues, None, None)
+}
+
+#[gpui::test]
+async fn a_list_names_what_a_waiting_fix_waits_on_and_what_a_holding_fix_holds(
+    _cx: &mut TestAppContext,
+) {
+    let bench = bench();
+    linked_fixes(&bench);
+    let on = queues("p", &bench.writer, &book("p", FIXES))
+        .with_links(true)
+        .with_tasks(Some(source()));
+    let doc = list_with(&on);
+    let shown = doc["items"].as_array().unwrap();
+
+    assert_eq!(shown[1]["waits"], json!(["after Build"]));
+    assert_eq!(shown[1]["holds"], json!([]));
+    let waiting = shown[1]["text"].as_str().unwrap();
+    assert!(waiting.starts_with("after Build"), "{waiting}");
+
+    assert_eq!(shown[2]["holds"], json!(["Ship"]));
+    assert_eq!(shown[2]["waits"], json!([]));
+    let holding = shown[2]["text"].as_str().unwrap();
+    assert!(holding.contains("before: Ship (held)"), "{holding}");
+    assert_eq!(
+        shown[2]["notes"].as_array().unwrap().len(),
+        items(&bench.writer)[2].link_notes.len()
+    );
+    // The stored links are still the item's own lists.
+    assert_eq!(shown[2]["before"][0]["id"], "t2");
+    assert_eq!(shown[1]["after"][0]["id"], "t1");
+}
+
+#[gpui::test]
+async fn a_free_item_shows_no_reason(_cx: &mut TestAppContext) {
+    let bench = bench();
+    linked_fixes(&bench);
+    let on = queues("p", &bench.writer, &book("p", FIXES))
+        .with_links(true)
+        .with_tasks(Some(source()));
+    let doc = list_with(&on);
+    let free = &doc["items"][0];
+    assert_eq!(free["waits"], json!([]));
+    assert_eq!(free["holds"], json!([]));
+    assert_eq!(free["notes"], json!([]));
+    assert_eq!(free["before"], json!([]));
+    assert!(free.get("text").is_none());
+}
+
+#[gpui::test]
+async fn with_links_off_the_list_is_the_plain_document(_cx: &mut TestAppContext) {
+    let bench = bench();
+    linked_fixes(&bench);
+    let off = queues("p", &bench.writer, &book("p", FIXES)).with_tasks(Some(source()));
+    let doc = list_with(&off);
+    let plain =
+        crate::host_commands::queue_items_doc("p", &items(&bench.writer), None, None).unwrap();
+    assert_eq!(doc, plain);
+    for item in doc["items"].as_array().unwrap() {
+        for key in ["waits", "holds", "notes", "text"] {
+            assert!(item.get(key).is_none(), "{key} in {item}");
+        }
+    }
+    // Links on but no graph: no reasons either.
+    let no_graph = queues("p", &bench.writer, &book("p", FIXES)).with_links(true);
+    assert_eq!(list_with(&no_graph), plain);
+}
+
 #[gpui::test]
 async fn link_names_an_item_or_the_item_a_run_holds(_cx: &mut TestAppContext) {
     use bongos_pools_model::{Claim, ClaimBy};

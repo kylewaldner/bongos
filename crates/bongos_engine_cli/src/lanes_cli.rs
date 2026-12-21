@@ -2022,6 +2022,10 @@ pub fn render_queue_items(doc: &Value) -> String {
         if let Some(why) = item["ended"].get("why").and_then(Value::as_str) {
             write!(row, "  ({why})").ok();
         }
+        // What the links make the item wait on or hold back, when the writer says.
+        if let Some(reasons) = text_of(item, "text") {
+            write!(row, "  {reasons}").ok();
+        }
         writeln!(out, "{row}").ok();
     }
     out.trim_end().to_string()
