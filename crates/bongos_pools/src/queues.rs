@@ -939,7 +939,7 @@ pub(crate) fn push_in(
 /// it is. The links are resolved and checked against the item folded into ([`add_links`]), so a
 /// link to that item itself, a cycle through it, or links onto an item that is neither open nor
 /// claimed refuse and nothing is written. A fold onto an exhausted item leaves it exhausted (a
-/// push with links onto one is refused). A new item whose push carries the dedupe field holds the
+/// push with links onto one is refused, except a stop's own links, which are then not added). A new item whose push carries the dedupe field holds the
 /// push as its first stop ([`Dedupe::first_stop`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn push_folding_in(
@@ -988,7 +988,7 @@ pub(crate) fn push_folding_in(
     if let Some(dedupe) = folds
         && let Some(mut folded) = dedupe.target(&items, &item.fields)
     {
-        if !links.is_empty() {
+        if !links.is_empty() && !(links.stopped && folded.state == ItemState::Exhausted) {
             add_links(&mut folded, links, &items, tasks, &item.pushed).map_err(LinkRefusal)?;
         }
         dedupe.add_stop(&mut folded, &item.fields, &item.pushed.at);
@@ -1233,7 +1233,7 @@ impl Queues {
                 by,
                 Some(dedupe),
                 |item, items, added| {
-                    if links.is_empty() {
+                    if links.is_empty() || (links.stopped && item.state == ItemState::Exhausted) {
                         return Ok(());
                     }
                     add_links(item, &links, items, &tasks, added)

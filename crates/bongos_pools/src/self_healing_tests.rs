@@ -150,6 +150,33 @@ async fn a_second_stop_with_the_same_signature_folds(_cx: &mut TestAppContext) {
     assert_eq!(other.item, "fixes#2");
 }
 
+// A stop with a task folds into a live Exhausted item: the answer is Ok, the item stays exhausted
+// (it keeps holding) and its count and stops grow, though an exhausted item takes no links.
+#[gpui::test]
+async fn a_stop_folds_into_an_exhausted_item(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let mut sink = sink(&bench.writer);
+    let first = file(&mut sink, &stop("run-1", Some("t1"), "build failed"));
+    let mut exhausted = items(&bench.writer).remove(0);
+    exhausted.state = bongos_pools_model::ItemState::Exhausted;
+    bench
+        .writer
+        .transact(|tx| crate::queues::put_item(tx, &exhausted))
+        .unwrap();
+
+    let second = file(&mut sink, &stop("run-2", Some("t1"), "build failed"));
+
+    assert!(!second.new, "the stop folded");
+    assert_eq!(second.item, first.item);
+    assert_eq!(second.stops, 2);
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].state, bongos_pools_model::ItemState::Exhausted);
+    assert_eq!(stored[0].healing.as_ref().unwrap().count, 2);
+    assert_eq!(stored[0].healing.as_ref().unwrap().stops.len(), 2);
+    assert_eq!(stored[0].before.len(), 1, "the link is not doubled");
+}
+
 // The `[self_healing] stops_kept` bound reaches the queues: the count is every stop, the list the
 // newest ones.
 #[gpui::test]

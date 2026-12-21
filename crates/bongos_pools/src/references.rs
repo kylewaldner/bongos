@@ -893,7 +893,11 @@ pub fn read_inputs(definitions: &Path, other_layers: Option<LayerDirs>) -> Refer
 /// missing or does not parse.
 fn hosted_self_healing(definitions: &Path) -> Option<HealingReference> {
     let text = std::fs::read_to_string(definitions.join(HOSTED_FILE)).ok()?;
-    let settings = HostedSettings::parse(&text).ok()?.self_healing;
+    healing_reference_in(&text)
+}
+
+pub(crate) fn healing_reference_in(text: &str) -> Option<HealingReference> {
+    let settings = HostedSettings::parse(text).ok()?.self_healing;
     let mut in_table = false;
     let mut queue_line = 1;
     for (index, line) in text.lines().enumerate() {

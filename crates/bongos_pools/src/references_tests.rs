@@ -2,7 +2,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_hosted_model::SelfHealing;
 
-use crate::references::{HealingReference, ReferenceInputs, WorkflowText, reference_problems};
+use crate::references::{
+    HealingReference, ReferenceInputs, WorkflowText, healing_reference_in, reference_problems,
+};
 
 const POOLS: &str = r#"schema = 1
 [[pool]]
@@ -796,4 +798,14 @@ fn a_self_healing_queue_is_not_judged_while_self_healing_is_off() {
         ..base()
     };
     assert!(reference_problems(&unknown).is_empty());
+}
+
+// The `queue` line of the hosted settings text is the line the reference reports.
+#[test]
+fn the_hosted_settings_text_gives_the_queue_line() {
+    let text = "schema = 1\n[self_healing]\nenabled = false\nqueue = \"fixes\"\n";
+    let found = healing_reference_in(text).expect("the settings parse");
+    assert_eq!(found.queue_line, 4);
+    assert_eq!(found.settings.queue.as_deref(), Some("fixes"));
+    assert!(healing_reference_in("not = [toml").is_none());
 }

@@ -114,6 +114,8 @@ impl PoolsStopSink {
     }
 }
 
+/// Blocks until the stop is filed, so a caller must not invoke it on the UI thread when the queue
+/// is on a remote authority; use [`PoolsStopSink::file_stop`] off-thread there.
 impl StopSink for PoolsStopSink {
     fn file(&mut self, stop: &StopFacts) -> Result<Filed, String> {
         smol::block_on(self.file_stop(stop))
