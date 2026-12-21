@@ -1,6 +1,7 @@
 //! What the alert router calls out to. Each is a seam: the application installs the real one, a
 //! test a fake. All of them may be called from a background thread.
 
+use bongos_hosted_model::healing::{Filed, StopFacts};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Timestamp;
 
@@ -71,4 +72,30 @@ pub struct InboxAlert {
 /// Delivers an inbox item. A failure is logged by the router and never fails a pass.
 pub trait InboxSink: Send + Sync {
     fn deliver(&self, project: &str, item: &InboxAlert) -> Result<(), String>;
+}
+
+/// The fix queue the router files watcher stops in while self-healing is on (D13). The
+/// application's filer wraps the hosted stop sink; a test's dedupes by signature.
+pub trait FixQueueFiler: Send + Sync {
+    /// The fix queue's name while self-healing is on for `project` and a sink can file there;
+    /// `None` while self-healing is off, and then the router routes as it did before the fix
+    /// queue existed.
+    fn fix_queue(&self, project: &str) -> Option<String>;
+    /// Files `stop` of `project`; a stop filed before with the same signature answers the same
+    /// item. Blocks until filed (it may reach a remote authority), so the router calls it from
+    /// its pass, which runs off the UI thread.
+    fn file(&self, project: &str, stop: &StopFacts) -> Result<Filed, String>;
+}
+
+/// Self-healing is off: there is no fix queue and nothing is filed.
+pub struct FixQueueOff;
+
+impl FixQueueFiler for FixQueueOff {
+    fn fix_queue(&self, _project: &str) -> Option<String> {
+        None
+    }
+
+    fn file(&self, _project: &str, _stop: &StopFacts) -> Result<Filed, String> {
+        Err("self-healing is off".to_string())
+    }
 }

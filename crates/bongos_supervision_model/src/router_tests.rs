@@ -53,6 +53,8 @@ fn route_with(
         mutes: &mutes,
         wake,
         healing_on: healing,
+        self_healing: false,
+        fix_queue: None,
     })
 }
 
@@ -390,6 +392,8 @@ fn router_halt_alert_goes_to_the_healer_about_the_run_with_a_separate_key() {
         mutes: &BTreeSet::new(),
         wake: WakeMode::Alerts,
         healing_on: &on,
+        self_healing: false,
+        fix_queue: None,
     });
     assert_eq!(routed[0].key, "supervision/alert/router-3");
     assert_eq!(routed[0].deliveries, vec![Delivery::Healer]);
@@ -457,6 +461,8 @@ fn router_silence_wakes_once_per_repeat_window() {
         mutes: &BTreeSet::new(),
         wake: WakeMode::Alerts,
         healing_on: &on,
+        self_healing: false,
+        fix_queue: None,
     });
     assert!(routed[0].deliveries.is_empty());
 }
@@ -562,4 +568,242 @@ fn router_snapshot_carries_the_offset() {
     let back = crate::snapshot::Snapshot::from_json(&snapshot.to_json()).expect("parses");
     assert_eq!(back.alerts_offset, 42);
     assert_eq!(back.alerts_seq, 7);
+}
+
+/// The fix queue the self-healing tests file in.
+const FIX: &str = "fixes";
+
+fn watcher_line(seq: u64, watcher: &str, key: &str, target: Target) -> AlertLine {
+    AlertLine {
+        watcher: watcher.into(),
+        key: key.into(),
+        ..line(seq, To::Person, target)
+    }
+}
+
+/// One alert of each of the six watchers whose person route goes to the fix queue.
+fn six_watcher_lines() -> Vec<AlertLine> {
+    vec![
+        watcher_line(1, "starved", "starved:task:t1", Target::Project),
+        watcher_line(2, "queue-exhausted", "queue:other:other#3", Target::Project),
+        watcher_line(3, "waiting-too-long", "waiting:network:r1", run("r1")),
+        watcher_line(4, "stuck-holder", "stuck:t1:pool-a", run("r2")),
+        watcher_line(5, "dead-process", "dead:run:build:compile", run("r3")),
+        watcher_line(6, "heartbeat", "heartbeat", Target::Project),
+    ]
+}
+
+fn route_healing(
+    lines: Vec<AlertLine>,
+    wake: WakeMode,
+    healing: &dyn Fn(&str) -> bool,
+    self_healing: bool,
+) -> Vec<Routed> {
+    let mut incoming: Vec<Incoming> = lines.into_iter().map(Incoming::file).collect();
+    // A halt alert is synthetic; keep it so when a test passes one through `lines`.
+    for item in &mut incoming {
+        if item.line.watcher == HALT_WATCHER {
+            item.synthetic = Some(item.line.seq);
+        }
+    }
+    route(&RouteInput {
+        lines: &incoming,
+        now: T0,
+        mutes: &BTreeSet::new(),
+        wake,
+        healing_on: healing,
+        self_healing,
+        fix_queue: self_healing.then_some(FIX),
+    })
+}
+
+#[test]
+fn router_files_the_six_watchers_in_the_fix_queue_in_every_wake_mode() {
+    for wake in [WakeMode::Alerts, WakeMode::Jobs, WakeMode::Never] {
+        for routed in route_healing(six_watcher_lines(), wake, &off, true) {
+            assert_eq!(
+                routed.row.routed_to,
+                RoutedTo::FixQueue,
+                "{wake:?} {routed:?}"
+            );
+            // Owed until the filing succeeds.
+            assert_eq!(routed.row.state, AlertState::Shown);
+            assert!(fix_queue_owed(&routed.row));
+            assert_eq!(routed.deliveries, vec![Delivery::FixQueue]);
+        }
+    }
+}
+
+#[test]
+fn router_with_self_healing_off_routes_the_six_watchers_as_today() {
+    for routed in route_healing(six_watcher_lines(), WakeMode::Alerts, &off, false) {
+        assert_eq!(routed.row.routed_to, RoutedTo::Person);
+        assert_eq!(routed.row.state, AlertState::Woke);
+        assert_eq!(routed.deliveries, vec![Delivery::Person]);
+    }
+    for routed in route_healing(six_watcher_lines(), WakeMode::Jobs, &off, false) {
+        assert_eq!(routed.row.routed_to, RoutedTo::Shown);
+        assert!(routed.deliveries.is_empty());
+    }
+}
+
+#[test]
+fn router_off_is_unchanged_whatever_the_fix_queue_is() {
+    let halt = halt_alert("r9", "boom", "boom", T0, 9).line;
+    let mut lines = six_watcher_lines();
+    lines.extend([
+        halt,
+        line(10, To::Healer, run("r1")),
+        line(11, To::Environment, run("r1")),
+        line(12, To::Person, Target::Project),
+        watcher_line(
+            13,
+            "queue-exhausted",
+            "queue:fixes:fixes#1",
+            Target::Project,
+        ),
+    ]);
+    for wake in [WakeMode::Alerts, WakeMode::Jobs, WakeMode::Never] {
+        for healing in [&on as &dyn Fn(&str) -> bool, &off] {
+            let incoming: Vec<Incoming> = lines.iter().cloned().map(Incoming::file).collect();
+            let mutes = BTreeSet::new();
+            let input = |fix_queue| RouteInput {
+                lines: &incoming,
+                now: T0,
+                mutes: &mutes,
+                wake,
+                healing_on: healing,
+                self_healing: false,
+                fix_queue,
+            };
+            let today = route(&input(None));
+            assert_eq!(route(&input(Some(FIX))), today);
+            assert!(
+                today
+                    .iter()
+                    .all(|routed| routed.row.routed_to != RoutedTo::FixQueue)
+            );
+        }
+    }
+}
+
+#[test]
+fn router_never_files_the_fix_queues_own_exhaustion() {
+    let own = watcher_line(1, "queue-exhausted", "queue:fixes:fixes#4", Target::Project);
+    let routed = route_healing(vec![own.clone()], WakeMode::Alerts, &off, true).remove(0);
+    assert_eq!(routed.row.routed_to, RoutedTo::Person);
+    assert_eq!(routed.deliveries, vec![Delivery::Person]);
+    let routed = route_healing(vec![own], WakeMode::Jobs, &off, true).remove(0);
+    assert_eq!(routed.row.routed_to, RoutedTo::Shown);
+
+    // A queue whose name only starts with the fix queue's is another queue.
+    let other = watcher_line(
+        2,
+        "queue-exhausted",
+        "queue:fixes2:fixes2#1",
+        Target::Project,
+    );
+    let routed = route_healing(vec![other], WakeMode::Alerts, &off, true).remove(0);
+    assert_eq!(routed.row.routed_to, RoutedTo::FixQueue);
+    assert!(exhausts_queue(
+        &watcher_line(3, "queue-exhausted", "queue:fixes:x", Target::Project),
+        FIX
+    ));
+    assert!(!exhausts_queue(
+        &watcher_line(3, "starved", "queue:fixes:x", Target::Project),
+        FIX
+    ));
+}
+
+#[test]
+fn router_files_an_untaken_halt_and_leaves_a_taken_one_to_the_healer() {
+    let halt = || halt_alert("r9", "boom", "boom", T0, 1).line;
+    let taken = route_healing(vec![halt()], WakeMode::Alerts, &on, true).remove(0);
+    assert_eq!(taken.row.routed_to, RoutedTo::Healer);
+    assert_eq!(taken.deliveries, vec![Delivery::Healer]);
+    for wake in [WakeMode::Alerts, WakeMode::Never] {
+        let untaken = route_healing(vec![halt()], wake, &off, true).remove(0);
+        assert_eq!(untaken.row.routed_to, RoutedTo::FixQueue);
+        assert_eq!(untaken.deliveries, vec![Delivery::FixQueue]);
+        assert_eq!(untaken.key, synthetic_alert_key(1));
+    }
+    // Off, an untaken halt is only shown, as today.
+    let off_route = route_healing(vec![halt()], WakeMode::Alerts, &off, false).remove(0);
+    assert_eq!(off_route.row.routed_to, RoutedTo::Shown);
+    assert!(off_route.deliveries.is_empty());
+}
+
+#[test]
+fn router_with_self_healing_keeps_healer_environment_stall_and_overrun_routes() {
+    let lines = vec![
+        // Stall to the healer, taken and not.
+        line(1, To::Healer, run("r1")),
+        // Stall to the environment and to the person.
+        line(2, To::Environment, run("r1")),
+        line(3, To::Person, Target::Project),
+        // Overrun to the person, and any watcher's environment alert.
+        watcher_line(4, "overrun", "overrun:r1", run("r1")),
+        AlertLine {
+            to: To::Environment,
+            ..watcher_line(5, "waiting-too-long", "waiting:net:r1", run("r1"))
+        },
+        // A report of one of the six (the heartbeat) is only shown.
+        AlertLine {
+            kind: Severity::Report,
+            ..watcher_line(6, "heartbeat", "heartbeat", Target::Project)
+        },
+        // A healer alert of one of the six that the healer does not take is only shown.
+        AlertLine {
+            to: To::Healer,
+            ..watcher_line(7, "stuck-holder", "stuck:t1:a", run("r1"))
+        },
+    ];
+    for healing in [&on as &dyn Fn(&str) -> bool, &off] {
+        let off_routes = route_healing(lines.clone(), WakeMode::Alerts, healing, false);
+        let on_routes = route_healing(lines.clone(), WakeMode::Alerts, healing, true);
+        assert_eq!(on_routes, off_routes);
+    }
+    let on_routes = route_healing(lines, WakeMode::Alerts, &on, true);
+    let to: Vec<RoutedTo> = on_routes
+        .iter()
+        .map(|routed| routed.row.routed_to)
+        .collect();
+    assert_eq!(
+        to,
+        vec![
+            RoutedTo::Healer,
+            RoutedTo::Environment,
+            RoutedTo::Person,
+            RoutedTo::Person,
+            RoutedTo::Environment,
+            RoutedTo::Shown,
+            RoutedTo::Healer,
+        ]
+    );
+}
+
+#[test]
+fn router_with_self_healing_and_no_alert_routes_nothing() {
+    assert!(route_healing(Vec::new(), WakeMode::Alerts, &off, true).is_empty());
+}
+
+#[test]
+fn a_fix_queue_row_is_owed_until_marked_filed() {
+    let routed = route_healing(six_watcher_lines(), WakeMode::Alerts, &off, true).remove(0);
+    assert!(fix_queue_owed(&routed.row));
+    let filed = fix_queue_filed(&routed.row);
+    assert!(!fix_queue_owed(&filed));
+    assert_eq!(filed.routed_to, RoutedTo::FixQueue);
+    let person = fix_queue_person(&routed.row);
+    assert!(!fix_queue_owed(&person));
+    assert_eq!(
+        (person.state.clone(), person.routed_to),
+        (AlertState::Woke, RoutedTo::Person)
+    );
+    // The new route reads and writes as `fix_queue`.
+    assert!(filed.to_json().contains("\"routed_to\":\"fix_queue\""));
+    assert_eq!(AlertRow::from_json(&filed.to_json()).unwrap(), filed);
+    // A filed row is not a person notice.
+    assert!(!render_notices(&[filed]).contains("text 1"));
+    assert!(render_notices(&[person]).contains("text 1"));
 }

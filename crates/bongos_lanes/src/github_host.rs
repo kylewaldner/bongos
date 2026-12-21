@@ -388,6 +388,12 @@ pub fn stop_sink(
     factory(project, settings, cx)
 }
 
+/// The hosted settings of `project` as last told to the observers; `None` when they were never
+/// read in this process or the project has no hosted settings file.
+pub fn last_hosted_settings(project: &str, cx: &App) -> Option<HostedSettings> {
+    cx.try_global::<HostedHooks>()?.last.get(project)?.clone()
+}
+
 /// Tells the observers `settings` of `project` when they differ from the last told.
 fn hosted_settings_read(project: &str, settings: Option<HostedSettings>, cx: &mut App) {
     let hooks = cx.default_global::<HostedHooks>();

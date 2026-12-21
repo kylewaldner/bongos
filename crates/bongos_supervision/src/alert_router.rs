@@ -12,6 +12,17 @@
 //! the two loses a delivery (the row and `notices.md` still show the alert) and never repeats
 //! one.
 //!
+//! # The fix queue
+//!
+//! With self-healing on (the [`FixQueueFiler`] names a fix queue for the project), the router
+//! routes the person alerts of the six watchers of D13 and untaken halts to the fix queue (see
+//! [`route`]). Such a row commits owed (`Shown`, `FixQueue`) with the rest; after the commit the
+//! pass files it ([`file_alert`]) and only then marks it filed in a second transaction, so a crash
+//! or a failed filing in between leaves it owed and the next pass files it again, folding into
+//! the item already filed. Every pass also files the owed rows of earlier passes. A person-only
+//! item also gets today's person row and delivery (see [`crate::notices`]). While self-healing is
+//! off, owed rows wait and nothing is filed.
+//!
 //! # Truncation
 //!
 //! The watcher host cuts the routed prefix off `alerts.jsonl` once a day (see
@@ -35,7 +46,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use bongos_supervision_model::alert::{AlertLine, RepeatState};
 use bongos_supervision_model::router::{
     AlertKey, AlertRow, Delivery, HALT_WATCHER, Incoming, RouteInput, Routed, WakeMode, alert_key,
-    halt_alert, parse_alert_key, read_new_lines, route,
+    fix_queue_owed, halt_alert, parse_alert_key, read_new_lines, route,
 };
 use bongos_supervision_model::router_delivery::{
     FinishedJob, SILENCE_KEY, delivered_job_ids, expired_alert_rows, job_notices, render_notices,
@@ -44,9 +55,10 @@ use bongos_supervision_model::router_delivery::{
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::Target;
 
+use crate::notices::{FixQueueOutcome, file_alert, row_after_filing};
 use crate::router_seams::{
-    ClientPresence, DesktopNotifier, EnvironmentSink, HealAlertSink, HealingPolicy, INBOX_KIND,
-    InboxAlert, InboxSink,
+    ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, HealAlertSink, HealingPolicy,
+    INBOX_KIND, InboxAlert, InboxSink,
 };
 use crate::router_store::{RouterCommit, RouterRows, RouterStore, StoredOffset};
 use crate::watcher_host::{HostPaths, HostRecord, write_atomic};
@@ -77,6 +89,9 @@ pub struct RouterSeams {
     pub presence: Arc<dyn ClientPresence>,
     pub desktop: Arc<dyn DesktopNotifier>,
     pub inbox: Arc<dyn InboxSink>,
+    /// The fix queue watcher stops are filed in; [`crate::router_seams::FixQueueOff`] while
+    /// self-healing is off.
+    pub fix_queue: Arc<dyn FixQueueFiler>,
 }
 
 struct PendingHalt {
@@ -300,12 +315,15 @@ impl Router {
         let wake = rows.wake.unwrap_or(self.config.initial_wake);
         let project = self.config.project.clone();
         let healing = |run: &str| self.seams.healing.healing_on(&project, run);
+        let fix_queue = self.seams.fix_queue.fix_queue(&project);
         let mut routed = route(&RouteInput {
             lines: &incoming,
             now,
             mutes: &rows.mutes,
             wake,
             healing_on: &healing,
+            self_healing: fix_queue.is_some(),
+            fix_queue: fix_queue.as_deref(),
         });
         if wake == WakeMode::Jobs {
             let delivered_rows: Vec<AlertRow> =
@@ -346,8 +364,22 @@ impl Router {
             wake: rows.wake.is_none().then_some(self.config.initial_wake),
             deletes,
         };
+        // The fix-queue rows of earlier passes still owed a filing, filed again in this one.
+        let owed: Vec<(String, AlertRow)> = if fix_queue.is_some() {
+            rows.alerts
+                .iter()
+                .filter(|(key, row)| {
+                    fix_queue_owed(row)
+                        && !commit.deletes.contains(key)
+                        && !commit.puts.iter().any(|(put, _)| put == key)
+                })
+                .cloned()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let notices_missing = !self.notices_path.exists();
-        if commit.is_empty() && !notices_missing {
+        if commit.is_empty() && owed.is_empty() && !notices_missing {
             self.publish_offset(commit.offset.unwrap_or(stored));
             self.pending_halts.clear();
             self.pending_jobs.clear();
@@ -365,8 +397,71 @@ impl Router {
         for item in &routed {
             self.deliver(item, now);
         }
-        self.write_notices(&rows, &commit);
+        let marks = self.file_owed(&mut routed, &owed, wake, now);
+        self.write_notices(&rows, &commit, &marks);
         Ok(routed)
+    }
+
+    /// Files the fix-queue rows of this pass (`routed`) and the rows still `owed` from earlier
+    /// ones, then marks the filed ones in one transaction, and only then gives a person-only item
+    /// today's person delivery. A row whose filing failed is not marked and stays owed; when the
+    /// marking itself fails every row stays owed, and the next pass files them again (folding).
+    /// Returns the marked rows.
+    fn file_owed(
+        &self,
+        routed: &mut [Routed],
+        owed: &[(String, AlertRow)],
+        wake: WakeMode,
+        now: Timestamp,
+    ) -> Vec<(String, AlertRow)> {
+        let project = &self.config.project;
+        let mut marks: Vec<(String, AlertRow)> = Vec::new();
+        let mut people: Vec<AlertRow> = Vec::new();
+        let to_file = routed
+            .iter()
+            .filter(|item| item.deliveries.contains(&Delivery::FixQueue))
+            .map(|item| (&item.key, &item.row))
+            .chain(owed.iter().map(|(key, row)| (key, row)));
+        for (key, row) in to_file {
+            let outcome = file_alert(&*self.seams.fix_queue, project, row);
+            if let FixQueueOutcome::Owed(error) = &outcome {
+                log::warn!(
+                    "supervision: filing {} ({}) of {project} in the fix queue: {error}; it is filed again next pass",
+                    row.line.text,
+                    row.line.key
+                );
+            }
+            if let Some((marked, person)) = row_after_filing(row, &outcome, wake) {
+                if person {
+                    people.push(marked.clone());
+                }
+                marks.push((key.clone(), marked));
+            }
+        }
+        if marks.is_empty() {
+            return marks;
+        }
+        let Some(store) = &self.store else {
+            return Vec::new();
+        };
+        if let Err(error) = store.commit(&RouterCommit {
+            puts: marks.clone(),
+            ..RouterCommit::default()
+        }) {
+            log::error!(
+                "supervision: marking the fix-queue alerts of {project} filed: {error}; they are filed again next pass"
+            );
+            return Vec::new();
+        }
+        for item in routed.iter_mut() {
+            if let Some((_, marked)) = marks.iter().find(|(key, _)| *key == item.key) {
+                item.row = marked.clone();
+            }
+        }
+        for row in &people {
+            self.deliver_person(&row.line, now);
+        }
+        marks
     }
 
     fn deliver(&self, item: &Routed, now: Timestamp) {
@@ -375,41 +470,61 @@ impl Router {
             match delivery {
                 Delivery::Healer => self.seams.healer.alert(project, &item.row),
                 Delivery::Environment => self.seams.environment.alert(project, &item.row),
-                Delivery::Person => {
-                    let line = &item.row.line;
-                    if !self.seams.presence.client_attached(project) {
-                        self.seams.desktop.notify("bongos", &line.text);
-                    }
-                    let target = match &line.target {
-                        Target::Run(id) => format!("run:{id}"),
-                        _ => format!("project:{project}"),
-                    };
-                    let inbox = InboxAlert {
-                        kind: INBOX_KIND,
-                        target,
-                        summary: line.text.clone(),
-                        body: format!("{} ({})", line.text, line.key),
-                        at: now,
-                    };
-                    if let Err(error) = self.seams.inbox.deliver(project, &inbox) {
-                        log::error!("supervision: inbox item for {project}: {error}");
-                    }
-                }
+                Delivery::Person => self.deliver_person(&item.row.line, now),
+                // Filed after the commit, by `file_owed`.
+                Delivery::FixQueue => {}
             }
         }
     }
 
-    /// Rewrites `notices.md` from the rows as the commit left them.
-    fn write_notices(&self, before: &RouterRows, commit: &RouterCommit) {
+    /// Today's person delivery: a desktop notification when no client is attached, and an inbox
+    /// item.
+    fn deliver_person(&self, line: &AlertLine, now: Timestamp) {
+        let project = &self.config.project;
+        if !self.seams.presence.client_attached(project) {
+            self.seams.desktop.notify("bongos", &line.text);
+        }
+        let target = match &line.target {
+            Target::Run(id) => format!("run:{id}"),
+            _ => format!("project:{project}"),
+        };
+        let inbox = InboxAlert {
+            kind: INBOX_KIND,
+            target,
+            summary: line.text.clone(),
+            body: format!("{} ({})", line.text, line.key),
+            at: now,
+        };
+        if let Err(error) = self.seams.inbox.deliver(project, &inbox) {
+            log::error!("supervision: inbox item for {project}: {error}");
+        }
+    }
+
+    /// Rewrites `notices.md` from the rows as the commit and then the fix-queue `marks` left
+    /// them.
+    fn write_notices(
+        &self,
+        before: &RouterRows,
+        commit: &RouterCommit,
+        marks: &[(String, AlertRow)],
+    ) {
+        let written = |key: &String| {
+            commit.puts.iter().any(|(put, _)| put == key) || marks.iter().any(|(put, _)| put == key)
+        };
         let mut rows: Vec<AlertRow> = before
             .alerts
             .iter()
-            .filter(|(key, _)| {
-                !commit.deletes.contains(key) && !commit.puts.iter().any(|(put, _)| put == key)
-            })
+            .filter(|(key, _)| !commit.deletes.contains(key) && !written(key))
             .map(|(_, row)| row.clone())
             .collect();
-        rows.extend(commit.puts.iter().map(|(_, row)| row.clone()));
+        rows.extend(
+            commit
+                .puts
+                .iter()
+                .filter(|(key, _)| !marks.iter().any(|(put, _)| put == key))
+                .map(|(_, row)| row.clone()),
+        );
+        rows.extend(marks.iter().map(|(_, row)| row.clone()));
         if let Err(error) = write_atomic(&self.notices_path, render_notices(&rows).as_bytes()) {
             log::error!(
                 "supervision: writing the notices of {}: {error}",
