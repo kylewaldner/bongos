@@ -59,9 +59,9 @@ use crate::lane_control::{BOUND_REASON, LaneEvents, RunEnd, paused_reason};
 use crate::lane_waits::{WaitTracking, ask_in};
 use crate::locations::table_lane_ids;
 use crate::pick_extension::{
-    ExtensionPick, JobChange, PickContext, PickExtension, PickExtensions, PickPoint,
-    extension_job_changed, extension_pick, instance_use, lane_after_unstarted, with_parts,
-    with_pick_context,
+    ExtensionPick, Holds, JobChange, PickContext, PickExtension, PickExtensions, PickPoint,
+    extension_holds, extension_job_changed, extension_pick, instance_use, lane_after_unstarted,
+    merge_holds, with_parts, with_pick_context,
 };
 use crate::profile::LaneProfiles;
 use crate::remote_claims::{ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority, Skipped};
@@ -1271,6 +1271,14 @@ pub(crate) struct Inner {
     /// with the todo names it had when its work finished; a task whose definition changed since
     /// (or that is gone, or released) is forgotten.
     taken_finished: RefCell<BTreeMap<TaskId, crate::remote_claims::FinishedLeaves>>,
+    /// The pick extensions whose [`PickExtension::refresh`] is in flight, by address: set when a
+    /// pass starts one, cleared when it resolves, so one runs at a time per extension.
+    refreshing: RefCell<BTreeSet<usize>>,
+}
+
+/// The key of `extension` in [`Inner::refreshing`].
+fn extension_key(extension: &Arc<dyn PickExtension>) -> usize {
+    Arc::as_ptr(extension) as *const () as usize
 }
 
 /// What one lane's transaction decided.
@@ -1405,6 +1413,7 @@ impl Dispatcher {
             snapshots: RefCell::new(BTreeMap::new()),
             held: RefCell::new(BTreeSet::new()),
             taken_finished: RefCell::new(BTreeMap::new()),
+            refreshing: RefCell::new(BTreeSet::new()),
         }))
     }
 
@@ -1765,7 +1774,21 @@ impl Dispatcher {
             return false;
         }
         let parts = self.parts();
-        let Ok(state) = parts.writer.read(read_state) else {
+        let Some(graph) = self.graph(cx) else {
+            return false;
+        };
+        let extensions = PickExtensions::extensions(cx);
+        let project = &self.0.config.project;
+        let Ok((state, holds)) = parts.writer.read(|read| {
+            Ok((
+                read_state(read)?,
+                extension_holds(&extensions, read, project, &graph),
+            ))
+        }) else {
+            return false;
+        };
+        // An extension that has not seen what its holds need yet may still hold anything.
+        let Holds::Ready(holds) = holds else {
             return false;
         };
         let busy = |lane: &LaneRecord| {
@@ -1774,11 +1797,9 @@ impl Dispatcher {
         if state.lanes.is_empty() || state.lanes.values().any(busy) {
             return false;
         }
-        let Some(graph) = self.graph(cx) else {
-            return false;
-        };
         let table = self.0.table.borrow();
-        let options = self.pick_options(&state, &graph, &table);
+        let mut options = self.pick_options(&state, &graph, &table);
+        merge_holds(&mut options, &holds);
         let left_nothing = |reasons: &[bongos_lanes_model::Waiting]| {
             reasons
                 .iter()
@@ -1804,8 +1825,38 @@ impl Dispatcher {
             .is_ok_and(|record| record.is_some_and(|record| record.ended.is_some()))
     }
 
+    /// Starts the [`PickExtension::refresh`] of every extension that has none in flight. None is
+    /// awaited here: the lane transactions of this pass use each extension's cache as it is, and
+    /// a refresh that changed it passes again once it resolves.
+    fn start_refreshes(&self, cx: &mut App) {
+        let project = &self.0.config.project;
+        for extension in PickExtensions::extensions(cx) {
+            let key = extension_key(&extension);
+            if !self.0.refreshing.borrow_mut().insert(key) {
+                continue;
+            }
+            let refresh = extension.refresh(project, cx);
+            let weak = self.downgrade();
+            let project = project.clone();
+            cx.spawn(async move |cx| {
+                let changed = refresh.await;
+                let Some(inner) = weak.upgrade() else {
+                    return;
+                };
+                inner.refreshing.borrow_mut().remove(&key);
+                if changed {
+                    cx.update(|cx| Dispatcher(inner).evaluate(false, cx));
+                } else {
+                    log::debug!("lanes: a pick extension's refresh changed nothing for {project}");
+                }
+            })
+            .detach();
+        }
+    }
+
     fn pass(&self, full: bool, cx: &mut App) {
         self.0.passes.set(self.0.passes.get() + 1);
+        self.start_refreshes(cx);
         // The reasons are rebuilt from the lanes this pass evaluates.
         self.0.pick_reasons.borrow_mut().clear();
         // A full pass asks the remote again who holds a task.
@@ -2034,8 +2085,24 @@ impl Dispatcher {
             after_extensions = read_state_in(tx)?;
             &after_extensions
         };
+        // The holds are read in this transaction, after `before_pick`, so holds and pick see one
+        // state.
+        let holds = if extensions.is_empty() {
+            BTreeMap::new()
+        } else {
+            match extension_holds(extensions, &tx.as_read(), &self.0.config.project, graph) {
+                Holds::Ready(holds) => holds,
+                // The lane stays as it is until the extension's refresh lands.
+                Holds::NotReady(why) => {
+                    log::debug!("lanes: {lane} does not pick yet: {why}");
+                    self.0.pick_reasons.borrow_mut().remove(lane);
+                    return Ok(LaneStep::Nothing);
+                }
+            }
+        };
         let table = self.0.table.borrow();
         let mut options = self.pick_options(state, graph, &table);
+        merge_holds(&mut options, &holds);
         if let Some(passed) = self.0.passed_over.borrow().get(lane) {
             for (task, reason) in passed {
                 options

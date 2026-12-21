@@ -1845,3 +1845,237 @@ async fn an_unknown_only_kind_is_refused(cx: &mut TestAppContext) {
         ))
     );
 }
+
+/// The hold seam of the pick extensions: the tasks an extension holds join each pick's options,
+/// read in the lane's transaction, and its refresh runs beside the passes without blocking them.
+pub(crate) mod hold_seam_tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use bongos_project_repo::{StateRead, StateTx};
+    use gpui::Task;
+
+    use super::*;
+    use crate::pick_extension::{ExtensionPick, Holds, PickExtension, PickExtensions};
+
+    /// The namespace the test extension keeps the tasks it holds in.
+    pub(crate) const HELD: &str = "test-holds";
+
+    /// What a lane waiting on a task the test extension holds shows.
+    pub(crate) fn fix_reason() -> WaitReason {
+        WaitReason::Fix {
+            fix: "fixes#3".to_string(),
+            exhausted: false,
+        }
+    }
+
+    /// A pick extension that holds the tasks the test set, and those named in [`HELD`] in the
+    /// store, with [`fix_reason`]; it is not ready while `not_ready` is set.
+    #[derive(Default)]
+    pub(crate) struct HoldExtension {
+        pub(crate) held: Mutex<BTreeSet<TaskId>>,
+        pub(crate) not_ready: Mutex<Option<String>>,
+        /// `before_pick` writes this task into [`HELD`] once.
+        pub(crate) write_before: Mutex<Option<TaskId>>,
+        /// Every refresh waits until the test answers it.
+        pub(crate) gated: AtomicBool,
+        pub(crate) gates: Mutex<Vec<oneshot::Sender<bool>>>,
+        /// What an ungated refresh answers.
+        pub(crate) changed: AtomicBool,
+        pub(crate) refreshes: AtomicUsize,
+    }
+
+    impl HoldExtension {
+        /// Answers every refresh in flight with `changed`.
+        pub(crate) fn land(&self, changed: bool) {
+            for gate in self.gates.lock().unwrap().drain(..) {
+                gate.send(changed).ok();
+            }
+        }
+    }
+
+    impl PickExtension for HoldExtension {
+        fn before_pick(&self, tx: &mut StateTx, _lane: &LaneId) -> ExtensionPick {
+            if let Some(task) = self.write_before.lock().unwrap().take() {
+                tx.kv(HELD)
+                    .put(&task.0, toml::Value::Boolean(true))
+                    .unwrap();
+            }
+            ExtensionPick::Pass
+        }
+
+        fn holds(&self, read: &StateRead, _project: &str, graph: &PickGraph) -> Holds {
+            if let Some(why) = self.not_ready.lock().unwrap().clone() {
+                return Holds::NotReady(why);
+            }
+            let mut held: BTreeMap<TaskId, WaitReason> = self
+                .held
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|task| (task.clone(), fix_reason()))
+                .collect();
+            for task in graph.walk() {
+                if read.kv(HELD).get(&task.id.0).unwrap().is_some() {
+                    held.insert(task.id.clone(), fix_reason());
+                }
+            }
+            Holds::Ready(held)
+        }
+
+        fn refresh(&self, _project: &str, cx: &App) -> Task<bool> {
+            self.refreshes.fetch_add(1, Ordering::SeqCst);
+            if !self.gated.load(Ordering::SeqCst) {
+                return Task::ready(self.changed.load(Ordering::SeqCst));
+            }
+            let (sender, receiver) = oneshot::channel();
+            self.gates.lock().unwrap().push(sender);
+            cx.background_executor()
+                .spawn(async move { receiver.await.unwrap_or(false) })
+        }
+    }
+
+    pub(crate) fn register(cx: &mut TestAppContext, extension: &Arc<HoldExtension>) {
+        let extension = extension.clone();
+        cx.update(|cx| PickExtensions::register(extension, cx));
+    }
+
+    fn pick_now(started: &LanesStarted, cx: &mut TestAppContext) {
+        cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn a_held_task_makes_a_lane_wait_with_the_hold_reason(cx: &mut TestAppContext) {
+        let harness = harness(&builds(2), graph(vec![leaf("a"), leaf("b")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        extension.held.lock().unwrap().insert(TaskId::new("a"));
+        register(cx, &extension);
+
+        let _started = start(&harness, start_request(), cx).await;
+
+        assert_eq!(harness.engine.job_tasks(), ["b"]);
+        let waiting = harness.lane("build", 2);
+        assert_eq!(waiting.state, LaneState::Idle);
+        assert!(waiting.job.is_none());
+        assert_eq!(waiting.reason, Some(fix_reason()));
+    }
+
+    #[gpui::test]
+    async fn a_hold_written_by_before_pick_is_seen_in_the_same_transaction(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        *extension.write_before.lock().unwrap() = Some(TaskId::new("a"));
+        register(cx, &extension);
+
+        let _started = start(&harness, start_request(), cx).await;
+
+        assert!(harness.engine.job_tasks().is_empty());
+        assert_eq!(harness.lane("build", 1).reason, Some(fix_reason()));
+        let written = harness.writer.read(|read| read.kv(HELD).get("a")).unwrap();
+        assert_eq!(written, Some(toml::Value::Boolean(true)));
+    }
+
+    // While the extension is not ready no lane picks, and a pass while its refresh is in flight
+    // starts none; the refresh's landing passes again and the lanes pick.
+    #[gpui::test]
+    async fn a_not_ready_extension_keeps_every_lane_from_picking_until_its_refresh_lands(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = harness(&builds(2), graph(vec![leaf("a"), leaf("b")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        *extension.not_ready.lock().unwrap() = Some("the fix queue is not read yet".to_string());
+        extension.gated.store(true, Ordering::SeqCst);
+        register(cx, &extension);
+
+        let started = start(&harness, start_request(), cx).await;
+        assert!(harness.engine.job_tasks().is_empty());
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), 1);
+        let passes = started.dispatcher.as_ref().unwrap().passes();
+        pick_now(&started, cx);
+        assert!(started.dispatcher.as_ref().unwrap().passes() > passes);
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), 1);
+        assert!(harness.engine.job_tasks().is_empty());
+        for index in [1, 2] {
+            assert_eq!(harness.lane("build", index).state, LaneState::Idle);
+        }
+
+        *extension.not_ready.lock().unwrap() = None;
+        extension.land(true);
+        cx.run_until_parked();
+
+        let mut tasks = harness.engine.job_tasks();
+        tasks.sort();
+        assert_eq!(tasks, ["a", "b"]);
+    }
+
+    #[gpui::test]
+    async fn a_not_ready_extension_leaves_something_to_take(cx: &mut TestAppContext) {
+        let harness = harness(&builds(1), graph(Vec::new()), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        *extension.not_ready.lock().unwrap() = Some("the fix queue is not read yet".to_string());
+        register(cx, &extension);
+
+        let started = start(&harness, start_request(), cx).await;
+        let dispatcher = started.dispatcher.as_ref().unwrap();
+        assert!(!cx.update(|cx| dispatcher.nothing_left_to_take(cx)));
+
+        *extension.not_ready.lock().unwrap() = None;
+        assert!(cx.update(|cx| dispatcher.nothing_left_to_take(cx)));
+    }
+
+    // A refresh that changed nothing adds no hold and clears its flag, so the next pass starts a
+    // new one; with no hold the lanes pick as with no extension.
+    #[gpui::test]
+    async fn a_refresh_that_changed_nothing_clears_its_flag_and_adds_no_hold(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        register(cx, &extension);
+
+        let started = start(&harness, start_request(), cx).await;
+        assert_eq!(harness.engine.job_tasks(), ["a"]);
+        let refreshes = extension.refreshes.load(Ordering::SeqCst);
+        assert!(refreshes >= 1);
+
+        pick_now(&started, cx);
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), refreshes + 1);
+    }
+
+    // A gated refresh that lands clears its flag too, whatever it answers.
+    #[gpui::test]
+    async fn a_landed_refresh_lets_the_next_pass_start_another(cx: &mut TestAppContext) {
+        let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        extension.gated.store(true, Ordering::SeqCst);
+        register(cx, &extension);
+
+        let started = start(&harness, start_request(), cx).await;
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), 1);
+        extension.land(false);
+        cx.run_until_parked();
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), 1);
+
+        pick_now(&started, cx);
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), 2);
+    }
+
+    // No lane transaction waits on a refresh: one that never lands leaves the lanes picking.
+    #[gpui::test]
+    async fn a_refresh_that_never_lands_does_not_block_the_picks(cx: &mut TestAppContext) {
+        let harness = harness(&builds(2), graph(vec![leaf("a"), leaf("b")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        extension.gated.store(true, Ordering::SeqCst);
+        extension.held.lock().unwrap().insert(TaskId::new("b"));
+        register(cx, &extension);
+
+        let _started = start(&harness, start_request(), cx).await;
+
+        assert_eq!(harness.engine.job_tasks(), ["a"]);
+        assert_eq!(harness.lane("build", 2).reason, Some(fix_reason()));
+        assert_eq!(extension.gates.lock().unwrap().len(), 1);
+    }
+}
