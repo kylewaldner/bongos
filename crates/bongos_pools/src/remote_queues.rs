@@ -250,6 +250,9 @@ impl RemoteQueueStore {
                 ended: None,
                 unattended,
                 refused: None,
+                before: Vec::new(),
+                after: Vec::new(),
+                link_notes: Vec::new(),
             };
             record.items.push(RemoteItem {
                 holder: None,
