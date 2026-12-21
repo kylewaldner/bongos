@@ -361,7 +361,12 @@ fn branch_rows(
             fan.indexes.iter().map(move |index| BranchRow {
                 node: fan.node.clone(),
                 index: index.index,
-                item: index.item.chars().take(BRANCH_ITEM_CHARS).collect(),
+                item: index
+                    .item
+                    .chars()
+                    .take(BRANCH_ITEM_CHARS)
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect(),
                 state: index.state,
                 link: index
                     .job_url

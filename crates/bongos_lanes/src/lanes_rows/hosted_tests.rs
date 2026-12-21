@@ -276,6 +276,29 @@ fn branch_rows_say_each_state_and_link_the_job_or_the_run() {
 }
 
 #[test]
+fn a_branch_item_with_newlines_shows_on_one_line() {
+    use bongos_lanes_model::BranchState::*;
+    let now = clock();
+    let lane = LaneId::new("build", 2);
+    let mut multi = index(0, Requested, None, None);
+    multi.item = "first line\nsecond\tline\r\nthird".to_string();
+    let claim = claim(Some(fan(vec![multi])));
+    let provenance = Provenance::Remote { at: 1_000 };
+    let facts = [HostedLaneFacts {
+        lane: &lane,
+        state: LaneState::Running,
+        claim: &claim,
+        run: None,
+        started: None,
+        provenance: &provenance,
+    }];
+    let rows = hosted_rows(&facts, now, 1_004);
+    let item = &rows[0].branches[0].item;
+    assert_eq!(item, "first line second line  third");
+    assert!(!rows[0].branches[0].text().contains(['\n', '\r', '\t']));
+}
+
+#[test]
 fn a_row_with_no_fans_has_no_branch_rows() {
     let lane = LaneId::new("build", 1);
     let claim = claim(Some(Progress::default()));

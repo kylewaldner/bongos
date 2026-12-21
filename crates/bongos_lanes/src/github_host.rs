@@ -2284,8 +2284,13 @@ pub(crate) fn desktop_hosted_view<'a>(
     if let Err(error) = runs {
         log::warn!("github: {error}; the caps line is left out");
         view.caps.clear();
-        view.waits
-            .retain(|wait| !matches!(wait, crate::dry_run::HostedWait::CapFull { .. }));
+        view.waits.retain(|wait| {
+            !matches!(
+                wait,
+                crate::dry_run::HostedWait::CapFull { .. }
+                    | crate::dry_run::HostedWait::FanCapFull { .. }
+            )
+        });
     }
     view.provenance = Some(provenance);
     view
@@ -2390,7 +2395,7 @@ pub(crate) fn hosted_view_of<'a>(
             live: fan_jobs,
             cap: settings.caps.fan_out,
         };
-        if usage.live >= usage.cap {
+        if usage.live >= usage.cap && !bongos_hosted::fan_pass::demands(&fans).is_empty() {
             waits.push(HostedWait::FanCapFull {
                 name: usage.name.clone(),
             });
