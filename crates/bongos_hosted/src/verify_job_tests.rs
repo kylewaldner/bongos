@@ -213,7 +213,7 @@ fn verify_every_check_passes_with_a_reason_and_the_record_has_each_hash() {
     assert_eq!(paths, expected.iter().collect::<Vec<_>>());
     // The dispatcher's files are all among them.
     let kinds: Vec<String> = plan.kinds.iter().map(|k| k.name.clone()).collect();
-    for path in verify_paths(&kinds) {
+    for path in verify_paths(&kinds, plan.caps.fan_out) {
         assert!(record.hashes.contains_key(&path), "{path}");
     }
     // Each file's whole content is hashed too, as it was read.
@@ -618,7 +618,7 @@ fn verified(plan: &HostedPlan) -> (Store, Arc<FakeForge>) {
 fn serve(forge: &FakeForge, plan: &HostedPlan, edit: Option<&str>) {
     let files = host_files(plan);
     let kinds: Vec<String> = plan.kinds.iter().map(|k| k.name.clone()).collect();
-    for path in verify_paths(&kinds) {
+    for path in verify_paths(&kinds, plan.caps.fan_out) {
         let mut text = files[&path].clone();
         if edit == Some(path.as_str()) {
             // Regenerated from other definitions: a new header hash.
@@ -705,7 +705,7 @@ fn verify_a_body_edit_that_keeps_the_header_invalidates_a_passed_verify() {
     let files = host_files(&plan);
     let lane = lane_file(&plan.kinds[0].name);
     let kinds: Vec<String> = plan.kinds.iter().map(|k| k.name.clone()).collect();
-    for path in verify_paths(&kinds) {
+    for path in verify_paths(&kinds, plan.caps.fan_out) {
         let mut text = files[&path].clone();
         if path == lane {
             // Its bongos-finish step dropped by hand; the header line is untouched.

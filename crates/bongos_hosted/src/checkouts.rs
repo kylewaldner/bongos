@@ -334,6 +334,225 @@ async fn run(git: &SafeGit, args: &[&str]) -> Result<Output, String> {
     }
 }
 
+/// The clone of `repository` that [`prepare`] makes under `state_dir`.
+pub fn clone_path(state_dir: &Path, repository: &Repository) -> PathBuf {
+    state_dir.join(REPOSITORIES_DIR).join(&repository.name)
+}
+
+/// What a create-only push of a ref found.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefPushed {
+    /// The remote ref is at the commit: it was created, or was there at that commit already.
+    At,
+    /// The remote ref is at another commit; nothing was changed.
+    Taken,
+}
+
+/// Fetches the remote ref `ref_name` of `repository` into the ref of the same name in its clone
+/// (made by [`prepare`]), with its token from this process's environment. The commit it is at,
+/// or `None` when the remote has no such ref.
+pub async fn fetch_ref(
+    state_dir: &Path,
+    repository: &Repository,
+    ref_name: &str,
+) -> Result<Option<String>, CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    fetch_ref_with(state_dir, repository, ref_name, &GitSetup::new(&lookup)).await
+}
+
+/// Creates the remote ref `ref_name` of `repository` at `commit` (which its clone holds),
+/// create-only (`--force-with-lease=<ref>:`): a ref already at `commit` is [`RefPushed::At`], one
+/// at another commit [`RefPushed::Taken`].
+pub async fn push_ref_create(
+    state_dir: &Path,
+    repository: &Repository,
+    ref_name: &str,
+    commit: &str,
+) -> Result<RefPushed, CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    push_ref_create_with(
+        state_dir,
+        repository,
+        ref_name,
+        commit,
+        &GitSetup::new(&lookup),
+    )
+    .await
+}
+
+/// The git of the clone of `repository`, with its token set for this command alone.
+fn clone_git(state_dir: &Path, repository: &Repository, setup: &GitSetup<'_>) -> SafeGit {
+    let clone = clone_path(state_dir, repository);
+    let git = setup.git(SafeGit::new(clone.join(".git"), &clone));
+    match (setup.lookup)(&repository.token_variable).filter(|token| !token.is_empty()) {
+        Some(token) => git.token_variable(&repository.token_variable, token),
+        None => git,
+    }
+}
+
+/// The commit the remote ref `ref_name` is at, `None` when there is none.
+async fn remote_ref(git: &SafeGit, ref_name: &str) -> Result<Option<String>, String> {
+    let output = run(git, &["ls-remote", "--refs", "origin", ref_name]).await?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(text.lines().find_map(|line| {
+        let (commit, name) = line.split_once('\t')?;
+        (name.trim() == ref_name).then(|| commit.trim().to_string())
+    }))
+}
+
+pub(crate) async fn fetch_ref_with(
+    state_dir: &Path,
+    repository: &Repository,
+    ref_name: &str,
+    setup: &GitSetup<'_>,
+) -> Result<Option<String>, CheckoutError> {
+    let failed =
+        |stderr: String| CheckoutError::new(repository, classify_git_failure(&stderr), stderr);
+    let git = clone_git(state_dir, repository, setup);
+    if remote_ref(&git, ref_name).await.map_err(failed)?.is_none() {
+        return Ok(None);
+    }
+    let refspec = format!("+{ref_name}:{ref_name}");
+    run(&git, &["fetch", "--quiet", "--no-tags", "origin", &refspec])
+        .await
+        .map_err(failed)?;
+    let output = run(
+        &git,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            &format!("{ref_name}^{{commit}}"),
+        ],
+    )
+    .await
+    .map_err(failed)?;
+    Ok(Some(
+        String::from_utf8_lossy(&output.stdout).trim().to_string(),
+    ))
+}
+
+pub(crate) async fn push_ref_create_with(
+    state_dir: &Path,
+    repository: &Repository,
+    ref_name: &str,
+    commit: &str,
+    setup: &GitSetup<'_>,
+) -> Result<RefPushed, CheckoutError> {
+    let failed =
+        |stderr: String| CheckoutError::new(repository, classify_git_failure(&stderr), stderr);
+    let git = clone_git(state_dir, repository, setup);
+    let lease = format!("--force-with-lease={ref_name}:");
+    let refspec = format!("{commit}:{ref_name}");
+    let pushed = run(&git, &["push", "--quiet", &lease, "origin", &refspec]).await;
+    // A refused push is read back: the ref may be there already, at this commit or another.
+    match remote_ref(&git, ref_name).await {
+        Ok(Some(at)) if at == commit => Ok(RefPushed::At),
+        Ok(Some(_)) => Ok(RefPushed::Taken),
+        Ok(None) => Err(failed(pushed.err().unwrap_or_else(|| {
+            format!("{ref_name} is not on the remote after the push")
+        }))),
+        Err(error) => match pushed {
+            Ok(_) => Ok(RefPushed::At),
+            Err(push_error) => Err(failed(format!("{push_error}; {error}"))),
+        },
+    }
+}
+
+/// The folder of the state directory that holds the empty git directories the remote-only ref
+/// calls run in, one per repository.
+pub const REMOTE_REFS_DIR: &str = "remote-refs";
+
+/// An empty bare git directory for `repository` under `<state_dir>/remote-refs`, made when it is
+/// not there, and the git that runs in it against the repository's URL, asking only the
+/// credential helper `headless --git-credential <token_variable>`, with the token set for each
+/// command alone. A job that holds no clone (the dispatcher) reads and deletes remote refs here.
+async fn remote_only_git(
+    state_dir: &Path,
+    headless: &Path,
+    repository: &Repository,
+    setup: &GitSetup<'_>,
+) -> Result<SafeGit, CheckoutError> {
+    let unavailable = |detail: String| {
+        CheckoutError::new(repository, FailureReason::RepositoryUnavailable, detail)
+    };
+    check_name(&repository.name).map_err(unavailable)?;
+    let helper = credential_helper(headless, &repository.token_variable)
+        .map_err(|error| unavailable(error.to_string()))?;
+    let dir = state_dir
+        .join(REMOTE_REFS_DIR)
+        .join(format!("{}.git", repository.name));
+    let mut git = setup
+        .git(SafeGit::without_work_tree(&dir))
+        .config("credential.helper", "")
+        .config("credential.helper", &helper);
+    if let Some(token) =
+        (setup.lookup)(&repository.token_variable).filter(|token| !token.is_empty())
+    {
+        git = git.token_variable(&repository.token_variable, token);
+    }
+    if fs::symlink_metadata(dir.join("HEAD")).is_err() {
+        let parent = state_dir.join(REMOTE_REFS_DIR);
+        fs::create_dir_all(&parent)
+            .map_err(|error| unavailable(format!("creating {}: {error}", parent.display())))?;
+        run(&git, &["init", "--bare", "--quiet"])
+            .await
+            .map_err(unavailable)?;
+    }
+    Ok(git)
+}
+
+/// The refs of `repository`'s remote whose names start with `prefix`, read with `git ls-remote`
+/// and the repository's token from this process's environment; no clone is needed.
+pub async fn list_remote_refs(
+    state_dir: &Path,
+    headless: &Path,
+    repository: &Repository,
+    prefix: &str,
+) -> Result<Vec<String>, CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    let setup = GitSetup::new(&lookup);
+    let git = remote_only_git(state_dir, headless, repository, &setup).await?;
+    let failed =
+        |stderr: String| CheckoutError::new(repository, classify_git_failure(&stderr), stderr);
+    let pattern = format!("{prefix}*");
+    let output = run(
+        &git,
+        &["ls-remote", "--refs", "--", &repository.url, &pattern],
+    )
+    .await
+    .map_err(failed)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    Ok(text
+        .lines()
+        .filter_map(|line| {
+            let (_, name) = line.split_once('\t')?;
+            let name = name.trim();
+            name.starts_with(prefix).then(|| name.to_string())
+        })
+        .collect())
+}
+
+/// Deletes the ref `ref_name` of `repository`'s remote (`git push <url> :<ref>`), with the
+/// repository's token from this process's environment; no clone is needed.
+pub async fn delete_remote_ref(
+    state_dir: &Path,
+    headless: &Path,
+    repository: &Repository,
+    ref_name: &str,
+) -> Result<(), CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    let setup = GitSetup::new(&lookup);
+    let git = remote_only_git(state_dir, headless, repository, &setup).await?;
+    let failed =
+        |stderr: String| CheckoutError::new(repository, classify_git_failure(&stderr), stderr);
+    let refspec = format!(":{ref_name}");
+    run(&git, &["push", "--quiet", "--", &repository.url, &refspec])
+        .await
+        .map_err(failed)?;
+    Ok(())
+}
+
 /// Refuses a repository name that is not one plain folder name.
 fn check_name(name: &str) -> Result<(), String> {
     let mut components = Path::new(name).components();

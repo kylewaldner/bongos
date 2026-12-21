@@ -27,12 +27,12 @@ pub use problem::Problem;
 pub use rank::{Chains, RankKey, RankLevel, critical_path};
 pub use stamp::{GraphStamp, STAMP_SCHEMA, StampDiff, StampError, StampFile, StampTask};
 pub use state::{
-    AdoptOutcome, AdoptRefusal, AdoptRequest, Author, Bound, CountPlan, JobEnd, JobEndInput,
-    JobRecord, LaneId, LaneRecord, LaneState, LanesState, NodeProgress, OwnerRecord, OwnerState,
-    PinTarget, Progress, ProgressAttention, ProgressLifecycle, ProgressWait, RunSubject, StopCause,
-    TaskId, Transition, UncountedWait, WaitReason, adopt, lane_after_retry, owner_adoptable_by,
-    owner_after_job_end, owner_after_stop, reconcile_counts, short_run, stop_at_job_boundary,
-    stop_lane,
+    AdoptOutcome, AdoptRefusal, AdoptRequest, Author, Bound, BranchState, CountPlan, FanProgress,
+    IndexProgress, JobEnd, JobEndInput, JobRecord, LaneId, LaneRecord, LaneState, LanesState,
+    NodeProgress, OwnerRecord, OwnerState, PinTarget, Progress, ProgressAttention,
+    ProgressLifecycle, ProgressWait, RunSubject, StopCause, TaskId, Transition, UncountedWait,
+    WaitReason, adopt, lane_after_retry, owner_adoptable_by, owner_after_job_end, owner_after_stop,
+    reconcile_counts, short_run, stop_at_job_boundary, stop_lane,
 };
 pub use table::{
     Binding, Diagnostic, DispatchRule, Exemption, LaneKind, LaneTable, Locations, ParseError, Pin,

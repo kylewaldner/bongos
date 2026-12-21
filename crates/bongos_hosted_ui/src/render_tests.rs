@@ -8,7 +8,8 @@ use bongos_hosted_model::requirements::{Kind, Presence, Requirement};
 use bongos_project_repo_model::authority::Provenance;
 
 use crate::render::{
-    KindLive, StatusData, SyncData, WorkflowRuns, ago, requirements_text, status_text, sync_text,
+    FanLive, KindLive, StatusData, SyncData, WorkflowRuns, ago, requirements_text, status_text,
+    sync_text,
 };
 
 const NOW: u64 = 1_000_000;
@@ -88,6 +89,7 @@ fn status_fixture() -> StatusData {
                 live: 0,
             },
         ],
+        fan: None,
         pass: Some(PassRecord {
             at: NOW - 125,
             started: vec![start.clone()],
@@ -246,4 +248,131 @@ fn ages_are_worded_in_the_largest_unit() {
     assert_eq!(ago(NOW - 7200, NOW), "2 h ago");
     assert_eq!(ago(NOW - 200_000, NOW), "2 d ago");
     assert_eq!(ago(NOW + 5, NOW), "0 s ago");
+}
+
+#[test]
+fn the_status_buffer_counts_fan_jobs_in_the_total_and_lists_them() {
+    let mut data = status_fixture();
+    data.fan = Some(FanLive { live: 3, cap: 8 });
+    let text = status_text(&data, NOW);
+    // Two lane runs plus three fan jobs.
+    assert!(text.contains("total: 5 of 16 live"), "{text}");
+    assert!(text.contains("    fan_out: 3 of 8 live\n"), "{text}");
+}
+
+#[test]
+fn the_status_buffer_shows_no_fan_line_without_a_fan_cap() {
+    let text = status_text(&status_fixture(), NOW);
+    assert!(!text.contains("fan_out"), "{text}");
+    assert!(text.contains("total: 2 of 16 live"), "{text}");
+}
+
+/// One read of the state, as both the word and the window count from it.
+fn one_read() -> bongos_hosted::dispatch::Records {
+    use bongos_hosted::dispatch::{Records, Stored, lane_key};
+    use bongos_hosted_model::fan::{FanRequest, IndexState, branch_list, request_record};
+    use bongos_hosted_model::note::HostedRun;
+    let mut records = Records::new();
+    records.insert(
+        lane_key("implement", 1).unwrap(),
+        Stored {
+            version: "v1".into(),
+            body: "task = \"t\"\n".into(),
+        },
+    );
+    let items = vec![serde_json::json!("a"), serde_json::json!("b")];
+    let request = FanRequest {
+        run: "run-one".into(),
+        attempt: 1,
+        workflow: "ship".into(),
+        layer: "project".into(),
+        definition_commit: "d".repeat(40),
+        fan: "tests".into(),
+        node: "run-suite".into(),
+        head: "a".repeat(40),
+        repository: "app".into(),
+        label: "ubuntu-24.04".into(),
+        created_at: NOW,
+        branch_list: branch_list(&items),
+        items,
+        inputs: BTreeMap::new(),
+        upstream: BTreeMap::new(),
+        indexes: vec![IndexState::Dispatched(1), IndexState::Dispatched(1)],
+        driver: HostedRun {
+            run_id: "77".into(),
+            attempt: 1,
+            url: "https://example.invalid/run/77".into(),
+        },
+        rounds: Vec::new(),
+        started_by: String::new(),
+    };
+    records.insert(
+        request_record(&request.id()),
+        Stored {
+            version: "v1".into(),
+            body: request.to_toml_string(),
+        },
+    );
+    records
+}
+
+#[test]
+fn the_window_and_the_word_agree_on_one_read() {
+    use bongos_hosted::github_words::{LiveCounts, Loaded, status_text as word};
+    use bongos_hosted::requirements::PresenceOptions;
+    use bongos_hosted_model::plan::fixtures::host_is_project;
+
+    let fixture = host_is_project();
+    let plan = fixture.build().unwrap();
+    let planned: Vec<(String, u32)> = plan
+        .kinds
+        .iter()
+        .map(|kind| (kind.name.clone(), kind.cap))
+        .collect();
+    let fan_cap = plan.caps.fan_out;
+    let live = LiveCounts::from_records(&planned, fan_cap, &one_read());
+    assert_eq!(live.total(), 3, "one lane run and two fan jobs");
+
+    let window = status_text(
+        &StatusData {
+            settings: fixture.hosted.clone(),
+            kinds: live.kinds.clone(),
+            fan: live.fan,
+            pass: None,
+            verify: None,
+            provenance: Provenance::Live,
+        },
+        NOW,
+    );
+    let loaded = Loaded {
+        enabled: true,
+        hosted: fixture.hosted.clone(),
+        plan,
+        options: PresenceOptions::default(),
+        current_hash: Box::new(|_, _| None),
+        live: Some(live),
+    };
+    let word_text = word(&loaded, false);
+    let total = fixture.hosted.caps.total;
+    assert!(
+        window.contains(&format!("total: 3 of {total} live")),
+        "{window}"
+    );
+    assert!(
+        word_text.contains(&format!("live: total 3 of {total} live")),
+        "{word_text}"
+    );
+    assert!(
+        window.contains(&format!("fan_out: 2 of {fan_cap} live")),
+        "{window}"
+    );
+    assert!(
+        word_text.contains(&format!("live: fan_out: 2 of {fan_cap} live")),
+        "{word_text}"
+    );
+    assert!(window.contains("implement: 1 of 4 live"), "{window}");
+    assert!(
+        word_text.contains("live: implement: 1 of 4 live"),
+        "{word_text}"
+    );
 }

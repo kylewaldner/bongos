@@ -306,13 +306,22 @@ fn render_node_prompt(node: &NodeStart<'_>, binding: &RunBinding) -> Result<Stri
     Ok(prompt_with_revision(node.state, node.key, &base))
 }
 
+/// The fields of a succeeded finish whose result is an object; any other finish adds nothing to
+/// a rendering.
+pub(crate) fn object_result(
+    finished: &bongos_workflow_model::record::FinishedNode,
+) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    finished
+        .result
+        .as_ref()
+        .filter(|_| finished.succeeded())?
+        .as_object()
+}
+
 /// `nodes.<node>.<field>` from the last successful result of each node.
 pub(crate) fn add_results(scope: &mut Scope, state: &RunState) {
     for finished in &state.finished {
-        let Some(result) = finished.result.as_ref().filter(|_| finished.succeeded()) else {
-            continue;
-        };
-        let Some(fields) = result.as_object() else {
+        let Some(fields) = object_result(finished) else {
             continue;
         };
         for (field, value) in fields {

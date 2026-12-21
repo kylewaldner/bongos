@@ -29,6 +29,8 @@ use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR, STATE_DIR
 use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
+#[path = "github_branch.rs"]
+mod github_branch;
 #[path = "github_dispatch.rs"]
 mod github_dispatch;
 #[path = "github_job.rs"]
@@ -223,6 +225,20 @@ enum GithubWord {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Run one branch of a fan-out spread over hosted jobs in the foreground: start the engine
+    /// host of the checkout, prepare it, run the branch's node, push its branch and write its
+    /// result, stop the host.
+    Branch {
+        /// The id of the fan request.
+        #[arg(long)]
+        request: Option<String>,
+        /// The round of the request this job runs.
+        #[arg(long)]
+        round: Option<u32>,
+        /// The index of the branch this job runs.
+        #[arg(long)]
+        index: Option<u32>,
+    },
 }
 
 impl GithubWord {
@@ -269,6 +285,27 @@ impl GithubWord {
                         .collect(),
                 ),
                 GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
+                GithubWord::Branch {
+                    request,
+                    round,
+                    index,
+                } => (
+                    "branch",
+                    request
+                        .iter()
+                        .flat_map(|request| ["--request".to_string(), request.clone()])
+                        .chain(
+                            round
+                                .iter()
+                                .flat_map(|round| ["--round".to_string(), round.to_string()]),
+                        )
+                        .chain(
+                            index
+                                .iter()
+                                .flat_map(|index| ["--index".to_string(), index.to_string()]),
+                        )
+                        .collect(),
+                ),
             };
         std::iter::once("github".to_string())
             .chain(std::iter::once(verb.to_string()))
@@ -769,7 +806,8 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             GithubWord::Job { .. }
             | GithubWord::Dispatch { .. }
             | GithubWord::VerifyJob { .. }
-            | GithubWord::Finish { .. },
+            | GithubWord::Finish { .. }
+            | GithubWord::Branch { .. },
     } = &parsed.word
         && env.checkout_under_github(&project) == Some(false)
     {
@@ -789,6 +827,22 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     } = &parsed.word
     {
         return github_dispatch::run(&project, args, env);
+    }
+    if let Word::Github {
+        verb:
+            GithubWord::Branch {
+                request,
+                round,
+                index,
+            },
+    } = &parsed.word
+    {
+        return match (request, round, index) {
+            (Some(request), Some(round), Some(index)) => {
+                github_branch::run(&project, request, *round, *index, env)
+            }
+            _ => Outcome::fail(EXIT_USAGE, github_branch::USAGE),
+        };
     }
     if let Word::Github {
         verb: GithubWord::VerifyJob { args },
@@ -1218,8 +1272,8 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
-        // `job`, `dispatch`, `verify-job` and `finish` are process modes of their own
-        // (`github_job`, `github_dispatch`), taken before this. The others answer through the
+        // `job`, `dispatch`, `verify-job`, `finish` and `branch` are process modes of their own
+        // (`github_job`, `github_dispatch`, `github_branch`), taken before this. The others answer through the
         // read mode, which asks the project's
         // authority first. `requirements`, `status` and `prepare` are the host commands of the
         // word: the writer serves them when there is one.
@@ -1718,7 +1772,10 @@ fn answer_timeout(command: &Value) -> std::time::Duration {
             extension["payload"]["verb"].as_str(),
             Some("give-back" | "prepare")
         );
-    if slow {
+    let branch = extension["namespace"] == "github" && extension["payload"]["verb"] == "branch";
+    if branch {
+        github_branch::ANSWER_TIMEOUT
+    } else if slow {
         SLOW_ANSWER_TIMEOUT
     } else {
         ANSWER_TIMEOUT

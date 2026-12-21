@@ -12,7 +12,10 @@ use bongos_hosted_model::plan::HostedPlan;
 use bongos_hosted_model::requirements::{
     Kind, Presence, Requirement, mark_gate_rules, render_json, render_text,
 };
+use bongos_project_repo_model::authority::RecordKey;
 
+use crate::dispatch::{PASS_RECORD, Records, VERIFY_RECORD, lane_key};
+use crate::fan_pass::{listed_fans, live as fan_live};
 use crate::requirements::{PresenceOptions, with_presence_options};
 
 /// What every verb says under local authority.
@@ -39,12 +42,15 @@ pub const VERIFY_JOB_PROCESS: &str =
 pub const FINISH_PROCESS: &str =
     "runs as bongos-headless github finish --project <checkout> [--kind <kind>] [--class <class>]";
 
+/// What `branch` says when it reaches the read mode: it is a process mode of its own.
+pub const BRANCH_PROCESS: &str = "runs as bongos-headless github branch --project <checkout> --request <id> --round <round> --index <index>";
+
 /// The note on the timer environment: its protection rules cannot be read.
 pub const ENVIRONMENT_NOTE: &str =
     "not checked: bongos does not read the protection rules of an environment";
 
 /// The verbs of the word.
-pub const VERBS: [&str; 7] = [
+pub const VERBS: [&str; 8] = [
     "requirements",
     "status",
     "dispatch",
@@ -52,6 +58,7 @@ pub const VERBS: [&str; 7] = [
     "finish",
     "prepare",
     "verify-job",
+    "branch",
 ];
 
 /// A verb that did not answer: the text for standard error and the exit code.
@@ -88,6 +95,89 @@ pub struct Loaded {
     /// The current hash of a workflow's definition, by workflow and layer; `None` when it is not
     /// known.
     pub current_hash: Box<dyn Fn(&str, &str) -> Option<String>>,
+    /// How many jobs are live, from one fresh read of the shared state; `None` when none was read
+    /// (the `status` answer then shows no live count).
+    pub live: Option<LiveCounts>,
+}
+
+/// One hosted kind with its cap and how many of its slots hold a task now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KindLive {
+    pub name: String,
+    pub cap: u32,
+    pub live: u32,
+}
+
+/// The branch jobs of spread fans: how many are live and the `caps.fan_out` that limits them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FanLive {
+    pub live: u32,
+    pub cap: u32,
+}
+
+/// What `status` shows as live, computed once from one read and shown by both the word and the
+/// window, so the two agree.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LiveCounts {
+    pub kinds: Vec<KindLive>,
+    /// `None` without a `caps.fan_out`.
+    pub fan: Option<FanLive>,
+}
+
+/// The records `status` reads besides the fan records: the last pass, the last verify and every
+/// lane slot of `planned` (kind and cap).
+pub fn status_keys(planned: &[(String, u32)]) -> Vec<RecordKey> {
+    let mut keys = vec![
+        RecordKey::Hosted(PASS_RECORD.to_string()),
+        RecordKey::Hosted(VERIFY_RECORD.to_string()),
+    ];
+    for (kind, cap) in planned {
+        keys.extend((1..=*cap).filter_map(|slot| lane_key(kind, slot)));
+    }
+    keys
+}
+
+impl LiveCounts {
+    /// The live counts in `records`: a lane slot is live when its record holds a task, a fan job
+    /// when its index is `dispatched` with no result ([`crate::fan_pass::live`]). The fan is
+    /// counted only with a `fan_cap` above 0.
+    pub fn from_records(planned: &[(String, u32)], fan_cap: u32, records: &Records) -> Self {
+        let kinds = planned
+            .iter()
+            .map(|(name, cap)| {
+                let live = (1..=*cap)
+                    .filter(|slot| {
+                        lane_key(name, *slot)
+                            .and_then(|key| records.get(&key))
+                            .and_then(|record| record.body.parse::<toml::Table>().ok())
+                            .is_some_and(|table| {
+                                table.get("task").and_then(|v| v.as_str()).is_some()
+                            })
+                    })
+                    .count() as u32;
+                KindLive {
+                    name: name.clone(),
+                    cap: *cap,
+                    live,
+                }
+            })
+            .collect();
+        let fan = (fan_cap > 0).then(|| FanLive {
+            live: fan_live(&listed_fans(records).0),
+            cap: fan_cap,
+        });
+        Self { kinds, fan }
+    }
+
+    /// The live lane runs.
+    pub fn lane_runs(&self) -> u32 {
+        self.kinds.iter().map(|kind| kind.live).sum()
+    }
+
+    /// The live count of `total`: lane runs plus fan jobs.
+    pub fn total(&self) -> u32 {
+        self.lane_runs() + self.fan.map_or(0, |fan| fan.live)
+    }
 }
 
 /// Answers `verb` with `args`. `in_transaction` is whether the project's shared writes are made
@@ -124,6 +214,7 @@ pub fn answer(
             "github verify-job {VERIFY_JOB_PROCESS}"
         ))),
         "finish" => Err(Refusal::refused(format!("github finish {FINISH_PROCESS}"))),
+        "branch" => Err(Refusal::refused(format!("github branch {BRANCH_PROCESS}"))),
         other => Err(Refusal::usage(format!(
             "github {other} is not a verb; try {}",
             VERBS.join(", ")
@@ -175,7 +266,7 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
     let switches = hosted.switches;
     let kinds: std::collections::BTreeMap<_, _> = hosted.caps.kinds.iter().collect();
     if json {
-        let doc = serde_json::json!({
+        let mut doc = serde_json::json!({
             "enabled": loaded.enabled,
             "switches": {
                 "dispatch": switches.dispatch,
@@ -197,6 +288,24 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 "idle_exit_seconds": hosted.timing.idle_exit_seconds,
             },
         });
+        if hosted.caps.fan_out > 0 {
+            doc["caps"]["fan_out"] = hosted.caps.fan_out.into();
+        }
+        if let Some(live) = &loaded.live {
+            let mut value = serde_json::json!({
+                "total": live.total(),
+                "lane_runs": live.lane_runs(),
+                "kind": live
+                    .kinds
+                    .iter()
+                    .map(|kind| (kind.name.clone(), kind.live))
+                    .collect::<std::collections::BTreeMap<_, _>>(),
+            });
+            if let Some(fan) = live.fan {
+                value["fan_out"] = serde_json::json!({ "live": fan.live, "cap": fan.cap });
+            }
+            doc["live"] = value;
+        }
         return serde_json::to_string_pretty(&doc).unwrap_or_default();
     }
     let on = |value: bool| if value { "on" } else { "off" };
@@ -215,6 +324,28 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
     ));
     for (kind, cap) in kinds {
         out.push_str(&format!("cap of {kind}: {cap}\n"));
+    }
+    if hosted.caps.fan_out > 0 {
+        out.push_str(&format!("cap of fan_out: {}\n", hosted.caps.fan_out));
+    }
+    if let Some(live) = &loaded.live {
+        out.push_str(&format!(
+            "live: total {} of {} live\n",
+            live.total(),
+            hosted.caps.total
+        ));
+        for kind in &live.kinds {
+            out.push_str(&format!(
+                "live: {}: {} of {} live\n",
+                kind.name, kind.live, kind.cap
+            ));
+        }
+        if let Some(fan) = live.fan {
+            out.push_str(&format!(
+                "live: fan_out: {} of {} live\n",
+                fan.live, fan.cap
+            ));
+        }
     }
     out.push_str(&format!(
         "limits: provider job {} min, job {} min, no new work after {} min\n",

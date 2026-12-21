@@ -31,9 +31,11 @@ mod dry_run;
 mod engine_scope;
 mod env;
 mod exporter;
+pub mod fan_seam;
 #[allow(dead_code)]
 mod fix_facts;
 mod gate_notify;
+mod github_branch;
 pub mod github_host;
 mod hooks;
 mod host;
@@ -131,9 +133,10 @@ pub use lane_waits::{
     read_asks, register_needs_you,
 };
 pub use lanes_rows::{
-    CapUsage, HOSTED_PLACE, HostedCapUsage, HostedLaneFacts, HostedReadProvenance, HostedRow,
-    LaneRow, LanesViewRows, NeedsYouRow, RowFacts, caps_line, hosted_rows, hosted_rows_of_status,
-    lanes_view_rows, lanes_view_rows_with, run_lifecycle_text, runs_on_text, time_in_job,
+    BranchRow, CapUsage, HOSTED_PLACE, HostedCapUsage, HostedLaneFacts, HostedReadProvenance,
+    HostedRow, LaneRow, LanesViewRows, NeedsYouRow, RowFacts, branch_link, branch_state_text,
+    caps_line, hosted_rows, hosted_rows_of_status, lanes_view_rows, lanes_view_rows_with,
+    run_lifecycle_text, runs_on_text, time_in_job,
 };
 pub use locations::{
     Fallback, LaneLocation, LaneLocations, Layer, LocationInputs, Place, RepositoryPlace,
@@ -251,6 +254,8 @@ mod engine_scope_tests;
 mod env_tests;
 #[cfg(test)]
 mod exporter_tests;
+#[cfg(test)]
+mod fan_seam_tests;
 #[cfg(test)]
 mod fix_facts_tests;
 #[cfg(test)]

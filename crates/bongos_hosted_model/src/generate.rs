@@ -1,7 +1,8 @@
 //! The generated workflow files: pure text from a [`HostedPlan`], no I/O.
 //!
 //! [`generate`] gives every file the plan needs: `bongos-dispatch.yml`, `bongos-timer.yml`,
-//! `bongos-verify.yml` and one `bongos-lane-<kind>.yml` per hosted kind in the workflow host, and
+//! `bongos-verify.yml` and one `bongos-lane-<kind>.yml` per hosted kind in the workflow host,
+//! `bongos-fan.yml` there too when the plan has a hosted kind and `caps.fan_out` is above 0, and
 //! `bongos-wake.yml` in the project repository when another repository hosts the workflows.
 //!
 //! Every file starts with a header: the generator version, the definitions commit the plan was
@@ -22,7 +23,9 @@ use std::fmt::Write as _;
 
 use sha2::{Digest, Sha256};
 
+use crate::FanCache;
 use crate::actions::{CACHE_RESTORE, CACHE_SAVE};
+use crate::fan::FAN_FILE;
 use crate::note::{RUN_ATTEMPT_ENV, RUN_ID_ENV, RUN_URL_ENV};
 use crate::plan::{HostedPlan, PlanCache, PlanKind, SecretRole, WorkflowHost};
 use crate::requirements::TIMER_ENVIRONMENT;
@@ -73,15 +76,24 @@ pub const NONCE_ENV: &str = "NONCE";
 pub const FIRING_ENV: &str = "FIRING";
 /// The wake step's token.
 pub const WAKE_ENV: &str = "WAKE";
+/// The branch step's fan request id.
+pub const FAN_REQUEST_ENV: &str = "FAN_REQUEST";
+/// The branch step's round.
+pub const FAN_ROUND_ENV: &str = "FAN_ROUND";
+/// The branch step's index.
+pub const FAN_INDEX_ENV: &str = "FAN_INDEX";
 /// The variables the generator sets in a step's own `env`. With [`HOSTED_ENV_NAMES`], no secret
 /// may take one of these names, or one of the two would hide the other.
-pub const STEP_ENV_NAMES: [&str; 6] = [
+pub const STEP_ENV_NAMES: [&str; 9] = [
     GITHUB_TOKEN_ENV,
     ACTIONS_API_ENV,
     DEFAULT_BRANCH_ENV,
     NONCE_ENV,
     FIRING_ENV,
     WAKE_ENV,
+    FAN_REQUEST_ENV,
+    FAN_ROUND_ENV,
+    FAN_INDEX_ENV,
 ];
 
 /// The name of the job in a lane file.
@@ -92,6 +104,15 @@ pub const JOB_STEP: &str = "bongos-job";
 pub const FINISH_STEP: &str = "bongos-finish";
 /// The steps a lane file must keep.
 pub const SAFETY_STEPS: [&str; 2] = [JOB_STEP, FINISH_STEP];
+
+/// The name of the job in the fan file.
+pub const FAN_JOB: &str = "branch";
+/// The step of the fan file that runs one branch.
+pub const BRANCH_STEP: &str = "bongos-branch";
+/// The steps the fan file must keep.
+pub const FAN_SAFETY_STEPS: [&str; 1] = [BRANCH_STEP];
+/// The engine id prefix of a branch job.
+pub const BRANCH_ENGINE_PREFIX: &str = "hosted-branch";
 
 /// The header line that carries the body's hash.
 pub const HASH_MARKER: &str = "# bongos-generated: sha256=";
@@ -351,6 +372,9 @@ fn render_files(plan: &HostedPlan, options: &GenerateOptions) -> Vec<GeneratedFi
             options,
         ));
     }
+    if plan.has_fan_file() {
+        out.push(file(fan_file(), host, &fan_body(plan), options));
+    }
     if !plan.is_empty() && plan.host.is_separate() {
         out.push(file(
             WAKE_FILE.into(),
@@ -365,6 +389,11 @@ fn render_files(plan: &HostedPlan, options: &GenerateOptions) -> Vec<GeneratedFi
 /// The lane file of a hosted kind.
 pub fn lane_file(kind: &str) -> String {
     format!("{WORKFLOWS_DIR}/bongos-lane-{kind}.yml")
+}
+
+/// The fan file, which runs the branch jobs of a fan-out spread over hosted jobs.
+pub fn fan_file() -> String {
+    format!("{WORKFLOWS_DIR}/{FAN_FILE}")
 }
 
 fn file(path: String, target: FileTarget, body: &str, options: &GenerateOptions) -> GeneratedFile {
@@ -430,6 +459,21 @@ pub fn is_edited(content: &str) -> bool {
 /// a nested mapping, another job's steps, and anything inside a block scalar (`run: |`, `key: >`)
 /// do not count; comments are skipped.
 pub fn safety_steps(content: &str) -> Vec<&'static str> {
+    missing_steps(content, LANE_JOB, &SAFETY_STEPS)
+}
+
+/// The [`FAN_SAFETY_STEPS`] missing from the fan file: the [`FAN_JOB`] job's steps with no direct
+/// `id:` key of that name, read as [`safety_steps`] reads a lane file.
+pub fn fan_safety_steps(content: &str) -> Vec<&'static str> {
+    missing_steps(content, FAN_JOB, &FAN_SAFETY_STEPS)
+}
+
+/// The `wanted` steps missing from the job `job_name` (see [`safety_steps`]).
+fn missing_steps(
+    content: &str,
+    job_name: &str,
+    wanted_steps: &[&'static str],
+) -> Vec<&'static str> {
     fn uncomment(value: &str) -> &str {
         value.split(" #").next().unwrap_or(value).trim()
     }
@@ -496,7 +540,7 @@ pub fn safety_steps(content: &str) -> Vec<&'static str> {
         let job_at = *job_indent.get_or_insert(indent);
         if indent <= job_at {
             steps_done |= in_lane;
-            in_lane = bare_key(line) == Some(LANE_JOB);
+            in_lane = bare_key(line) == Some(job_name);
             child_indent = None;
             in_steps = false;
             continue;
@@ -544,8 +588,9 @@ pub fn safety_steps(content: &str) -> Vec<&'static str> {
             }
         }
     }
-    SAFETY_STEPS
-        .into_iter()
+    wanted_steps
+        .iter()
+        .copied()
         .filter(
             |wanted| match steps.iter().find(|(id, _)| id == &Some(*wanted)) {
                 None => true,
@@ -793,10 +838,15 @@ impl Step {
     }
 }
 
+#[derive(Default)]
 struct Job {
     name: &'static str,
+    /// The job's `name:`, the name its runs show.
+    title: Option<String>,
     condition: Option<String>,
     runs_on: String,
+    /// The job's `strategy:` block, as written beneath it.
+    strategy: Option<String>,
     environment: Option<&'static str>,
     timeout_minutes: Option<u32>,
     env: Vec<(String, String)>,
@@ -807,10 +857,17 @@ impl Job {
     fn render(&self, out: &mut String) {
         out.push_str("jobs:\n");
         let _ = writeln!(out, "  {}:", self.name);
+        if let Some(title) = &self.title {
+            let _ = writeln!(out, "    name: {}", scalar(title));
+        }
         if let Some(condition) = &self.condition {
             let _ = writeln!(out, "    if: {condition}");
         }
         let _ = writeln!(out, "    runs-on: {}", scalar(&self.runs_on));
+        if let Some(strategy) = &self.strategy {
+            out.push_str("    strategy:\n");
+            out.push_str(strategy);
+        }
         if let Some(environment) = self.environment {
             let _ = writeln!(out, "    environment: {environment}");
         }
@@ -1012,7 +1069,9 @@ fn dispatch_body(plan: &HostedPlan) -> String {
     out.push_str(&concurrency(DISPATCH_EVENT));
     out.push_str(DEFAULTS);
 
-    // One key per name: the project and Actions tokens may share a secret.
+    // One key per name: the project and Actions tokens may share a secret. With the fan file, the
+    // code repositories' tokens too: the pass deletes the refs of finished fans.
+    let fans = plan.caps.fan_out > 0;
     let names: BTreeSet<&str> = plan
         .secrets
         .iter()
@@ -1020,7 +1079,7 @@ fn dispatch_body(plan: &HostedPlan) -> String {
             matches!(
                 secret.role,
                 SecretRole::ProjectToken | SecretRole::ProjectRepository | SecretRole::Actions
-            )
+            ) || (fans && secret.role == SecretRole::RepositoryToken)
         })
         .map(|secret| secret.name.as_str())
         .collect();
@@ -1058,6 +1117,7 @@ fn dispatch_body(plan: &HostedPlan) -> String {
         timeout_minutes: Some(plan.timing.provider_job_limit_minutes),
         env,
         steps,
+        ..Job::default()
     }
     .render(&mut out);
     out
@@ -1100,6 +1160,7 @@ fn timer_body(plan: &HostedPlan) -> String {
         timeout_minutes: Some(5),
         env: Vec::new(),
         steps: vec![step],
+        ..Job::default()
     }
     .render(&mut out);
     out
@@ -1143,6 +1204,7 @@ fn verify_body(plan: &HostedPlan) -> String {
         timeout_minutes: Some(15),
         env,
         steps,
+        ..Job::default()
     }
     .render(&mut out);
     out
@@ -1303,6 +1365,142 @@ fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
         timeout_minutes: Some(plan.timing.provider_job_limit_minutes),
         env,
         steps,
+        ..Job::default()
+    }
+    .render(&mut out);
+    out
+}
+
+/// The hosted kinds' runner labels, in kind order, each once.
+fn hosted_labels(plan: &HostedPlan) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    for kind in &plan.kinds {
+        if !out.contains(&kind.label.as_str()) {
+            out.push(&kind.label);
+        }
+    }
+    out
+}
+
+/// An `if:` that holds when the `label` input is one of `labels`. A label is a single-quoted
+/// string of the expression; the whole is single-quoted for YAML unless it is plain.
+fn label_condition(labels: &[&str]) -> String {
+    let expression = labels
+        .iter()
+        .map(|label| format!("inputs.label == {}", quoted(label)))
+        .collect::<Vec<_>>()
+        .join(" || ");
+    let plain = expression
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b" ._-'=|/".contains(&b));
+    if plain {
+        expression
+    } else {
+        quoted(&expression)
+    }
+}
+
+/// The branch jobs of a fan-out spread over hosted jobs: one matrix entry per index of a round,
+/// on the runner label the request names. It restores the caches of the label's profiles and
+/// never saves one, has no `concurrency` group and reads only the repository contents.
+fn fan_body(plan: &HostedPlan) -> String {
+    let labels = hosted_labels(plan);
+    let mut out = header("bongos fan");
+    out.push_str("run-name: bongos fan ${{ inputs.request }} r${{ inputs.round }}\n");
+    out.push_str("on:\n  workflow_dispatch:\n    inputs:\n");
+    for (input, description) in [
+        ("request", "The id of the fan request"),
+        ("round", "The round of the request this run runs"),
+        ("indexes", "The indexes this run runs, as a JSON list"),
+    ] {
+        let _ = write!(
+            out,
+            "      {input}:\n        description: {description}\n        required: true\n        type: string\n"
+        );
+    }
+    out.push_str(
+        "      label:\n        description: The runner label of the branch jobs\n        required: true\n        type: choice\n        options:\n",
+    );
+    for label in &labels {
+        let _ = writeln!(out, "          - {}", scalar(label));
+    }
+    out.push_str("permissions:\n  contents: read\n");
+    out.push_str(DEFAULTS);
+
+    // The secrets a lane job's engine holds for one task, and no more: the project token and the
+    // project repository's URL (the clone and the records), the code repositories' tokens (any of
+    // them may be the task repository the branch fetches and pushes; never their read tokens),
+    // and the agent's credential as the lane job gives it. No profile secret a node variable
+    // binds, no Actions credential and no wake token.
+    let names = plan.fan_branch_env_names();
+    let mut env = secret_env(names);
+    env.push((
+        ENGINE_ID_ENV.into(),
+        format!("{BRANCH_ENGINE_PREFIX}-${{{{ inputs.request }}}}-${{{{ matrix.index }}}}"),
+    ));
+    env.push((RUNNER_LABEL_ENV.into(), "${{ inputs.label }}".into()));
+    env.push((DATA_DIR_ENV.into(), DATA_DIR.into()));
+    env.push((ROLE_ENV.into(), "branch".into()));
+    env.extend(run_env());
+
+    let mut steps: Vec<Step> = mask_step(plan).into_iter().collect();
+    if plan.fan.cache == FanCache::Restore {
+        for cache in &plan.caches {
+            let cache_labels: Vec<&str> = labels
+                .iter()
+                .copied()
+                .filter(|label| {
+                    plan.kinds
+                        .iter()
+                        .any(|kind| kind.label == *label && cache.kinds.contains(&kind.name))
+                })
+                .collect();
+            if cache_labels.is_empty() {
+                continue;
+            }
+            let prefix = cache_prefix(cache);
+            steps.push(Step {
+                name: format!("Restore cache {}/{}", cache.profile, cache.name),
+                condition: Some(label_condition(&cache_labels)),
+                uses: Some(CACHE_RESTORE.uses()),
+                with: vec![
+                    ("path".into(), cache_paths(cache)),
+                    ("key".into(), format!("{prefix}${{{{ github.run_id }}}}")),
+                    ("restore-keys".into(), format!("{prefix}\n")),
+                ],
+                ..Step::default()
+            });
+        }
+    }
+    steps.push(install_step(plan));
+    steps.push(clone_step(plan));
+    steps.push(
+        Step::run(
+            "Run the branch",
+            format!(
+                "{} github branch --project {} --request \"${FAN_REQUEST_ENV}\" --round \"${FAN_ROUND_ENV}\" --index \"${FAN_INDEX_ENV}\"\n",
+                shell(HEADLESS),
+                shell(PROJECT_DIR)
+            ),
+        )
+        .id(BRANCH_STEP)
+        .env(FAN_REQUEST_ENV, "${{ inputs.request }}".into())
+        .env(FAN_ROUND_ENV, "${{ inputs.round }}".into())
+        .env(FAN_INDEX_ENV, "${{ matrix.index }}".into()),
+    );
+
+    Job {
+        name: FAN_JOB,
+        title: Some("branch ${{ matrix.index }}".into()),
+        runs_on: "${{ inputs.label }}".into(),
+        strategy: Some(format!(
+            "      fail-fast: false\n      max-parallel: {}\n      matrix:\n        index: ${{{{ fromJSON(inputs.indexes) }}}}\n",
+            plan.caps.fan_out
+        )),
+        timeout_minutes: Some(plan.fan.job_minutes),
+        env,
+        steps,
+        ..Job::default()
     }
     .render(&mut out);
     out
@@ -1344,6 +1542,7 @@ fn wake_body(plan: &HostedPlan) -> String {
         timeout_minutes: Some(5),
         env: Vec::new(),
         steps: vec![step],
+        ..Job::default()
     }
     .render(&mut out);
     out

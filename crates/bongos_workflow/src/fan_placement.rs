@@ -1,0 +1,478 @@
+//! Placing a spreading fan-out elsewhere: the seam the runtime offers a spread to
+//! ([`FanPlacement`]), what it hands over ([`FanSpec`]) and hears back ([`FanNews`]), and the
+//! checks that keep a fan here before it is offered.
+//!
+//! Also the spread limit of the project's hosted settings, held where workflow validation can
+//! read it without depending on the hosted crates. The hosted file's reader sets it; the
+//! validation context carries it, and the runtime keeps a fan wider than it here.
+//!
+//! A fan is kept here (`FanKept`, its keys start as a plain fan-out's) when its branch node reads
+//! anything a request cannot carry ([`static_check`]):
+//! - a template name other than `item`, an `inputs.<name>` the run has a value for (frozen into
+//!   [`FanSpec::inputs`]) or a `nodes.<node>.<field>` of a key upstream of the fan: a succeeded
+//!   finish of that node whose branch encloses the fan's (frozen into [`FanSpec::upstream`]).
+//!   So `run.*`, `task.*`, `branches.*`, an input with no value and a node not upstream all keep
+//!   it;
+//! - a program node (`script` or a `use` program), which is handed the whole state document of
+//!   the run, none of which is frozen;
+//! - an environment wait (the node polls, is the `wait` program, or one of its keys waits), a
+//!   pool (`needs`), a person's question (a gate, or the engine-owned question field), or a
+//!   session resumed from an earlier try.
+//!
+//! Or when it is wider than the spread limit ([`size_check`]); with no limit there is no size
+//! check.
+
+use std::collections::BTreeMap;
+use std::sync::RwLock;
+
+use bongos_workflow_model::definition::{Definition, Node, NodeKind};
+use bongos_workflow_model::inputs::Input;
+use bongos_workflow_model::template::references;
+use bongos_workflow_model::{Failure, NodeKey, RunState, RunToml};
+use serde_json::Value;
+
+pub use bongos_workflow_model::SpreadLimit;
+
+use crate::dispatch_agent::object_result;
+use crate::lifecycle::{RUN_FILE, definition_copy_dir};
+use crate::reports::QUESTION_FIELD;
+use crate::runtime::RunBinding;
+
+static SPREAD_LIMIT: RwLock<Option<SpreadLimit>> = RwLock::new(None);
+
+/// Sets the widest spread fan-out a definition may declare; `None` lifts the limit.
+pub fn set_spread_limit(limit: Option<SpreadLimit>) {
+    let mut held = SPREAD_LIMIT
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    *held = limit;
+}
+
+/// The widest spread fan-out a definition may declare, when there is a limit.
+pub fn spread_limit() -> Option<SpreadLimit> {
+    SPREAD_LIMIT
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+}
+
+/// Everything a placement needs to run the branches of one spreading fan-out instance without
+/// the run's state.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FanSpec {
+    /// The run's id.
+    pub run: String,
+    /// The run's attempt: the number its attempt directory is named with, 1 when it has none.
+    pub attempt: u32,
+    pub workflow: String,
+    /// `shipped`, `profile` or `project`, from the run's record; empty when it was not read.
+    pub layer: String,
+    /// The commit the attempt's definition was read from, from the run's record; `None` when
+    /// the record names none or was not read.
+    pub definition_commit: Option<String>,
+    /// The fan-out instance: the key of the node whose route spreads.
+    pub fan: NodeKey,
+    /// The node each branch runs.
+    pub node: String,
+    /// One item per branch, in branch order.
+    pub items: Vec<Value>,
+    /// The branch keys, in branch order.
+    pub keys: Vec<NodeKey>,
+    /// The run's resolved inputs the node reads, by name.
+    pub inputs: BTreeMap<String, Value>,
+    /// The results of the keys upstream of the fan the node reads, by key.
+    pub upstream: BTreeMap<String, Value>,
+    /// The run branch; empty for a run with no binding.
+    pub branch: String,
+    /// The task's primary repository (the first of its repositories), else its checkout's slug;
+    /// empty for a run with no binding.
+    pub repository: String,
+    /// Who started the run, from its facts or its record; `None` when neither was read. A branch
+    /// run elsewhere runs under it, so a heal run's branch is held to a heal run's rules.
+    pub started_by: Option<bongos_workflow_model::record::StartedBy>,
+}
+
+/// What a placement did with a [`FanSpec`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Placed {
+    /// Its branches run elsewhere under this request.
+    Request(String),
+    /// It stays here, for this reason.
+    Kept(String),
+}
+
+/// What a placement heard of the branches it placed.
+#[derive(Debug, Clone, PartialEq)]
+pub enum FanNews {
+    /// The placed `key` of `run` finished its try, with its typed result or its failure. The
+    /// runtime runs no policy proof for a placed key: the placement side owns enforcement of the
+    /// tool-call policy for the branches it placed, and reports a violation as a failure here.
+    Finished {
+        run: String,
+        key: NodeKey,
+        outcome: Result<Value, Failure>,
+        cost_usd: f64,
+        elapsed_ms: u64,
+    },
+    /// The placed `key` of `run` came back unfinished (`lost` when its placement was lost).
+    Returned {
+        run: String,
+        key: NodeKey,
+        reason: String,
+        lost: bool,
+    },
+    /// The fan of `run` has waited `minutes` for its branches to be taken up.
+    Waited {
+        run: String,
+        fan: NodeKey,
+        minutes: u64,
+    },
+}
+
+/// Where the runtime places a spreading fan-out ([`crate::runtime::Runtime::set_fan_placement`]).
+/// Every call comes on the runtime's thread.
+pub trait FanPlacement: Send {
+    /// Places the branches of `spec`; a placement that cannot is [`Placed::Kept`].
+    fn place(&mut self, spec: FanSpec) -> Placed;
+    /// What happened since the last call, without waiting. A [`FanNews::Finished`] is taken as
+    /// proven: the placement side owns policy enforcement for placed branches.
+    fn news(&mut self) -> Vec<FanNews>;
+    /// The run was cancelled, or ended after placing branches (a join that takes its first
+    /// branch ends the rest): whatever of it is placed is given up. Called once per run.
+    fn cancel(&mut self, run: &str);
+    /// A run loaded from disk (the engine restarted) has keys still placed under `fan`'s
+    /// request: the placement takes the request up again and tells its news as before, or
+    /// returns the keys it cannot follow. Called once per such fan, before its run's next step.
+    /// A placement that cannot adopt leaves the keys placed.
+    fn adopt(&mut self, fan: Adopt) {
+        let _ = fan;
+    }
+}
+
+/// A fan a run placed before the engine restarted, whose keys are still placed there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Adopt {
+    pub run: String,
+    /// As in [`FanSpec::attempt`].
+    pub attempt: u32,
+    /// The request the fan was placed under.
+    pub request: String,
+    /// The fan-out instance.
+    pub fan: NodeKey,
+    /// The node each branch runs.
+    pub node: String,
+    /// The branch keys the fan placed, in branch order (finished ones among them).
+    pub keys: Vec<NodeKey>,
+    /// As in [`FanSpec::branch`].
+    pub branch: String,
+    /// As in [`FanSpec::repository`].
+    pub repository: String,
+}
+
+/// The fans of run `id` whose keys are still placed, as [`FanPlacement::adopt`] is handed them.
+pub(crate) fn adoptions(
+    id: &str,
+    events: &[bongos_workflow_model::Event],
+    binding: Option<&RunBinding>,
+    state: &RunState,
+) -> Vec<Adopt> {
+    if state.is_over() {
+        return Vec::new();
+    }
+    events
+        .iter()
+        .filter_map(|event| match event {
+            bongos_workflow_model::Event::FanPlaced { fan, request, keys } => {
+                Some((fan, request, keys))
+            }
+            _ => None,
+        })
+        .filter(|(_, request, keys)| {
+            keys.iter()
+                .any(|key| state.placed.get(key) == Some(*request))
+        })
+        .map(|(fan, request, keys)| Adopt {
+            run: id.to_string(),
+            attempt: attempt_of(binding),
+            request: request.clone(),
+            fan: fan.clone(),
+            node: keys.first().map(|key| key.node.clone()).unwrap_or_default(),
+            keys: keys.clone(),
+            branch: binding
+                .map(|binding| binding.worktree.branch.clone())
+                .unwrap_or_default(),
+            repository: binding.map(repository_of).unwrap_or_default(),
+        })
+        .collect()
+}
+
+/// The number the run's attempt directory is named with, 1 when it has none.
+fn attempt_of(binding: Option<&RunBinding>) -> u32 {
+    binding
+        .and_then(|binding| binding.attempt_dir.file_name()?.to_str()?.parse().ok())
+        .unwrap_or(1)
+}
+
+/// The task's primary repository (the first of its repositories), else its checkout's slug.
+fn repository_of(binding: &RunBinding) -> String {
+    binding
+        .setup
+        .repositories
+        .first()
+        .cloned()
+        .unwrap_or_else(|| binding.checkout.slug.clone())
+}
+
+/// What a placement is handed for the spread `fan` (branch keys `keys`) of run `run`, or why it
+/// stays here ([`static_check`]). The node's prompt file is read from the attempt's copy of the
+/// definition; the layer and the definition commit from the run's record. A run with no binding
+/// has no inputs, branch or repository, and a node of it with a prompt file stays here.
+pub(crate) fn spec_for(
+    run: &str,
+    definition: &Definition,
+    binding: Option<&RunBinding>,
+    state: &RunState,
+    fan: &NodeKey,
+    keys: &[NodeKey],
+) -> Result<FanSpec, String> {
+    let name = keys
+        .first()
+        .map(|key| key.node.clone())
+        .ok_or("the spread has no branch")?;
+    let node = definition
+        .node(&name)
+        .ok_or_else(|| format!("the definition has no node '{name}'"))?;
+    let prompt = match &node.prompt {
+        None => None,
+        Some(file) => {
+            let unread = |why: String| format!("the prompt of node '{name}' cannot be read: {why}");
+            let binding = binding.ok_or_else(|| unread("the run has no binding".to_string()))?;
+            let path = definition_copy_dir(&binding.attempt_dir, state.definition_rev.unwrap_or(0))
+                .join(&file.value);
+            let text = std::fs::read_to_string(&path)
+                .map_err(|error| unread(format!("{}: {error}", path.display())))?;
+            Some(text)
+        }
+    };
+    let inputs = binding.map_or(&[][..], |binding| binding.inputs.as_slice());
+    let frozen = static_check(node, state, fan, keys, inputs, prompt.as_deref())?;
+    let record = binding
+        .and_then(|binding| std::fs::read_to_string(binding.run_dir.join(RUN_FILE)).ok())
+        .and_then(|text| RunToml::parse(&text).ok());
+    let attempt = attempt_of(binding);
+    Ok(FanSpec {
+        run: run.to_string(),
+        attempt,
+        workflow: binding.map_or_else(
+            || definition.name.clone(),
+            |binding| binding.workflow.clone(),
+        ),
+        layer: record
+            .as_ref()
+            .map(|record| record.layer.clone())
+            .unwrap_or_default(),
+        definition_commit: record
+            .as_ref()
+            .and_then(|record| record.current_attempt())
+            .and_then(|attempt| attempt.definition_commit.clone()),
+        fan: fan.clone(),
+        node: name,
+        items: items_of(definition, state, fan),
+        keys: keys.to_vec(),
+        inputs: frozen.inputs,
+        upstream: frozen.upstream,
+        branch: binding
+            .map(|binding| binding.worktree.branch.clone())
+            .unwrap_or_default(),
+        repository: binding.map(repository_of).unwrap_or_default(),
+        started_by: binding
+            .and_then(|binding| binding.setup.facts.started_by)
+            .or_else(|| record.as_ref().map(|record| record.started_by)),
+    })
+}
+
+/// What a spread's branch node reads, frozen for its request.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Frozen {
+    pub inputs: BTreeMap<String, Value>,
+    pub upstream: BTreeMap<String, Value>,
+}
+
+/// Why the spread `fan` with branch `keys` (of the one node `node`) stays here, else what its
+/// node reads, frozen: `inputs` are the run's resolved inputs and `prompt` the text of the
+/// node's prompt file, when it has one.
+pub fn static_check(
+    node: &Node,
+    state: &RunState,
+    fan: &NodeKey,
+    keys: &[NodeKey],
+    inputs: &[Input],
+    prompt: Option<&str>,
+) -> Result<Frozen, String> {
+    let name = &node.name;
+    if node.polls.is_some() || node.program() == Some("wait") {
+        return Err(format!("node '{name}' waits on its environment"));
+    }
+    if let Some(key) = keys
+        .iter()
+        .find(|key| state.env_waits.contains_key(&Some((*key).clone())))
+    {
+        return Err(format!("{key} waits on its environment"));
+    }
+    if node.kind.value == NodeKind::Program {
+        return Err(format!(
+            "node '{name}' is a program node and reads the engine state"
+        ));
+    }
+    if node.needs.is_some() {
+        return Err(format!("node '{name}' waits for a pool"));
+    }
+    if node.gate.is_some() {
+        return Err(format!("node '{name}' asks a person at its gate"));
+    }
+    if node.output.iter().any(|field| field.name == QUESTION_FIELD) {
+        return Err(format!("node '{name}' may ask a person a question"));
+    }
+    if let Some(key) = keys.iter().find(|key| {
+        state.questions.contains_key(*key)
+            || state.replies.contains_key(*key)
+            || state.resume_due(key).is_some()
+    }) {
+        return Err(format!("{key} resumes a session from an earlier try"));
+    }
+    let mut names = Vec::new();
+    if let Some(prompt) = prompt {
+        let found = references(prompt)
+            .map_err(|error| format!("the prompt of node '{name}' cannot be read: {error}"))?;
+        names.extend(found.into_iter().map(|reference| reference.name));
+    }
+    for value in node.with.values() {
+        with_names(value, &mut names)
+            .map_err(|error| format!("the `with` of node '{name}' cannot be read: {error}"))?;
+    }
+    let mut frozen = Frozen::default();
+    for read in names {
+        freeze(&read, state, fan, inputs, &mut frozen)
+            .map_err(|why| format!("node '{name}' reads {read}, {why}"))?;
+    }
+    Ok(frozen)
+}
+
+/// Every template name in the text values of a `with` value.
+fn with_names(
+    value: &toml::Value,
+    names: &mut Vec<String>,
+) -> Result<(), bongos_workflow_model::TemplateError> {
+    match value {
+        toml::Value::String(text) => {
+            names.extend(
+                references(text)?
+                    .into_iter()
+                    .map(|reference| reference.name),
+            );
+        }
+        toml::Value::Array(items) => {
+            for item in items {
+                with_names(item, names)?;
+            }
+        }
+        toml::Value::Table(table) => {
+            for item in table.values() {
+                with_names(item, names)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Adds what the template name `read` takes to `frozen`, or says why a request cannot carry it.
+fn freeze(
+    read: &str,
+    state: &RunState,
+    fan: &NodeKey,
+    inputs: &[Input],
+    frozen: &mut Frozen,
+) -> Result<(), String> {
+    if read == "item" {
+        return Ok(());
+    }
+    if let Some(input) = read.strip_prefix("inputs.") {
+        let value = inputs
+            .iter()
+            .find(|candidate| candidate.name == input)
+            .and_then(|candidate| candidate.value.as_ref())
+            .ok_or("which has no value to freeze into the request")?;
+        let value = serde_json::to_value(value).map_err(|error| error.to_string())?;
+        frozen.inputs.insert(input.to_string(), value);
+        return Ok(());
+    }
+    if let Some(rest) = read.strip_prefix("nodes.") {
+        let node = rest.split('.').next().unwrap_or_default();
+        // What a local rendering reads (`add_results`): the fields of every succeeded object
+        // result of the node in any branch, a later one over an earlier. The last such finish
+        // must be one enclosing the fan.
+        let mut merged = serde_json::Map::new();
+        let mut last = None;
+        for finished in &state.finished {
+            if finished.key.node != node {
+                continue;
+            }
+            let Some(fields) = object_result(finished) else {
+                continue;
+            };
+            merged.extend(
+                fields
+                    .iter()
+                    .map(|(field, value)| (field.clone(), value.clone())),
+            );
+            last = Some(finished);
+        }
+        let Some(finished) = last.filter(|finished| fan.branch.starts_with(&finished.key.branch))
+        else {
+            return Err("a result of no key upstream of the fan".to_string());
+        };
+        frozen
+            .upstream
+            .insert(finished.key.to_string(), Value::Object(merged));
+        return Ok(());
+    }
+    Err("which is not frozen into the request".to_string())
+}
+
+/// Why `count` branches stay here under `limit`: wider than the limit names its setting. With no
+/// limit there is no size check.
+pub fn size_check(count: usize, limit: Option<&SpreadLimit>) -> Result<(), String> {
+    match limit {
+        Some(limit) if count > limit.max_branches as usize => Err(format!(
+            "wider than {} ({count} branches, the limit is {})",
+            limit.setting, limit.max_branches
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// The items the fan `fan` spreads, in branch order: the list its last succeeded result holds
+/// under the `over` of its spreading route.
+pub fn items_of(definition: &Definition, state: &RunState, fan: &NodeKey) -> Vec<Value> {
+    let Some(result) = state
+        .finished
+        .iter()
+        .rev()
+        .filter(|finished| finished.key == *fan && finished.succeeded())
+        .find_map(|finished| finished.result.as_ref())
+    else {
+        return Vec::new();
+    };
+    definition
+        .node(&fan.node)
+        .into_iter()
+        .flat_map(|node| &node.routes)
+        .filter_map(|route| route.fan_out.as_ref())
+        .filter(|fan_out| fan_out.spread)
+        .find_map(|fan_out| match result.get(&fan_out.over) {
+            Some(Value::Array(items)) => Some(items.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}

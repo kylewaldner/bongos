@@ -14,6 +14,9 @@
 //! profile). The profile crate, which sits above this one, gives the engine-only secrets and the
 //! preflight through [`on_hosted_settings`] and [`set_runner_preflight`].
 //!
+//! The writer also serves `branch`, for `github branch`: one branch of a fan-out spread over
+//! hosted jobs ([`crate::github_branch`]).
+//!
 //! The writer also serves `verify-job`, for `github verify-job`: the runner checks of the verify
 //! job (the sandbox, the agent CLI, each clone, the profile check [`set_runner_verify`] gives), then
 //! [`bongos_hosted::verify_job::run_verify_job`], which reads the host's files and writes
@@ -399,7 +402,22 @@ async fn hosted_settings_readable(repo: &ProjectRepo) -> Option<Option<HostedSet
     let commit = repo.shown_commit().await.ok()?.0;
     let path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let text = file_at(repo, &commit, &path).await.ok()?;
-    settings_of_file(text.as_deref())
+    settings_of_file_placed(text.as_deref())
+}
+
+/// [`settings_of_file`], and the spread limit the workflow validator checks is set from the
+/// result: cleared when there is no file or it does not parse.
+pub(crate) fn settings_of_file_placed(text: Option<&str>) -> Option<Option<HostedSettings>> {
+    let read = settings_of_file(text);
+    let limit = read.as_ref().and_then(Option::as_ref).map(|settings| {
+        let (max_branches, setting) = settings.spread_limit();
+        bongos_workflow::fan_placement::SpreadLimit {
+            max_branches,
+            setting: setting.to_string(),
+        }
+    });
+    bongos_workflow::fan_placement::set_spread_limit(limit);
+    read
 }
 
 /// The settings of the hosted file's text (`None` when there is no file): `Some(None)` for no
@@ -524,6 +542,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             watch_hosted_settings(&repo, cx);
         });
         let loaded = load(&repo, true).await?;
+        cx.update(|cx| install_fan_seam(&repo, &loaded, cx));
         let headless = std::env::current_exe().context("finding this executable")?;
         let repositories: Vec<Repository> = loaded
             .plan
@@ -545,6 +564,95 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             "message": format!("prepared: {} code repositories", clones.len())
         }))
     })
+}
+
+/// The placement conditions of this engine for `repo` under `loaded`'s hosted settings.
+fn fan_conditions(repo: &ProjectRepo, loaded: &Loaded, cx: &App) -> crate::fan_seam::Conditions {
+    crate::fan_seam::Conditions {
+        runner_label: crate::EngineScope::current(cx).runner,
+        remote: bongos_work_engine::branch_sync::shares_remotely(Some(repo)),
+        fan_out_setting: GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.fan_out),
+        dispatch: loaded.hosted.switches.dispatch,
+        fan_cap: loaded.hosted.caps.fan_out,
+    }
+}
+
+/// Installs the fan placement seam into the workflow engine of this hosted lane job when every
+/// placement condition holds ([`crate::fan_seam`]); otherwise every spread fan-out runs inside its
+/// run. The seam's store is the remote shared state, its git each declared code repository's
+/// clone, and its forge the one the workflows run on.
+fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
+    let conditions = fan_conditions(repo, loaded, cx);
+    if let Err(why) = conditions.check() {
+        log::info!("github: spread fan-outs run inside their runs: {why}");
+        return;
+    }
+    let remote = match crate::host::remote_authority(repo, cx) {
+        Ok(Some(remote)) => remote,
+        Ok(None) => return,
+        Err(error) => {
+            log::warn!("github: no fan placement: {error:#}");
+            return;
+        }
+    };
+    let Some(engine) = bongos_workflow::WorkflowEngine::ensure(cx) else {
+        return;
+    };
+    let settings = loaded.hosted.clone();
+    let workflows = workflow_repository(loaded);
+    let tokens: BTreeMap<String, String> = loaded
+        .plan
+        .repositories
+        .iter()
+        .map(|repository| (repository.name.clone(), repository.token.clone()))
+        .collect();
+    let state = remote.state;
+    let parts: crate::fan_seam::PartsFactory = Arc::new(move |repository: &str| {
+        let token = tokens
+            .get(repository)
+            .ok_or_else(|| format!("the code repository '{repository}' is not declared"))?;
+        let repo = workflows
+            .clone()
+            .ok_or("the repository the workflows run in is not known")?;
+        let git_dir = paths::state_dir()
+            .join(checkouts::REPOSITORIES_DIR)
+            .join(repository)
+            .join(".git");
+        let headless = std::env::current_exe().ok();
+        Ok(crate::fan_seam::SeamParts {
+            store: Box::new(PassState {
+                state: state.clone(),
+                code: None,
+            }),
+            git: Box::new(crate::fan_seam::RepositoryGit::new(
+                git_dir,
+                Some(token),
+                headless.as_deref(),
+            )),
+            clock: Box::new(crate::fan_seam::SystemClock),
+            forge: Arc::new(GhForge::new()),
+            repo,
+            call: actions_call(),
+        })
+    });
+    let slot = cx.default_global::<crate::fan_seam::FanSeamSlot>();
+    let mut lifecycle = engine.lifecycle();
+    let installed = slot
+        .0
+        .install(lifecycle.runtime_mut(), &conditions, |label| {
+            crate::fan_seam::FanSeam::new(
+                crate::fan_seam::SeamConfig {
+                    settings,
+                    label: label.to_string(),
+                    driver: HostedRun::from_env(),
+                    tick: crate::fan_seam::DEFAULT_TICK,
+                },
+                parts,
+            )
+        });
+    if installed == crate::fan_seam::Installed::New {
+        log::info!("github: spread fan-outs are placed in hosted jobs");
+    }
 }
 
 /// `github preflight`: the runner preflight the profile crate set; nothing when none is set.
@@ -1145,7 +1253,11 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
         let observed = job_run
             .and_then(|run| cx.update(|cx| crate::hosted_progress::observe(&project, &run, cx)));
         let current = match observed {
-            Some(crate::hosted_progress::Observed { mut input, branch }) => {
+            Some(crate::hosted_progress::Observed {
+                mut input,
+                branch,
+                run,
+            }) => {
                 if let Some(branch) = branch {
                     input.branch_tip = crate::hosted_progress::branch_tip(
                         repo.git(),
@@ -1154,7 +1266,10 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
                     )
                     .await;
                 }
-                Some(build_progress(&input))
+                let mut progress = build_progress(&input);
+                // The fans the run placed in hosted jobs, as the placement last saw them.
+                progress.fans = cx.update(|cx| crate::fan_seam::fans_of(&run, cx));
+                Some(progress)
             }
             None => None,
         };
@@ -1188,10 +1303,13 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
 }
 
 /// `github cancel-check`: whether `hosted/cancel-<run id>` of this job's hosted run exists, read
-/// fresh from the remote. The answer's message is `{"cancel": <bool>}`.
+/// fresh from the remote. The answer's message is `{"cancel": <bool>}`. When it exists, the fans
+/// this job placed are ended too ([`crate::fan_seam::FanSeam::cancel_all_now`]); what of that
+/// failed is logged and tried again by the next check.
 fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
     let remote = crate::host::remote_authority(&repo, cx);
     let run = HostedRun::from_env();
+    let seam = crate::fan_seam::installed(cx);
     cx.spawn(async move |_| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
@@ -1213,6 +1331,15 @@ fn cancel_check(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             .await
             .map_err(|_| anyhow!("the cancel read ended without an answer"))?
             .map_err(|error| anyhow!(error))?;
+        if found && let Some(seam) = seam {
+            let (tx, rx) = futures::channel::oneshot::channel();
+            std::thread::spawn(move || {
+                tx.send(seam.cancel_all_now()).ok();
+            });
+            for problem in rx.await.unwrap_or_default() {
+                log::warn!("github: a placed fan-out was not ended yet: {problem}");
+            }
+        }
         Ok(json!({ "message": json!({ "cancel": found }).to_string() }))
     })
 }
@@ -1249,6 +1376,7 @@ fn claim_firing_verb(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
         std::thread::spawn(move || {
             let store = PassState {
                 state: remote.state,
+                code: None,
             };
             tx.send(bongos_hosted::triggers::claim_firing(&store, &id, claimant))
                 .ok();
@@ -1302,10 +1430,61 @@ async fn dispatch_dispatcher(repository: Option<RepoRef>) -> Result<(), String> 
         .map_err(|_| "the dispatch ended without an answer".to_string())?
 }
 
-/// The shared state of the remote authority as the dispatcher pass uses it. Each call blocks the
-/// pass's own thread on the store's task.
-struct PassState {
-    state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+/// The shared state of the remote authority as the dispatcher pass uses it, and the refs of the
+/// declared code repositories (for the fans step). Each call blocks the pass's own thread on the
+/// store's task.
+pub(crate) struct PassState {
+    pub(crate) state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+    /// The code repositories whose refs the pass may delete; `None` deletes none.
+    pub(crate) code: Option<CodeRefs>,
+}
+
+/// The declared code repositories as the fans step reaches their refs: by `git ls-remote` and
+/// `git push` through `SafeGit`, each with its token from this process's environment.
+pub(crate) struct CodeRefs {
+    pub(crate) repositories: Vec<Repository>,
+    pub(crate) state_dir: std::path::PathBuf,
+    /// The headless binary, the credential helper git asks for each token.
+    pub(crate) headless: std::path::PathBuf,
+}
+
+impl PassState {
+    fn code_repository(&self, name: &str) -> Result<(&CodeRefs, &Repository), String> {
+        let code = self
+            .code
+            .as_ref()
+            .ok_or_else(|| "this pass reaches no code repository".to_string())?;
+        let repository = code
+            .repositories
+            .iter()
+            .find(|repository| repository.name == name)
+            .ok_or_else(|| format!("the code repository {name} is not declared"))?;
+        Ok((code, repository))
+    }
+}
+
+impl bongos_hosted::fan_pass::FanRefs for PassState {
+    fn list_refs(&self, repository: &str, prefix: &str) -> Result<Vec<String>, String> {
+        let (code, repository) = self.code_repository(repository)?;
+        smol::block_on(checkouts::list_remote_refs(
+            &code.state_dir,
+            &code.headless,
+            repository,
+            prefix,
+        ))
+        .map_err(|error| error.to_string())
+    }
+
+    fn delete_ref(&self, repository: &str, ref_name: &str) -> Result<(), String> {
+        let (code, repository) = self.code_repository(repository)?;
+        smol::block_on(checkouts::delete_remote_ref(
+            &code.state_dir,
+            &code.headless,
+            repository,
+            ref_name,
+        ))
+        .map_err(|error| error.to_string())
+    }
 }
 
 impl PassStore for PassState {
@@ -1352,6 +1531,22 @@ impl PassStore for PassState {
         smol::block_on(self.state.swap(writes))
             .map(drop)
             .map_err(|error| error.to_string())
+    }
+}
+
+/// The fan-out driver's store is the pass's: the same reads, swaps and deletes of `hosted/`
+/// records, each blocking the worker's thread.
+impl bongos_hosted::fan::FanStore for PassState {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        PassStore::read_fresh(self, keys)
+    }
+
+    fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        PassStore::swap(self, writes)
+    }
+
+    fn delete(&self, keys: Vec<(RecordKey, String)>) -> Result<(), String> {
+        PassStore::delete(self, keys)
     }
 }
 
@@ -1548,10 +1743,12 @@ impl HostMerged {
     }
 }
 
-/// The seams of the dispatcher pass: the health step, the watchers, the merged pull requests and
-/// the triggers.
+/// The seams of the dispatcher pass: the health step, the fans step, the watchers, the merged
+/// pull requests and the triggers.
 struct HostSeams {
     health: HostHealth,
+    /// The fans step's records and code repository refs.
+    fans: PassState,
     /// The watchers step, when the supervision crate gave its rules.
     watch: Option<HostWatch>,
     merged: HostMerged,
@@ -1562,6 +1759,10 @@ struct HostSeams {
 impl PassSeams for HostSeams {
     fn health(&mut self, input: &SeamInput) -> SeamReport {
         bongos_hosted::health::give_back(&mut self.health, input)
+    }
+
+    fn fans(&mut self, input: &SeamInput) -> SeamReport {
+        bongos_hosted::fan_pass::clean_up(&self.fans, &self.fans, input)
     }
 
     fn watchers(&mut self, input: &SeamInput) -> SeamReport {
@@ -2069,11 +2270,20 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 })
                 .collect(),
         };
+        let code = CodeRefs {
+            repositories: request.repositories.clone(),
+            state_dir: paths::state_dir().clone(),
+            headless: std::env::current_exe().context("finding this executable")?,
+        };
         let triggers = cx.update(|cx| {
             let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
             factory(request, cx)
         });
         let mut seams = HostSeams {
+            fans: PassState {
+                state: remote.state.clone(),
+                code: Some(code),
+            },
             triggers,
             watch,
             health: HostHealth {
@@ -2122,6 +2332,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         };
         let state = PassState {
             state: remote.state.clone(),
+            code: None,
         };
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
@@ -2204,6 +2415,8 @@ pub struct HostedView {
     pub(crate) waits: Vec<crate::dry_run::HostedWait>,
     pub(crate) held: Vec<(String, crate::remote_claims::TaskClaim)>,
     pub(crate) runs: BTreeMap<String, (String, Option<String>)>,
+    /// The progress the lane refs among the records carry, by lane.
+    pub(crate) progress: Vec<(bongos_lanes_model::LaneId, Progress)>,
     /// Where the records were read; `None` for a pass, which reads them live.
     pub(crate) provenance: Option<Provenance>,
 }
@@ -2261,8 +2474,13 @@ pub(crate) fn desktop_hosted_view<'a>(
     if let Err(error) = runs {
         log::warn!("github: {error}; the caps line is left out");
         view.caps.clear();
-        view.waits
-            .retain(|wait| !matches!(wait, crate::dry_run::HostedWait::CapFull { .. }));
+        view.waits.retain(|wait| {
+            !matches!(
+                wait,
+                crate::dry_run::HostedWait::CapFull { .. }
+                    | crate::dry_run::HostedWait::FanCapFull { .. }
+            )
+        });
     }
     view.provenance = Some(provenance);
     view
@@ -2270,8 +2488,9 @@ pub(crate) fn desktop_hosted_view<'a>(
 
 /// Reads what the hosted views show from the remote, for the desktop's `github: status` and
 /// `github: sync` (on a runner only the dispatcher pass fills them): the remote records of the
-/// project's tasks and the runs of the lane workflows. Its forge calls block, so it runs on a
-/// background thread.
+/// project's tasks, of every planned lane slot (whose progress carries the fan branches the Lanes
+/// view and the Runs panel show) and of the fans, and the runs of the lane workflows. Its forge
+/// calls block, so it runs on a background thread.
 pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
     let loaded = load(repo, true).await?;
     let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
@@ -2280,8 +2499,7 @@ pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
         .walk()
         .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
         .collect();
-    let fresh = repo
-        .read_fresh(&keys)
+    let records = read_records_with_status(repo, keys, &planned_kinds(&loaded), fan_cap(&loaded))
         .await
         .context("reading the tasks' shared state")?;
     let kinds: Vec<String> = loaded
@@ -2298,10 +2516,9 @@ pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
         .opened_authority()
         .map_or(Provenance::Live, |system| system.provenance("hosted"));
     Ok(desktop_hosted_view(
-        fresh
-            .records
+        records
             .iter()
-            .map(|(key, record)| (key, record.body.as_str())),
+            .map(|(key, stored)| (key, stored.body.as_str())),
         runs,
         &loaded.hosted,
         &kinds,
@@ -2333,11 +2550,26 @@ pub(crate) fn hosted_view_of<'a>(
             })
             .count() as u32
     };
+    let records: Vec<(&RecordKey, &str)> = records.into_iter().collect();
+    let stored: bongos_hosted::dispatch::Records = records
+        .iter()
+        .map(|(key, body)| {
+            (
+                (*key).clone(),
+                bongos_hosted::dispatch::Stored {
+                    version: String::new(),
+                    body: (*body).to_string(),
+                },
+            )
+        })
+        .collect();
+    let fans = bongos_hosted::fan_pass::listed_fans(&stored).0;
+    let fan_jobs = bongos_hosted::fan_pass::live(&fans);
     let mut caps = Vec::new();
     let mut waits = Vec::new();
     let total = CapUsage {
         name: "total".into(),
-        live: kinds.iter().map(|kind| live_of(kind)).sum(),
+        live: kinds.iter().map(|kind| live_of(kind)).sum::<u32>() + fan_jobs,
         cap: settings.caps.total,
     };
     if total.live >= total.cap {
@@ -2345,7 +2577,34 @@ pub(crate) fn hosted_view_of<'a>(
             name: total.name.clone(),
         });
     }
+    let total_live = total.live;
     caps.push(total);
+    if !fans.is_empty() {
+        let usage = CapUsage {
+            name: "fan-out".into(),
+            live: fan_jobs,
+            cap: settings.caps.fan_out,
+        };
+        // The plan's all-or-nothing rule: a demand waits when the live jobs and its own
+        // size together pass the cap, and one that starts counts for the demands after it.
+        let mut simulated = fan_jobs;
+        let mut total_used = total_live;
+        let mut over_cap = false;
+        for demand in bongos_hosted::fan_pass::demands(&fans) {
+            if simulated + demand.wanted > usage.cap {
+                over_cap = true;
+            } else if total_used + demand.wanted <= settings.caps.total {
+                simulated += demand.wanted;
+                total_used += demand.wanted;
+            }
+        }
+        if over_cap {
+            waits.push(HostedWait::FanCapFull {
+                name: usage.name.clone(),
+            });
+        }
+        caps.push(usage);
+    }
     for kind in kinds {
         let usage = CapUsage {
             name: kind.clone(),
@@ -2371,7 +2630,18 @@ pub(crate) fn hosted_view_of<'a>(
     }
 
     let mut held = Vec::new();
+    let mut progress = Vec::new();
     for (key, body) in records {
+        if let RecordKey::Lane { lane, .. } = key {
+            if let (Some(lane), Ok(claim)) = (
+                bongos_lanes_model::LaneId::parse(lane),
+                toml::from_str::<crate::remote_claims::LaneClaim>(body),
+            ) && let Some(lane_progress) = claim.progress
+            {
+                progress.push((lane, lane_progress));
+            }
+            continue;
+        }
         let RecordKey::Task(task) = key else {
             continue;
         };
@@ -2406,8 +2676,54 @@ pub(crate) fn hosted_view_of<'a>(
         waits,
         held,
         runs,
+        progress,
         provenance: None,
     }
+}
+
+/// The link of every listed branch, by its placement request and index: its job's log link, or its
+/// round's run link until the job is listed.
+pub(crate) fn branch_links(
+    progress: &[(bongos_lanes_model::LaneId, Progress)],
+) -> BTreeMap<(String, u32), String> {
+    progress
+        .iter()
+        .flat_map(|(_, progress)| &progress.fans)
+        .flat_map(|fan| {
+            fan.indexes.iter().filter_map(|index| {
+                let link = index
+                    .job_url
+                    .clone()
+                    .or_else(|| index.run_url.clone())
+                    .filter(|url| !url.is_empty())?;
+                Some(((fan.request.clone(), index.index), link))
+            })
+        })
+        .collect()
+}
+
+/// The branches whose hosted job was lost and given another round, by request and index: the
+/// round they run in again, `None` while they wait for it.
+pub(crate) fn branch_retries(
+    progress: &[(bongos_lanes_model::LaneId, Progress)],
+) -> BTreeMap<(String, u32), Option<u32>> {
+    use bongos_lanes_model::BranchState;
+    progress
+        .iter()
+        .flat_map(|(_, progress)| &progress.fans)
+        .flat_map(|fan| {
+            fan.indexes.iter().filter_map(|index| {
+                let round = match index.state {
+                    BranchState::Retry => None,
+                    BranchState::Dispatched | BranchState::Running if index.round > Some(1) => {
+                        index.round
+                    }
+                    _ => return None,
+                };
+                Some(((fan.request.clone(), index.index), round))
+            })
+        })
+        .collect()
 }
 
 /// Sets the globals the Lanes view, the dry run, the worked-on section and the Runs panel read.
@@ -2416,6 +2732,9 @@ pub fn publish_hosted_view(view: HostedView, cx: &mut App) {
     crate::lanes_rows::HostedCapUsage::set(view.caps, cx);
     crate::dry_run::HostedWaits::set(view.waits, cx);
     crate::remote_claims::HeldTasks::set(view.held, cx);
+    bongos_workflow::runs_panel::HostedBranchLinks::set(branch_links(&view.progress), cx);
+    bongos_workflow::runs_panel::HostedBranchRetries::set(branch_retries(&view.progress), cx);
+    crate::remote_claims::HostedLaneProgress::set(view.progress, cx);
     bongos_workflow::runs_panel::HostedRunInfos::set(view.runs, cx);
 }
 
@@ -2545,6 +2864,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
         };
         let state = PassState {
             state: remote.state.clone(),
+            code: None,
         };
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
@@ -2626,6 +2946,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "progress" => return progress(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
+        "branch" => return crate::github_branch::branch(repo, payload, cx),
         _ => {}
     }
     cx.background_spawn(async move {
@@ -2644,7 +2965,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare or verify-job",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job or branch",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;
@@ -2669,7 +2990,7 @@ async fn run(
     enabled: bool,
 ) -> Result<String, Refusal> {
     let local = in_transaction(repo).await;
-    let loaded = if !local && matches!(verb, "requirements" | "status") {
+    let mut loaded = if !local && matches!(verb, "requirements" | "status") {
         Some(load(repo, enabled).await.map_err(|error| Refusal {
             code: 1,
             message: format!("{error:#}"),
@@ -2677,6 +2998,21 @@ async fn run(
     } else {
         None
     };
+    if verb == "status"
+        && let Some(loaded) = loaded.as_mut()
+    {
+        // Blocking, so `loaded` is not held across an await.
+        let records = smol::block_on(read_status_records(
+            repo,
+            &planned_kinds(loaded),
+            fan_cap(loaded),
+        ))
+        .map_err(|error| Refusal {
+            code: 1,
+            message: format!("{error:#}"),
+        })?;
+        loaded.live = Some(live_counts(loaded, &records));
+    }
     answer(
         verb,
         args,
@@ -2863,5 +3199,108 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
             "shipped" => bongos_workflow::definitions::shipped_definition_hash(workflow),
             _ => None,
         }),
+        live: None,
     })
+}
+
+/// The one fresh read `status` shows: the last pass, the last verify, every lane slot of
+/// `planned` (kind and cap) and, with a `fan_cap` above 0, the fan requests with their results.
+/// The word and the window both count from it, so they agree.
+pub async fn read_status_records(
+    repo: &ProjectRepo,
+    planned: &[(String, u32)],
+    fan_cap: u32,
+) -> Result<Records> {
+    read_records_with_status(repo, Vec::new(), planned, fan_cap).await
+}
+
+/// Reads `keys` fresh together with what [`read_status_records`] reads.
+async fn read_records_with_status(
+    repo: &ProjectRepo,
+    keys: Vec<RecordKey>,
+    planned: &[(String, u32)],
+    fan_cap: u32,
+) -> Result<Records> {
+    let remote = repo
+        .opened_authority()
+        .and_then(|system| match system.shared() {
+            SharedWrites::Remote(state) => Some(state),
+            SharedWrites::InTransaction => None,
+        });
+    match remote {
+        Some(state) => remote_records_with_status(state.as_ref(), keys, planned, fan_cap).await,
+        None => {
+            let mut keys = keys;
+            keys.extend(bongos_hosted::github_words::status_keys(planned));
+            Ok(records_of(
+                repo.read_fresh(&keys)
+                    .await
+                    .context("reading the shared state")?,
+            ))
+        }
+    }
+}
+
+/// Reads `keys`, the status keys of `planned` and, with a `fan_cap` above 0, the fan records
+/// `state` lists, all from the remote `state`.
+pub(crate) async fn remote_records_with_status(
+    state: &dyn bongos_project_repo::SharedState,
+    mut keys: Vec<RecordKey>,
+    planned: &[(String, u32)],
+    fan_cap: u32,
+) -> Result<Records> {
+    keys.extend(bongos_hosted::github_words::status_keys(planned));
+    let mut records = records_of(
+        state
+            .read_fresh(&keys)
+            .await
+            .context("reading the shared state")?,
+    );
+    if fan_cap == 0 {
+        return Ok(records);
+    }
+    // The list sees the records the fresh read above mirrored.
+    let fan_keys: Vec<RecordKey> = state
+        .list(RecordKind::Hosted)
+        .await
+        .context("listing the fan records")?
+        .into_iter()
+        .filter(|key| {
+            matches!(key, RecordKey::Hosted(name)
+                if bongos_hosted_model::fan::parse_record_name(name).is_some())
+        })
+        .collect();
+    if !fan_keys.is_empty() {
+        let fan = state
+            .read_fresh(&fan_keys)
+            .await
+            .context("reading the fan records")?;
+        records.extend(records_of(fan));
+    }
+    Ok(records)
+}
+
+/// The live counts of `loaded`'s plan from `records` ([`read_status_records`]).
+pub fn live_counts(loaded: &Loaded, records: &Records) -> bongos_hosted::github_words::LiveCounts {
+    let planned: Vec<(String, u32)> = planned_kinds(loaded);
+    bongos_hosted::github_words::LiveCounts::from_records(&planned, fan_cap(loaded), records)
+}
+
+/// The `caps.fan_out` of `loaded`'s plan; 0 when the plan has no fan file.
+pub fn fan_cap(loaded: &Loaded) -> u32 {
+    if loaded.plan.has_fan_file() {
+        loaded.plan.caps.fan_out
+    } else {
+        0
+    }
+}
+
+/// The hosted kinds of `loaded`'s plan with their caps.
+pub fn planned_kinds(loaded: &Loaded) -> Vec<(String, u32)> {
+    loaded
+        .plan
+        .kinds
+        .iter()
+        .map(|kind| (kind.name.clone(), kind.cap))
+        .collect()
 }

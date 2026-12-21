@@ -16,11 +16,14 @@ use toml_edit::{ImDocument, Item, TableLike};
 
 pub mod actions;
 pub mod dispatch;
+pub mod fan;
 pub mod generate;
 pub mod note;
 pub mod plan;
 pub mod requirements;
 
+#[cfg(test)]
+mod fan_tests;
 #[cfg(test)]
 mod requirements_tests;
 
@@ -38,6 +41,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "caps",
     "tokens",
     "timing",
+    "fan",
 ];
 const SWITCH_KEYS: &[&str] = &[
     "dispatch",
@@ -46,7 +50,15 @@ const SWITCH_KEYS: &[&str] = &[
     "stacking",
     "cancel",
 ];
-const CAPS_KEYS: &[&str] = &["account_jobs", "reserve_jobs", "total", "kind"];
+const CAPS_KEYS: &[&str] = &["account_jobs", "reserve_jobs", "total", "fan_out", "kind"];
+const FAN_KEYS: &[&str] = &[
+    "max_branches",
+    "wait_minutes",
+    "retries",
+    "job_minutes",
+    "poll_seconds",
+    "cache",
+];
 const TOKEN_KEYS: &[&str] = &["project", "project_repository", "actions", "wake", "agent"];
 const TIMING_KEYS: &[&str] = &[
     "timer_minutes",
@@ -95,6 +107,8 @@ pub struct Caps {
     pub reserve_jobs: u32,
     /// The most jobs of this project at once; with `reserve_jobs` it fits in `account_jobs`.
     pub total: u32,
+    /// The most jobs one fan-out may run at once.
+    pub fan_out: u32,
     /// The cap of each hosted kind, by kind name.
     pub kinds: BTreeMap<String, u32>,
 }
@@ -103,6 +117,7 @@ impl Caps {
     pub const DEFAULT_ACCOUNT_JOBS: u32 = 20;
     pub const DEFAULT_RESERVE_JOBS: u32 = 4;
     pub const DEFAULT_TOTAL: u32 = 16;
+    pub const DEFAULT_FAN_OUT: u32 = 8;
     pub const DEFAULT_KIND_CAP: u32 = 1;
 
     /// The cap of a hosted kind: its entry, else 1.
@@ -120,6 +135,7 @@ impl Default for Caps {
             account_jobs: Self::DEFAULT_ACCOUNT_JOBS,
             reserve_jobs: Self::DEFAULT_RESERVE_JOBS,
             total: Self::DEFAULT_TOTAL,
+            fan_out: Self::DEFAULT_FAN_OUT,
             kinds: BTreeMap::new(),
         }
     }
@@ -179,6 +195,52 @@ impl Default for Timing {
     }
 }
 
+/// Whether a fan-out branch restores the cache of the run that spawned it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FanCache {
+    #[default]
+    Restore,
+    None,
+}
+
+impl FanCache {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FanCache::Restore => "restore",
+            FanCache::None => "none",
+        }
+    }
+}
+
+/// The `[fan]` table: how a job fans out over hosted jobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FanSettings {
+    /// The most branches one fan-out may start.
+    pub max_branches: u32,
+    /// How long the parent waits for its branches.
+    pub wait_minutes: u32,
+    /// How many times a failed branch is run again.
+    pub retries: u32,
+    /// The length of one branch job, within `timing.provider_job_limit_minutes`.
+    pub job_minutes: u32,
+    /// How often the parent looks at its branches.
+    pub poll_seconds: u32,
+    pub cache: FanCache,
+}
+
+impl Default for FanSettings {
+    fn default() -> Self {
+        Self {
+            max_branches: 16,
+            wait_minutes: 30,
+            retries: 1,
+            job_minutes: 60,
+            poll_seconds: 60,
+            cache: FanCache::Restore,
+        }
+    }
+}
+
 /// Lines of the keys the file wrote, by path (`timing.job_minutes`). Never part of equality.
 #[derive(Debug, Clone, Default)]
 struct KeyLines(BTreeMap<String, usize>);
@@ -200,6 +262,7 @@ pub struct HostedSettings {
     pub caps: Caps,
     pub tokens: Tokens,
     pub timing: Timing,
+    pub fan: FanSettings,
     lines: KeyLines,
 }
 
@@ -214,6 +277,7 @@ impl Default for HostedSettings {
             caps: Caps::default(),
             tokens: Tokens::default(),
             timing: Timing::default(),
+            fan: FanSettings::default(),
             lines: KeyLines::default(),
         }
     }
@@ -398,6 +462,7 @@ impl HostedSettings {
                 ("account_jobs", &mut caps.account_jobs),
                 ("reserve_jobs", &mut caps.reserve_jobs),
                 ("total", &mut caps.total),
+                ("fan_out", &mut caps.fan_out),
             ] {
                 if let Some(item) = table.get(key) {
                     let path = format!("caps.{key}");
@@ -459,6 +524,40 @@ impl HostedSettings {
                     let path = format!("timing.{key}");
                     if let Some(value) = reader.number(&path, key, item) {
                         *slot = value;
+                    }
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "fan") {
+            reader.check_keys(table, FAN_KEYS, "[fan]");
+            let fan = &mut settings.fan;
+            for (key, slot) in [
+                ("max_branches", &mut fan.max_branches),
+                ("wait_minutes", &mut fan.wait_minutes),
+                ("retries", &mut fan.retries),
+                ("job_minutes", &mut fan.job_minutes),
+                ("poll_seconds", &mut fan.poll_seconds),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("fan.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = value;
+                    }
+                }
+            }
+            if let Some(item) = table.get("cache") {
+                if let Some(text) = reader.string("fan.cache", "cache", item) {
+                    match text.as_str() {
+                        "restore" => fan.cache = FanCache::Restore,
+                        "none" => fan.cache = FanCache::None,
+                        other => {
+                            let line = index.of(item.span());
+                            reader.report(
+                                line,
+                                format!("cache must be \"restore\" or \"none\", not \"{other}\""),
+                            );
+                        }
                     }
                 }
             }
@@ -568,7 +667,46 @@ impl HostedSettings {
                 ),
             );
         }
+        // The default `fan_out` is only a ceiling; it is refused against `total` when written.
+        if self.lines.0.contains_key("caps.fan_out") && caps.fan_out > caps.total {
+            problem(
+                &["caps.fan_out", "caps.total"],
+                format!("fan_out ({}) is above total ({})", caps.fan_out, caps.total),
+            );
+        }
+        let fan = &self.fan;
+        if fan.max_branches == 0 {
+            problem(
+                &["fan.max_branches"],
+                "max_branches is out of range: it must be at least 1".to_string(),
+            );
+        }
+        if fan.job_minutes > timing.provider_job_limit_minutes {
+            problem(
+                &["fan.job_minutes", "timing.provider_job_limit_minutes"],
+                format!(
+                    "fan job_minutes ({}) is above provider_job_limit_minutes ({})",
+                    fan.job_minutes, timing.provider_job_limit_minutes
+                ),
+            );
+        }
         out
+    }
+
+    /// The most branches one fan-out may start: the smallest of `fan.max_branches`,
+    /// `caps.fan_out` and `caps.total`, with the name of the setting that set it. On a tie the
+    /// first of those names wins.
+    pub fn spread_limit(&self) -> (u32, &'static str) {
+        let mut best = (self.fan.max_branches, "fan.max_branches");
+        for candidate in [
+            (self.caps.fan_out, "caps.fan_out"),
+            (self.caps.total, "caps.total"),
+        ] {
+            if candidate.0 < best.0 {
+                best = candidate;
+            }
+        }
+        best
     }
 }
 
@@ -649,6 +787,7 @@ max_attempts = 3
                 account_jobs: 20,
                 reserve_jobs: 4,
                 total: 16,
+                fan_out: 8,
                 kinds: BTreeMap::from([("implement".to_string(), 8), ("finish".to_string(), 2)]),
             },
             tokens: Tokens {
@@ -659,6 +798,7 @@ max_attempts = 3
                 agent: Some("AGENT_TOKEN".into()),
             },
             timing: Timing::default(),
+            fan: FanSettings::default(),
             lines: KeyLines::default(),
         };
         assert_eq!(parsed, expected);
@@ -813,6 +953,120 @@ max_attempts = 3
     #[test]
     fn hosted_a_syntax_error_names_its_line() {
         assert_error_at("schema = 1\n[timing\n", 2, "");
+    }
+
+    fn with_fan(extra: &str) -> String {
+        format!("{EXAMPLE}{extra}")
+    }
+
+    #[test]
+    fn hosted_fan_settings_parse_to_their_values() {
+        let text = EXAMPLE.replace("total = 16\n", "total = 16\nfan_out = 6\n")
+            + "\n[fan]\nmax_branches = 12\nwait_minutes = 20\nretries = 2\njob_minutes = 45\npoll_seconds = 30\ncache = \"none\"\n";
+        let parsed = HostedSettings::parse(&text).unwrap();
+        assert_eq!(parsed.caps.fan_out, 6);
+        assert_eq!(
+            parsed.fan,
+            FanSettings {
+                max_branches: 12,
+                wait_minutes: 20,
+                retries: 2,
+                job_minutes: 45,
+                poll_seconds: 30,
+                cache: FanCache::None,
+            }
+        );
+        let restore = with_fan("\n[fan]\ncache = \"restore\"\n");
+        assert_eq!(
+            HostedSettings::parse(&restore).unwrap().fan.cache,
+            FanCache::Restore
+        );
+    }
+
+    #[test]
+    fn hosted_fan_defaults_apply_when_absent() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        assert_eq!(parsed.caps.fan_out, 8);
+        assert_eq!(
+            parsed.fan,
+            FanSettings {
+                max_branches: 16,
+                wait_minutes: 30,
+                retries: 1,
+                job_minutes: 60,
+                poll_seconds: 60,
+                cache: FanCache::Restore,
+            }
+        );
+    }
+
+    #[test]
+    fn hosted_fan_unknown_keys_and_bad_values_name_their_line() {
+        let base = "schema = 1\n[fan]\n";
+        assert_error_at(&format!("{base}bogus = 1\n"), 3, "unknown key \"bogus\"");
+        assert_error_at(
+            "schema = 1\n[caps]\nfan_outs = 3\n",
+            3,
+            "unknown key \"fan_outs\"",
+        );
+        for key in [
+            "max_branches",
+            "wait_minutes",
+            "retries",
+            "job_minutes",
+            "poll_seconds",
+        ] {
+            assert_error_at(&format!("{base}{key} = \"x\"\n"), 3, "wrong type");
+            assert_error_at(&format!("{base}{key} = -1\n"), 3, "out of range");
+        }
+        assert_error_at("schema = 1\n[caps]\nfan_out = true\n", 3, "wrong type");
+        assert_error_at(&format!("{base}cache = 3\n"), 3, "wrong type");
+        assert_error_at(
+            &format!("{base}cache = \"warm\"\n"),
+            3,
+            "\"restore\" or \"none\"",
+        );
+        assert_error_at("schema = 1\nfan = 3\n", 2, "[fan] must be a table");
+    }
+
+    #[test]
+    fn hosted_fan_refusals() {
+        assert_error_at(
+            "schema = 1\n[caps]\ntotal = 4\nfan_out = 5\n",
+            4,
+            "fan_out (5) is above total (4)",
+        );
+        assert!(HostedSettings::parse("schema = 1\n[caps]\ntotal = 4\nfan_out = 4\n").is_ok());
+        assert_error_at(
+            "schema = 1\n[timing]\nprovider_job_limit_minutes = 100\njob_minutes = 90\nstop_new_work_minutes = 50\n[fan]\njob_minutes = 101\n",
+            7,
+            "above provider_job_limit_minutes",
+        );
+        assert_error_at("schema = 1\n[fan]\nmax_branches = 0\n", 3, "at least 1");
+    }
+
+    #[test]
+    fn hosted_spread_limit_names_the_smallest() {
+        let mut settings = HostedSettings::default();
+        settings.fan.max_branches = 3;
+        assert_eq!(settings.spread_limit(), (3, "fan.max_branches"));
+        settings.fan.max_branches = 16;
+        settings.caps.fan_out = 4;
+        assert_eq!(settings.spread_limit(), (4, "caps.fan_out"));
+        settings.caps.fan_out = 8;
+        settings.caps.total = 5;
+        assert_eq!(settings.spread_limit(), (5, "caps.total"));
+    }
+
+    #[test]
+    fn hosted_spread_limit_prefers_the_first_name_on_a_tie() {
+        let mut settings = HostedSettings::default();
+        settings.fan.max_branches = 5;
+        settings.caps.fan_out = 5;
+        settings.caps.total = 5;
+        assert_eq!(settings.spread_limit(), (5, "fan.max_branches"));
+        settings.fan.max_branches = 9;
+        assert_eq!(settings.spread_limit(), (5, "caps.fan_out"));
     }
 
     #[test]

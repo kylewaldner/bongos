@@ -24,6 +24,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::fan_pass::{self, FanStarted, FanWaiting};
 use crate::triggers::finished_firings;
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::HostedSettings;
@@ -31,8 +32,9 @@ use bongos_hosted_model::dispatch::{
     Firing, Hold, KindInput, LaneRef, ListedRun, PauseInput, Plan, PlanInput, RecentStart,
     RunState, VerifyState, WorkItem, plan, workflow_file,
 };
+use bongos_hosted_model::fan::FAN_FILE;
 use bongos_hosted_model::generate::{
-    DISPATCH_FILE, TIMER_FILE, content_hash, header_hash, lane_file,
+    DISPATCH_FILE, TIMER_FILE, content_hash, fan_file, header_hash, lane_file,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use serde::{Deserialize, Serialize};
@@ -126,12 +128,18 @@ pub struct SeamReport {
     /// The first sightings of the lane refs the watchers judged ([`crate::watch`]); `None` keeps
     /// the previous record's.
     pub lanes_seen: Option<Vec<LaneSeen>>,
+    /// The ids of the fan requests the fans step removed ([`crate::fan_pass::clean_up`]).
+    pub fans_deleted: Vec<String>,
 }
 
-/// The four steps of a pass before the plan. Each does nothing until it is built.
+/// The steps of a pass before the plan. Each does nothing until it is built.
 pub trait PassSeams {
     /// Health: giving back dead jobs' claims.
     fn health(&mut self, _input: &SeamInput) -> SeamReport {
+        SeamReport::default()
+    }
+    /// Fans: removing the fan requests whose driver is gone ([`crate::fan_pass::clean_up`]).
+    fn fans(&mut self, _input: &SeamInput) -> SeamReport {
         SeamReport::default()
     }
     /// Watchers over the hosted lanes' progress.
@@ -265,6 +273,12 @@ pub struct PassRecord {
     /// The claimed firing records whose run is not live, which this pass deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub firings_deleted: Vec<String>,
+    /// The runs of branch jobs this pass marked, each with why its dispatch failed if it did.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fan_started: Vec<FanStarted>,
+    /// The fan requests the plan held back, with the cap that held each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fan_waiting: Vec<FanWaiting>,
 }
 
 impl PassRecord {
@@ -331,6 +345,8 @@ pub struct PassReport {
     pub started: Vec<StartEntry>,
     /// The starts whose dispatch call failed, with why.
     pub failed: Vec<(StartEntry, String)>,
+    /// The runs of branch jobs marked, each with why its dispatch failed if it did.
+    pub fan_started: Vec<FanStarted>,
     pub timer: TimerOutcome,
     pub seams: SeamReport,
     /// The record written; `None` for `--report`.
@@ -407,10 +423,14 @@ fn hosted(name: &str) -> RecordKey {
     RecordKey::Hosted(name.to_string())
 }
 
-/// The workflow files whose verify a pass checks: the dispatcher, the timer and each kind's lane.
-pub fn verify_paths(kinds: &[String]) -> Vec<String> {
+/// The workflow files whose verify a pass checks: the dispatcher, the timer, each kind's lane and,
+/// with a hosted kind and a `caps.fan_out` above 0, the fan file.
+pub fn verify_paths(kinds: &[String], fan_out: u32) -> Vec<String> {
     let mut paths = vec![DISPATCH_FILE.to_string(), TIMER_FILE.to_string()];
     paths.extend(kinds.iter().map(|kind| lane_file(kind)));
+    if !kinds.is_empty() && fan_out > 0 {
+        paths.push(fan_file());
+    }
     paths
 }
 
@@ -527,7 +547,7 @@ pub fn verify_state(
             Some("the last verify failed".into()),
         ));
     }
-    for path in verify_paths(&options.kinds) {
+    for path in verify_paths(&options.kinds, options.settings.caps.fan_out) {
         let (Some(verified), Some(verified_content)) =
             (record.hashes.get(&path), record.contents.get(&path))
         else {
@@ -678,6 +698,7 @@ pub fn run_pass(
     let mut seam = SeamReport::default();
     for report in [
         seams.health(&seam_input),
+        seams.fans(&seam_input),
         seams.watchers(&seam_input),
         seams.triggers(&seam_input),
         seams.merged(&seam_input),
@@ -693,6 +714,7 @@ pub fn run_pass(
         if report.lanes_seen.is_some() {
             seam.lanes_seen = report.lanes_seen;
         }
+        seam.fans_deleted.extend(report.fans_deleted);
     }
 
     // A claim the health step gave back is free now: the plan reads the records again.
@@ -706,6 +728,9 @@ pub fn run_pass(
         &reread
     };
     let mut explained = explain(records);
+    // The fan requests still standing, oldest first: what the fans step removed asks for nothing.
+    let (mut fans, fan_notes) = fan_pass::listed_fans(records);
+    fans.retain(|fan| !seam.fans_deleted.contains(&fan.id));
     let mut report = PassReport {
         records: records.clone(),
         lane_runs: if rate_limited { Vec::new() } else { lane_runs },
@@ -819,6 +844,9 @@ pub fn run_pass(
         pause,
         // `--report` plans as a pass would, to say what it would start; nothing is dispatched.
         report_only: rate_limited,
+        fans: fan_pass::demands(&fans),
+        fan_live: fan_pass::live(&fans),
+        fan_cap: settings.caps.fan_out,
     };
     let mut planned = if rate_limited {
         Plan::default()
@@ -878,6 +906,16 @@ pub fn run_pass(
         skipped.push("the provider's rate limit ended the pass".to_string());
     }
     skipped.extend(report.seams.notes.iter().cloned());
+    skipped.extend(fan_notes.iter().cloned());
+    report.seams.notes.extend(fan_notes);
+    let fan_waiting: Vec<FanWaiting> = planned
+        .fan_waits
+        .iter()
+        .map(|(request, cap)| FanWaiting {
+            request: request.clone(),
+            cap: cap.clone(),
+        })
+        .collect();
 
     if options.report_only {
         if planned.held.is_none() {
@@ -912,6 +950,13 @@ pub fn run_pass(
             }
         }
     }
+    // Each fan the plan started is marked by a swap before the record and before its dispatch:
+    // a pass that dies after the mark leaves the indexes `dispatched`, which the driver's grace
+    // rule recovers.
+    let (mut fan_started, mark_notes) =
+        fan_pass::mark(store, forge, options, &fans, &planned.fan_starts);
+    skipped.extend(mark_notes.iter().cloned());
+    report.seams.notes.extend(mark_notes);
     let mut pending = carried;
     pending.extend(starts.iter().cloned());
     let record = PassRecord {
@@ -941,6 +986,8 @@ pub fn run_pass(
         firings_written: report.seams.firings.clone(),
         firings_lost: report.seams.firings_lost.clone(),
         firings_deleted: deleted,
+        fan_started: fan_started.clone(),
+        fan_waiting,
     };
     store
         .swap(vec![PassWrite {
@@ -952,8 +999,14 @@ pub fn run_pass(
     report.record = Some(record);
     report.plan = planned;
 
-    // The dispatch calls, after the record of what they start.
+    // The dispatch calls, after the record of what they start: the fans first, as the plan
+    // served them first.
     let mut limited = false;
+    if let Some(failure) = fan_pass::dispatch(forge, options, &fans, &mut fan_started, &mut limited)
+    {
+        report.failure = Some(failure);
+    }
+    report.fan_started = fan_started;
     for start in starts {
         if limited {
             report
@@ -1004,12 +1057,23 @@ pub fn run_pass(
 
 /// A start whose dispatch failed stays pending (its slot counts until the grace ends), but its
 /// firing was never handed to a job: the record is rewritten without the firing, so the next pass
-/// dispatches it again. A failed rewrite leaves the firing held until the grace ends.
+/// dispatches it again. A failed rewrite leaves the firing held until the grace ends. A fan whose
+/// dispatch failed is noted in the same rewrite, so the record says why its round has no run.
 fn release_failed_firings(store: &dyn PassStore, report: &mut PassReport) {
     let Some(mut record) = report.record.clone() else {
         return;
     };
     let mut changed = false;
+    for failed in report.fan_started.iter().filter(|fan| fan.failed.is_some()) {
+        for entry in record
+            .fan_started
+            .iter_mut()
+            .filter(|entry| entry.request == failed.request && entry.round == failed.round)
+        {
+            entry.failed = failed.failed.clone();
+            changed = true;
+        }
+    }
     for (failed, _) in &report.failed {
         if failed.firing.is_none() {
             continue;
@@ -1039,10 +1103,9 @@ fn release_failed_firings(store: &dyn PassStore, report: &mut PassReport) {
     }]);
     match written {
         Ok(()) => report.record = Some(record),
-        Err(error) => report
-            .seams
-            .notes
-            .push(format!("a failed start's firing was not released: {error}")),
+        Err(error) => report.seams.notes.push(format!(
+            "a failed start's firing (or a failed fan dispatch) was not recorded: {error}"
+        )),
     }
 }
 
@@ -1092,7 +1155,34 @@ impl PassReport {
                 workflow_file(&start.kind)
             ));
         }
-        if self.plan.starts.is_empty() && self.plan.held.is_none() && self.failure.is_none() {
+        for id in &self.plan.fan_starts {
+            if self.plan.held.is_some_and(|hold| hold != Hold::ReportOnly) {
+                break;
+            }
+            let state = match self.fan_started.iter().find(|fan| &fan.request == id) {
+                Some(FanStarted {
+                    round,
+                    failed: None,
+                    ..
+                }) => format!("round {round} started"),
+                Some(FanStarted {
+                    round,
+                    failed: Some(error),
+                    ..
+                }) => format!("round {round} failed: {error}"),
+                None if self.record.is_some() => "not started".to_string(),
+                None => "would start".to_string(),
+            };
+            line(format!("fan request {id} ({FAN_FILE}): {state}"));
+        }
+        for (id, cap) in &self.plan.fan_waits {
+            line(format!("fan request {id} waits: cap {cap} is full"));
+        }
+        if self.plan.starts.is_empty()
+            && self.plan.fan_starts.is_empty()
+            && self.plan.held.is_none()
+            && self.failure.is_none()
+        {
             line("no job to start".to_string());
         }
         for ghost in &self.plan.ghosts {

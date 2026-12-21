@@ -634,13 +634,27 @@ fn task_max_deletions(binding: &RunBinding) -> Option<u32> {
 }
 
 /// Merges fan-out branch `index` of `fan` into the run branch with [`worktrees::join`], in the
-/// run worktree, and returns the run branch's head. A branch that never got a worktree (none of
-/// its nodes ran in one) has nothing to merge. A conflict is aborted, leaving every branch as it
-/// was, and fails naming the files.
+/// run worktree, and returns the run branch's head. A branch that never got a worktree here (none
+/// of its nodes ran in one) has nothing to merge, unless its fan-out branch is there all the same:
+/// a branch placed elsewhere comes back as that branch alone. A conflict is aborted, leaving every
+/// branch as it was, and fails naming the files.
 fn merge_into_run(git: &Git, run: &RunWorktree, fan: &str, index: u32) -> Result<String, Failure> {
     let git_failure =
         |error: GitError| Failure::new(FailureReason::WorktreeUnavailable, None, error.to_string());
-    if branch_worktree_path(&run.run_dir, fan, index).exists() {
+    let fetched = || {
+        let branch = worktrees::fan_out_branch_name(&run.branch, fan, index);
+        futures::executor::block_on(git.run_at(
+            run.at(),
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("refs/heads/{branch}"),
+            ],
+        ))
+        .is_ok()
+    };
+    if branch_worktree_path(&run.run_dir, fan, index).exists() || fetched() {
         let outcome = futures::executor::block_on(worktrees::join(git, run, fan, &[index]))
             .map_err(git_failure)?;
         if let Some((_, files)) = outcome.conflict {

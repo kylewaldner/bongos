@@ -32,7 +32,20 @@ fn list_of_a_project_whose_host_is_the_project_repository() {
         k(Kind::Cap, "account_jobs"),
         k(Kind::Cap, "reserve_jobs"),
         k(Kind::Cap, "total"),
+        k(Kind::Cap, "fan_out"),
         k(Kind::Cap, "kind implement"),
+        k(Kind::Fan, "fan.max_branches"),
+        k(Kind::Fan, "fan.wait_minutes"),
+        k(Kind::Fan, "fan.retries"),
+        k(Kind::Fan, "fan.job_minutes"),
+        k(Kind::Fan, "fan.poll_seconds"),
+        k(Kind::Fan, "fan.cache"),
+        k(Kind::FanSecret, "AGENT_TOKEN"),
+        k(Kind::FanSecret, "APP_TOKEN"),
+        k(Kind::FanSecret, "PROJECT_REPOSITORY"),
+        k(Kind::FanSecret, "PROJECT_TOKEN"),
+        k(Kind::FanSecret, "APP_TOKEN"),
+        k(Kind::Fan, "dropped implement"),
         k(Kind::Switch, "dispatch"),
         k(Kind::Switch, "health_actions"),
         k(Kind::Switch, "two_lanes"),
@@ -56,6 +69,8 @@ fn list_of_a_project_whose_host_is_the_project_repository() {
             Kind::WorkflowFile,
             ".github/workflows/bongos-lane-implement.yml",
         ),
+        // The default `caps.fan_out` is above 0.
+        k(Kind::WorkflowFile, ".github/workflows/bongos-fan.yml"),
         k(Kind::External, "required status checks"),
         k(Kind::External, "rulesets"),
         k(Kind::External, "allowed-actions policy"),
@@ -98,8 +113,23 @@ fn list_of_a_private_project_with_a_declared_host() {
         k(Kind::Cap, "account_jobs"),
         k(Kind::Cap, "reserve_jobs"),
         k(Kind::Cap, "total"),
+        k(Kind::Cap, "fan_out"),
         k(Kind::Cap, "kind implement"),
         k(Kind::Cap, "kind finish"),
+        k(Kind::Fan, "fan.max_branches"),
+        k(Kind::Fan, "fan.wait_minutes"),
+        k(Kind::Fan, "fan.retries"),
+        k(Kind::Fan, "fan.job_minutes"),
+        k(Kind::Fan, "fan.poll_seconds"),
+        k(Kind::Fan, "fan.cache"),
+        k(Kind::FanSecret, "APP_TOKEN"),
+        k(Kind::FanSecret, "HOST_TOKEN"),
+        k(Kind::FanSecret, "PROJECT_REPOSITORY"),
+        k(Kind::FanSecret, "PROJECT_TOKEN"),
+        k(Kind::FanSecret, "APP_TOKEN"),
+        k(Kind::FanSecret, "HOST_TOKEN"),
+        k(Kind::Fan, "dropped implement"),
+        k(Kind::Fan, "dropped finish"),
         k(Kind::Switch, "dispatch"),
         k(Kind::Switch, "health_actions"),
         k(Kind::Switch, "two_lanes"),
@@ -124,6 +154,7 @@ fn list_of_a_private_project_with_a_declared_host() {
             Kind::WorkflowFile,
             ".github/workflows/bongos-lane-finish.yml",
         ),
+        k(Kind::WorkflowFile, ".github/workflows/bongos-fan.yml"),
         k(Kind::WorkflowFile, WAKE_WORKFLOW_FILE),
         k(Kind::External, "required status checks"),
         k(Kind::External, "rulesets"),
@@ -266,7 +297,10 @@ fn secrets_that_share_a_name_are_merged() {
     assert_eq!(merged[0].repositories, ["app", "lib"]);
     assert_eq!(merged[0].role, SecretRole::RepositoryToken);
     let list = requirements(&plan);
-    let shared: Vec<_> = list.iter().filter(|r| r.name == "SHARED").collect();
+    let shared: Vec<_> = list
+        .iter()
+        .filter(|r| r.name == "SHARED" && r.kind == Kind::Token)
+        .collect();
     assert_eq!(shared.len(), 1);
     assert_eq!(
         shared[0].nodes,
@@ -350,5 +384,130 @@ fn the_workflow_files_and_actions_listed_are_the_ones_the_generator_writes() {
         pinned.sort();
         assert_eq!(pinned, used);
         assert!(!pinned.iter().any(|a| a == "actions/checkout"));
+    }
+}
+
+fn with_fan_out(fan_out: u32) -> HostedPlan {
+    let mut plan = host_is_project().build().unwrap();
+    plan.caps.fan_out = fan_out;
+    plan
+}
+
+#[test]
+fn a_fan_cap_lists_the_cap_the_settings_and_the_secrets_a_branch_job_holds() {
+    let mut plan = with_fan_out(6);
+    plan.fan.wait_minutes = 45;
+    let list = requirements(&plan);
+
+    let cap = find(&list, Kind::Cap, "fan_out");
+    assert_eq!(
+        cap.purpose,
+        "at most 6 hosted branch jobs of fan-outs at once"
+    );
+
+    let wait = find(&list, Kind::Fan, "fan.wait_minutes");
+    assert_eq!(wait.purpose, "wait_minutes = 45");
+    assert_eq!(wait.location, "github.toml [fan] (set)");
+    let retries = find(&list, Kind::Fan, "fan.retries");
+    assert_eq!(retries.purpose, "retries = 1");
+    assert_eq!(retries.location, "github.toml [fan] (default)");
+    assert_eq!(
+        find(&list, Kind::Fan, "fan.cache").purpose,
+        "cache = restore"
+    );
+
+    // The branch job holds the project, repository and agent secrets, never a profile's.
+    let branch: Vec<&str> = list
+        .iter()
+        .filter(|r| r.kind == Kind::FanSecret && r.nodes == ["fan branch job"])
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(
+        branch,
+        [
+            "AGENT_TOKEN",
+            "APP_TOKEN",
+            "PROJECT_REPOSITORY",
+            "PROJECT_TOKEN"
+        ]
+    );
+    // The dispatcher holds the code repositories' tokens for the fan file.
+    let dispatcher: Vec<&str> = list
+        .iter()
+        .filter(|r| r.kind == Kind::FanSecret && r.nodes == ["dispatcher"])
+        .map(|r| r.name.as_str())
+        .collect();
+    assert_eq!(dispatcher, ["APP_TOKEN"]);
+    // The fan file is listed with the workflow files.
+    find(
+        &list,
+        Kind::WorkflowFile,
+        ".github/workflows/bongos-fan.yml",
+    );
+    // The repository token a node variable binds is dropped from a branch job.
+    let dropped = find(&list, Kind::Fan, "dropped implement");
+    assert_eq!(dropped.purpose, "a branch job does not receive: GH_TOKEN");
+    assert_eq!(dropped.nodes, ["implement"]);
+}
+
+#[test]
+fn a_fan_setting_that_is_not_in_the_settings_file_is_marked_default() {
+    let list = requirements(&with_fan_out(4));
+    for key in [
+        "max_branches",
+        "wait_minutes",
+        "retries",
+        "job_minutes",
+        "poll_seconds",
+        "cache",
+    ] {
+        assert_eq!(
+            find(&list, Kind::Fan, &format!("fan.{key}")).location,
+            "github.toml [fan] (default)",
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn without_a_fan_cap_the_list_has_no_fan_rows() {
+    let list = requirements(&with_fan_out(0));
+    assert!(
+        list.iter()
+            .all(|r| !matches!(r.kind, Kind::Fan | Kind::FanSecret)),
+        "{:?}",
+        summary(&list)
+    );
+    assert!(
+        !list
+            .iter()
+            .any(|r| r.kind == Kind::Cap && r.name == "fan_out")
+    );
+    assert!(
+        !list
+            .iter()
+            .any(|r| r.kind == Kind::WorkflowFile && r.name.ends_with("bongos-fan.yml"))
+    );
+}
+
+#[test]
+fn the_fan_secret_rows_are_what_the_generator_puts_in_the_fan_workflow_env() {
+    let plan = with_fan_out(4);
+    let files = crate::generate::generate(
+        &plan,
+        &crate::generate::GenerateOptions {
+            definitions_commit: "a".repeat(40),
+        },
+    );
+    let fan = files
+        .iter()
+        .find(|file| file.path.ends_with("bongos-fan.yml"))
+        .expect("a fan file");
+    for name in plan.fan_branch_env_names() {
+        assert!(
+            fan.content
+                .contains(&format!("{name}: ${{{{ secrets.{name} }}}}")),
+            "{name}"
+        );
     }
 }

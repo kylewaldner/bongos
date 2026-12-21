@@ -870,6 +870,67 @@ pub struct Progress {
     pub phase: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<NodeProgress>,
+    /// The fan-outs of the run whose branches run in hosted jobs; a record written before it
+    /// existed has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fans: Vec<FanProgress>,
+}
+
+/// One fan-out of the run placed in hosted jobs: its request and where each branch stands.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FanProgress {
+    /// The request id (`f<20 hex>`).
+    pub request: String,
+    /// The node each branch runs.
+    pub node: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<IndexProgress>,
+}
+
+/// One branch of a placed fan-out.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IndexProgress {
+    pub index: u32,
+    /// The branch's item: its text, or its compact JSON when it is not text.
+    pub item: String,
+    pub state: BranchState,
+    /// The round the branch was last given to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
+    /// The link of that round's run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_url: Option<String>,
+    /// The link of the branch's own job, once the run lists it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_url: Option<String>,
+    /// When the branch's job started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+}
+
+/// Where one branch of a placed fan-out stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchState {
+    /// Not yet given to a hosted job.
+    #[default]
+    Requested,
+    /// Given to a round whose job has not started.
+    Dispatched,
+    /// Its job runs, or ended and its result is not read yet.
+    Running,
+    /// Its job was lost; it waits for another round.
+    Retry,
+    /// The run runs it itself.
+    Local,
+    /// Its result came back.
+    Done,
+    /// It came back with a failure.
+    Failed,
+    /// The fan ended before it ran.
+    Canceled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
