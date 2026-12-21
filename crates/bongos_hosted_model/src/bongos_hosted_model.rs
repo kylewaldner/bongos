@@ -18,12 +18,15 @@ pub mod actions;
 pub mod dispatch;
 pub mod fan;
 pub mod generate;
+pub mod healing;
 pub mod note;
 pub mod plan;
 pub mod requirements;
 
 #[cfg(test)]
 mod fan_tests;
+#[cfg(test)]
+mod healing_tests;
 #[cfg(test)]
 mod requirements_tests;
 

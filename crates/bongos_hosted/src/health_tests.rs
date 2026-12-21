@@ -81,6 +81,8 @@ fn prev_note(attempts: u32) -> HostedNote {
         class: EndClass::RunnerLost,
         tree: TREE.into(),
         cancels: 0,
+        held_by: None,
+        ending: None,
     }
 }
 
