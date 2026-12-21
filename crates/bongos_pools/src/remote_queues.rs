@@ -26,7 +26,9 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context as _, Result, anyhow};
-use bongos_pools_model::{Claim, ClaimBy, Item, ItemState, Stamp};
+use bongos_lanes::remote_claims::release_held;
+use bongos_lanes_model::TaskId;
+use bongos_pools_model::{Claim, ClaimBy, Item, ItemState, LinkKind, Stamp};
 use bongos_project_repo::{
     Decision, Fresh, RecordWrite, RetryWaiter, SharedState, SwapOutcome, swap_with_retry,
 };
@@ -542,14 +544,69 @@ impl RemoteQueueStore {
                     return Ok(None);
                 };
                 remote.holder = None;
-                remote.item = Item {
-                    refused: None,
-                    ..item.clone()
-                };
-                Ok(Some(()))
+                let read = std::mem::replace(
+                    &mut remote.item,
+                    Item {
+                        refused: None,
+                        ..item.clone()
+                    },
+                );
+                // The item as written, with each stopped task link of the record read that the
+                // copy lacks or has not stopped (a stop added on the remote after the take), so
+                // its task is released too.
+                let mut released = remote.item.clone();
+                for link in read.before {
+                    if link.kind != LinkKind::Task || !link.stopped {
+                        continue;
+                    }
+                    match released
+                        .before
+                        .iter_mut()
+                        .find(|kept| kept.kind == LinkKind::Task && kept.id == link.id)
+                    {
+                        Some(kept) => kept.stopped = true,
+                        None => released.before.push(link),
+                    }
+                }
+                Ok(Some(released))
             })
             .await?;
-        Ok(settled.is_some())
+        let Some(released) = settled else {
+            return Ok(false);
+        };
+        self.release_held_tasks(&released).await;
+        Ok(true)
+    }
+
+    /// Releases each task that the fix `item` held halted while it worked on it, now that the item
+    /// is written settled: for an item with a self-healing record that ended done or closed, every
+    /// stopped task it comes before ([`release_held`]). Nothing for any other item. A release that
+    /// fails is logged and the item stays settled; the task stays held for a later pass.
+    pub async fn release_held_tasks(&self, item: &Item) {
+        if item.healing.is_none() || !matches!(item.state, ItemState::Done | ItemState::Closed) {
+            return;
+        }
+        let name = bongos_pools_model::links::item_name(item);
+        for link in &item.before {
+            if link.kind != LinkKind::Task || !link.stopped {
+                continue;
+            }
+            let task = TaskId::new(&link.id);
+            let released = release_held(
+                self.state.as_ref(),
+                &task,
+                &name,
+                self.retry,
+                self.waiter.as_ref(),
+            )
+            .await;
+            if let Err(error) = released {
+                log::warn!(
+                    "queues: releasing task {} held by fix {name}: {error:#}",
+                    link.id
+                );
+            }
+        }
     }
 
     /// A person releases item `seq` of `queue`, whoever holds it and stale or not: it is open
