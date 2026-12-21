@@ -2799,8 +2799,14 @@ name = "bongos_inbox"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
+ "bongos_emacs",
  "bongos_inbox_model",
  "bongos_minibuffer",
+ "bongos_navigation",
+ "bongos_window",
  "bongos_work_model",
  "chrono",
  "command_palette_hooks",
@@ -2933,6 +2939,8 @@ name = "bongos_lanes"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
  "bongos_checks",
  "bongos_confine",
  "bongos_emacs",
@@ -4043,17 +4051,23 @@ name = "bongos_workflow"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
  "bongos_builder_model",
  "bongos_chat",
  "bongos_confine",
+ "bongos_emacs",
  "bongos_graph_model",
  "bongos_minibuffer",
+ "bongos_navigation",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_review_model",
  "bongos_unattended_model",
  "bongos_wait_graph",
  "bongos_wait_graph_model",
+ "bongos_window",
  "bongos_work",
  "bongos_work_model",
  "bongos_workflow_model",

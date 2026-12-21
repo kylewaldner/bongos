@@ -1408,6 +1408,12 @@ impl Item for RunView {
         Some(Icon::new(IconName::ListTree))
     }
 
+    fn major_mode(&self, _cx: &App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new(
+            crate::surface::RUN_MODE,
+        ))
+    }
+
     fn to_item_events(_event: &(), _f: &mut dyn FnMut(ItemEvent)) {}
 
     fn added_to_workspace(
