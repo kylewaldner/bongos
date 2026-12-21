@@ -1885,17 +1885,21 @@ mod evidence_writes {
 
     use bongos_hosted::evidence::{Scrub, evidence_name};
     use bongos_hosted::finish::{Caller, GiveBackRequest, Held, JobOutcome, Release};
-    use bongos_hosted_model::SelfHealing;
+    use bongos_hosted::progress::WriteResult;
+    use bongos_hosted_model::plan::{HostedPlan, PlanRepository};
+    use bongos_hosted_model::{HostedSettings, JOB_TOKEN, SelfHealing, Tokens};
     use bongos_lanes_model::{LaneId, OwnerState, TaskId};
+    use bongos_project_repo::RetryWaiter;
     use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy};
     use bongos_workflow_model::failure::{Failure, FailureReason};
     use bongos_workflow_model::record::{EndState, NodeKey, RunState};
-    use gpui::TestAppContext;
+    use gpui::{Task, TestAppContext};
     use tempfile::TempDir;
 
     use crate::github_host::{
-        EVIDENCE_OFF, EvidenceScrubSource, EvidenceSource, GiveBackEvidence, LastRunRead,
-        SharedEvidence, begin_evidence, evidence_now, give_back_over,
+        EVIDENCE_OFF, EVIDENCE_UNSCRUBBED, EvidenceFlight, EvidenceScrubSource, EvidenceSource,
+        FORCED_EVIDENCE_WAITS, GiveBackEvidence, LastRunRead, SharedEvidence, begin_evidence,
+        evidence_now, give_back_over, scrub_of,
     };
     use crate::remote_claims::{
         ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
@@ -2250,7 +2254,7 @@ mod evidence_writes {
             writer: writer.clone(),
             healing: on(),
             sources: BTreeMap::from([(TASK.to_string(), source)]),
-            scrub: Scrub::default(),
+            scrub: Ok(Scrub::default()),
             now,
             waiter: Arc::new(InstantWaiter::default()),
         }
@@ -2325,5 +2329,191 @@ mod evidence_writes {
                 .all(|write| !matches!(write.key, RecordKey::Hosted(_)))
         }),);
         assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    }
+
+    #[gpui::test]
+    fn evidence_a_give_back_before_the_scrub_is_set_writes_no_record(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"token":"tok-123-secret"}"#]);
+        let remote = holding();
+        let writer = Arc::<SharedEvidence>::default();
+        let mut evidence = at_give_back(&writer, source, T0);
+        evidence.scrub = scrub_of(None, |_| Some("tok-123-secret".to_string()));
+        let done = give_back(&remote, Some(evidence), cx);
+        assert!(!done.evidence_written);
+        assert_eq!(remote.body(&key()), None);
+        assert!(
+            done.notes
+                .iter()
+                .any(|note| note.contains(EVIDENCE_UNSCRUBBED)),
+            "{:?}",
+            done.notes
+        );
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    }
+
+    #[test]
+    fn evidence_the_scrub_is_refused_without_a_source() {
+        assert_eq!(
+            scrub_of(None, |_| None).err().as_deref(),
+            Some(EVIDENCE_UNSCRUBBED)
+        );
+        let source = EvidenceScrubSource::default();
+        assert!(scrub_of(Some(&source), |_| None).is_ok());
+    }
+
+    /// A waiter whose first wait ends the tick's write still in flight, as its background task
+    /// would; it counts its waits.
+    #[derive(Default)]
+    struct FinishingWaiter {
+        flight: std::sync::Mutex<Option<EvidenceFlight>>,
+        waits: std::sync::Mutex<usize>,
+    }
+
+    impl RetryWaiter for FinishingWaiter {
+        fn jitter(&self) -> f64 {
+            1.0
+        }
+
+        fn wait(&self, _delay: std::time::Duration) -> Task<()> {
+            *self.waits.lock().unwrap() += 1;
+            if let Some(flight) = self.flight.lock().unwrap().take() {
+                flight.finish(&WriteResult::Written);
+            }
+            Task::ready(())
+        }
+    }
+
+    fn forced(
+        writer: &Arc<SharedEvidence>,
+        remote: &FakeRemote,
+        now: u64,
+        source: &EvidenceSource,
+        waiter: &dyn RetryWaiter,
+    ) -> Result<bool, String> {
+        evidence_now(
+            writer,
+            &on(),
+            now,
+            Some(source),
+            &Scrub::default(),
+            true,
+            remote,
+            retry(),
+            waiter,
+        )
+    }
+
+    #[test]
+    fn evidence_a_forced_write_waits_for_the_ticks_write_in_flight_and_then_writes() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"one"}"#]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let flight =
+            begin_evidence(&writer, &on(), T0, Some(&source), &Scrub::default(), false).unwrap();
+        add_event(&source, r#"{"event":"final"}"#);
+        let waiter = FinishingWaiter {
+            flight: std::sync::Mutex::new(Some(flight)),
+            ..FinishingWaiter::default()
+        };
+        assert_eq!(forced(&writer, &remote, T0 + 1, &source, &waiter), Ok(true));
+        assert_eq!(*waiter.waits.lock().unwrap(), 1);
+        assert!(remote.body(&key()).unwrap().contains("final"));
+    }
+
+    #[test]
+    fn evidence_a_forced_write_whose_wait_runs_out_is_reported_not_skipped() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"one"}"#]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let _flight =
+            begin_evidence(&writer, &on(), T0, Some(&source), &Scrub::default(), false).unwrap();
+        add_event(&source, r#"{"event":"final"}"#);
+        let waiter = InstantWaiter::default();
+        let written = forced(&writer, &remote, T0 + 1, &source, &waiter);
+        assert_eq!(
+            written.err(),
+            Some(bongos_hosted::evidence::Outcome::InFlight.text())
+        );
+        assert_eq!(
+            waiter.delays.lock().unwrap().len(),
+            FORCED_EVIDENCE_WAITS as usize
+        );
+        assert_eq!(swaps(&remote), 0);
+    }
+
+    fn repository(name: &str, token: &str, read_token: Option<&str>) -> PlanRepository {
+        PlanRepository {
+            name: name.to_string(),
+            url: format!("https://example.invalid/{name}"),
+            default_branch: None,
+            merge_method: "squash".to_string(),
+            merge_is_ship: false,
+            deployments: false,
+            token: token.to_string(),
+            read_token: read_token.map(str::to_string),
+            is_host: false,
+        }
+    }
+
+    fn names(names: &[&str]) -> std::collections::BTreeSet<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn evidence_the_scrub_source_collects_every_token_name() {
+        let mut hosted = HostedSettings::default();
+        hosted.workflow_host = Some("workflows".to_string());
+        hosted.tokens = Tokens {
+            project: Some("PROJECT_TOKEN".to_string()),
+            project_repository: Some("PROJECT_REPO_TOKEN".to_string()),
+            actions: Some("ACTIONS_SECRET".to_string()),
+            wake: Some("WAKE_TOKEN".to_string()),
+            agent: Some("AGENT_TOKEN".to_string()),
+        };
+        let plan = HostedPlan {
+            repositories: vec![
+                repository("app-code", "APP_TOKEN", Some("APP_READ_TOKEN")),
+                repository("workflows", "WF_TOKEN", None),
+            ],
+            ..HostedPlan::default()
+        };
+        let source = EvidenceScrubSource::of(&hosted, &plan);
+        assert_eq!(
+            source.secret_names,
+            names(&[
+                "GITHUB_TOKEN",
+                "ACTIONS_API_TOKEN",
+                "PROJECT_TOKEN",
+                "PROJECT_REPO_TOKEN",
+                "ACTIONS_SECRET",
+                "WAKE_TOKEN",
+                "AGENT_TOKEN",
+                "APP_TOKEN",
+                "APP_READ_TOKEN",
+                "WF_TOKEN",
+            ])
+        );
+        assert_eq!(source.repositories, ["app-code", "workflows"]);
+        assert_eq!(source.workflow_host.as_deref(), Some("workflows"));
+
+        // The Actions credential as the job's own token is scrubbed as that token, not as a name.
+        hosted.tokens.actions = Some(JOB_TOKEN.to_string());
+        hosted.tokens.agent = Some(String::new());
+        let source = EvidenceScrubSource::of(&hosted, &plan);
+        assert!(!source.secret_names.contains(JOB_TOKEN));
+        assert!(!source.secret_names.contains(""));
+        assert!(source.secret_names.contains("GITHUB_TOKEN"));
+        assert!(!source.secret_names.contains("ACTIONS_SECRET"));
+
+        // With no tokens set, the job's token and the Actions variable are still scrubbed.
+        let source = EvidenceScrubSource::of(&HostedSettings::default(), &HostedPlan::default());
+        assert_eq!(
+            source.secret_names,
+            names(&["GITHUB_TOKEN", "ACTIONS_API_TOKEN"])
+        );
     }
 }

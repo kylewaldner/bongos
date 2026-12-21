@@ -907,12 +907,13 @@ impl GiveBackSeams for HostGiveBack {
         let Some(evidence) = self.evidence.as_ref() else {
             return Ok(false);
         };
+        let scrub = evidence.scrub.as_ref().map_err(Clone::clone)?;
         evidence_now(
             &evidence.writer,
             &evidence.healing,
             evidence.now,
             evidence.sources.get(task),
-            &evidence.scrub,
+            scrub,
             true,
             self.remote.state.as_ref(),
             self.remote.retry,
@@ -1615,9 +1616,9 @@ impl EvidenceScrubSource {
     }
 }
 
-/// The scrub source `github prepare` set in this process; empty before it ran.
-fn process_scrub_source() -> &'static std::sync::Mutex<EvidenceScrubSource> {
-    static SOURCE: std::sync::OnceLock<std::sync::Mutex<EvidenceScrubSource>> =
+/// The scrub source `github prepare` set in this process; `None` before it ran.
+fn process_scrub_source() -> &'static std::sync::Mutex<Option<EvidenceScrubSource>> {
+    static SOURCE: std::sync::OnceLock<std::sync::Mutex<Option<EvidenceScrubSource>>> =
         std::sync::OnceLock::new();
     SOURCE.get_or_init(Default::default)
 }
@@ -1625,15 +1626,34 @@ fn process_scrub_source() -> &'static std::sync::Mutex<EvidenceScrubSource> {
 fn set_process_scrub_source(source: EvidenceScrubSource) {
     *process_scrub_source()
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner()) = source;
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(source);
+}
+
+/// Why no evidence is written before `github prepare` set the scrub source: a record is never
+/// written unscrubbed.
+pub(crate) const EVIDENCE_UNSCRUBBED: &str =
+    "the evidence scrub is not set up (github prepare has not run): no evidence written";
+
+/// The scrub of `source` with the values `value` gives (the job's environment); refused while
+/// there is no source, so no record is ever built without the job's secrets to scrub.
+pub(crate) fn scrub_of(
+    source: Option<&EvidenceScrubSource>,
+    value: impl Fn(&str) -> Option<String>,
+) -> Result<Scrub, String> {
+    source
+        .map(|source| source.scrub(value))
+        .ok_or_else(|| EVIDENCE_UNSCRUBBED.to_string())
 }
 
 /// The scrub of this process's job: its source, with the values of the job's environment.
-fn process_scrub() -> Scrub {
-    process_scrub_source()
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .scrub(|name| std::env::var(name).ok())
+fn process_scrub() -> Result<Scrub, String> {
+    scrub_of(
+        process_scrub_source()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref(),
+        |name| std::env::var(name).ok(),
+    )
 }
 
 /// The run an evidence record is written of, as the engine holds it: its facts and where its
@@ -1761,7 +1781,7 @@ fn locked_evidence(writer: &SharedEvidence) -> std::sync::MutexGuard<'_, Option<
 }
 
 /// What the evidence tick says while self-healing is off.
-pub(crate) const EVIDENCE_OFF: &str = "self-healing is off: no evidence written";
+pub(crate) const EVIDENCE_OFF: &str = bongos_hosted::evidence::OFF_TEXT;
 
 /// An evidence write the writer let begin. It ends with [`Self::finish`]; dropped without that
 /// (the write panicked or its task was dropped) it ends as a failed write, so the writer never
@@ -1845,8 +1865,14 @@ pub(crate) fn begin_evidence(
     }
 }
 
+/// How many times a forced write waits (each `retry.max_delay`, through the waiter) for a tick's
+/// write still in flight to finish, before it is reported as not written.
+pub(crate) const FORCED_EVIDENCE_WAITS: u32 = 30;
+
 /// [`begin_evidence`] and, when a write begins, the write through `state`, waited for: what the
-/// give-back runs on its own thread. `Ok(true)` when a record was written.
+/// give-back runs on its own thread. `Ok(true)` when a record was written. Forced, a tick's write
+/// still in flight is waited for (at most [`FORCED_EVIDENCE_WAITS`] waits) so the final record is
+/// never skipped for it; one that does not finish is an error, never `Ok(false)`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evidence_now(
     writer: &Arc<SharedEvidence>,
@@ -1859,8 +1885,26 @@ pub(crate) fn evidence_now(
     retry: RetryPolicy,
     waiter: &dyn bongos_project_repo::RetryWaiter,
 ) -> Result<bool, String> {
-    let Ok(flight) = begin_evidence(writer, healing, now, source, scrub, force) else {
-        return Ok(false);
+    if force && healing.enabled {
+        let in_flight = || {
+            locked_evidence(writer)
+                .as_ref()
+                .is_some_and(EvidenceWriter::in_flight)
+        };
+        let mut waits = 0;
+        while in_flight() {
+            if waits == FORCED_EVIDENCE_WAITS {
+                return Err(EvidenceOutcome::InFlight.text());
+            }
+            smol::block_on(waiter.wait(retry.max_delay));
+            waits += 1;
+        }
+    }
+    let flight = match begin_evidence(writer, healing, now, source, scrub, force) {
+        Ok(flight) => flight,
+        // A write that began again since the wait: the final record is still not written.
+        Err(text) if force && text == EvidenceOutcome::InFlight.text() => return Err(text),
+        Err(_) => return Ok(false),
     };
     let result = smol::block_on(write_evidence(
         state,
@@ -1884,7 +1928,8 @@ pub(crate) struct GiveBackEvidence {
     pub healing: bongos_hosted_model::SelfHealing,
     /// The live or just-ended run of each task, by task.
     pub sources: BTreeMap<String, EvidenceSource>,
-    pub scrub: Scrub,
+    /// The job's scrub; an error (and then no record is written) before `github prepare` set it.
+    pub scrub: Result<Scrub, String>,
     /// When the give-back runs, in Unix seconds.
     pub now: u64,
     /// Waits between the tries of a lost swap.
@@ -1897,19 +1942,10 @@ pub(crate) struct GiveBackEvidence {
 /// decided, so the driver's tick never waits for the remote. A failed write is dropped and
 /// offered again once the interval has passed.
 fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
-    let remote = crate::host::remote_authority(&repo, cx);
-    let local_state = repo
-        .state()
-        .map(|state| state.read(crate::read_modes::read_pick_state));
     let kind = payload["kind"].as_str().map(str::to_string);
     let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
-        if in_transaction(&repo).await {
-            bail!(AUTHORITY_REFUSAL);
-        }
-        let Some(remote) = remote? else {
-            return Ok(json!({ "message": "no shared state: no evidence to write" }));
-        };
+        // Off does nothing: the setting is read before the authority or the remote is.
         let healing = hosted_settings_shown(&repo)
             .await
             .unwrap_or_default()
@@ -1917,6 +1953,19 @@ fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Resul
         if !healing.enabled {
             return Ok(json!({ "message": EVIDENCE_OFF }));
         }
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = cx.update(|cx| crate::host::remote_authority(&repo, cx))? else {
+            return Ok(json!({ "message": "no shared state: no evidence to write" }));
+        };
+        let local_state = repo
+            .state()
+            .map(|state| state.read(crate::read_modes::read_pick_state));
+        let scrub = match process_scrub() {
+            Ok(scrub) => scrub,
+            Err(text) => return Ok(json!({ "message": text })),
+        };
         let kind = kind
             .or_else(|| kind_of_engine(remote.engine.as_str()))
             .with_context(|| format!("{} is not a hosted engine; name --kind", remote.engine))?;
@@ -1937,7 +1986,7 @@ fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Resul
             &healing,
             unix_now(),
             source.as_ref(),
-            &process_scrub(),
+            &scrub,
             false,
         ) {
             Ok(flight) => flight,

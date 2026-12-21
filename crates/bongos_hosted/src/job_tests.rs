@@ -1084,7 +1084,7 @@ fn job_evidence_a_failed_write_is_recorded_and_retried_at_a_later_tick() {
 }
 
 #[test]
-fn job_evidence_off_nothing_is_written_and_the_answer_is_kept_once() {
+fn job_evidence_off_nothing_is_written_or_recorded() {
     let mut host = FakeHost {
         statuses: VecDeque::from([
             Ok(status("running", Some("run-1"))),
@@ -1096,9 +1096,10 @@ fn job_evidence_off_nothing_is_written_and_the_answer_is_kept_once() {
     let (code, log) = run_shared(&mut host);
     assert_eq!(code, EXIT_AT_REST, "{log:#?}");
     assert_eq!(host.evidence_calls, 3, "once per status read");
-    assert_eq!(
-        evidence_lines(&host),
-        ["evidence: self-healing is off: no evidence written"]
+    assert!(
+        evidence_lines(&host).is_empty(),
+        "{:?}",
+        evidence_lines(&host)
     );
     assert!(
         !log.iter().any(|line| line.contains("evidence")),
