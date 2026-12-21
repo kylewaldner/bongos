@@ -2542,7 +2542,7 @@ impl Triggers {
                         .is_some();
                     settle_remote(recorded).await;
                 }
-                Action::Push { queue, fields } => {
+                Action::Push { queue, fields, .. } => {
                     let by = format!("trigger {}", decl.name);
                     let checked = async_cx.update(|cx| {
                         let fields = push_fields(&decl.name, fields, item, tip.as_deref())?;

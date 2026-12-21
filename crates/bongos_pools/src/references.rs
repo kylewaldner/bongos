@@ -576,11 +576,15 @@ fn check_trigger(
         On::Push { repository, .. } => {
             check_push_repository(repositories, name, on_line, repository, out);
         }
-        On::Timer(_) | On::AllDone(AllDone::WorkKind(_)) | On::RunEnded { .. } => {}
+        On::Timer(_)
+        | On::AllDone(AllDone::WorkKind(_))
+        | On::RunEnded { .. }
+        | On::Halt
+        | On::Alert { .. } => {}
     }
     match &trigger.action {
         Action::Dispatcher => {}
-        Action::Push { queue, fields } => {
+        Action::Push { queue, fields, .. } => {
             check_trigger_sources(
                 name,
                 "field",

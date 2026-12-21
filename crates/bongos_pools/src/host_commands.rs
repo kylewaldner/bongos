@@ -603,6 +603,8 @@ fn on_json(on: &On) -> Value {
         On::Push { repository, branch } => {
             json!({ "kind": "push", "repository": repository, "branch": branch })
         }
+        On::Halt => json!({ "kind": "halt" }),
+        On::Alert { watcher } => json!({ "kind": "alert", "watcher": watcher }),
     }
 }
 

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::decl::{
     Action, AllDone, ExhaustedAction, FieldType, GuardCheck, On, PoolKind, PoolScope, RunResult,
-    lane_fields, parse_pools, parse_queues, parse_triggers,
+    lane_fields, parse_pools, parse_queues, parse_triggers, parse_triggers_for_tests,
 };
 use crate::schedule::{Schedule, TimeOfDay};
 
@@ -226,8 +226,11 @@ fn trigger_examples_parse() {
             result: RunResult::Failed
         }
     );
-    assert!(matches!(&decls[3].action, Action::Push { queue, fields }
-        if queue == "fixes" && fields["test"] == "literal:see the release check run"));
+    assert!(
+        matches!(&decls[3].action, Action::Push { queue, fields, before, after }
+        if queue == "fixes" && fields["test"] == "literal:see the release check run"
+            && before.is_empty() && after.is_empty())
+    );
     assert_eq!(decls[4].on, On::TaskDone("0193def".to_string()));
     assert_eq!(decls[4].action, Action::Dispatcher);
     assert_eq!(
@@ -414,4 +417,104 @@ fn dedupe_is_accepted_by_the_project_parse() {
     let parsed = parse_queues(DEDUPE_QUEUE).unwrap();
     assert_eq!(parsed.diagnostics, vec![]);
     assert_eq!(parsed.decls[0].dedupe.as_deref(), Some("signature"));
+}
+
+const STOP_PUSH: &str = r#"schema = 1
+[[trigger]]
+name = "on-stop"
+on = "halt"
+action = { push = { queue = "fixes", fields = { run = "run.id", why = "run.failure" }, before = ["run.task"], after = ["run.evidence"] } }
+"#;
+
+#[test]
+fn halt_and_alert_parse_with_the_test_allowance() {
+    let parsed = parse_triggers_for_tests(STOP_PUSH).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert_eq!(parsed.decls[0].on, On::Halt);
+    let Action::Push { before, after, .. } = &parsed.decls[0].action else {
+        panic!("not a push");
+    };
+    assert_eq!(before, &vec!["run.task".to_string()]);
+    assert_eq!(after, &vec!["run.evidence".to_string()]);
+    for on in ["\"alert\"", "{ alert = {} }"] {
+        let text = STOP_PUSH.replace("\"halt\"", on);
+        let parsed = parse_triggers_for_tests(&text).unwrap();
+        assert_eq!(parsed.diagnostics, vec![]);
+        assert_eq!(parsed.decls[0].on, On::Alert { watcher: None });
+    }
+}
+
+#[test]
+fn an_alert_names_its_watcher() {
+    let text = STOP_PUSH.replace("\"halt\"", "{ alert = { watcher = \"stuck\" } }");
+    let parsed = parse_triggers_for_tests(&text).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert_eq!(
+        parsed.decls[0].on,
+        On::Alert {
+            watcher: Some("stuck".to_string())
+        }
+    );
+    let text = STOP_PUSH.replace("\"halt\"", "{ alert = { watcher = \"a\", other = 1 } }");
+    let parsed = parse_triggers_for_tests(&text).unwrap();
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert!(parsed.decls.is_empty());
+}
+
+#[test]
+fn halt_and_alert_are_not_yet_available_without_the_allowance() {
+    for on in ["\"halt\"", "\"alert\""] {
+        let text = STOP_PUSH.replace("\"halt\"", on);
+        let parsed = parse_triggers(&text).unwrap();
+        assert_eq!(parsed.diagnostics.len(), 1);
+        assert_eq!(parsed.diagnostics[0].line, 4);
+        assert!(parsed.diagnostics[0].message.contains("not yet available"));
+        assert!(parsed.decls.is_empty());
+    }
+}
+
+#[test]
+fn a_stop_trigger_refuses_a_workflow_or_dispatcher_action() {
+    for on in ["\"halt\"", "\"alert\""] {
+        for action in ["{ workflow = \"fix\" }", "{ dispatcher = {} }"] {
+            let text =
+                format!("schema = 1\n[[trigger]]\nname = \"s\"\non = {on}\naction = {action}\n");
+            let parsed = parse_triggers_for_tests(&text).unwrap();
+            assert_eq!(parsed.diagnostics.len(), 1, "{parsed:?}");
+            assert_eq!(parsed.diagnostics[0].line, 5);
+            assert!(parsed.decls.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_run_source_is_refused_outside_a_stop_trigger() {
+    let text = "schema = 1\n[[trigger]]\nname = \"t\"\non = { timer = { every = \"1d\" } }\naction = { push = { queue = \"q\", fields = { a = \"run.task\" } } }\n";
+    let parsed = parse_triggers_for_tests(text).unwrap();
+    assert_eq!(parsed.diagnostics.len(), 1, "{parsed:?}");
+    assert_eq!(parsed.diagnostics[0].line, 5);
+    assert!(parsed.diagnostics[0].message.contains("run.task"));
+}
+
+#[test]
+fn a_push_with_before_and_after_parses_and_old_pushes_are_unchanged() {
+    let text = "schema = 1\n[[trigger]]\nname = \"t\"\non = { timer = { every = \"1d\" } }\naction = { push = { queue = \"q\", before = [\"item.a\"], after = [\"item.b\", \"item.c\"] } }\n";
+    let parsed = parse_triggers(text).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert!(
+        matches!(&parsed.decls[0].action, Action::Push { before, after, .. }
+        if before == &["item.a"] && after == &["item.b", "item.c"])
+    );
+    let old = text.replace(
+        ", before = [\"item.a\"], after = [\"item.b\", \"item.c\"]",
+        "",
+    );
+    let parsed = parse_triggers(&old).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert!(
+        matches!(&parsed.decls[0].action, Action::Push { before, after, .. }
+        if before.is_empty() && after.is_empty())
+    );
+    let bad = text.replace("[\"item.a\"]", "\"item.a\"");
+    assert_eq!(parse_triggers(&bad).unwrap().diagnostics.len(), 1);
 }
