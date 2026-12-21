@@ -33,6 +33,7 @@ fn fixes() -> QueueDecl {
         max_attempts: None,
         on_exhausted: ExhaustedAction::Notify,
         unattended: None,
+        dedupe: None,
         key_lines: BTreeMap::new(),
     }
 }

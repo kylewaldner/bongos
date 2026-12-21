@@ -120,8 +120,8 @@ fn task_name(facts: &dyn TaskFacts, link: &Link) -> String {
 /// even if a refusal keeps the pull away. Every item that is not open is `Ended`.
 ///
 /// An `after` entry is satisfied when its task is done or no longer exists, or when its item is
-/// done, closed or missing from `items`. A live fix holds each `before` task that exists, has not
-/// started and was not linked after it started.
+/// done, closed or missing from `items`. A live fix holds each `before` task that exists and has not
+/// started or was not linked after it started; a stopped link holds whatever `started` says.
 pub fn plan(items: &[Item], facts: &dyn TaskFacts) -> FixPlan {
     let by_id: BTreeMap<&str, &Item> = items.iter().map(|item| (item.id.as_str(), item)).collect();
     let mut fix_plan = FixPlan::default();
@@ -177,11 +177,9 @@ pub fn plan(items: &[Item], facts: &dyn TaskFacts) -> FixPlan {
             continue;
         }
         for link in &item.before {
-            if link.kind == LinkKind::Task
-                && !link.started
-                && facts.exists(&link.id)
-                && !facts.started(&link.id)
-            {
+            // A stopped task has started by definition; the fix holds it all the same.
+            let unstarted = link.stopped || (!link.started && !facts.started(&link.id));
+            if link.kind == LinkKind::Task && facts.exists(&link.id) && unstarted {
                 fix_plan
                     .holds
                     .entry(link.id.clone())
