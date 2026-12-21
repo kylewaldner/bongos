@@ -37,8 +37,10 @@ ui.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_buffers_core.workspace = true
 bongos_emacs.workspace = true
 bongos_markdown.workspace = true
+bongos_modes.workspace = true
 bongos_navigation.workspace = true
 bongos_prompts.workspace = true
 bongos_undo_tree.workspace = true

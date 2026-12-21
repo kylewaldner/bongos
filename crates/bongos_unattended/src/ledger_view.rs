@@ -1042,6 +1042,10 @@ impl Render for LedgerView {
 impl Item for LedgerView {
     type Event = ();
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("ledger-mode"))
+    }
+
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         "Ledger".into()
     }

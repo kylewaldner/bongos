@@ -745,3 +745,30 @@ async fn a_closed_notes_record_names_it_and_restores_its_text(cx: &mut TestAppCo
     assert_eq!(env.id(&restored), id);
     assert_eq!(env.text(&restored), "saved words");
 }
+
+#[gpui::test]
+async fn the_mode_indicator_shows_notes_mode_in_a_note(cx: &mut TestAppContext) {
+    let mut env = setup(cx).await;
+    env.cx.update(|_, cx| {
+        bongos_buffers_core::init(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(true);
+            });
+        });
+    });
+    let indicator = env.cx.update(|window, cx| {
+        let indicator = gpui::AppContext::new(cx, bongos_modes::ModeIndicator::new);
+        let status_bar = env.workspace.read(cx).status_bar().clone();
+        status_bar.update(cx, |status_bar, cx| {
+            status_bar.add_right_item(indicator.clone(), window, cx)
+        });
+        indicator
+    });
+    let _view = env.new_note();
+    env.cx.run_until_parked();
+    let text = env
+        .cx
+        .update(|_, cx| indicator.read(cx).text(cx).map(|text| text.to_string()));
+    assert_eq!(text.as_deref(), Some("notes-mode"));
+}
