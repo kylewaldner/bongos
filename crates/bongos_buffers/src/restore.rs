@@ -24,6 +24,12 @@
 //! parse or has an unknown kind is skipped with a warning and the others still come back. The
 //! rows come back oldest first, so the registry's recency is the saved one.
 //!
+//! A file, prompt or surface row that parses but cannot come back now (its file does not open, its
+//! project is remote, its surface type is not registered yet) is kept: each write saves it again
+//! after the live rows, so its unsaved text waits for the next start, until a live buffer of the
+//! same path (or surface kind) takes its place. When the table cannot be read at all, nothing is
+//! restored and nothing is written for the rest of the run, so the saved set is left as it is.
+//!
 //! Recovery files and this table agree through a [`RecoveryLink`] that the session's recovery
 //! store installs. Each row keeps its own copy of a dirty file's unsaved text: recovery files
 //! exist only while the server is on, and reading the text only through them would lose a hidden
@@ -32,7 +38,7 @@
 //! second time.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     future::Future,
     path::{Path, PathBuf},
     rc::Rc,
@@ -165,6 +171,8 @@ pub struct RestoreReport {
     pub restored: Vec<BufferId>,
     /// The rows that were skipped, each with why, as logged.
     pub skipped: Vec<String>,
+    /// The rows that could not come back now and are kept for the next start, each with why.
+    pub kept: Vec<String>,
     /// What the restore echoed.
     pub echoed: Vec<String>,
 }
@@ -184,6 +192,15 @@ struct RestoreState {
     pending: Option<Task<()>>,
     link: Option<Rc<dyn RecoveryLink>>,
     orphans: HashMap<BufferId, Orphan>,
+    /// The saved rows the restore could not bring back, the most recent first, written again
+    /// after the live ones.
+    kept: Vec<StoredRow>,
+    /// The paths whose open a test fails.
+    #[cfg(test)]
+    failing_opens: Vec<String>,
+    /// Whether a test fails the registration of every restored file buffer.
+    #[cfg(test)]
+    failing_registers: bool,
 }
 
 impl Global for RestoreState {}
@@ -275,8 +292,55 @@ pub fn flush(cx: &mut App) -> impl Future<Output = Result<()>> + use<> {
 }
 
 fn write_now(cx: &mut App) -> impl Future<Output = Result<()>> + use<> {
-    let rows = hidden_rows(cx);
+    let mut rows = hidden_rows(cx);
+    if !cx.global::<RestoreState>().kept.is_empty() {
+        // A live buffer of a kept row's path (or surface kind) takes its place for good.
+        let live = live_identities(cx);
+        let state = cx.global_mut::<RestoreState>();
+        state
+            .kept
+            .retain(|row| stored_identity(row).is_none_or(|identity| !live.contains(&identity)));
+        rows.extend(state.kept.iter().cloned());
+    }
     BuffersDb::global(cx).replace(rows)
+}
+
+/// What a saved row stands for, so a kept row and a live buffer of the same thing are one.
+#[derive(Debug, PartialEq, Eq, Hash)]
+enum Identity {
+    Path(String),
+    Surface(String),
+}
+
+fn identity(kind: &str, record: &RestoreRecord) -> Option<Identity> {
+    match record {
+        RestoreRecord::File { path, .. } | RestoreRecord::Prompt { path, .. } => {
+            Some(Identity::Path(path.clone()))
+        }
+        RestoreRecord::Item { kind: item, .. } if kind == surface::SURFACE_KIND => {
+            Some(Identity::Surface(item.clone()))
+        }
+        _ => None,
+    }
+}
+
+fn stored_identity(row: &StoredRow) -> Option<Identity> {
+    let record = serde_json::from_str::<RestoreRecord>(&row.record).ok()?;
+    identity(&row.kind, &record)
+}
+
+/// What every live buffer stands for, shown or hidden.
+fn live_identities(cx: &App) -> HashSet<Identity> {
+    let Some(registry) = live::LiveBuffers::global(cx) else {
+        return HashSet::default();
+    };
+    live::list(cx)
+        .into_iter()
+        .filter_map(|row| {
+            let record = registry.read(cx).kind(row.id)?.restore_record(cx)?;
+            identity(row.kind, &record)
+        })
+        .collect()
 }
 
 /// The rows of every buffer no pane shows, the most recent first. A buffer that records nothing
@@ -373,8 +437,12 @@ pub fn restore(
     let rows = match BuffersDb::global(cx).rows() {
         Ok(rows) => rows,
         Err(error) => {
-            log::error!("could not read the hidden buffers: {error:#}");
-            Vec::new()
+            // Writing now would replace the saved set with this run's: nothing is written.
+            log::error!(
+                "could not read the hidden buffers, so none are restored or saved this run: \
+                 {error:#}"
+            );
+            return Task::ready(RestoreReport::default());
         }
     };
     if rows.is_empty() {
@@ -385,17 +453,29 @@ pub fn restore(
     window.spawn(cx, async move |cx| {
         let mut report = RestoreReport::default();
         let mut gone = Vec::new();
+        let mut kept = Vec::new();
         for row in rows.into_iter().rev() {
-            let parsed = match parse(row) {
+            let parsed = match parse(row.clone()) {
                 Ok(parsed) => parsed,
                 Err(error) => {
                     skip(&mut report, format!("skipping a hidden buffer: {error:#}"));
                     continue;
                 }
             };
+            // An item that cannot be rebuilt (a note whose id is gone) has nothing to wait for;
+            // any other row keeps what it saved for the next start.
+            let keep = parsed.kind != "item";
             match restore_row(parsed, &workspace, &mut gone, cx).await {
                 Ok(Some(id)) => report.restored.push(id),
                 Ok(None) => {}
+                Err(error) if keep => {
+                    let line = format!(
+                        "could not restore a hidden buffer, kept for the next start: {error:#}"
+                    );
+                    log::warn!("{line}");
+                    report.kept.push(line);
+                    kept.push(row);
+                }
                 Err(error) => skip(&mut report, format!("skipping a hidden buffer: {error:#}")),
             }
         }
@@ -404,8 +484,12 @@ pub fn restore(
             cx.update(|_, cx| echo(&workspace, &message, cx)).ok();
             report.echoed.push(message);
         }
+        // The rows were read oldest first; they are saved most recent first.
+        kept.reverse();
         cx.update(|_, cx| {
-            cx.global_mut::<RestoreState>().restored = true;
+            let state = cx.global_mut::<RestoreState>();
+            state.kept = kept;
+            state.restored = true;
             schedule_write(cx);
         })
         .ok();
@@ -506,6 +590,12 @@ async fn restore_file(
     let abs_path = PathBuf::from(&path);
     let fs = cx.update(|_, cx| project.read(cx).fs().clone())?;
     let exists = fs.is_file(&abs_path).await;
+    #[cfg(test)]
+    cx.update(|_, cx| {
+        let failing = cx.global::<RestoreState>().failing_opens.contains(&path);
+        anyhow::ensure!(!failing, "the test fails the open of {path}");
+        Ok(())
+    })??;
     let buffer = if exists {
         let opening = cx.update(|_, cx| {
             project.update(cx, |project, cx| project.open_local_buffer(&abs_path, cx))
@@ -533,9 +623,15 @@ async fn restore_file(
         Some(text)
     })?;
     let id = cx.update(|window, cx| {
+        #[cfg(test)]
+        if cx.global::<RestoreState>().failing_registers {
+            return None;
+        }
         let pane = workspace.read(cx).active_pane().clone();
         kinds::file::register_hidden(workspace, &pane, buffer.clone(), cursor_offset, window, cx)
     })?;
+    // Only a registered buffer keeps the text: until then recovery keeps its own copy.
+    let id = id.with_context(|| format!("the buffer of {path} could not be registered"))?;
     if let (Some(key), Some(text)) = (recovery_key.as_ref(), restored_text.as_ref()) {
         cx.update(|_, cx| {
             if let Some(link) = recovery_link(cx) {
@@ -545,19 +641,17 @@ async fn restore_file(
     }
     if !exists {
         gone.push(path.clone());
-        if let Some(id) = id {
-            cx.update(|_, cx| {
-                cx.global_mut::<RestoreState>().orphans.insert(
-                    id,
-                    Orphan {
-                        path,
-                        buffer: buffer.downgrade(),
-                    },
-                );
-            })?;
-        }
+        cx.update(|_, cx| {
+            cx.global_mut::<RestoreState>().orphans.insert(
+                id,
+                Orphan {
+                    path,
+                    buffer: buffer.downgrade(),
+                },
+            );
+        })?;
     }
-    Ok(id)
+    Ok(Some(id))
 }
 
 #[cfg(test)]

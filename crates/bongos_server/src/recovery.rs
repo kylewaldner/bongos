@@ -345,6 +345,13 @@ impl RecoveryStore {
         }
     }
 
+    /// Records that a restore of hidden buffers brought `text` back under `key`, without deleting
+    /// the leftover files the way [`RecoveryLink::restored`] does, so the offer's own filter runs.
+    #[cfg(test)]
+    pub(crate) fn note_restored(&mut self, key: &str, text: &str) {
+        self.restored.push((key.to_string(), text.to_string()));
+    }
+
     #[cfg(test)]
     pub(crate) fn set_before_rename(&self, hook: Option<BeforeRename>) {
         *self.before_rename.lock().unwrap_or_else(|e| e.into_inner()) = hook;

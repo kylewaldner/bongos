@@ -497,6 +497,43 @@ async fn test_a_restore_error_keeps_the_file(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn test_a_text_restored_hidden_is_not_offered_again(cx: &mut TestAppContext) {
+    let (app_state, harness) = init_test(cx).await;
+    leave_file(
+        &harness,
+        "a",
+        &record(Some(path!("/root/a.txt")), "restored a\n", None),
+    );
+    leave_file(&harness, "u", &record(None, "scratch notes", None));
+    // The restore of hidden buffers brought back the text of "a", and no text of "u".
+    cx.update(|cx| {
+        RecoveryStore::global(cx)
+            .expect("the store")
+            .update(cx, |store, _| {
+                store.note_restored("a", "restored a\n");
+                store.note_restored("u", "other notes");
+            })
+    });
+
+    let window = start(&app_state, &harness, cx).await;
+    assert_eq!(
+        open_question(&window, cx).as_deref(),
+        Some("Recover 1 unsaved buffer? [untitled] "),
+        "only the copy no restore brought back is offered"
+    );
+    assert_eq!(
+        file_names(&data_dir(&harness).offered_dir()),
+        vec!["u.json"],
+        "the restored copy is dropped"
+    );
+    answer(&window, "y", cx);
+    assert_eq!(
+        shown(&window, cx),
+        vec![(None, "scratch notes".to_string(), true)]
+    );
+}
+
+#[gpui::test]
 async fn test_yes_with_the_server_off_keeps_the_files(cx: &mut TestAppContext) {
     let (app_state, harness) = init_test(cx).await;
     leave_file(&harness, "u", &record(None, "scratch notes", None));

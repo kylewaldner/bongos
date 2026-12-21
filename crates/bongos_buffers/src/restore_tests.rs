@@ -1,6 +1,6 @@
 //! Tests of the session restore of hidden buffers, each on its own in-memory database.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, path::Path, rc::Rc};
 
 use anyhow::{Result, anyhow};
 use bongos_buffers_core::{
@@ -8,6 +8,7 @@ use bongos_buffers_core::{
     surface::{self, Side, SurfaceSize, SurfaceSpec, SurfaceView},
 };
 use bongos_buffers_model::{ModeName, RestoreRecord, ShowRule};
+use db::sqlez::thread_safe_connection::ThreadSafeConnection;
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, FocusHandle,
     Focusable, Global, IntoElement, Render, SharedString, Task, TestAppContext, VisualTestContext,
@@ -22,7 +23,8 @@ use workspace::{
 };
 
 use super::{
-    BuffersDb, RestoreReport, RestoreState, StoredRow, WRITE_DEBOUNCE, flush, gone_message, restore,
+    BuffersDb, RecoveryLink, RestoreReport, RestoreState, StoredRow, WRITE_DEBOUNCE, flush,
+    gone_message, restore, set_recovery_link,
 };
 use crate::{
     ScratchBuffers,
@@ -217,6 +219,23 @@ async fn world_with(
     set_restore_unsaved(cx, restore_unsaved);
     let db = cx.update(|cx| BuffersDb::global(cx));
     db.replace(rows).await.expect("the rows are written");
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window holds a workspace");
+    let cx = VisualTestContext::from_window(window.into(), cx);
+    World { workspace, db, cx }
+}
+
+/// A second start of the app in `cx`, on the database of the first one, with `files` under `/root`.
+async fn restarted(
+    cx: &mut TestAppContext,
+    connection: ThreadSafeConnection,
+    files: serde_json::Value,
+) -> World {
+    let project = app(cx, files).await;
+    cx.update(|cx| cx.set_global(db::AppDatabase(connection)));
+    let db = cx.update(|cx| BuffersDb::global(cx));
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
     let workspace = window
         .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
@@ -508,8 +527,8 @@ async fn recency_order_survives_restore(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_killed_buffer_does_not_return(cx: &mut TestAppContext) {
-    let mut world = world(cx, Vec::new()).await;
+async fn a_killed_buffer_does_not_return(cx_a: &mut TestAppContext, cx_b: &mut TestAppContext) {
+    let mut world = world(cx_a, Vec::new()).await;
     world.restore().await;
     let kept = world.add_note(1, "kept");
     let killed = world.add_note(2, "killed");
@@ -520,6 +539,22 @@ async fn a_killed_buffer_does_not_return(cx: &mut TestAppContext) {
     let stored = world.stored();
     assert_eq!(stored, vec![note_row(1)]);
     assert!(world.rows().iter().any(|row| row.id == kept));
+
+    // At the next start the killed note stays away, though it still exists.
+    let mut next = restarted(cx_b, world.db.0.clone(), json!({})).await;
+    next.cx.update(|_, cx| {
+        let notes = &mut cx.default_global::<Notes>().0;
+        notes.insert(1, "kept".to_string());
+        notes.insert(2, "killed".to_string());
+    });
+    let report = next.restore().await;
+    assert_eq!(report.restored.len(), 1, "{report:?}");
+    let names: Vec<String> = next
+        .rows()
+        .into_iter()
+        .map(|row| row.name.to_string())
+        .collect();
+    assert_eq!(names, vec!["kept"]);
 }
 
 #[gpui::test]
@@ -724,4 +759,177 @@ async fn a_hidden_note_survives_a_restart(cx_a: &mut TestAppContext, cx_b: &mut 
     let rows = cx.update(|_, cx| live::list(cx));
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].name.as_ref(), "four");
+}
+
+/// Renames a table of `db`, so a read of the hidden buffers fails while it is away.
+async fn rename_table(db: &BuffersDb, from: &str, to: &str) {
+    let sql = format!("ALTER TABLE {from} RENAME TO {to}");
+    db.0.write(move |connection| connection.exec(&sql)?())
+        .await
+        .expect("the table is renamed");
+}
+
+#[gpui::test]
+async fn a_table_that_cannot_be_read_is_left_as_it_is(cx: &mut TestAppContext) {
+    let saved = vec![note_row(1), file_row("/root/a.txt", Some("edited a\n"))];
+    let mut world = world(cx, saved.clone()).await;
+    rename_table(&world.db, "hidden_buffers", "hidden_buffers_away").await;
+    let report = world.restore().await;
+    assert_eq!(report, RestoreReport::default());
+    let restored = world
+        .cx
+        .update(|_, cx| cx.global::<RestoreState>().restored);
+    assert!(!restored, "a read error does not start the writes");
+
+    // The table readable again, neither a change nor the quit's flush replaces the saved set.
+    rename_table(&world.db, "hidden_buffers_away", "hidden_buffers").await;
+    world.add_note(2, "new");
+    world.cx.executor().advance_clock(WRITE_DEBOUNCE);
+    world.cx.run_until_parked();
+    world.flush().await;
+    assert_eq!(world.stored(), saved);
+}
+
+#[gpui::test]
+async fn a_file_row_that_cannot_open_now_is_kept_for_the_next_start(
+    cx_a: &mut TestAppContext,
+    cx_b: &mut TestAppContext,
+) {
+    let a = file_row("/root/a.txt", Some("edited a\n"));
+    let b = file_row("/root/b.txt", Some("edited b\n"));
+    let mut world = world(cx_a, vec![a.clone(), b.clone()]).await;
+    world.cx.update(|_, cx| {
+        cx.global_mut::<RestoreState>()
+            .failing_opens
+            .push("/root/a.txt".to_string())
+    });
+    let report = world.restore().await;
+    assert_eq!(report.restored.len(), 1, "{report:?}");
+    assert!(report.skipped.is_empty(), "{report:?}");
+    assert_eq!(report.kept.len(), 1, "{report:?}");
+    assert!(report.kept[0].contains("/root/a.txt"), "{report:?}");
+
+    // Written back, the row that did not open is kept after the live one, unsaved text and all.
+    world.flush().await;
+    assert_eq!(world.stored(), vec![b.clone(), a.clone()]);
+
+    // At the next start it opens and its text is back.
+    let mut next = restarted(
+        cx_b,
+        world.db.0.clone(),
+        json!({ "a.txt": "disk a\n", "b.txt": "disk b\n" }),
+    )
+    .await;
+    let report = next.restore().await;
+    assert_eq!(report.restored.len(), 2, "{report:?}");
+    assert!(report.kept.is_empty(), "{report:?}");
+    let mut texts: Vec<String> = next
+        .rows()
+        .into_iter()
+        .map(|row| next.file_text(row.id).0)
+        .collect();
+    texts.sort();
+    assert_eq!(texts, vec!["edited a\n", "edited b\n"]);
+}
+
+#[gpui::test]
+async fn a_kept_row_gives_way_to_a_live_buffer_of_its_path(cx: &mut TestAppContext) {
+    let a = file_row("/root/a.txt", Some("edited a\n"));
+    let mut world = world(cx, vec![a.clone()]).await;
+    world.cx.update(|_, cx| {
+        cx.global_mut::<RestoreState>()
+            .failing_opens
+            .push("/root/a.txt".to_string())
+    });
+    let report = world.restore().await;
+    assert_eq!(report.kept.len(), 1, "{report:?}");
+    world.flush().await;
+    assert_eq!(world.stored(), vec![a.clone()]);
+
+    // The user opens the file again: its live buffer is what the session keeps.
+    let workspace = world.workspace.clone();
+    let project = world
+        .workspace
+        .read_with(&world.cx, |workspace, _| workspace.project().clone());
+    let opening = world.cx.update(|_, cx| {
+        project.update(cx, |project, cx| {
+            project.open_local_buffer(Path::new("/root/a.txt"), cx)
+        })
+    });
+    let buffer = opening.await.expect("the file opens");
+    let id = world.cx.update(|window, cx| {
+        let pane = workspace.read(cx).active_pane().clone();
+        crate::kinds::file::register_hidden(&workspace, &pane, buffer, 0, window, cx)
+            .expect("the buffer registers")
+    });
+    world.flush().await;
+    assert_eq!(world.stored(), vec![file_row("/root/a.txt", None)]);
+
+    // Killed, it does not bring the old kept text back.
+    world.cx.update(|_, cx| live::remove(id, cx));
+    world.flush().await;
+    assert!(world.stored().is_empty(), "{:?}", world.stored());
+}
+
+/// A recovery link that remembers what the restore told it.
+struct TestLink(Rc<RefCell<Vec<(String, String)>>>);
+
+impl RecoveryLink for TestLink {
+    fn key_for(&self, _: &Path, _: &App) -> Option<String> {
+        None
+    }
+
+    fn restored(&self, key: &str, text: &str, _: &mut App) {
+        self.0
+            .borrow_mut()
+            .push((key.to_string(), text.to_string()));
+    }
+}
+
+fn link(world: &mut World) -> Rc<RefCell<Vec<(String, String)>>> {
+    let told = Rc::new(RefCell::new(Vec::new()));
+    let link = TestLink(told.clone());
+    world
+        .cx
+        .update(|_, cx| set_recovery_link(Some(Rc::new(link)), cx));
+    told
+}
+
+fn keyed(row: StoredRow, key: &str) -> StoredRow {
+    StoredRow {
+        recovery_key: Some(key.to_string()),
+        ..row
+    }
+}
+
+#[gpui::test]
+async fn a_restored_text_tells_recovery(cx: &mut TestAppContext) {
+    let a = keyed(file_row("/root/a.txt", Some("edited a\n")), "a-key");
+    let mut world = world(cx, vec![a]).await;
+    let told = link(&mut world);
+    let report = world.restore().await;
+    assert_eq!(report.restored.len(), 1, "{report:?}");
+    assert_eq!(
+        *told.borrow(),
+        vec![("a-key".to_string(), "edited a\n".to_string())]
+    );
+}
+
+#[gpui::test]
+async fn a_buffer_that_does_not_register_keeps_its_recovery_file(cx: &mut TestAppContext) {
+    let a = keyed(file_row("/root/a.txt", Some("edited a\n")), "a-key");
+    let mut world = world(cx, vec![a.clone()]).await;
+    let told = link(&mut world);
+    world
+        .cx
+        .update(|_, cx| cx.global_mut::<RestoreState>().failing_registers = true);
+    let report = world.restore().await;
+    assert!(report.restored.is_empty(), "{report:?}");
+    assert_eq!(report.kept.len(), 1, "{report:?}");
+    assert!(
+        told.borrow().is_empty(),
+        "recovery still keeps the only safe copy of the text"
+    );
+    world.flush().await;
+    assert_eq!(world.stored(), vec![a], "the row is kept with its key");
 }
