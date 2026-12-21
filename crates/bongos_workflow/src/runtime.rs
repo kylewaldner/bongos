@@ -85,7 +85,8 @@ use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
 use crate::env_waits::{NodeGo, StartGateQueue, WaitDue};
 use crate::fan_placement::{self, FanNews, FanPlacement, FanSpec, Placed};
 use crate::gate_policy::{
-    BY_POLICY, GateClose, GateFacts, GateRuleSource, UNATTENDED_REASON, closing_rule,
+    BY_POLICY, GateClose, GateFacts, GateRuleSource, RunEndClose, UNATTENDED_REASON, closing_rule,
+    run_end_close,
 };
 use crate::graph_edits::{
     GRAPH_EDITS_OFF, GraphEditReceipt, graph_edit_fields, refs_of_others, refused_detail,
@@ -917,7 +918,10 @@ pub enum Settlement {
     /// End it failed with this failure.
     Fail(Failure),
     /// Open a gate on `key` (a key of no node, so the scheduler never walks it) and wait on Kyle;
-    /// once it closes, the scheduler offers the end again and the engine settles it again.
+    /// once it closes, the scheduler offers the end again and the engine settles it again. With
+    /// the run's project's unattended approvals on it does not ask
+    /// ([`crate::gate_policy::run_end_close`]): `@merge` and `@todo` open and close in one write,
+    /// and `@refused` and `@deploy` end the run failed instead.
     Wait { key: NodeKey, question: String },
     /// Wait on the environment as a whole (`EnvWaitStarted` with no key): a check of the run's
     /// success end could not decide. Once the wait clears the engine settles it again, from the
@@ -1052,6 +1056,23 @@ impl<R: Runner> Runtime<R> {
             facts,
             &key.node,
             unattended.as_deref(),
+        )
+    }
+
+    /// How the run-end gate about to open on `key` of run `index` is settled without asking
+    /// ([`run_end_close`]); `None` when it asks: no source, the run's project not switched on, the
+    /// run's record not read, or nothing closes it.
+    fn run_end_policy(&self, index: usize, key: &NodeKey, question: &str) -> Option<RunEndClose> {
+        let source = self.gate_rules.as_ref()?;
+        let run = &self.runs[index];
+        let unattended = source.unattended(&run.id)?;
+        let facts = run.binding.as_ref()?.setup.gate.as_ref()?;
+        run_end_close(
+            &source.rules(&run.id),
+            facts,
+            &key.node,
+            question,
+            Some(&unattended),
         )
     }
 
@@ -1398,6 +1419,10 @@ impl<R: Runner> Runtime<R> {
                 "run {id} is not waiting to end succeeded"
             )));
         }
+        let run_end = match &settlement {
+            Settlement::Wait { key, question } => self.run_end_policy(index, key, question),
+            _ => None,
+        };
         let run = &mut self.runs[index];
         match settlement {
             Settlement::Succeed => run.append(Event::Ended {
@@ -1410,11 +1435,29 @@ impl<R: Runner> Runtime<R> {
                 failure: Some(failure),
                 note,
             }),
-            Settlement::Wait { key, question } => run.append(Event::GateOpened {
-                key,
-                question,
-                person_only: false,
-            }),
+            Settlement::Wait { key, question } => {
+                let opened = Event::GateOpened {
+                    key: key.clone(),
+                    question: question.clone(),
+                    person_only: false,
+                };
+                match run_end {
+                    None => run.append(opened),
+                    // Closed by policy: the scheduler offers the end again, as after a person's
+                    // approval.
+                    Some(RunEndClose::Close(close)) => {
+                        run.append_all(policy_close(opened, key, question, close));
+                        self.hold(index);
+                        self.requeue(index);
+                        return Ok(());
+                    }
+                    Some(RunEndClose::Fail(reason, text)) => run.append(Event::Ended {
+                        state: record::EndState::Failed,
+                        failure: Some(Failure::new(reason, None, text)),
+                        note,
+                    }),
+                }
+            }
             Settlement::EnvWait(wait) => run.append(Event::EnvWaitStarted { key: None, wait }),
         }
         self.hold(index);
@@ -2778,27 +2821,7 @@ impl<R: Runner> Runtime<R> {
                     // ends after the open alone replays as an open gate that asks. An unattended
                     // close also records the decision, for a person to review later.
                     Some(close) => {
-                        let mut events = vec![opened];
-                        events.push(Event::GateClosed {
-                            key: key.clone(),
-                            by: BY_POLICY.to_string(),
-                            edit: None,
-                            comment: Some(close.comment.clone()),
-                        });
-                        if close.unattended {
-                            events.push(Event::DecisionRecorded {
-                                key,
-                                decision_id: bongos_work_model::new_id(),
-                                decision: bongos_workflow_model::record::DecisionEntry {
-                                    question,
-                                    options: vec!["approve".to_string(), "cancel".to_string()],
-                                    default: "approve".to_string(),
-                                    why: UNATTENDED_REASON.to_string(),
-                                },
-                                resumes: false,
-                            });
-                        }
-                        self.runs[index].append_all(events)
+                        self.runs[index].append_all(policy_close(opened, key, question, close))
                     }
                     None => self.runs[index].append(opened),
                 }
@@ -4610,6 +4633,35 @@ impl<R: Runner> Runtime<R> {
             })?;
         Ok(true)
     }
+}
+
+/// The events of a gate closed by policy: `opened`, its close by [`BY_POLICY`] with `close`'s
+/// comment and, for an unattended close, the decision a person reviews later. They are appended in
+/// one write, so a log that ends after the open alone replays as an open gate that asks.
+fn policy_close(opened: Event, key: NodeKey, question: String, close: GateClose) -> Vec<Event> {
+    let mut events = vec![
+        opened,
+        Event::GateClosed {
+            key: key.clone(),
+            by: BY_POLICY.to_string(),
+            edit: None,
+            comment: Some(close.comment),
+        },
+    ];
+    if close.unattended {
+        events.push(Event::DecisionRecorded {
+            key,
+            decision_id: bongos_work_model::new_id(),
+            decision: bongos_workflow_model::record::DecisionEntry {
+                question,
+                options: vec!["approve".to_string(), "cancel".to_string()],
+                default: "approve".to_string(),
+                why: UNATTENDED_REASON.to_string(),
+            },
+            resumes: false,
+        });
+    }
+    events
 }
 
 /// Whether a run whose state is `state` is held at its success end by its verification
