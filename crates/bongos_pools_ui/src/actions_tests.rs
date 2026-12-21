@@ -327,6 +327,7 @@ fn queue_data() -> QueueData {
             queue_item(3, ItemState::Open, "cargo doc"),
         ],
         max_attempts: 3,
+        reasons: Default::default(),
     }
 }
 
