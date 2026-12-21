@@ -173,3 +173,25 @@ fn a_row_draws_its_branch_lines_with_the_links_the_lanes_published() {
     );
     assert!(row_with(Vec::new()).branch_lines().is_empty());
 }
+
+#[test]
+fn a_lost_hosted_job_and_its_second_round_show_in_the_branch_lines() {
+    let events = vec![Event::FanPlaced {
+        fan: NodeKey::new("split", 1),
+        request: "f1".to_string(),
+        keys: vec![each(0), each(1), each(2)],
+    }];
+    let row = row_with(branch_jobs(&events, &|_, _| None));
+    let retries = crate::runs_panel::HostedBranchRetries(
+        [(("f1".to_string(), 0), None), (("f1".to_string(), 1), Some(2))].into(),
+    );
+    let rows = retries.apply(vec![row]);
+    assert_eq!(
+        rows[0].branch_lines(),
+        vec![
+            "branch  each  0  lost, running again",
+            "branch  each  1  lost, running again (round 2)",
+            "branch  each  2  running in a hosted job",
+        ]
+    );
+}

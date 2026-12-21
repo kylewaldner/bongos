@@ -10,7 +10,7 @@ use bongos_hosted_model::note::HostedRun;
 use bongos_hosted_model::plan::fixtures::{Fixture, host_is_project, private_with_host};
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_project_repo_model::{DeclaredRepository, declared_repositories};
-use bongos_workflow_model::EnvEdit;
+use bongos_workflow_model::{EnvEdit, FailureReason};
 use serde_json::json;
 
 use crate::dispatch::{PassWrite, Records, Stored};
@@ -502,7 +502,7 @@ fn a_missing_head_is_repository_unavailable() {
             .failure
             .as_ref()
             .map(|failure| failure.reason.as_str()),
-        Some("RepositoryUnavailable")
+        Some(FailureReason::RepositoryUnavailable.label())
     );
     assert_eq!(result.branch_ref, None);
     assert_eq!(result.result, None);

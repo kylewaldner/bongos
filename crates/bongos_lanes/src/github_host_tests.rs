@@ -994,6 +994,50 @@ fn a_full_fan_out_cap_waits_only_when_an_index_waits() {
 }
 
 #[test]
+fn a_demand_that_does_not_fit_the_fan_out_cap_whole_names_the_cap() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::fan::{IndexState, branch_list, request_record};
+
+    let mut request = two_dispatched_fan_request();
+    let items: Vec<serde_json::Value> = (0..10)
+        .map(|i| serde_json::json!(format!("item {i}")))
+        .collect();
+    request.branch_list = branch_list(&items);
+    request.items = items;
+    request.indexes = (0..10)
+        .map(|i| {
+            if i < 6 {
+                IndexState::Dispatched(1)
+            } else {
+                IndexState::Requested
+            }
+        })
+        .collect();
+    let key = request_record(&request.id());
+    let body = request.to_toml_string();
+    let mut settings = HostedSettings::default();
+    settings.caps.fan_out = 8;
+    settings.caps.total = 20;
+    // Six live under a cap of eight, and four wanted: 6 + 4 passes 8, so it waits whole.
+    let view = hosted_view_of([(&key, body.as_str())], &[], &settings, &[]);
+    assert!(view.waits.contains(&HostedWait::FanCapFull {
+        name: "fan-out".into()
+    }));
+    // Two wanted fit under the cap, so nothing waits.
+    request.indexes[8] = IndexState::Local;
+    request.indexes[9] = IndexState::Local;
+    let body = request.to_toml_string();
+    let view = hosted_view_of([(&key, body.as_str())], &[], &settings, &[]);
+    assert!(
+        !view
+            .waits
+            .iter()
+            .any(|wait| matches!(wait, HostedWait::FanCapFull { .. }))
+    );
+}
+
+#[test]
 fn a_runs_listing_error_leaves_out_the_fan_out_wait_too() {
     use crate::dry_run::HostedWait;
     use crate::github_host::desktop_hosted_view;

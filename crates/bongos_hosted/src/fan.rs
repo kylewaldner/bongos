@@ -392,6 +392,7 @@ impl<'a> Driver<'a> {
         id: &str,
         run: &str,
         attempt: u32,
+        driver: Option<HostedRun>,
         local_branch: Box<dyn Fn(u32) -> String>,
     ) -> Result<Vec<Value>, String> {
         let key = request_record(id);
@@ -399,7 +400,7 @@ impl<'a> Driver<'a> {
             .store
             .read_fresh(std::slice::from_ref(&key))
             .map_err(|error| format!("request {id}: not read: {error}"))?;
-        let request = parse_stored(&records, &key, FanRequest::parse)
+        let mut request = parse_stored(&records, &key, FanRequest::parse)
             .ok_or_else(|| format!("request {id}: missing"))?
             .map_err(|error| format!("request {id}: unreadable: {error}"))?;
         if request.run != run || request.attempt != attempt {
@@ -416,6 +417,20 @@ impl<'a> Driver<'a> {
         });
         if !open {
             return Err(format!("request {id}: no index is left for a hosted job"));
+        }
+        // The restarted job is the request's driver now, and its age counts from the adoption:
+        // the dispatcher's clean-up must not see the old driver's run end and the request old.
+        if let Some(driver) = driver.filter(|driver| *driver != request.driver) {
+            let version = records.get(&key).map(|stored| stored.version.clone());
+            request.driver = driver;
+            request.created_at = self.clock.now();
+            self.store
+                .swap(vec![PassWrite {
+                    key: key.clone(),
+                    expected: version,
+                    body: request.to_toml_string(),
+                }])
+                .map_err(|error| format!("request {id}: not taken over: {error}"))?;
         }
         let items = request.items.clone();
         self.fans.entry(id.to_string()).or_insert(Fan {

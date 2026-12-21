@@ -103,6 +103,36 @@ impl HostedBranchLinks {
     }
 }
 
+/// The placed branches whose hosted job was lost and run again, by the request they were placed
+/// under and their index: the round of the second attempt, `None` while it waits for one. Set by
+/// whatever reads the lanes' progress, read by the Runs panel; the driver's retry rounds are not
+/// in the run's log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostedBranchRetries(pub std::collections::BTreeMap<(String, u32), Option<u32>>);
+
+impl gpui::Global for HostedBranchRetries {}
+
+impl HostedBranchRetries {
+    pub fn set(retries: std::collections::BTreeMap<(String, u32), Option<u32>>, cx: &mut gpui::App) {
+        cx.set_global(Self(retries));
+    }
+
+    /// `rows` with each retried branch that the run's log still shows as placed marked.
+    pub fn apply(&self, mut rows: Vec<RunRow>) -> Vec<RunRow> {
+        for job in rows.iter_mut().flat_map(|row| row.branches.iter_mut()) {
+            let Some((_, index)) = job.key.branch.last() else {
+                continue;
+            };
+            if job.stage == BranchStage::Placed
+                && let Some(round) = self.0.get(&(job.request.clone(), *index))
+            {
+                job.stage = BranchStage::Retrying { round: *round };
+            }
+        }
+        rows
+    }
+}
+
 impl RunRow {
     /// The rows of every run `lifecycle` shows (those it drives, then those it reads for another
     /// process), in start order.
@@ -255,6 +285,9 @@ pub fn env_wait_text(state: &RunState) -> Option<String> {
 pub enum BranchStage {
     /// Placed in a hosted job.
     Placed,
+    /// Its hosted job was lost and the driver gave it another round, which is not in the run's
+    /// log; `round` is the round it runs in, `None` while it waits for the next one.
+    Retrying { round: Option<u32> },
     /// Its job was lost (`lost`) or given back; it starts again here, as a first try.
     Returned { lost: bool, reason: String },
     /// The run runs it itself.
@@ -283,6 +316,10 @@ impl BranchJob {
     pub fn state_text(&self) -> String {
         match &self.stage {
             BranchStage::Placed => "running in a hosted job".to_string(),
+            BranchStage::Retrying { round: None } => "lost, running again".to_string(),
+            BranchStage::Retrying { round: Some(round) } => {
+                format!("lost, running again (round {round})")
+            }
             BranchStage::Returned { lost: true, reason } if !reason.is_empty() => {
                 format!("lost, running again ({reason})")
             }

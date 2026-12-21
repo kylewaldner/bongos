@@ -2393,7 +2393,20 @@ pub(crate) fn hosted_view_of<'a>(
             live: fan_jobs,
             cap: settings.caps.fan_out,
         };
-        if usage.live >= usage.cap && !bongos_hosted::fan_pass::demands(&fans).is_empty() {
+        // The plan's all-or-nothing rule: a demand waits when the live jobs and its own
+        // size together pass the cap, and one that starts counts for the demands after it.
+        let mut simulated = fan_jobs;
+        let mut total_used = total.live;
+        let mut over_cap = false;
+        for demand in bongos_hosted::fan_pass::demands(&fans) {
+            if simulated + demand.wanted > usage.cap {
+                over_cap = true;
+            } else if total_used + demand.wanted <= settings.caps.total {
+                simulated += demand.wanted;
+                total_used += demand.wanted;
+            }
+        }
+        if over_cap {
             waits.push(HostedWait::FanCapFull {
                 name: usage.name.clone(),
             });
@@ -2497,6 +2510,30 @@ pub(crate) fn branch_links(
         .collect()
 }
 
+/// The branches whose hosted job was lost and given another round, by request and index: the
+/// round they run in again, `None` while they wait for it.
+pub(crate) fn branch_retries(
+    progress: &[(bongos_lanes_model::LaneId, Progress)],
+) -> BTreeMap<(String, u32), Option<u32>> {
+    use bongos_lanes_model::BranchState;
+    progress
+        .iter()
+        .flat_map(|(_, progress)| &progress.fans)
+        .flat_map(|fan| {
+            fan.indexes.iter().filter_map(|index| {
+                let round = match index.state {
+                    BranchState::Retry => None,
+                    BranchState::Dispatched | BranchState::Running if index.round > Some(1) => {
+                        index.round
+                    }
+                    _ => return None,
+                };
+                Some(((fan.request.clone(), index.index), round))
+            })
+        })
+        .collect()
+}
+
 /// Sets the globals the Lanes view, the dry run, the worked-on section and the Runs panel read.
 pub fn publish_hosted_view(view: HostedView, cx: &mut App) {
     crate::lanes_rows::HostedReadProvenance::set(view.provenance.unwrap_or(Provenance::Live), cx);
@@ -2504,6 +2541,7 @@ pub fn publish_hosted_view(view: HostedView, cx: &mut App) {
     crate::dry_run::HostedWaits::set(view.waits, cx);
     crate::remote_claims::HeldTasks::set(view.held, cx);
     bongos_workflow::runs_panel::HostedBranchLinks::set(branch_links(&view.progress), cx);
+    bongos_workflow::runs_panel::HostedBranchRetries::set(branch_retries(&view.progress), cx);
     crate::remote_claims::HostedLaneProgress::set(view.progress, cx);
     bongos_workflow::runs_panel::HostedRunInfos::set(view.runs, cx);
 }

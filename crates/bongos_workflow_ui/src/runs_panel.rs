@@ -63,6 +63,10 @@ impl RunsPanel {
             Some(infos) => infos.apply(rows),
             None => rows,
         };
+        let rows = match cx.try_global::<bongos_workflow::runs_panel::HostedBranchRetries>() {
+            Some(retries) => retries.apply(rows),
+            None => rows,
+        };
         match cx.try_global::<bongos_workflow::runs_panel::HostedBranchLinks>() {
             Some(links) => links.apply(rows),
             None => rows,

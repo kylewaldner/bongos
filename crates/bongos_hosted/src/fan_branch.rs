@@ -252,7 +252,7 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
         Ok(Some(head)) => head,
         Ok(None) => {
             let failure = Failure {
-                reason: format!("{:?}", FailureReason::RepositoryUnavailable),
+                reason: FailureReason::RepositoryUnavailable.label().to_string(),
                 detail: format!(
                     "the head ref {} is not on the code repository",
                     head_ref(id)

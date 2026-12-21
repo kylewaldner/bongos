@@ -682,7 +682,13 @@ impl RunWorker<'_> {
             Err(format!("request {} is being ended", fan.request))
         } else {
             self.driver
-                .adopt(&fan.request, &fan.run, fan.attempt, local_branch)
+                .adopt(
+                &fan.request,
+                &fan.run,
+                fan.attempt,
+                self.config.driver.clone(),
+                local_branch,
+            )
         };
         match adopted {
             Ok(items) => self.track(

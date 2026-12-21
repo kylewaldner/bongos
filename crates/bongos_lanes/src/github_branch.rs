@@ -488,7 +488,7 @@ impl BranchHost for HostBranch {
             DetachedOutcome::Finished(done) => NodeOutcome::Finished {
                 result: done.result,
                 failure: done.failure.map(|failure| Failure {
-                    reason: format!("{:?}", failure.reason),
+                    reason: failure.reason.label().to_string(),
                     detail: failure.detail,
                 }),
                 cost_usd: done.cost_usd,

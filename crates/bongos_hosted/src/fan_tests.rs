@@ -1242,17 +1242,38 @@ fn fan_adopt_takes_up_only_its_own_attempt_with_an_index_left_to_run() {
     let id = placed(&mut driver(&fake), 3);
     let branch = || -> Box<dyn Fn(u32) -> String> { Box::new(|index| format!("fan/{index}")) };
 
-    let other_attempt = driver(&fake).adopt(&id, "run-one", 2, branch());
+    let other_attempt = driver(&fake).adopt(&id, "run-one", 2, None, branch());
     assert!(other_attempt.unwrap_err().contains("attempt 1"));
-    let other_run = driver(&fake).adopt(&id, "run-two", 1, branch());
+    let other_run = driver(&fake).adopt(&id, "run-two", 1, None, branch());
     assert!(other_run.unwrap_err().contains("run run-one"));
     assert_eq!(
-        driver(&fake).adopt(&id, "run-one", 1, branch()),
+        driver(&fake).adopt(&id, "run-one", 1, None, branch()),
         Ok(items(3))
     );
 
     let canceled = cancel_all(&fake.request(&id));
     fake.put(request_record(&id), canceled.to_toml_string());
-    let ended = driver(&fake).adopt(&id, "run-one", 1, branch());
+    let ended = driver(&fake).adopt(&id, "run-one", 1, None, branch());
     assert!(ended.unwrap_err().contains("no index is left"));
+}
+
+#[test]
+fn fan_adopt_records_the_restarted_job_as_driver_and_restarts_the_age() {
+    let fake = Fake::new();
+    let id = placed(&mut driver(&fake), 3);
+    assert_eq!(fake.request(&id).driver.run_id, "4242");
+    fake.now.set(NOW + 100_000);
+    let restarted = HostedRun {
+        run_id: "5555".to_string(),
+        attempt: 1,
+        url: "https://example.invalid/runs/5555".to_string(),
+    };
+    let branch: Box<dyn Fn(u32) -> String> = Box::new(|index| format!("fan/{index}"));
+    assert_eq!(
+        driver(&fake).adopt(&id, "run-one", 1, Some(restarted.clone()), branch),
+        Ok(items(3))
+    );
+    let request = fake.request(&id);
+    assert_eq!(request.driver, restarted);
+    assert_eq!(request.created_at, NOW + 100_000);
 }
