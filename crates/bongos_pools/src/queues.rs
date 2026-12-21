@@ -1415,6 +1415,16 @@ impl Queues {
         })
     }
 
+    /// Whether `queues.links` is on for these queues.
+    pub fn links_on(&self) -> bool {
+        self.links_on
+    }
+
+    /// The pick graph the task source gives now, if there is a source and it has a graph.
+    pub fn task_graph(&self) -> Option<Arc<PickGraph>> {
+        self.tasks.as_ref().and_then(|source| source())
+    }
+
     /// The project these queues belong to.
     pub fn project(&self) -> &str {
         &self.parts.project
