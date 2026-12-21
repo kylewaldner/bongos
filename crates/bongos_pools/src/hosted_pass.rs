@@ -766,4 +766,30 @@ pub fn install(cx: &mut App) {
         }),
         cx,
     );
+    bongos_lanes::github_host::set_pass_queues(
+        std::rc::Rc::new(|table, kinds, cx| {
+            let links = crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+            pass_queues(links, table, kinds)
+        }),
+        cx,
+    );
+}
+
+/// The queues whose records the hosted dispatcher pass reads for the links of their fixes: every
+/// queue a hosted kind of `kinds` pulls while `links` (`queues.links`) is on, none while it is
+/// off. A name that cannot be a record is left out, so it never fails the pass's read.
+pub fn pass_queues(
+    links: bool,
+    table: &bongos_lanes_model::LaneTable,
+    kinds: &[String],
+) -> Vec<String> {
+    if !links {
+        return Vec::new();
+    }
+    let names: BTreeSet<String> = kinds
+        .iter()
+        .flat_map(|kind| crate::queues::pulled_queues(table, kind))
+        .filter(|name| crate::remote_queues::queue_key(name).is_ok())
+        .collect();
+    names.into_iter().collect()
 }

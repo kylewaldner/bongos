@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 
 use crate::hosted_pass::{
     CONDITION_FALSE, CONDITION_TRUE, PassEffects, PassSweep, PushChecks, TipAsk,
-    declared_repository_in, push_remote_for,
+    declared_repository_in, pass_queues, push_remote_for,
 };
 use crate::remote_queues::RemoteQueueStore;
 use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
@@ -760,4 +760,22 @@ fn the_pass_writes_the_mark_and_the_firing_record_in_one_swap() {
             .is_some()
     );
     assert!(bench.remote.body(&firing_key("nightly-8")).is_some());
+}
+
+// The hosted pass reads the queues the hosted kinds pull only while `queues.links` is on: with it
+// off it names none, so it reads no queue record.
+#[test]
+fn the_pass_reads_the_pulled_queues_only_while_links_is_on() {
+    let table = bongos_lanes_model::parse(
+        "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n\
+         pulls = [{ queue = \"fixes\", workflow = \"fix\" }, { queue = \"chores\", workflow = \"fix\" }]\n\
+         [[kind]]\nname = \"review\"\ncount = 1\npulls = { queue = \"fixes\", workflow = \"fix\" }\n\
+         [[kind]]\nname = \"desk\"\ncount = 1\npulls = { queue = \"local\", workflow = \"fix\" }\n",
+    )
+    .unwrap();
+    let hosted = ["build".to_string(), "review".to_string()];
+
+    assert!(pass_queues(false, &table, &hosted).is_empty());
+    assert_eq!(pass_queues(true, &table, &hosted), ["chores", "fixes"]);
+    assert!(pass_queues(true, &table, &[]).is_empty());
 }

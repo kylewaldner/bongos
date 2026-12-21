@@ -295,12 +295,19 @@ pub struct PassWatchRules {
 pub type PassWatchFactory =
     Rc<dyn Fn(Result<BTreeMap<String, String>, String>, &mut App) -> Option<PassWatchRules>>;
 
+/// The queues whose records the dispatcher pass reads for the links of their fixes, given the
+/// lane table and the hosted kinds: the queues those kinds pull while `queues.links` is on, none
+/// while it is off (then the pass reads no queue record and plans as it did without links).
+pub type PassQueuesFactory =
+    Rc<dyn Fn(&bongos_lanes_model::LaneTable, &[String], &mut App) -> Vec<String>>;
+
 #[derive(Default)]
 struct HostedHooks {
     observers: Vec<HostedSettingsObserver>,
     preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
     pass_triggers: Option<PassTriggersFactory>,
+    pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
@@ -329,6 +336,12 @@ pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
 /// this one, sweeps the timers and the push triggers).
 pub fn set_pass_triggers(factory: PassTriggersFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().pass_triggers = Some(factory);
+}
+
+/// Sets what names the queues the dispatcher pass reads for the links of their fixes (the pools
+/// crate, which sits above this one, knows the `queues.links` setting).
+pub fn set_pass_queues(factory: PassQueuesFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().pass_queues = Some(factory);
 }
 
 /// Sets what builds the watchers step of the dispatcher pass (the supervision crate, which sits
@@ -1669,6 +1682,146 @@ pub(crate) fn with_record_results(
     changed
 }
 
+/// The queues a hosted pass reads for the links of their fixes, and what its plan last said.
+#[derive(Clone, Default)]
+pub(crate) struct HostedQueues {
+    /// The queue names whose records the pass reads; empty while `queues.links` is off.
+    pub(crate) names: Vec<String>,
+    /// The queues of `names` each hosted kind's `pulls` names, by kind.
+    pub(crate) pulls: BTreeMap<String, BTreeSet<String>>,
+    /// The fix lines of the last plan, for the pass's report.
+    pub(crate) lines: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl HostedQueues {
+    /// The queues of `names` that each of `kinds` pulls, as `table` declares its `pulls`.
+    pub(crate) fn new(
+        names: Vec<String>,
+        table: &bongos_lanes_model::LaneTable,
+        kinds: &[String],
+    ) -> Self {
+        let pulls = kinds
+            .iter()
+            .map(|kind| {
+                let pulled: BTreeSet<String> = table
+                    .kinds
+                    .iter()
+                    .filter(|declared| &declared.name == kind)
+                    .filter_map(|declared| declared.raw.get("pulls"))
+                    .flat_map(|pulls| bongos_pools_model::parse_pulls(&pulls.value, pulls.line))
+                    .filter_map(|entry| entry.ok().map(|entry| entry.queue))
+                    .filter(|queue| names.contains(queue))
+                    .collect();
+                (kind.clone(), pulled)
+            })
+            .collect();
+        Self {
+            names,
+            pulls,
+            lines: Arc::default(),
+        }
+    }
+}
+
+/// A queue's record as the pass reads it: its items, each with the engine that took it.
+#[derive(serde::Deserialize)]
+struct QueueView {
+    #[serde(default)]
+    items: Vec<QueueViewItem>,
+}
+
+#[derive(serde::Deserialize)]
+struct QueueViewItem {
+    #[serde(default)]
+    holder: Option<String>,
+    item: bongos_pools_model::Item,
+}
+
+/// What the links of the read queues say for one plan.
+#[derive(Default)]
+pub(crate) struct QueueFixes {
+    /// The wait reason of each task a live fix holds.
+    pub(crate) holds: BTreeMap<bongos_lanes_model::TaskId, bongos_lanes_model::WaitReason>,
+    /// How many free fixes each hosted kind would take.
+    pub(crate) ready: BTreeMap<String, usize>,
+    /// The report's line for each waiting or free fix and each record that could not be read.
+    pub(crate) lines: Vec<String>,
+}
+
+/// Plans the links of the queue records of `queues` in `records` over `graph`. A record that
+/// cannot be parsed is skipped and named; a fix is free when the links let it go, nothing holds
+/// it and no `after` item of it is outside what was read (as a remote take judges it).
+pub(crate) fn queue_fixes(
+    queues: &HostedQueues,
+    records: &Records,
+    graph: &bongos_lanes_model::PickGraph,
+) -> QueueFixes {
+    use bongos_pools_model::links::item_name;
+    use bongos_pools_model::{ItemStanding, LinkKind};
+    let mut fixes = QueueFixes::default();
+    if queues.names.is_empty() {
+        return fixes;
+    }
+    let mut read: Vec<(String, QueueViewItem)> = Vec::new();
+    for name in &queues.names {
+        let Some(stored) = records.get(&RecordKey::Queue(name.clone())) else {
+            continue;
+        };
+        match toml::from_str::<QueueView>(&stored.body) {
+            Ok(view) => read.extend(view.items.into_iter().map(|item| (name.clone(), item))),
+            Err(error) => fixes.lines.push(format!(
+                "queue {name}: its record could not be read and is skipped: {}",
+                error.message()
+            )),
+        }
+    }
+    let items: Vec<bongos_pools_model::Item> =
+        read.iter().map(|(_, entry)| entry.item.clone()).collect();
+    let plan = crate::fix_facts::queue_plan(graph, &items);
+    fixes.holds = crate::fix_facts::fix_holds(&plan);
+    let known: BTreeSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
+    for (queue, entry) in &read {
+        let item = &entry.item;
+        let name = item_name(item);
+        match plan.items.get(&item.id) {
+            Some(ItemStanding::Waits(waits)) => {
+                let reasons: Vec<String> = waits.iter().map(ToString::to_string).collect();
+                fixes
+                    .lines
+                    .push(format!("{name} waits: {}", reasons.join(", ")));
+            }
+            Some(ItemStanding::Pickable) if entry.holder.is_none() && item.is_takeable() => {
+                if item
+                    .after
+                    .iter()
+                    .any(|link| link.kind == LinkKind::Item && !known.contains(link.id.as_str()))
+                {
+                    fixes.lines.push(format!(
+                        "{name} waits: after an item this pass did not read"
+                    ));
+                    continue;
+                }
+                let kinds: Vec<&str> = queues
+                    .pulls
+                    .iter()
+                    .filter(|(_, pulled)| pulled.contains(queue))
+                    .map(|(kind, _)| kind.as_str())
+                    .collect();
+                for kind in &kinds {
+                    *fixes.ready.entry(kind.to_string()).or_default() += 1;
+                }
+                if !kinds.is_empty() {
+                    fixes
+                        .lines
+                        .push(format!("{name} is free for {}", kinds.join(", ")));
+                }
+            }
+            _ => {}
+        }
+    }
+    fixes
+}
+
 /// What `explain` assigns to each hosted kind over the records of one pass: every remote claim
 /// and every released record kept halted or done is claimed elsewhere, and the pick prefers as
 /// a job of the kind would.
@@ -1677,6 +1830,11 @@ pub(crate) fn with_record_results(
 /// the pass's merged step found merged or closed (`merged`, filled before the plan asks) are laid
 /// on it, so a task that waits for a merge is picked in the pass that sees the merge, before the
 /// result is written.
+///
+/// With `queues` naming queues (`queues.links` on), the links of their fixes hold tasks as the
+/// picker's holds, and each free fix of a queue a kind pulls is one more work item of that kind,
+/// so a lane is started for it; the lane job's own take decides which engine gets it. The fix
+/// lines of each plan are kept in `queues.lines`.
 pub(crate) fn hosted_explain(
     lanes: crate::read_modes::Loaded,
     tree: bongos_work_model::store::WorkTree,
@@ -1684,6 +1842,7 @@ pub(crate) fn hosted_explain(
     state: bongos_lanes_model::LanesState,
     kinds: Vec<String>,
     switches: bongos_hosted_model::Switches,
+    queues: HostedQueues,
 ) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> + Send + 'static {
     use bongos_lanes_model::{HostedPick, OwnerState, PickOutcome, TaskId, WaitReason, explain};
     move |records| {
@@ -1725,6 +1884,11 @@ pub(crate) fn hosted_explain(
                 );
             }
         }
+        let fixes = queue_fixes(&queues, records, graph);
+        *queues
+            .lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fixes.lines.clone();
         // Enough lanes of the kind that every task it would take is counted.
         let lanes_of_kind = u32::try_from(graph.walk().count())
             .unwrap_or(u32::MAX)
@@ -1755,13 +1919,14 @@ pub(crate) fn hosted_explain(
                     lanes.options.stamp.clone(),
                 );
                 options.claimed_elsewhere = claimed.clone();
+                options.holds.extend(fixes.holds.clone());
                 options.hosted = Some(HostedPick {
                     two_lanes: switches.two_lanes,
                     stacking: switches.stacking,
                     holders: holders.clone(),
                 });
                 let dry = explain(graph, &state, &lanes.table, &options);
-                let items = dry
+                let mut items: Vec<WorkItem> = dry
                     .per_lane
                     .iter()
                     .filter(|(lane, outcome)| {
@@ -1769,6 +1934,8 @@ pub(crate) fn hosted_explain(
                     })
                     .map(|_| WorkItem::default())
                     .collect();
+                let free = fixes.ready.get(kind).copied().unwrap_or(0);
+                items.extend(std::iter::repeat_n(WorkItem::default(), free));
                 (kind.clone(), items)
             })
             .collect()
@@ -1923,6 +2090,13 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         };
         let view_settings = loaded.hosted.clone();
         let view_kinds = kinds.clone();
+        // The queues whose fixes' links the plan follows: none while `queues.links` is off.
+        let queue_names = cx.update(|cx| {
+            let factory = cx.try_global::<HostedHooks>()?.pass_queues.clone()?;
+            Some(factory(&lanes.table, &kinds, cx))
+        });
+        let queues = HostedQueues::new(queue_names.unwrap_or_default(), &lanes.table, &kinds);
+        let fix_lines = queues.lines.clone();
         let explain = hosted_explain(
             lanes,
             tree,
@@ -1930,6 +2104,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             read.state,
             kinds.clone(),
             loaded.hosted.switches,
+            queues.clone(),
         );
         let options = PassOptions {
             engine: remote.engine.as_str().to_string(),
@@ -1943,7 +2118,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             repo: slug,
             git_ref: String::new(),
             call,
-            queues: Vec::new(),
+            queues: queues.names,
         };
         let state = PassState {
             state: remote.state.clone(),
@@ -2002,8 +2177,23 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         }
         let view = hosted_view(&report, &view_settings, &view_kinds);
         cx.update(|cx| publish_hosted_view(view, cx));
-        Ok(json!({ "message": report.text() }))
+        let fix_lines = std::mem::take(
+            &mut *fix_lines
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        Ok(json!({ "message": with_fix_lines(report.text(), &fix_lines) }))
     })
+}
+
+/// The pass's answer `text` with a `fix` line for each of `lines`.
+pub(crate) fn with_fix_lines(mut text: String, lines: &[String]) -> String {
+    for line in lines {
+        text.push_str("github dispatch: fix ");
+        text.push_str(line);
+        text.push('\n');
+    }
+    text
 }
 
 /// What the views of the hosted lanes read after a pass or a desktop read: live jobs per cap, why
