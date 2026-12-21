@@ -307,13 +307,14 @@ pub type PassQueuesFactory =
 /// Builds the sink a stopped hosted run is filed through, for the project with id `project`
 /// under its `[self_healing]` table (the pools crate, which sits above this one, owns the queues
 /// the stops are filed in); `None` while self-healing is off or the queue cannot be reached, and
-/// the caller then keeps today's behavior.
+/// the caller then keeps today's behavior. The sink is `Send`: the give-back files through it on a
+/// thread of its own.
 pub type StopSinkFactory = Rc<
     dyn Fn(
         &str,
         &bongos_hosted_model::SelfHealing,
         &mut App,
-    ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink>>,
+    ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
 >;
 
 #[derive(Default)]
@@ -378,7 +379,7 @@ pub fn stop_sink(
     project: &str,
     settings: &bongos_hosted_model::SelfHealing,
     cx: &mut App,
-) -> Option<Box<dyn bongos_hosted_model::healing::StopSink>> {
+) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>> {
     let factory = cx.default_global::<HostedHooks>().stop_sink.clone()?;
     factory(project, settings, cx)
 }
@@ -849,6 +850,21 @@ fn last_runs_of(tasks: &[String], cx: &App) -> BTreeMap<String, LastRunRead> {
     reads
 }
 
+/// The state a halted or deferred job's release keeps: halted, with the owner's prepared commit
+/// and finished work as the engine kept them.
+pub(crate) fn kept_halted(
+    kept: Option<&crate::remote_claims::KeptState>,
+) -> crate::remote_claims::KeptState {
+    crate::remote_claims::KeptState {
+        state: bongos_lanes_model::OwnerState::Halted,
+        prepared_commit: kept.and_then(|kept| kept.prepared_commit.clone()),
+        finished: kept.map(|kept| kept.finished.clone()).unwrap_or_default(),
+        finished_todos: kept
+            .map(|kept| kept.finished_todos.clone())
+            .unwrap_or_default(),
+    }
+}
+
 /// The give-back's seams over this engine host: everything the app gives is read before the
 /// give-back runs on a thread of its own, where each call blocks on the store, git or the forge.
 /// The refresh and the dispatch of the dispatcher are asked for here and made after it, in order.
@@ -871,11 +887,28 @@ struct HostGiveBack {
     run_id: Option<String>,
     /// The last run of each task, for [`GiveBackSeams::stop_facts`].
     last_runs: BTreeMap<String, LastRunRead>,
+    /// The sink a halted or deferred job's stop is filed through; `None` while self-healing is
+    /// off or no sink can be made, and then no stop is filed.
+    sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
 }
 
 impl GiveBackSeams for HostGiveBack {
     fn stop_facts(&mut self, task: &str) -> Option<bongos_hosted_model::healing::StopFacts> {
         stop_facts_of(task, self.last_runs.get(task)?)
+    }
+
+    fn files_stops(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    fn file_stop(
+        &mut self,
+        facts: &bongos_hosted_model::healing::StopFacts,
+    ) -> Result<bongos_hosted_model::healing::Filed, String> {
+        match self.sink.as_mut() {
+            Some(sink) => sink.file(facts),
+            None => Err("no stop sink".to_string()),
+        }
     }
 
     fn local_tasks(&mut self) -> Vec<String> {
@@ -941,6 +974,7 @@ impl GiveBackSeams for HostGiveBack {
                             .flatten()
                     })
                 });
+                ClaimNotes::clear_held_by(engine, &task_id);
                 ClaimNotes::set_class(
                     engine,
                     &task_id,
@@ -954,6 +988,13 @@ impl GiveBackSeams for HostGiveBack {
             Release::KeepHalted | Release::Plain => {
                 ClaimNotes::clear_class(engine, &task_id);
                 ClaimNotes::clear(engine, &task_id);
+                ClaimNotes::clear_held_by(engine, &task_id);
+            }
+            // The record's own note, read in the release's swap, names the item.
+            Release::HeldByFix { item } => {
+                ClaimNotes::clear_class(engine, &task_id);
+                ClaimNotes::clear(engine, &task_id);
+                ClaimNotes::set_held_by(engine, &task_id, item);
             }
         }
     }
@@ -961,16 +1002,8 @@ impl GiveBackSeams for HostGiveBack {
     fn release(&mut self, task: &str, release: Release) -> Result<bool, String> {
         let task_id = bongos_lanes_model::TaskId::new(task.to_string());
         let kept = match release {
-            Release::KeepHalted => {
-                let kept = self.kept.get(task);
-                Some(crate::remote_claims::KeptState {
-                    state: bongos_lanes_model::OwnerState::Halted,
-                    prepared_commit: kept.and_then(|kept| kept.prepared_commit.clone()),
-                    finished: kept.map(|kept| kept.finished.clone()).unwrap_or_default(),
-                    finished_todos: kept
-                        .map(|kept| kept.finished_todos.clone())
-                        .unwrap_or_default(),
-                })
+            Release::KeepHalted | Release::HeldByFix { .. } => {
+                Some(kept_halted(self.kept.get(task)))
             }
             Release::Note(_) | Release::Plain => self.kept.get(task).cloned(),
         };
@@ -1054,6 +1087,41 @@ impl GiveBackSeams for HostGiveBack {
         self.wants_dispatch = true;
         Ok(())
     }
+}
+
+/// The give-back over this host's seams for a claim already read, with no task branch to push
+/// and no forge to ask: what the give-back verb runs, past what it reads from the app.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn give_back_over(
+    remote: RemoteAuthority,
+    lane: bongos_lanes_model::LaneId,
+    held: Result<Option<Held>, String>,
+    kept: BTreeMap<String, crate::remote_claims::KeptState>,
+    last_runs: BTreeMap<String, LastRunRead>,
+    sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    waiter: crate::remote_claims::ExecutorWaiter,
+    request: &GiveBackRequest,
+) -> Result<bongos_hosted::finish::GaveBack, bongos_hosted::finish::GiveBackError> {
+    let mut seams = HostGiveBack {
+        remote,
+        lane,
+        held,
+        local: Vec::new(),
+        targets: BTreeMap::new(),
+        kept,
+        max_attempts: 3,
+        waiter,
+        forge: GhForge::new(),
+        call: actions_call(),
+        repository: None,
+        wants_refresh: false,
+        wants_dispatch: false,
+        run_id: None,
+        last_runs,
+        sink,
+    };
+    bongos_hosted::finish::give_back(&mut seams, request)
 }
 
 /// `github give-back`: [`bongos_hosted::finish::give_back`] for this engine's one lane (the job's
@@ -1175,6 +1243,12 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             (targets, kept)
         });
         let last_runs = cx.update(|cx| last_runs_of(&tasks, cx));
+        // Stops are filed only with self-healing on; off, no sink is even asked for.
+        let sink = if settings.self_healing.enabled {
+            cx.update(|cx| stop_sink(&project, &settings.self_healing, cx))
+        } else {
+            None
+        };
         let repository = std::env::var("GITHUB_REPOSITORY")
             .ok()
             .and_then(|slug| RepoRef::parse(&slug));
@@ -1194,6 +1268,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             wants_refresh: false,
             wants_dispatch: false,
             run_id: run.as_ref().map(|run| run.run_id.clone()),
+            sink,
         };
         let request = ask.caller.map(|caller| GiveBackRequest {
             caller,

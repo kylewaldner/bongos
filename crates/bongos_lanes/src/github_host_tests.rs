@@ -1625,3 +1625,252 @@ mod stop_facts {
         assert_eq!(stop_facts_of("task-1", &last), None);
     }
 }
+
+// The give-back of a halted job over this host's seams, with self-healing on or off: what the
+// released record on the remote holds.
+mod held_by_fix {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use bongos_hosted::finish::{Caller, GiveBackRequest, Held, JobOutcome, Release};
+    use bongos_hosted_model::healing::{Ending, Filed, StopFacts, StopSink};
+    use bongos_hosted_model::note::{EndClass, HostedNote};
+    use bongos_lanes_model::{LaneId, OwnerState, TaskId};
+    use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
+    use bongos_workflow_model::failure::{Failure, FailureReason};
+    use bongos_workflow_model::record::{EndState, NodeKey, RunState};
+    use gpui::TestAppContext;
+
+    use crate::github_host::{LastRunRead, give_back_over, kept_halted};
+    use crate::remote_claims::{
+        ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
+        task_key,
+    };
+    use crate::remote_claims_tests::{FakeRemote, task_claim};
+
+    const TASK: &str = "heal-t1";
+
+    fn engine() -> EngineId {
+        EngineId::new("hosted-heal-1").unwrap()
+    }
+
+    fn lane() -> LaneId {
+        LaneId::new("build", 1)
+    }
+
+    /// A fix queue that files every stop as `fixes#4`, or refuses.
+    struct Sink {
+        filed: Arc<Mutex<Vec<StopFacts>>>,
+        fails: bool,
+    }
+
+    impl StopSink for Sink {
+        fn file(&mut self, stop: &StopFacts) -> Result<Filed, String> {
+            if self.fails {
+                return Err("the fix queue cannot be reached".to_string());
+            }
+            let mut filed = self.filed.lock().unwrap();
+            filed.push(stop.clone());
+            Ok(Filed {
+                id: format!("fixes#4.{}", filed.len()),
+                item: "fixes#4".to_string(),
+                new: filed.len() == 1,
+                person: stop.person_must_act().is_some(),
+                stops: filed.len() as u32,
+            })
+        }
+    }
+
+    fn last_run(reason: FailureReason) -> BTreeMap<String, LastRunRead> {
+        let failure = Failure::new(reason, Some(NodeKey::new("build", 1)), "");
+        BTreeMap::from([(
+            TASK.to_string(),
+            LastRunRead {
+                run: "0193f2a4-7c1e-7b10-9f00-0123456789ab".to_string(),
+                workflow: "ship".to_string(),
+                state: RunState {
+                    ended: Some((EndState::Failed, Some(failure))),
+                    ..RunState::default()
+                },
+            },
+        )])
+    }
+
+    /// A remote where this engine's lane holds `TASK`, its record carrying `note`.
+    fn holding(note: Option<HostedNote>) -> Arc<FakeRemote> {
+        let remote = Arc::new(FakeRemote::default());
+        let task = TaskId::new(TASK.to_string());
+        let claim = TaskClaim {
+            note,
+            ..TaskClaim::owned(&engine(), &lane())
+        };
+        remote.put(task_key(&task).unwrap(), toml::to_string(&claim).unwrap());
+        let lane_claim = LaneClaim {
+            task,
+            runs_on: None,
+            progress: None,
+        };
+        remote.put(
+            lane_key(&engine(), &lane()),
+            toml::to_string(&lane_claim).unwrap(),
+        );
+        remote
+    }
+
+    fn kept() -> BTreeMap<String, KeptState> {
+        BTreeMap::from([(
+            TASK.to_string(),
+            KeptState {
+                state: OwnerState::Active,
+                prepared_commit: Some("c7".to_string()),
+                finished: Default::default(),
+                finished_todos: Default::default(),
+            },
+        )])
+    }
+
+    fn give_back(
+        remote: &Arc<FakeRemote>,
+        reason: FailureReason,
+        sink: Option<Sink>,
+        cx: &TestAppContext,
+    ) -> bongos_hosted::finish::GaveBack {
+        let authority = RemoteAuthority {
+            engine: engine(),
+            state: remote.clone(),
+            retry: RetryPolicy {
+                max: 3,
+                base_delay: std::time::Duration::from_millis(10),
+                max_delay: std::time::Duration::from_millis(40),
+            },
+        };
+        let held = Held {
+            task: TASK.to_string(),
+            run: None,
+            this_run: true,
+            succeeded: false,
+        };
+        give_back_over(
+            authority,
+            lane(),
+            Ok(Some(held)),
+            kept(),
+            last_run(reason),
+            sink.map(|sink| Box::new(sink) as Box<dyn StopSink + Send>),
+            ExecutorWaiter::new(cx.executor()),
+            &GiveBackRequest {
+                caller: Caller::End,
+                outcome: JobOutcome::Halted,
+                pause_until: None,
+            },
+        )
+        .unwrap()
+    }
+
+    fn prev_note() -> HostedNote {
+        HostedNote {
+            attempts: 2,
+            class: EndClass::JobTimeLimit,
+            tree: "tree-a".to_string(),
+            cancels: 1,
+            held_by: None,
+            ending: None,
+        }
+    }
+
+    #[gpui::test]
+    fn a_halted_jobs_claim_is_kept_held_by_the_filed_item(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(Some(prev_note()));
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink {
+            filed: filed.clone(),
+            fails: false,
+        };
+        let done = give_back(&remote, FailureReason::NodeOutputInvalid, Some(sink), cx);
+        let item = "fixes#4".to_string();
+        assert_eq!(
+            done.released,
+            Some((TASK.to_string(), Release::HeldByFix { item: item.clone() }))
+        );
+        assert_eq!(filed.lock().unwrap().len(), 1);
+        let record = task_claim(&remote, TASK).unwrap();
+        assert_eq!(record.owner(), None);
+        assert_eq!(record.kept(), Some(kept_halted(kept().get(TASK))));
+        assert_eq!(record.kept().unwrap().state, OwnerState::Halted);
+        let note = record.note.unwrap();
+        assert_eq!(note.held_by, Some(item.clone()));
+        assert_eq!(note.ending, Some(Ending::FixQueued { item }));
+        assert_eq!(
+            (note.attempts, note.class, note.tree.as_str(), note.cancels),
+            (2, EndClass::JobTimeLimit, "tree-a", 1),
+            "the record's own note, as it held"
+        );
+        let task = TaskId::new(TASK.to_string());
+        assert_eq!(ClaimNotes::held_by(&engine(), &task), None, "forgotten");
+        assert!(done.text().contains("fix queued: fixes#4"));
+    }
+
+    #[gpui::test]
+    fn a_person_only_stop_holds_the_claim_by_its_marked_item(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(None);
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink {
+            filed: filed.clone(),
+            fails: false,
+        };
+        let done = give_back(&remote, FailureReason::MissingSecret, Some(sink), cx);
+        assert!(filed.lock().unwrap()[0].person_must_act().is_some());
+        assert!(matches!(
+            done.released,
+            Some((_, Release::HeldByFix { .. }))
+        ));
+        let record = task_claim(&remote, TASK).unwrap();
+        assert_eq!(record.owner(), None);
+        let note = record.note.unwrap();
+        assert_eq!(note.held_by.as_deref(), Some("fixes#4"));
+        assert_eq!(note.attempts, 0, "no note before: no tries counted");
+    }
+
+    #[gpui::test]
+    fn a_sink_error_or_self_healing_off_keeps_todays_halted_claim(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        for sink in [
+            Some(Sink {
+                filed: Arc::default(),
+                fails: true,
+            }),
+            None,
+        ] {
+            let off = sink.is_none();
+            let remote = holding(Some(prev_note()));
+            let done = give_back(&remote, FailureReason::NodeOutputInvalid, sink, cx);
+            assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+            let record = task_claim(&remote, TASK).unwrap();
+            assert_eq!(record.owner(), None);
+            assert_eq!(record.kept().unwrap().state, OwnerState::Halted);
+            assert_eq!(record.note, None, "as today, the note is cleared");
+            assert_eq!(
+                done.notes.iter().any(|note| note.contains("not filed")),
+                !off,
+                "{:?}",
+                done.notes
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn an_automatic_end_files_nothing(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(None);
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink {
+            filed: filed.clone(),
+            fails: false,
+        };
+        let done = give_back(&remote, FailureReason::RunnerLost, Some(sink), cx);
+        assert!(filed.lock().unwrap().is_empty());
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    }
+}
