@@ -133,11 +133,11 @@ pub use project_store::{
 };
 pub use queue_links::{LINKS_OFF, LinkRefusal, LinkTasks, Links, TasksSource};
 pub use queues::{
-    CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, PushRefused, QUEUE_WORK, QueueBook, QueueClaims,
-    QueueClaimsSource, QueueEvent, QueueEvents, QueueLimits, QueuePulls, Queues, QueuesParts,
-    RECONCILE_KEY, Reconciled, RemoteQueues, clear_refused, clear_refused_in, exhausted_text,
-    item_unattended, read_all_items, read_items, system_clock, take_exhausted_notices,
-    unattended_source,
+    CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, ExhaustedNotice, PushRefused, QUEUE_WORK, QueueBook,
+    QueueClaims, QueueClaimsSource, QueueEvent, QueueEvents, QueueLimits, QueuePulls, Queues,
+    QueuesParts, RECONCILE_KEY, Reconciled, RemoteQueues, clear_refused, clear_refused_in,
+    exhausted_text, item_unattended, read_all_items, read_items, system_clock,
+    take_exhausted_notices, unattended_source,
 };
 pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
 pub use references::{

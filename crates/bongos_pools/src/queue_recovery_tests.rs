@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use bongos_engine_host::WriterParticipant as _;
 use bongos_lanes::{
-    Dispatcher, ExtensionPick, JobEngine, PickContext, PickExtension as _, StopCause,
+    Dispatcher, ExtensionPick, Holds, JobEngine, PickContext, PickExtension as _, StopCause,
     with_pick_context,
 };
 use bongos_lanes_model::{LaneId, LaneState, PickGraph, PickTask, TaskId, WaitReason};
@@ -35,11 +35,11 @@ use crate::checks::PoolsForChecks;
 use crate::lanes_tests::LaneBench;
 use crate::participant::{PoolsParticipant, QueueWatch, watch_queues};
 use crate::queue_ends_tests::{
-    fail, item, job_run, lane_table, pick_now, register, set, task_link,
+    fail, item, job_run, lane_table, pick_now, put_linked, register, set, task_link,
 };
 use crate::queues::{
-    QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY, Reconciled,
-    take_exhausted_notices,
+    ExhaustedNotice, QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY,
+    Reconciled, take_exhausted_notices,
 };
 use crate::queues_exporter::QueuesExporter;
 use crate::queues_tests::{
@@ -472,7 +472,11 @@ async fn a_run_that_failed_while_nothing_watched_is_closed_and_counted_once(
     assert_eq!(last.attempts, 3);
     assert_eq!(
         take_exhausted_notices(&bench.writer).unwrap(),
-        [("fixes".to_string(), 3)]
+        [ExhaustedNotice {
+            queue: "fixes".to_string(),
+            item: 3,
+            holds: Vec::new(),
+        }]
     );
 
     let before = generation(&bench);
@@ -1240,5 +1244,308 @@ async fn the_dry_run_with_links_off_is_unchanged(_cx: &mut TestAppContext) {
             "fixes: 2 open, after the picker",
             "queue fixes: 2 open, 0 refused until a change, 0 exhausted",
         ]
+    );
+}
+
+/// The display names of the two tasks the fix of [`exhaust_fix`] comes before.
+const PARSER: &str = "Parser rework";
+const LEXER: &str = "Lexer";
+
+/// A fix exhausted through a lane's failed run, as [`exhaust_fix`] leaves it.
+struct ExhaustedFix {
+    bench: LaneBench,
+    book: QueueBook,
+    claims: QueueClaims,
+    pulls: Arc<QueuePulls>,
+    dispatcher: Dispatcher,
+    /// What the queue watch told, when one was watching.
+    told: Option<Told>,
+}
+
+impl ExhaustedFix {
+    /// The text a lane waiting on `task` shows for the fix's hold; `None` when nothing holds it.
+    fn held(&self, task: &str) -> Option<String> {
+        let graph = self.bench.host.graph.borrow().clone();
+        match self
+            .bench
+            .writer
+            .read(|read| Ok(self.pulls.holds(read, "p", &graph)))
+            .unwrap()
+        {
+            Holds::Ready(holds) => holds.get(&TaskId::new(task)).map(ToString::to_string),
+            Holds::NotReady(why) => panic!("the holds are not ready: {why}"),
+        }
+    }
+}
+
+/// Fix 1 of a one-attempt `fixes` queue with links on, coming before tasks `a` (shown as
+/// [`PARSER`]) and `b` (shown as [`LEXER`]) when `before`, taken by the one lane and exhausted by
+/// its failed run, with a queue watch telling its notices when `watched`.
+async fn exhaust_fix(cx: &mut TestAppContext, before: bool, watched: bool) -> ExhaustedFix {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &["a", "b"]);
+    let book = book("p", &format!("{FIXES}max_attempts = 1\n"));
+    let claims = QueueClaims::default();
+    let pulls = register(cx, &book, &claims);
+    pulls.set_links(true);
+    put_linked(&bench, "fixes", 1, NOW, |item| {
+        if before {
+            item.before = vec![named_link("a", PARSER), named_link("b", LEXER)];
+        }
+    });
+    let started = bench.start(cx).await;
+    let dispatcher = started.dispatcher.unwrap();
+    let told = watched.then(|| {
+        let (watch, told) = queue_watch(
+            "p",
+            &bench,
+            &book,
+            &claims,
+            &pulls,
+            Some(dispatcher.clone()),
+        );
+        cx.update(|cx| watch_queues(watch, cx));
+        told
+    });
+    assert_eq!(stored(&bench.writer, 1).state, ItemState::Claimed);
+    let run = job_run(&bench, 1);
+    fail(&bench, &run, "node failed: boom", cx);
+    assert_eq!(stored(&bench.writer, 1).state, ItemState::Exhausted);
+    ExhaustedFix {
+        bench,
+        book,
+        claims,
+        pulls,
+        dispatcher,
+        told,
+    }
+}
+
+fn named_link(task: &str, name: &str) -> bongos_pools_model::Link {
+    let mut link = task_link(task);
+    link.name = name.to_string();
+    link
+}
+
+/// The exhaustion notice owed for item `id`, as stored.
+fn owed_notice(writer: &StateWriter, id: &str) -> Option<toml::Value> {
+    writer
+        .read(|read| read.kv(QUEUES_NAMESPACE).get(&format!("exhausted/{id}")))
+        .unwrap()
+}
+
+// An exhausted fix keeps holding the tasks it comes before, shown as held by the exhausted fix,
+// so the picker gives the idle lane neither.
+#[gpui::test]
+async fn an_exhausted_fix_keeps_its_task_held_by_exhausted_fix(cx: &mut TestAppContext) {
+    let fix = exhaust_fix(cx, true, true).await;
+    pick_now(&fix.dispatcher, cx);
+
+    assert_eq!(
+        fix.held("a").as_deref(),
+        Some("held by exhausted fix fixes#1")
+    );
+    assert_eq!(
+        fix.held("b").as_deref(),
+        Some("held by exhausted fix fixes#1")
+    );
+    assert_eq!(
+        fix.bench.engine.job_tasks(),
+        [""],
+        "only the fix's own job ran"
+    );
+    assert!(fix.bench.lane(1).job.is_none());
+}
+
+// The one exhaustion notice of a fix names every task it holds.
+#[gpui::test]
+async fn the_exhaustion_notice_names_both_held_tasks(cx: &mut TestAppContext) {
+    let fix = exhaust_fix(cx, true, true).await;
+    let told = fix.told.as_ref().unwrap();
+
+    assert_eq!(
+        told.notices(),
+        [(
+            "p".to_string(),
+            "queue fixes: item 1 exhausted its attempts; it holds Parser rework, Lexer".to_string()
+        )]
+    );
+    assert_eq!(
+        told.events(),
+        [QueueEvent::Exhausted {
+            project: "p".to_string(),
+            queue: "fixes".to_string(),
+            item: 1,
+        }]
+    );
+}
+
+// Once the notice of a fix holding tasks was sent, a second pass of the writer's watch sends
+// nothing more, and nothing is owed.
+#[gpui::test]
+async fn a_second_writer_pass_sends_no_more_held_task_notice(cx: &mut TestAppContext) {
+    let fix = exhaust_fix(cx, true, true).await;
+    let told = fix.told.as_ref().unwrap();
+    assert_eq!(told.notices().len(), 1);
+    assert_eq!(told.events().len(), 1);
+
+    let (again, told_again) =
+        queue_watch("p", &fix.bench, &fix.book, &fix.claims, &fix.pulls, None);
+    cx.update(|cx| again.send_notices(&fix.bench.writer, cx));
+    put_item(&fix.bench.writer, 2, &[("test", "u")]);
+    cx.run_until_parked();
+
+    assert!(
+        told_again.notices().is_empty(),
+        "the second pass sends nothing"
+    );
+    assert!(told_again.events().is_empty());
+    assert_eq!(told.notices().len(), 1, "told once");
+    assert!(told.events().is_empty(), "told once");
+    assert_eq!(owed_notice(&fix.bench.writer, "fixes-1"), None);
+}
+
+// `queue: close` of the exhausted fix releases the tasks it held at the next pick.
+#[gpui::test]
+async fn closing_the_exhausted_fix_releases_its_task_at_the_next_pick(cx: &mut TestAppContext) {
+    let fix = exhaust_fix(cx, true, true).await;
+    pick_now(&fix.dispatcher, cx);
+    assert_eq!(fix.bench.engine.job_tasks(), [""]);
+
+    queues("p", &fix.bench.writer, &fix.book)
+        .close("fixes", 1, "kim", "not needed")
+        .unwrap();
+    pick_now(&fix.dispatcher, cx);
+
+    assert_eq!(fix.held("a"), None);
+    assert_eq!(fix.held("b"), None);
+    assert_eq!(fix.bench.engine.job_tasks(), ["", "a"], "a is released");
+}
+
+// `queue: requeue` of the exhausted fix turns its hold back into a plain "comes before it".
+#[gpui::test]
+async fn requeuing_the_exhausted_fix_returns_its_hold_to_comes_before_it(cx: &mut TestAppContext) {
+    let fix = exhaust_fix(cx, true, true).await;
+    assert_eq!(
+        fix.held("a").as_deref(),
+        Some("held by exhausted fix fixes#1")
+    );
+
+    queues("p", &fix.bench.writer, &fix.book)
+        .requeue("fixes", 1, "kim")
+        .unwrap();
+    pick_now(&fix.dispatcher, cx);
+
+    assert_eq!(
+        fix.held("a").as_deref(),
+        Some("fix fixes#1 comes before it")
+    );
+    assert_eq!(
+        fix.held("b").as_deref(),
+        Some("fix fixes#1 comes before it")
+    );
+    assert_eq!(
+        fix.bench.engine.job_tasks(),
+        ["", ""],
+        "the fix is taken again"
+    );
+}
+
+// A fix with no `before` list is told with exactly the notice of an unlinked item, and its owed
+// record carries no held tasks.
+#[gpui::test]
+async fn a_fix_with_no_before_list_gets_the_old_notice_text(cx: &mut TestAppContext) {
+    let fix = exhaust_fix(cx, false, false).await;
+    let owed = owed_notice(&fix.bench.writer, "fixes-1").unwrap();
+    assert!(owed.get("holds").is_none(), "{owed}");
+
+    let (watch, told) = queue_watch("p", &fix.bench, &fix.book, &fix.claims, &fix.pulls, None);
+    cx.update(|cx| watch.send_notices(&fix.bench.writer, cx));
+
+    assert_eq!(
+        told.notices(),
+        [(
+            "p".to_string(),
+            "queue fixes: item 1 exhausted its attempts".to_string()
+        )]
+    );
+}
+
+// The held task names are written with the exhausted state, in the transaction of the failed
+// run's settling: the stored state and the owed notice agree once the item is exhausted.
+#[gpui::test]
+async fn the_held_names_are_stored_with_the_exhausted_state(cx: &mut TestAppContext) {
+    let fix = exhaust_fix(cx, true, false).await;
+
+    let (item, owed) = fix
+        .bench
+        .writer
+        .read(|read| {
+            let kv = read.kv(QUEUES_NAMESPACE);
+            let item: Item = kv.get(&item_key("fixes", 1))?.unwrap().try_into()?;
+            Ok((item, kv.get("exhausted/fixes-1")?))
+        })
+        .unwrap();
+    assert_eq!(item.state, ItemState::Exhausted);
+    let owed = owed.expect("the notice is owed with the exhausted state");
+    assert_eq!(
+        owed.get("queue").and_then(toml::Value::as_str),
+        Some("fixes")
+    );
+    assert_eq!(owed.get("item").and_then(toml::Value::as_integer), Some(1));
+    assert_eq!(
+        owed.get("holds"),
+        Some(&toml::Value::Array(vec![
+            toml::Value::String(PARSER.to_string()),
+            toml::Value::String(LEXER.to_string()),
+        ]))
+    );
+    assert_eq!(
+        take_exhausted_notices(&fix.bench.writer).unwrap(),
+        [ExhaustedNotice {
+            queue: "fixes".to_string(),
+            item: 1,
+            holds: vec![PARSER.to_string(), LEXER.to_string()],
+        }]
+    );
+}
+
+// An owed notice record written before held tasks were stored (only its queue and item) still
+// parses, as a notice that holds nothing.
+#[gpui::test]
+async fn an_old_notice_record_without_held_tasks_still_parses(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    put_item(&bench.writer, 1, &[("test", "t")]);
+    let mut exhausted = stored(&bench.writer, 1);
+    exhausted.state = ItemState::Exhausted;
+    put(&bench.writer, &exhausted);
+    let mut old = toml::Table::new();
+    old.insert(
+        "queue".to_string(),
+        toml::Value::String("fixes".to_string()),
+    );
+    old.insert("item".to_string(), toml::Value::Integer(1));
+    bench
+        .writer
+        .transact(|tx| {
+            tx.kv(QUEUES_NAMESPACE).put(
+                &format!("exhausted/{}", exhausted.id),
+                toml::Value::Table(old.clone()),
+            )
+        })
+        .unwrap();
+
+    let notices = take_exhausted_notices(&bench.writer).unwrap();
+
+    assert_eq!(
+        notices,
+        [ExhaustedNotice {
+            queue: "fixes".to_string(),
+            item: 1,
+            holds: Vec::new(),
+        }]
+    );
+    assert_eq!(
+        notices[0].text(),
+        "queue fixes: item 1 exhausted its attempts"
     );
 }

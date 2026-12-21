@@ -829,17 +829,13 @@ impl QueueWatch {
                 return;
             }
         };
-        for (queue, item) in notices {
+        for notice in notices {
             self.events.emit(QueueEvent::Exhausted {
                 project: self.project.clone(),
-                queue: queue.clone(),
-                item,
+                queue: notice.queue.clone(),
+                item: notice.item,
             });
-            (self.notices)(
-                &self.project,
-                &format!("queue {queue}: item {item} exhausted its attempts"),
-                cx,
-            );
+            (self.notices)(&self.project, &notice.text(), cx);
         }
     }
 
