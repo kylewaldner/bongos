@@ -421,16 +421,38 @@ impl<'a> Driver<'a> {
         // The restarted job is the request's driver now, and its age counts from the adoption:
         // the dispatcher's clean-up must not see the old driver's run end and the request old.
         if let Some(driver) = driver.filter(|driver| *driver != request.driver) {
-            let version = records.get(&key).map(|stored| stored.version.clone());
-            request.driver = driver;
-            request.created_at = self.clock.now();
-            self.store
-                .swap(vec![PassWrite {
+            let mut version = records.get(&key).map(|stored| stored.version.clone());
+            let mut retried = false;
+            loop {
+                request.driver = driver.clone();
+                request.created_at = self.clock.now();
+                let swapped = self.store.swap(vec![PassWrite {
                     key: key.clone(),
                     expected: version,
                     body: request.to_toml_string(),
-                }])
-                .map_err(|error| format!("request {id}: not taken over: {error}"))?;
+                }]);
+                match swapped {
+                    Ok(_) => break,
+                    // A lost version race: read the request again and take it over once more.
+                    Err(_) if !retried => {
+                        retried = true;
+                        let fresh = self
+                            .store
+                            .read_fresh(std::slice::from_ref(&key))
+                            .map_err(|error| format!("request {id}: not read: {error}"))?;
+                        request = parse_stored(&fresh, &key, FanRequest::parse)
+                            .ok_or_else(|| format!("request {id}: missing"))?
+                            .map_err(|error| format!("request {id}: unreadable: {error}"))?;
+                        if request.run != run || request.attempt != attempt {
+                            return Err(format!("request {id}: it is not run {run} attempt {attempt}"));
+                        }
+                        version = fresh.get(&key).map(|stored| stored.version.clone());
+                    }
+                    Err(error) => {
+                        return Err(format!("request {id}: not taken over: {error}"));
+                    }
+                }
+            }
         }
         let items = request.items.clone();
         self.fans.entry(id.to_string()).or_insert(Fan {

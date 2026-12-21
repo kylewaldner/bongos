@@ -2386,6 +2386,7 @@ pub(crate) fn hosted_view_of<'a>(
             name: total.name.clone(),
         });
     }
+    let total_live = total.live;
     caps.push(total);
     if !fans.is_empty() {
         let usage = CapUsage {
@@ -2396,7 +2397,7 @@ pub(crate) fn hosted_view_of<'a>(
         // The plan's all-or-nothing rule: a demand waits when the live jobs and its own
         // size together pass the cap, and one that starts counts for the demands after it.
         let mut simulated = fan_jobs;
-        let mut total_used = total.live;
+        let mut total_used = total_live;
         let mut over_cap = false;
         for demand in bongos_hosted::fan_pass::demands(&fans) {
             if simulated + demand.wanted > usage.cap {
