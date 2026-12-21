@@ -60,7 +60,7 @@ async fn test_invert_axis_on_panel_position_change(
 
     let (debug_panel, dock_position) = workspace
         .update(cx, |workspace, window, cx| {
-            let debug_panel = workspace.panel::<DebugPanel>(cx).unwrap();
+            let debug_panel = crate::tests::debug_panel(workspace, cx).unwrap();
             let dock_position = debug_panel.read(cx).position(window, cx);
             (debug_panel, dock_position)
         })

@@ -1,7 +1,8 @@
-//! Zed's project tree and outline as surface buffers. While `buffers.enabled` is on, each
-//! workspace gets a hidden `project-tree-mode` buffer over a `ProjectPanel` and an `outline-mode`
-//! buffer over an `OutlinePanel` instead of the two docked panels, and the show commands put them
-//! in a side window on their panel's dock side at its default width.
+//! Zed's project tree, outline and debugger as surface buffers. While `buffers.enabled` is on,
+//! each workspace gets a hidden `project-tree-mode` buffer over a `ProjectPanel`, an `outline-mode`
+//! buffer over an `OutlinePanel` and a `debugger-mode` buffer over a `DebugPanel` instead of the
+//! docked panels, and the show commands put them in a side window on their panel's dock side at
+//! its default width.
 
 use std::{rc::Rc, sync::Arc};
 
@@ -10,11 +11,13 @@ use bongos_buffers_core::{
     surface::{self, Side, SurfaceSize, SurfaceSpec},
 };
 use collections::HashMap;
+use dap::debugger_settings::DebuggerSettings;
+use debugger_ui::debugger_panel::DebugPanel;
 use gpui::{Action, App, Context, Entity, EntityId, Global, Pixels, WeakEntity, Window, actions};
 use outline_panel::{OutlinePanel, outline_panel_settings::OutlinePanelSettings};
 use project::{Fs, Project, ProjectEntryId, WorktreeId};
 use project_panel::{ProjectPanel, project_panel_settings::ProjectPanelSettings};
-use settings::{DockSide, Settings as _, SettingsStore};
+use settings::{DockPosition, DockSide, Settings as _, SettingsStore};
 use workspace::{ModeName, Panel as _, ShowRule, Workspace, dock::PanelEvent};
 
 actions!(
@@ -33,6 +36,24 @@ actions!(
     ]
 );
 
+/// The debugger's own namespace, apart from the project tree's `Show`.
+mod debugger {
+    use gpui::actions;
+
+    actions!(
+        debugger,
+        [
+            /// Shows the debugger in its side window, or selects that window when it is shown.
+            Show
+        ]
+    );
+}
+
+pub use debugger::Show as ShowDebugger;
+
+/// The width and height the debugger takes on its side: the panel's default size.
+const DEBUGGER_SIZE: f32 = 300.;
+
 /// What a surface needs of its workspace, kept so a surface can be made while the workspace is
 /// being updated, and the project tree's expanded directories, kept across a kill.
 struct WorkspaceParts {
@@ -45,7 +66,7 @@ struct WorkspaceParts {
 struct Surfaces {
     workspaces: HashMap<EntityId, WorkspaceParts>,
     /// The side and size each surface was last registered with.
-    placements: Option<[(Side, SurfaceSize); 2]>,
+    placements: Option<[(Side, SurfaceSize); 3]>,
 }
 
 impl Global for Surfaces {}
@@ -86,6 +107,9 @@ pub fn init(cx: &mut App) {
             workspace.register_action(|workspace, _: &ShowOutline, window, cx| {
                 show::<OutlinePanel>(workspace, &outline_panel::ToggleFocus, window, cx)
             });
+            workspace.register_action(|workspace, _: &ShowDebugger, window, cx| {
+                show::<DebugPanel>(workspace, &zed_actions::debug_panel::ToggleFocus, window, cx)
+            });
         },
     )
     .detach();
@@ -113,6 +137,14 @@ fn side(dock: DockSide) -> Side {
     }
 }
 
+fn side_of(position: DockPosition) -> Side {
+    match position {
+        DockPosition::Left => Side::Left,
+        DockPosition::Right => Side::Right,
+        DockPosition::Bottom => Side::Bottom,
+    }
+}
+
 fn size(width: Pixels) -> SurfaceSize {
     SurfaceSize::Pixels(f32::from(width))
 }
@@ -121,16 +153,25 @@ fn size(width: Pixels) -> SurfaceSize {
 fn register_surfaces(cx: &mut App) {
     let tree = ProjectPanelSettings::get_global(cx);
     let outline = OutlinePanelSettings::get_global(cx);
+    let debugger = DebuggerSettings::get_global(cx);
     let placements = [
         (side(tree.dock), size(tree.default_width)),
         (side(outline.dock), size(outline.default_width)),
+        (
+            side_of(debugger.dock),
+            SurfaceSize::Pixels(DEBUGGER_SIZE),
+        ),
     ];
     let surfaces = cx.default_global::<Surfaces>();
     if surfaces.placements == Some(placements) {
         return;
     }
     surfaces.placements = Some(placements);
-    let [(tree_side, tree_size), (outline_side, outline_size)] = placements;
+    let [
+        (tree_side, tree_size),
+        (outline_side, outline_size),
+        (debugger_side, debugger_size),
+    ] = placements;
 
     surface::register_surface(
         SurfaceSpec::<ProjectPanel> {
@@ -154,6 +195,18 @@ fn register_surfaces(cx: &mut App) {
             on_active: Some(Rc::new(|panel, active, window, cx| {
                 panel.set_active(active, window, cx)
             })),
+            show_rule: ShowRule::Moves,
+        },
+        cx,
+    );
+    surface::register_surface(
+        SurfaceSpec::<DebugPanel> {
+            title: "Debugger".into(),
+            mode: ModeName::new("debugger-mode"),
+            side: debugger_side,
+            size: debugger_size,
+            constructor: Rc::new(make_debugger),
+            on_active: None,
             show_rule: ShowRule::Moves,
         },
         cx,
@@ -216,6 +269,18 @@ fn make_outline(
     let panel = OutlinePanel::new_detached(workspace.clone(), project, fs, window, cx)?;
     show_on_activate(&panel, workspace, window, cx);
     Some(panel)
+}
+
+/// Makes the debugger panel. Its sessions and its debug adapter store subscriptions live as long
+/// as the panel does, so it is made hidden with the workspace and a session started before the
+/// first show lands in it.
+fn make_debugger(
+    workspace: WeakEntity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Entity<DebugPanel>> {
+    let (project, fs) = parts(&workspace, cx)?;
+    Some(DebugPanel::new_detached(workspace, project, fs, window, cx))
 }
 
 /// A panel asks its dock to show it (revealing an entry, say) with `PanelEvent::Activate`; a
