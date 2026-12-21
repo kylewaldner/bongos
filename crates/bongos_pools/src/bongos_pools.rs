@@ -662,6 +662,8 @@ mod remote_test_support;
 #[cfg(test)]
 mod remote_triggers_tests;
 #[cfg(test)]
+mod settings_tests;
+#[cfg(test)]
 mod trigger_actions_tests;
 #[cfg(test)]
 mod trigger_conditions_tests;
