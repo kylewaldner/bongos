@@ -97,6 +97,7 @@ pub(crate) fn facts() -> ViewFacts {
         machine: MachineFile::default(),
         max_hold: None,
         items: Vec::new(),
+        links: false,
         records: BTreeMap::new(),
         effective: BTreeMap::new(),
         texts: None,
@@ -345,6 +346,28 @@ fn the_queues_section_counts_by_state_and_ages_the_oldest_open_item() {
         ]
     );
     assert_eq!(rows[1].target, Target::Queue("fixes".to_string()));
+}
+
+// With links on, a `pulls` entry that names `after_picker` gets a note in the Queues section; with
+// them off the section is as it was.
+#[test]
+fn the_queues_section_notes_a_priority_that_links_make_moot() {
+    let lanes = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\npulls = [{ queue = \"fixes\", priority = \"after_picker\", workflow = \"fix\" }]\n";
+    let mut facts = facts();
+    facts.texts = texts("", Some(lanes), QUEUES, "");
+    let plain_rows = queue_rows(&facts);
+    let plain = lines(&plain_rows);
+    assert_eq!(plain, ["empty  no items", "fixes  no items"]);
+
+    facts.links = true;
+    let rows = queue_rows(&facts);
+    let shown = lines(&rows);
+    assert_eq!(shown[..2], plain[..], "the queue rows stay as they were");
+    assert_eq!(
+        shown[2..],
+        ["lanes.toml line 5: priority after_picker no longer applies; fixes are taken before the picker"]
+    );
+    assert_eq!(rows[2].target, Target::None);
 }
 
 pub(crate) const TRIGGERS: &str = r#"schema = 1

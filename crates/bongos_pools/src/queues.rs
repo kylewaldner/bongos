@@ -50,7 +50,7 @@ use bongos_lanes_model::{
     PickGraph, RankKey, RunSubject, TaskId, short_run,
 };
 use bongos_pools_model::{
-    Claim, ClaimBy, Ended, ExhaustedAction, Failure, Item, ItemRefusal, ItemStanding, ItemState,
+    Claim, ClaimBy, Ended, ExhaustedAction, FixWait, Failure, Item, ItemRefusal, ItemStanding, ItemState,
     LinkKind, Priority, PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp, UnattendedFrom,
     check_fields, item_inputs, item_prefix, lane_fields, oldest_takeable, parse_pulls,
     parse_pulls_entry, parse_queues, queue_unattended, secret_field, seq_key,
@@ -1435,6 +1435,8 @@ pub struct QueuePulls {
     /// The remote queues as the last refresh or take read them, which the holds of a remote
     /// project plan over ([`QueuePulls::refresh`]).
     views: RemoteViews,
+    /// What each waiting fix of a project waits for, as its last pick planned it (a line each).
+    waits: Mutex<BTreeMap<String, Vec<String>>>,
     /// While set, every read of the items for the links fails (a test's broken store).
     #[cfg(test)]
     pub(crate) fail_link_reads: AtomicBool,
@@ -1469,6 +1471,7 @@ impl QueuePulls {
             remotes: RemoteQueues::default(),
             links: Arc::new(AtomicBool::new(false)),
             views: RemoteViews::default(),
+            waits: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             fail_link_reads: AtomicBool::new(false),
         }
@@ -1488,6 +1491,11 @@ impl QueuePulls {
                 .clear();
         }
         changed
+    }
+
+    /// The flag `queues.links` sets, for what reads the pulls without a [`QueuePulls`].
+    pub fn links_flag(&self) -> Arc<AtomicBool> {
+        self.links.clone()
     }
 
     fn links(&self) -> bool {
@@ -1529,6 +1537,8 @@ impl QueuePulls {
     /// Notes each claim in `claims` as it is written, so a claimed item's task is started for the
     /// landings from the claim's own transaction on.
     pub fn with_claims(mut self, claims: QueueClaims) -> QueuePulls {
+        let mut claims = claims;
+        claims.1 = self.links.clone();
         self.claims = Some(claims);
         self
     }
@@ -2047,7 +2057,39 @@ impl QueuePulls {
                 }
             }
         }
-        Holds::Ready(fix_holds(&queue_plan(graph, &items)))
+        self.plan_holds(project, graph, &items)
+    }
+
+    /// Plans the links of `items` over `graph`, keeps what each waiting fix waits for for the dry
+    /// run, and gives the holds.
+    pub(crate) fn plan_holds(&self, project: &str, graph: &PickGraph, items: &[Item]) -> Holds {
+        let plan = queue_plan(graph, items);
+        let waits = items
+            .iter()
+            .filter_map(|item| match plan.items.get(&item.id) {
+                Some(ItemStanding::Waits(waits)) => Some(waiting_text(item, waits)),
+                _ => None,
+            })
+            .collect();
+        self.waits
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(project.to_string(), waits);
+        Holds::Ready(fix_holds(&plan))
+    }
+
+    /// The dry run's line for each open fix of `project` that its links keep waiting, as the last
+    /// pick planned them; none while the links are off.
+    fn waiting_lines(&self, project: &str) -> Vec<String> {
+        if !self.links() {
+            return Vec::new();
+        }
+        self.waits
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(project)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// The dry run's lines for each remote queue of `project` whose last refresh failed.
@@ -2655,6 +2697,7 @@ impl PickExtension for QueuePulls {
             Some(claims) => claims.lines(project, state, table),
             None => Vec::new(),
         };
+        lines.extend(self.waiting_lines(project));
         lines.extend(self.refresh_lines(project));
         lines
     }
@@ -2676,7 +2719,7 @@ impl PickExtension for QueuePulls {
             return self.remote_holds(project, &queues, graph);
         }
         match self.linked_items(&read.kv(QUEUES_NAMESPACE), &queues) {
-            Ok(items) => Holds::Ready(fix_holds(&queue_plan(graph, &items))),
+            Ok(items) => self.plan_holds(project, graph, &items),
             Err(error) => {
                 log::error!("queues: reading the items of {project} for their links: {error:#}");
                 Holds::default()
@@ -2869,7 +2912,7 @@ pub(crate) fn pulled_queues(table: &bongos_lanes_model::LaneTable, kind: &str) -
 }
 
 /// The queues lane kind `kind` of lane table text `lanes_toml` pulls before the picker.
-fn before_picker_queues(lanes_toml: &str, kind: &str) -> Vec<String> {
+pub(crate) fn before_picker_queues(lanes_toml: &str, kind: &str, links: bool) -> Vec<String> {
     let Ok(kinds) = lane_fields(lanes_toml) else {
         return Vec::new();
     };
@@ -2880,7 +2923,7 @@ fn before_picker_queues(lanes_toml: &str, kind: &str) -> Vec<String> {
         .pulls
         .iter()
         .filter_map(|entry| parse_pulls_entry(&entry.value, entry.line).ok())
-        .filter(|entry| entry.priority == Priority::BeforePicker)
+        .filter(|entry| links || entry.priority == Priority::BeforePicker)
         .map(|entry| entry.queue)
         .collect()
 }
@@ -2889,10 +2932,16 @@ fn before_picker_queues(lanes_toml: &str, kind: &str) -> Vec<String> {
 /// the last item of each declared queue the lane's kind pulls before the picker; once they are
 /// granted it names the first of those queues holding a takeable item numbered past its mark.
 pub fn arrivals(book: QueueBook) -> ArrivedFirst {
+    arrivals_following(book, Arc::default())
+}
+
+/// [`arrivals`] that, while `links` (the setting `queues.links`) is on, treats every pulled queue
+/// as pulled before the picker, whatever its entry's priority.
+pub fn arrivals_following(book: QueueBook, links: Arc<AtomicBool>) -> ArrivedFirst {
     Rc::new(move |lane, hcx, lanes_toml| {
         let lane = lane.clone();
         let project = hcx.project().to_string();
-        let queues: Vec<String> = before_picker_queues(lanes_toml, &lane.kind)
+        let queues: Vec<String> = before_picker_queues(lanes_toml, &lane.kind, links.load(Ordering::SeqCst))
             .into_iter()
             .filter(|queue| book.queue(&project, queue).is_some())
             .collect();
@@ -2951,6 +3000,34 @@ struct ProjectClaims {
     stopping: BTreeSet<String>,
 }
 
+/// The dry run's line for `item`, which its links keep waiting: `fixes#5 waits: after Parser
+/// rework`, each reason as [`FixWait`] writes it.
+fn waiting_text(item: &Item, waits: &[FixWait]) -> String {
+    let reasons: Vec<String> = waits.iter().map(ToString::to_string).collect();
+    format!("{} waits: {}", bongos_pools_model::links::item_name(item), reasons.join(", "))
+}
+
+/// With links on, the note for each entry of `pulls` (written at `line`) that names
+/// `after_picker`: the setting takes every pulled queue before the picker, so the priority no
+/// longer applies. Never an error; an entry that does not parse is left to its own diagnostic.
+pub(crate) fn legacy_priority_notes(pulls: &toml::Value, line: usize) -> Vec<String> {
+    let entries: Vec<&toml::Value> = match pulls {
+        toml::Value::Array(entries) => entries.iter().collect(),
+        entry => vec![entry],
+    };
+    entries
+        .into_iter()
+        .filter(|entry| parse_pulls_entry(entry, line).is_ok())
+        .filter_map(|entry| entry.get("priority")?.as_str())
+        .filter(|word| *word == "after_picker")
+        .map(|word| {
+            format!(
+                "lanes.toml line {line}: priority {word} no longer applies; fixes are taken before the picker"
+            )
+        })
+        .collect()
+}
+
 /// The fields of `item` as the dry run shows them: `name text`, by name.
 fn fields_text(item: &Item) -> String {
     item.fields
@@ -2971,7 +3048,12 @@ pub struct ClaimedItem {
 
 /// The tasks of each project's claimed items, as last read from its store.
 #[derive(Clone, Default)]
-pub struct QueueClaims(Arc<Mutex<BTreeMap<String, ProjectClaims>>>);
+pub struct QueueClaims(
+    Arc<Mutex<BTreeMap<String, ProjectClaims>>>,
+    /// `queues.links`, as [`QueuePulls::with_claims`] shares it: while on, the dry run treats
+    /// every pulled queue as pulled before the picker.
+    Arc<AtomicBool>,
+);
 
 impl QueueClaims {
     /// Reads the claimed items' tasks of `project` from `read`, with the queues of `book`.
@@ -3057,12 +3139,14 @@ impl QueueClaims {
     /// exhausted item; the open items of each queue pulled after the picker; then each queue's
     /// items that wait.
     fn lines(&self, project: &str, state: &LanesState, table: &LaneTable) -> Vec<String> {
+        let linked = self.1.load(Ordering::SeqCst);
         let projects = self.0.lock().unwrap();
         let none = ProjectClaims::default();
         let claims = projects.get(project).unwrap_or(&none);
         let mut lines = Vec::new();
         let mut shown: BTreeMap<String, usize> = BTreeMap::new();
         let mut after_picker: Vec<String> = Vec::new();
+        let mut notes: Vec<String> = Vec::new();
         for kind in &table.kinds {
             let entries: Vec<PullsEntry> = kind
                 .raw
@@ -3074,8 +3158,13 @@ impl QueueClaims {
                         .collect()
                 })
                 .unwrap_or_default();
+            if linked && let Some(pulls) = kind.raw.get("pulls") {
+                notes.extend(legacy_priority_notes(&pulls.value, pulls.line));
+            }
             for entry in &entries {
-                if entry.priority == Priority::AfterPicker && !after_picker.contains(&entry.queue) {
+                if !linked
+                    && entry.priority == Priority::AfterPicker
+                    && !after_picker.contains(&entry.queue) {
                     after_picker.push(entry.queue.clone());
                 }
             }
@@ -3106,7 +3195,7 @@ impl QueueClaims {
                 }
                 for entry in entries
                     .iter()
-                    .filter(|entry| entry.priority == Priority::BeforePicker)
+                    .filter(|entry| linked || entry.priority == Priority::BeforePicker)
                 {
                     let next = shown.entry(entry.queue.clone()).or_default();
                     let Some((seq, fields)) = claims
@@ -3143,6 +3232,7 @@ impl QueueClaims {
                 "queue {queue}: {open} open, {refused} refused until a change, {exhausted} exhausted"
             ));
         }
+        lines.extend(notes);
         lines
     }
 

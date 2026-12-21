@@ -12,7 +12,7 @@ use bongos_lanes::{
     Dispatcher, ExtensionPick, JobEngine, PickContext, PickExtension as _, StopCause,
     with_pick_context,
 };
-use bongos_lanes_model::{LaneId, LaneState, PickGraph, PickTask, WaitReason};
+use bongos_lanes_model::{LaneId, LaneState, PickGraph, PickTask, TaskId, WaitReason};
 use bongos_pools_model::{
     Claim, ClaimBy, Ended, Failure, Item, ItemRefusal, ItemState, QUEUES_NAMESPACE, item_key,
     seq_key,
@@ -34,7 +34,9 @@ use crate::checks::PoolsForChecks;
 
 use crate::lanes_tests::LaneBench;
 use crate::participant::{PoolsParticipant, QueueWatch, watch_queues};
-use crate::queue_ends_tests::{fail, item, job_run, lane_table, pick_now, register, set};
+use crate::queue_ends_tests::{
+    fail, item, job_run, lane_table, pick_now, register, set, task_link,
+};
 use crate::queues::{
     QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY, Reconciled,
     take_exhausted_notices,
@@ -1117,5 +1119,115 @@ async fn a_run_a_lane_holds_or_a_trigger_claimed_is_not_settled_by_the_watch(
         stored(&bench.writer, 2).state,
         ItemState::Claimed,
         "the trigger settles its own claim"
+    );
+}
+
+const LEGACY_NOTE: &str = "lanes.toml line 5: priority after_picker no longer applies; fixes are taken before the picker";
+
+/// `fixes#1`, which comes before task `t1`, and `fixes#2`, which comes after it, over a graph with
+/// tasks `t1` (Parser rework) and `t2` (Ship).
+fn fixes_around_parser(bench: &LaneBench, claims: &QueueClaims, project_book: &QueueBook) -> PickGraph {
+    put_item(&bench.writer, 1, &[("test", "first")]);
+    put_item(&bench.writer, 2, &[("test", "second")]);
+    let mut before = stored(&bench.writer, 1);
+    before.before = vec![task_link("t1")];
+    put(&bench.writer, &before);
+    let mut after = stored(&bench.writer, 2);
+    let mut link = task_link("t1");
+    link.name = "Parser rework".to_string();
+    after.after = vec![link];
+    put(&bench.writer, &after);
+    bench
+        .writer
+        .read(|read| claims.refresh("p", read, project_book))
+        .unwrap();
+    let mut parser = PickTask::leaf("t1");
+    parser.name = "Parser rework".to_string();
+    let mut ship = PickTask::leaf("t2");
+    ship.name = "Ship".to_string();
+    PickGraph::new(vec![TaskId::new("t1"), TaskId::new("t2")], vec![parser, ship])
+}
+
+// With links on, the dry run lists the task a live fix comes before as held ("fix fixes#1 comes
+// before it", the text the picker's waiting section shows) and a line for each fix its links keep
+// waiting, in the words of the fix's wait.
+#[gpui::test]
+async fn the_dry_run_lists_a_held_task_and_the_fix_that_waits(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let claims = QueueClaims::default();
+    let pulls = QueuePulls::new(book.clone(), clock()).with_claims(claims.clone());
+    pulls.set_links(true);
+    let graph = fixes_around_parser(&bench, &claims, &book);
+
+    let holds = bench
+        .writer
+        .read(|read| Ok(pulls.holds(read, "p", &graph)))
+        .unwrap();
+    let bongos_lanes::Holds::Ready(holds) = holds else {
+        panic!("the holds are ready over a local store");
+    };
+    assert_eq!(
+        holds.get(&TaskId::new("t1")).map(ToString::to_string),
+        Some("fix fixes#1 comes before it".to_string())
+    );
+    assert_eq!(holds.len(), 1);
+    assert_eq!(
+        pulls.explain("p", &bench.state(), &lane_table(1, "before_picker")),
+        [
+            "build-1 would pull fixes item 1 (test first) before the picker",
+            "queue fixes: 2 open, 0 refused until a change, 0 exhausted",
+            "fixes#2 waits: after Parser rework",
+        ]
+    );
+}
+
+// With links on an entry that names `after_picker` is pulled before the picker all the same and
+// the dry run says its priority no longer applies; that is a note, never an error.
+#[gpui::test]
+async fn an_after_picker_entry_with_links_on_shows_the_note_and_is_pulled_before_the_picker(
+    _cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "after_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let claims = QueueClaims::default();
+    let pulls = QueuePulls::new(book.clone(), clock()).with_claims(claims.clone());
+    put_item(&bench.writer, 1, &[("test", "first")]);
+    bench
+        .writer
+        .read(|read| claims.refresh("p", read, &book))
+        .unwrap();
+    let table = pulls_table(1, "after_picker", "");
+
+    pulls.set_links(true);
+    assert_eq!(
+        pulls.explain("p", &bench.state(), &lane_table(1, "after_picker")),
+        [
+            "build-1 would pull fixes item 1 (test first) before the picker".to_string(),
+            "queue fixes: 1 open, 0 refused until a change, 0 exhausted".to_string(),
+            LEGACY_NOTE.to_string(),
+        ]
+    );
+    assert_eq!(crate::queues::before_picker_queues(&table, "build", true), ["fixes"]);
+    assert!(crate::queues::before_picker_queues(&table, "build", false).is_empty());
+}
+
+// With links off the dry run is as it was: an `after_picker` queue is counted after the picker,
+// with no note and no waiting line, even where a plan of the links was kept.
+#[gpui::test]
+async fn the_dry_run_with_links_off_is_unchanged(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "after_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let claims = QueueClaims::default();
+    let pulls = QueuePulls::new(book.clone(), clock()).with_claims(claims.clone());
+    let graph = fixes_around_parser(&bench, &claims, &book);
+    pulls.plan_holds("p", &graph, &items(&bench.writer));
+
+    assert_eq!(
+        pulls.explain("p", &bench.state(), &lane_table(1, "after_picker")),
+        [
+            "fixes: 2 open, after the picker",
+            "queue fixes: 2 open, 0 refused until a change, 0 exhausted",
+        ]
     );
 }
