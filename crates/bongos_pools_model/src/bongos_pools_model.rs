@@ -24,8 +24,8 @@ pub mod wait_for;
 pub use condition::{ConditionView, Edge, Observation, TaskFacts, edge, evaluate, observe};
 pub use decl::{
     Action, AllDone, ExhaustedAction, FieldType, Guard, GuardCheck, ItemField, LaneFields, On,
-    Parsed, PoolDecl, PoolKind, PoolScope, QueueDecl, RunResult, TriggerDecl, lane_fields,
-    parse_pools, parse_queues, parse_triggers,
+    Parsed, PoolDecl, PoolKind, PoolScope, QueueDecl, RUN_SOURCES, RunResult, TriggerDecl,
+    lane_fields, parse_pools, parse_queues, parse_triggers, parse_triggers_for_tests,
 };
 pub use dedupe::{STOPS_KEPT, fold, target};
 pub use grant::{

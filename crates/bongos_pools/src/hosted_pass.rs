@@ -263,7 +263,7 @@ impl PassSweep {
     ) -> Result<TriggerAction, String> {
         match &decl.action {
             Action::Dispatcher => Ok(TriggerAction::Dispatcher),
-            Action::Push { queue, fields } => Ok(TriggerAction::QueuePush {
+            Action::Push { queue, fields, .. } => Ok(TriggerAction::QueuePush {
                 queue: queue.clone(),
                 fields: push_fields(&decl.name, fields, item, sha)?,
             }),
@@ -557,6 +557,8 @@ impl TriggerSweep for PassSweep {
                 },
                 On::TaskDone(_) | On::AllDone(_) => due.extend(self.due_condition(decl, now)),
                 On::Queue { queue, consume } => due.extend(self.due_items(decl, queue, *consume)),
+                // A stop trigger fires from a run stopping, never from a sweep.
+                On::Halt | On::Alert { .. } => {}
                 On::RunEnded { workflow, result } => {
                     due.extend(self.due_runs(decl, workflow.as_deref(), *result, input.runs));
                 }

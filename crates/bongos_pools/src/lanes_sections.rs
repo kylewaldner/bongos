@@ -548,6 +548,8 @@ pub fn on_text(on: &On) -> String {
             None => "run ended".to_string(),
         },
         On::Push { repository, branch } => format!("push to {repository} {branch}"),
+        On::Halt => "halt".to_string(),
+        On::Alert { .. } => "alert".to_string(),
     }
 }
 
