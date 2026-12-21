@@ -509,3 +509,16 @@ async fn vundo_echoes_in_a_view_that_only_acts_as_an_editor(cx: &mut TestAppCont
         "the view gets the echo, as it did before notes acted as editors"
     );
 }
+
+#[gpui::test]
+async fn the_panel_reports_undo_tree_mode(cx: &mut TestAppContext) {
+    let mut setup = setup(cx).await;
+    setup.fixture.type_step("one ");
+    let panel = setup.vundo();
+    let mode = setup.fixture.cx.update(|_, cx| {
+        workspace::item::ItemHandle::major_mode(&panel, cx)
+            .as_str()
+            .to_string()
+    });
+    assert_eq!(mode, "undo-tree-mode");
+}

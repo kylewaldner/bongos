@@ -994,6 +994,10 @@ impl Render for SupervisionView {
 impl Item for SupervisionView {
     type Event = ();
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("supervision-mode"))
+    }
+
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         "Supervision".into()
     }

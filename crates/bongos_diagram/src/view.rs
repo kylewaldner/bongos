@@ -2065,6 +2065,10 @@ impl DiagramView {
 impl Item for DiagramView {
     type Event = DiagramViewEvent;
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("diagram-mode"))
+    }
+
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
         match event {
             DiagramViewEvent::Updated => f(ItemEvent::UpdateTab),

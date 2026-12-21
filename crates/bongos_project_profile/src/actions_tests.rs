@@ -346,3 +346,54 @@ fn enter_on_a_problem_row_names_the_file_and_line_to_jump_to(cx: &mut TestAppCon
     // The title and the explanation are not problems.
     assert_eq!(view.read_with(cx, |view, _| view.target_on_row(0)), None);
 }
+
+#[gpui::test]
+fn the_problems_view_reports_profile_problems_mode(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let _ = AppState::test(cx);
+        editor::init(cx);
+    });
+    let (_root, cx) = cx.add_window_view(|_, _| Root);
+    let view = cx.update(|window, cx| {
+        cx.new(|cx| {
+            ProblemsView::new(
+                "Problems".to_string(),
+                String::new(),
+                Vec::new(),
+                WeakEntity::new_invalid(),
+                window,
+                cx,
+            )
+        })
+    });
+    let mode = view.read_with(cx, |view, cx| {
+        workspace::item::Item::major_mode(view, cx).map(|mode| mode.as_str().to_string())
+    });
+    assert_eq!(mode.as_deref(), Some("profile-problems-mode"));
+}
+
+#[gpui::test]
+fn the_installed_view_reports_profile_installed_mode(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let _ = AppState::test(cx);
+        editor::init(cx);
+    });
+    let harness = crate::lane_source_tests::Harness::new(cx);
+    let (_root, cx) = cx.add_window_view(|_, _| Root);
+    let source = harness.source;
+    let view = cx.update(|window, cx| {
+        cx.new(|cx| {
+            crate::installed_view::ProfileInstalledView::new(
+                source,
+                Vec::new(),
+                WeakEntity::new_invalid(),
+                window,
+                cx,
+            )
+        })
+    });
+    let mode = view.read_with(cx, |view, cx| {
+        workspace::item::Item::major_mode(view, cx).map(|mode| mode.as_str().to_string())
+    });
+    assert_eq!(mode.as_deref(), Some("profile-installed-mode"));
+}

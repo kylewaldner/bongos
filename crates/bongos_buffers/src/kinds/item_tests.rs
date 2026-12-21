@@ -182,7 +182,7 @@ async fn project_search_registers_and_shows_twice(cx: &mut TestAppContext) {
     let rows = world.rows();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].kind, "item");
-    assert_eq!(rows[0].mode.as_str(), "project-search-view-mode");
+    assert_eq!(rows[0].mode.as_str(), "search-results-mode");
     let id = rows[0].id;
     assert_eq!(world.rule(id), ShowRule::Twice);
 

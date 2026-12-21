@@ -377,3 +377,13 @@ fn the_lanes_view_section_names_the_project_profile_and_the_last_refusal(cx: &mu
         Some("last start refused: drive 'fast' not mounted (04:30)")
     );
 }
+
+#[gpui::test]
+fn the_view_reports_project_profile_mode(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    let (view, window) = setup.open(cx);
+    let mode = view.read_with(window, |view, cx| {
+        workspace::item::Item::major_mode(view, cx).map(|mode| mode.as_str().to_string())
+    });
+    assert_eq!(mode.as_deref(), Some("project-profile-mode"));
+}

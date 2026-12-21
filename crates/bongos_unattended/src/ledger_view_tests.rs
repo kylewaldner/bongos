@@ -794,3 +794,17 @@ async fn enter_on_a_wait_with_a_run_opens_it(cx: &mut TestAppContext) {
         }]
     );
 }
+
+#[gpui::test]
+async fn a_ledger_tab_reports_ledger_mode(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    let (workspace, cx) = workspace_window(cx).await;
+    let (source, _) = Recording::new(client_repo(&fixture.location));
+    let view = open(source, None, &workspace, cx);
+    let mode = cx.read(|cx| {
+        workspace::item::ItemHandle::major_mode(&view, cx)
+            .as_str()
+            .to_string()
+    });
+    assert_eq!(mode, "ledger-mode");
+}
