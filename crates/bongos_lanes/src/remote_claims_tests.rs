@@ -2580,6 +2580,8 @@ fn hosted_note(attempts: u32, tree: &str) -> HostedNote {
         class: EndClass::JobTimeLimit,
         tree: tree.to_string(),
         cancels: 0,
+        held_by: None,
+        ending: None,
     }
 }
 

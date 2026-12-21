@@ -8,6 +8,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::healing::Ending;
+
 /// The variable that carries the id of the hosted run a job belongs to.
 pub const RUN_ID_ENV: &str = "BONGOS_HOSTED_RUN_ID";
 /// The variable that carries the attempt of that run (1 for the first, more for a re-run).
@@ -67,6 +69,12 @@ pub struct HostedNote {
     pub tree: String,
     /// The cancels since the tree last changed.
     pub cancels: u32,
+    /// The queue item that holds the task while a heal works on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held_by: Option<String>,
+    /// How the stop that this note belongs to was ended, once it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ending: Option<Ending>,
 }
 
 /// How one run ended, as [`after`] reads it.
@@ -108,6 +116,8 @@ pub fn after(prev: Option<&HostedNote>, end: RunEnd, tree: &str) -> HostedNote {
         class: end.class,
         tree: tree.to_string(),
         cancels,
+        held_by: None,
+        ending: None,
     }
 }
 
@@ -139,6 +149,44 @@ mod tests {
         RunEnd {
             cancel_recorded: true,
             ..end(EndClass::Cancelled)
+        }
+    }
+
+    // The note as it was serialized before `held_by` and `ending` existed.
+    const OLD_JSON: &str = r#"{"attempts":2,"class":"runner-lost","tree":"tree-a","cancels":1}"#;
+
+    #[test]
+    fn an_old_note_parses_and_serializes_unchanged() {
+        let note: HostedNote = serde_json::from_str(OLD_JSON).unwrap();
+        assert_eq!((note.held_by.clone(), note.ending.clone()), (None, None));
+        assert_eq!(serde_json::to_string(&note).unwrap(), OLD_JSON);
+        let toml_text = "attempts = 2\nclass = \"runner-lost\"\ntree = \"tree-a\"\ncancels = 1\n";
+        let note: HostedNote = toml::from_str(toml_text).unwrap();
+        assert_eq!(note.ending, None);
+        assert_eq!(toml::to_string(&note).unwrap(), toml_text);
+    }
+
+    #[test]
+    fn a_note_with_the_new_fields_round_trips() {
+        for ending in [
+            Ending::Retried { attempt: 2 },
+            Ending::Healing,
+            Ending::FixQueued {
+                item: "fixes#3".to_string(),
+            },
+        ] {
+            let note = HostedNote {
+                attempts: 1,
+                class: EndClass::Cancelled,
+                tree: "t".to_string(),
+                cancels: 0,
+                held_by: Some("fixes#3".to_string()),
+                ending: Some(ending),
+            };
+            let json = serde_json::to_string(&note).unwrap();
+            assert_eq!(serde_json::from_str::<HostedNote>(&json).unwrap(), note);
+            let text = toml::to_string(&note).unwrap();
+            assert_eq!(toml::from_str::<HostedNote>(&text).unwrap(), note);
         }
     }
 
