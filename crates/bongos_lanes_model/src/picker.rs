@@ -127,6 +127,10 @@ pub struct PickOptions {
     pub claimed_elsewhere: BTreeMap<TaskId, WaitReason>,
     /// The preferences for hosted lanes, judged from one fresh read; `None` changes nothing.
     pub hosted: Option<HostedPick>,
+    /// Tasks a queued fix holds, each with what a lane shows. A leaf under a held task (or the
+    /// task itself) is not started, whether or not a lane owns it; an already-started leaf is
+    /// never paused.
+    pub holds: BTreeMap<TaskId, WaitReason>,
 }
 
 /// The engine id prefix of a hosted engine.
@@ -1069,6 +1073,13 @@ impl<'a> Picker<'a> {
                     on: edge.target.clone(),
                     progress: edge.progress.clone(),
                 });
+            }
+        }
+        if leaf.active_run.is_none() {
+            for step in &path {
+                if let Some(reason) = self.opts.holds.get(step) {
+                    return Err(reason.clone());
+                }
             }
         }
         if ahead {
