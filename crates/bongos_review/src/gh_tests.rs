@@ -379,6 +379,16 @@ mod cli {
                 _ = guard.fuse() => panic!("the login check never finished"),
             }
         }
+        // The fetch's outcome can set the status before the separate login process has logged its
+        // run (the later call's outcome wins), so wait on the condition: both runs logged.
+        let start = Instant::now();
+        while gh.runs().len() < 2 {
+            assert!(
+                start.elapsed() < HANG_GUARD,
+                "the login check never logged its run"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert_eq!(gh.runs().len(), 2);
         assert_eq!(status(&model, cx), Some(GhStatus::LoggedOut));
         assert_eq!(events_of(&events), vec![GhStatus::LoggedOut]);
