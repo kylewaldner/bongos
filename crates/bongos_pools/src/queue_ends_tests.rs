@@ -8,11 +8,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bongos_lanes::{
-    BeforeJob, Dispatcher, JobChange, JobEnd, JobEngine as _, JobHook, JobHookCx, JobHooks,
+    BeforeJob, Dispatcher, Holds, JobChange, JobEnd, JobEngine as _, JobHook, JobHookCx, JobHooks,
     LaneAfterJob, LaneTarget, PickExtension as _, PickExtensions, put_lane,
 };
-use bongos_lanes_model::{Author, JobRecord, LaneId, LaneState, RunSubject, WaitReason};
-use bongos_pools_model::{ItemRefusal, ItemState, QUEUES_NAMESPACE, item_key};
+use bongos_lanes_model::{Author, JobRecord, LaneId, LaneState, RunSubject, TaskId, WaitReason};
+use bongos_pools_model::{
+    Item, ItemRefusal, ItemState, Link, LinkKind, QUEUES_NAMESPACE, Stamp, item_key,
+};
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{Refusal, RunStatus, RunTree, StartSubject};
 use bongos_workflow_model::record::{EndState, Lifecycle};
@@ -20,7 +22,7 @@ use gpui::{App, Task, TestAppContext};
 
 use crate::lanes_tests::LaneBench;
 use crate::participant::{QueueWatch, watch_queues};
-use crate::queues::{QUEUE_WORK, QueueBook, QueueClaims, QueuePulls, clear_refused};
+use crate::queues::{QUEUE_WORK, QueueBook, QueueClaims, QueuePulls, clear_refused, read_items};
 use crate::queues_tests::{
     FIXES, NOW, book, claimed, clock, fields, item_jobs, items, pulls_table, put_item, queues,
 };
@@ -874,4 +876,333 @@ async fn the_dry_run_of_a_project_names_only_its_own_queues(cx: &mut TestAppCont
             "queue fixes: 2 open, 0 refused until a change, 0 exhausted",
         ]
     );
+}
+
+// Links (`queues.links` on): pulls follow the items' `before` and `after` links.
+
+/// An earlier push stamp than [`NOW`].
+const EARLIER: &str = "2026-03-01T09:00:00Z";
+
+/// `fixes` and `docs`, which has only a text field `test`.
+fn two_queues() -> String {
+    format!("{FIXES}[[queue]]\nname = \"docs\"\nitem = {{ test = {{ type = \"text\" }} }}\n")
+}
+
+/// `count` build lanes pulling the queues `pulled` in that order, before the picker.
+fn queues_table(count: u32, pulled: &[&str]) -> String {
+    let entries = pulled
+        .iter()
+        .map(|queue| {
+            format!("{{ queue = \"{queue}\", priority = \"before_picker\", workflow = \"fix\" }}")
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("schema = 1\n[[kind]]\nname = \"build\"\ncount = {count}\npulls = [{entries}]\n")
+}
+
+/// Registers the queue pulls of `book` with `queues.links` set to `links`.
+fn register_links(cx: &mut TestAppContext, book: &QueueBook, links: bool) -> Arc<QueuePulls> {
+    let pulls = register(cx, book, &QueueClaims::default());
+    pulls.set_links(links);
+    pulls
+}
+
+fn task_link(task: &str) -> Link {
+    Link {
+        kind: LinkKind::Task,
+        id: task.to_string(),
+        name: task.to_string(),
+        started: false,
+        added: Stamp {
+            by: "kim".to_string(),
+            at: NOW.to_string(),
+        },
+    }
+}
+
+/// Writes item `seq` of `queue`, pushed at `at`, changed by `change`, straight into the store.
+fn put_linked(bench: &LaneBench, queue: &str, seq: u64, at: &str, change: impl FnOnce(&mut Item)) {
+    let mut item = Item {
+        id: format!("{queue}-{seq}"),
+        queue: queue.to_string(),
+        seq,
+        fields: fields(&[("test", "t")]),
+        state: ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: Stamp {
+            by: "kim".to_string(),
+            at: at.to_string(),
+        },
+        ended: None,
+        unattended: None,
+        refused: None,
+        before: Vec::new(),
+        after: Vec::new(),
+        link_notes: Vec::new(),
+    };
+    change(&mut item);
+    bench
+        .writer
+        .transact(|tx| {
+            tx.kv(QUEUES_NAMESPACE)
+                .put(&item_key(queue, seq), toml::Value::try_from(&item)?)
+        })
+        .unwrap();
+}
+
+fn item_of(bench: &LaneBench, queue: &str, seq: u64) -> Item {
+    bench
+        .writer
+        .read(|read| read_items(&read.kv(QUEUES_NAMESPACE), queue))
+        .unwrap()
+        .into_iter()
+        .find(|item| item.seq == seq)
+        .unwrap_or_else(|| panic!("no item {seq} of {queue}"))
+}
+
+fn claimed_seqs(bench: &LaneBench) -> Vec<u64> {
+    claimed(&bench.writer).iter().map(|claim| claim.0).collect()
+}
+
+fn sorted_job_tasks(bench: &LaneBench) -> Vec<String> {
+    let mut tasks = bench.engine.job_tasks();
+    tasks.sort();
+    tasks
+}
+
+// A free lane takes a fix that may run before it asks the picker, ahead of a ready task.
+#[gpui::test]
+async fn a_free_fix_goes_to_the_first_free_lane_before_a_ready_task(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &["a"]);
+    let book = book("p", FIXES);
+    register_links(cx, &book, true);
+    put_linked(&bench, "fixes", 1, NOW, |_| {});
+    let _started = bench.start(cx).await;
+
+    assert_eq!(bench.engine.job_tasks(), [""], "the fix, not task a");
+    assert_eq!(claimed(&bench.writer)[0].1, "build-1");
+}
+
+// Each free lane is its own transaction that sees the previous lane's claim: three pickable fixes
+// and three free lanes give each lane one fix.
+#[gpui::test]
+async fn three_pickable_fixes_and_three_free_lanes_give_one_each(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(3, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    register_links(cx, &book, true);
+    for seq in 1..=3 {
+        put_linked(&bench, "fixes", seq, NOW, |_| {});
+    }
+    let _started = bench.start(cx).await;
+
+    let claims = claimed(&bench.writer);
+    assert_eq!(
+        claims.iter().map(|claim| claim.0).collect::<Vec<_>>(),
+        [1, 2, 3]
+    );
+    let lanes: std::collections::BTreeSet<&String> = claims.iter().map(|claim| &claim.1).collect();
+    assert_eq!(lanes.len(), 3, "one fix per lane: {claims:?}");
+    assert_eq!(item_jobs(&bench).len(), 3);
+}
+
+// A fix after an unfinished task is skipped and a later free fix is taken first; once the task
+// is done the skipped fix is taken.
+#[gpui::test]
+async fn a_fix_after_an_unfinished_task_is_skipped_for_a_later_free_fix(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(2, "before_picker", ""), &["a"]);
+    let book = book("p", FIXES);
+    register_links(cx, &book, true);
+    put_linked(&bench, "fixes", 1, EARLIER, |item| {
+        item.after = vec![task_link("a")]
+    });
+    put_linked(&bench, "fixes", 2, NOW, |_| {});
+    let _started = bench.start(cx).await;
+
+    assert_eq!(claimed_seqs(&bench), [2], "the waiting fix is skipped");
+    assert_eq!(sorted_job_tasks(&bench), ["", "a"]);
+    assert_eq!(item_of(&bench, "fixes", 1).state, ItemState::Open);
+
+    bench.finish("a", cx);
+    assert_eq!(claimed_seqs(&bench), [1, 2], "taken once a is done");
+}
+
+// With two pulled queues the oldest fix by push stamp is taken, whatever the `pulls` order.
+#[gpui::test]
+async fn with_two_pulled_queues_the_older_fix_is_taken_whatever_the_pulls_order(
+    cx: &mut TestAppContext,
+) {
+    let book = book("p", &two_queues());
+    register_links(cx, &book, true);
+    for (pulled, older) in [(["docs", "fixes"], "fixes"), (["fixes", "docs"], "docs")] {
+        let bench = LaneBench::new("p", &queues_table(1, &pulled), &[]);
+        let newer = if older == "fixes" { "docs" } else { "fixes" };
+        put_linked(&bench, newer, 1, NOW, |_| {});
+        put_linked(&bench, older, 1, EARLIER, |_| {});
+        let _started = bench.start(cx).await;
+
+        assert_eq!(
+            item_of(&bench, older, 1).state,
+            ItemState::Claimed,
+            "pulls {pulled:?}"
+        );
+        assert_eq!(item_of(&bench, newer, 1).state, ItemState::Open);
+    }
+}
+
+// A task a fix comes before is not started while the fix is open or claimed (also while its run
+// is halted), and starts once the fix is `Done`.
+#[gpui::test]
+async fn a_task_a_fix_comes_before_waits_until_the_fix_is_done(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(2, "before_picker", ""), &["a"]);
+    let book = book("p", FIXES);
+    register_links(cx, &book, true);
+    put_linked(&bench, "fixes", 1, NOW, |item| {
+        item.before = vec![task_link("a")]
+    });
+    let started = bench.start(cx).await;
+    let dispatcher = started.dispatcher.unwrap();
+    assert_eq!(bench.engine.job_tasks(), [""], "a is held by the fix");
+    assert!(bench.lane(2).job.is_none());
+
+    let run = job_run(&bench, 1);
+    set(&bench, &run, RunStatus::Halted, cx);
+    pick_now(&dispatcher, cx);
+    assert_eq!(
+        bench.engine.job_tasks(),
+        [""],
+        "a claimed fix keeps holding"
+    );
+
+    set(&bench, &run, RunStatus::Succeeded, cx);
+    pick_now(&dispatcher, cx);
+    assert_eq!(item_of(&bench, "fixes", 1).state, ItemState::Done);
+    assert_eq!(bench.engine.job_tasks(), ["", "a"]);
+}
+
+// A claimed or exhausted fix keeps holding the tasks it comes before until it is done or closed.
+#[gpui::test]
+async fn a_live_fix_holds_its_before_tasks_until_done_or_closed(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &["a"]);
+    let book = book("p", FIXES);
+    let pulls = register_links(cx, &book, true);
+    let graph = bench.host.graph.borrow().clone();
+    let holds = |state: ItemState| {
+        put_linked(&bench, "fixes", 1, NOW, |item| {
+            item.state = state;
+            item.before = vec![task_link("a")];
+        });
+        bench
+            .writer
+            .read(|read| Ok(pulls.holds(read, "p", &graph)))
+            .unwrap()
+    };
+    let held = |exhausted: bool| {
+        Holds::Ready(
+            [(
+                TaskId::new("a"),
+                WaitReason::Fix {
+                    fix: "fixes#1".to_string(),
+                    exhausted,
+                },
+            )]
+            .into(),
+        )
+    };
+
+    assert_eq!(holds(ItemState::Open), held(false));
+    assert_eq!(holds(ItemState::Claimed), held(false));
+    assert_eq!(holds(ItemState::Exhausted), held(true));
+    assert_eq!(holds(ItemState::Done), Holds::default());
+    assert_eq!(holds(ItemState::Closed), Holds::default());
+
+    pulls.set_links(false);
+    assert_eq!(holds(ItemState::Claimed), Holds::default(), "links off");
+}
+
+// An `after_picker` entry is pulled before the picker, ahead of a ready task.
+#[gpui::test]
+async fn an_after_picker_entry_is_pulled_before_the_picker(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "after_picker", ""), &["a"]);
+    let book = book("p", FIXES);
+    register_links(cx, &book, true);
+    put_linked(&bench, "fixes", 1, NOW, |_| {});
+    let _started = bench.start(cx).await;
+
+    assert_eq!(bench.engine.job_tasks(), [""]);
+    assert_eq!(claimed_seqs(&bench), [1]);
+}
+
+// With the setting off a linked item is pulled as before links: its `after` task is not waited
+// for, its `before` task is not held, and an `after_picker` entry waits for the picker.
+#[gpui::test]
+async fn with_links_off_a_linked_item_is_pulled_as_before(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(3, "before_picker", ""), &["a", "b"]);
+    let book = book("p", FIXES);
+    register_links(cx, &book, false);
+    put_linked(&bench, "fixes", 1, NOW, |item| {
+        item.after = vec![task_link("a")];
+        item.before = vec![task_link("b")];
+    });
+    let _started = bench.start(cx).await;
+    assert_eq!(claimed_seqs(&bench), [1]);
+    assert_eq!(sorted_job_tasks(&bench), ["", "a", "b"]);
+
+    let after = LaneBench::new("p", &pulls_table(1, "after_picker", ""), &["a"]);
+    put_linked(&after, "fixes", 1, NOW, |_| {});
+    let _started = after.start(cx).await;
+    assert_eq!(after.engine.job_tasks(), ["a"], "the picker first");
+    assert!(claimed(&after.writer).is_empty());
+}
+
+// A read of the items for the links that fails takes nothing and holds nothing: the picker
+// decides.
+#[gpui::test]
+async fn a_failed_read_of_the_items_takes_and_holds_nothing(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(2, "before_picker", ""), &["a"]);
+    let book = book("p", FIXES);
+    let pulls = register_links(cx, &book, true);
+    pulls
+        .fail_link_reads
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    put_linked(&bench, "fixes", 1, NOW, |item| {
+        item.before = vec![task_link("a")]
+    });
+    let _started = bench.start(cx).await;
+
+    assert!(claimed(&bench.writer).is_empty());
+    assert_eq!(bench.engine.job_tasks(), ["a"], "a is not held");
+    let graph = bench.host.graph.borrow().clone();
+    assert_eq!(
+        bench
+            .writer
+            .read(|read| Ok(pulls.holds(read, "p", &graph)))
+            .unwrap(),
+        Holds::default()
+    );
+}
+
+// With links on and no linked item the pulls are as before: unlinked items in push order, no
+// item or no queue leaves the lane to the picker.
+#[gpui::test]
+async fn with_links_on_and_no_links_the_picks_are_as_before(cx: &mut TestAppContext) {
+    let book = book("p", FIXES);
+    register_links(cx, &book, true);
+
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &["a"]);
+    put_linked(&bench, "fixes", 1, NOW, |_| {});
+    put_linked(&bench, "fixes", 2, NOW, |_| {});
+    let _started = bench.start(cx).await;
+    assert_eq!(claimed_seqs(&bench), [1], "push order");
+
+    let empty = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &["a"]);
+    let _started = empty.start(cx).await;
+    assert_eq!(empty.engine.job_tasks(), ["a"], "no item");
+
+    let undeclared = LaneBench::new("q", &pulls_table(1, "before_picker", ""), &["a"]);
+    put_linked(&undeclared, "fixes", 1, NOW, |_| {});
+    let _started = undeclared.start(cx).await;
+    assert_eq!(undeclared.engine.job_tasks(), ["a"], "no queue declared");
+    assert!(claimed(&undeclared.writer).is_empty());
 }
