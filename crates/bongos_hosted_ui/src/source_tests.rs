@@ -48,6 +48,7 @@ impl HostedSource for Fake {
         Ok(StatusData {
             settings: HostedSettings::default(),
             kinds: Vec::new(),
+            fan: None,
             pass: None,
             verify: None,
             provenance: Provenance::Live,

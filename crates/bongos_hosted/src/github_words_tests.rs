@@ -2,9 +2,19 @@ use bongos_forge::{FakeForge, RepoRef};
 use bongos_hosted_model::plan::fixtures::host_is_project;
 use bongos_hosted_model::requirements::{Kind, Presence};
 
+use std::collections::BTreeMap;
+
+use bongos_hosted_model::fan::{
+    FanRequest, FanResult, IndexState, branch_list, request_record, result_record,
+};
+use bongos_hosted_model::note::HostedRun;
+use serde_json::json;
+
+use crate::dispatch::{Records, Stored, lane_key};
 use crate::github_words::{
-    AUTHORITY_REFUSAL, BRANCH_PROCESS, ENVIRONMENT_NOTE, FINISH_PROCESS, HOST_ONLY, JOB_PROCESS,
-    Loaded, VERBS, VERIFY_JOB_PROCESS, answer, requirements_list,
+    AUTHORITY_REFUSAL, BRANCH_PROCESS, ENVIRONMENT_NOTE, FINISH_PROCESS, FanLive, HOST_ONLY,
+    JOB_PROCESS, LiveCounts, Loaded, VERBS, VERIFY_JOB_PROCESS, answer, requirements_list,
+    status_text,
 };
 use crate::requirements::PresenceOptions;
 
@@ -19,6 +29,7 @@ fn loaded() -> Loaded {
             ..PresenceOptions::default()
         },
         current_hash: Box::new(|_, _| None),
+        live: None,
     }
 }
 
@@ -243,4 +254,154 @@ fn an_unknown_argument_is_a_usage_error() {
     )
     .unwrap_err();
     assert_eq!(refusal.code, 2);
+}
+
+const NOW: u64 = 1_800_000_000;
+
+/// A fan request of `dispatched` dispatched indexes and `requested` waiting ones.
+fn fan_request(dispatched: u32, requested: u32) -> FanRequest {
+    let mut indexes: Vec<IndexState> = (0..dispatched).map(|_| IndexState::Dispatched(1)).collect();
+    indexes.extend((0..requested).map(|_| IndexState::Requested));
+    let items: Vec<_> = (0..indexes.len())
+        .map(|i| json!(format!("item {i}")))
+        .collect();
+    FanRequest {
+        run: "run-one".into(),
+        attempt: 1,
+        workflow: "ship".into(),
+        layer: "project".into(),
+        definition_commit: "d".repeat(40),
+        fan: "tests".into(),
+        node: "run-suite".into(),
+        head: "a".repeat(40),
+        repository: "app".into(),
+        label: "ubuntu-24.04".into(),
+        created_at: NOW,
+        branch_list: branch_list(&items),
+        items,
+        inputs: BTreeMap::new(),
+        upstream: BTreeMap::new(),
+        indexes,
+        driver: HostedRun {
+            run_id: "77".into(),
+            attempt: 1,
+            url: "https://example.invalid/run/77".into(),
+        },
+        rounds: Vec::new(),
+    }
+}
+
+fn stored(body: &str) -> Stored {
+    Stored {
+        version: "v1".into(),
+        body: body.into(),
+    }
+}
+
+/// One read of the state: `lanes` implement slots hold a task, and one fan has three branch jobs
+/// dispatched, one of which has its result.
+pub fn live_records(lanes: u32) -> Records {
+    let mut records = Records::new();
+    for slot in 1..=lanes {
+        records.insert(
+            lane_key("implement", slot).unwrap(),
+            stored("task = \"t\"\n"),
+        );
+    }
+    let request = fan_request(3, 1);
+    let id = request.id();
+    records.insert(request_record(&id), stored(&request.to_toml_string()));
+    let result = FanResult {
+        request: id.clone(),
+        index: 0,
+        round: 1,
+        result: Some(json!("ok")),
+        unavailable: None,
+        branch_ref: None,
+        branch_sha: None,
+        cost_usd: 0.0,
+        elapsed_ms: 1,
+        failure: None,
+    };
+    records.insert(result_record(&id, 0), stored(&result.to_toml_string()));
+    records
+}
+
+fn planned(loaded: &Loaded) -> Vec<(String, u32)> {
+    loaded
+        .plan
+        .kinds
+        .iter()
+        .map(|kind| (kind.name.clone(), kind.cap))
+        .collect()
+}
+
+#[test]
+fn the_total_is_lane_runs_plus_live_fan_jobs() {
+    let mut loaded = loaded();
+    let counts = LiveCounts::from_records(
+        &planned(&loaded),
+        loaded.plan.caps.fan_out,
+        &live_records(2),
+    );
+    // Three dispatched, one with a result: two live fan jobs.
+    assert_eq!(
+        counts.fan,
+        Some(FanLive {
+            live: 2,
+            cap: loaded.plan.caps.fan_out
+        })
+    );
+    assert_eq!(counts.lane_runs(), 2);
+    assert_eq!(counts.total(), 4);
+    loaded.live = Some(counts);
+    let text = status_text(&loaded, false);
+    assert!(
+        text.contains(&format!(
+            "live: total 4 of {} live\n",
+            loaded.hosted.caps.total
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "live: fan_out: 2 of {} live\n",
+            loaded.plan.caps.fan_out
+        )),
+        "{text}"
+    );
+    assert!(text.contains("live: implement: 2 of 4 live\n"), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert_eq!(doc["live"]["total"], 4);
+    assert_eq!(doc["live"]["lane_runs"], 2);
+    assert_eq!(doc["live"]["kind"]["implement"], 2);
+    assert_eq!(doc["live"]["fan_out"]["live"], 2);
+    assert_eq!(doc["live"]["fan_out"]["cap"], loaded.plan.caps.fan_out);
+    assert_eq!(doc["caps"]["fan_out"], loaded.plan.caps.fan_out);
+}
+
+#[test]
+fn without_a_fan_cap_nothing_about_fans_is_counted_or_shown() {
+    let mut loaded = loaded();
+    loaded.plan.caps.fan_out = 0;
+    loaded.hosted.caps.fan_out = 0;
+    let counts = LiveCounts::from_records(&planned(&loaded), 0, &live_records(2));
+    assert_eq!(counts.fan, None);
+    assert_eq!(counts.total(), 2);
+    loaded.live = Some(counts);
+    let text = status_text(&loaded, false);
+    assert!(!text.contains("fan_out"), "{text}");
+    assert!(text.contains("live: total 2 of"), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert!(doc["live"].get("fan_out").is_none(), "{doc}");
+    assert!(doc["caps"].get("fan_out").is_none(), "{doc}");
+    assert_eq!(doc["live"]["total"], 2);
+}
+
+#[test]
+fn a_status_without_a_read_shows_no_live_count() {
+    let text = status_text(&loaded(), false);
+    assert!(!text.contains("live:"), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded(), true)).unwrap();
+    assert!(doc.get("live").is_none(), "{doc}");
 }
