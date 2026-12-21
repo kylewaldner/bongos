@@ -10,6 +10,12 @@
 //!   ([`check_links`]) against the other items of its queue. The callers run it inside the write
 //!   that keeps the item (one transaction locally, one swap on a remote authority), so the check
 //!   sees the version it writes over: two pushes at once can never make a cycle together.
+//! - [`reconcile_links`] follows a new verified commit: ids never change on a rename, so a link
+//!   keeps following its task and only its name is brought up to date; a link to a removed task
+//!   and a `before` entry a graph edit made into a cycle are dropped, each with a note. Each queue
+//!   is one write ([`reconcile_local`], one transaction; [`reconcile_remote`], one swap of its
+//!   record), decided on the version it writes over, and nothing is written when nothing changes,
+//!   so it is idempotent and two engines doing it at once agree.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -17,11 +23,13 @@ use std::sync::Arc;
 
 use bongos_lanes::GraphFacts;
 use bongos_lanes_model::PickGraph;
-use bongos_pools_model::links::TaskFacts;
-use bongos_pools_model::{Item, ItemState, Link, LinkKind, Stamp, check_links};
+use bongos_pools_model::links::{TaskFacts, item_name};
+use bongos_pools_model::{Item, ItemState, Link, LinkKind, QUEUES_NAMESPACE, Stamp, check_links};
+use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::DefinitionTree;
 
-use crate::queues::state_name;
+use crate::queues::{put_item, read_items, state_name};
+use crate::remote_queues::RemoteQueueStore;
 
 /// The refusal of a push or a link with links while the setting `queues.links` is off.
 pub const LINKS_OFF: &str = "fix links are off (queues.links)";
@@ -302,4 +310,198 @@ pub fn add_links(
     }
     *item = linked;
     Ok(())
+}
+
+/// What reconciling the links of some queues came to.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LinksReconciled {
+    /// The ids of the items whose links changed.
+    pub changed: Vec<String>,
+    /// For a person: one for each `before` entry dropped because a graph edit made it a cycle.
+    pub notices: Vec<String>,
+    /// Each queue that could not be read or written, with why; nothing of it changed, and the
+    /// next verified commit tries again.
+    pub failed: Vec<String>,
+}
+
+impl LinksReconciled {
+    fn extend(&mut self, other: LinksReconciled) {
+        self.changed.extend(other.changed);
+        self.notices.extend(other.notices);
+        self.failed.extend(other.failed);
+    }
+}
+
+/// Brings the links of the open and claimed `items` of one queue up to date with `tasks` (the
+/// pick graph of the new verified commit), noting each change at `at`, and answers what changed.
+/// Items are taken in order, each checked against the others as they are by then:
+///
+/// - a task link whose task is no longer in the graph is dropped: "link to Parser rework
+///   dropped: the task was removed";
+/// - a task link whose task's goal changed takes the new name: "link renamed: Parser rework is
+///   now Parser rewrite";
+/// - when the links make a cycle ([`check_links`]), the task `before` entries are put back one
+///   by one in order and each that closes a cycle is dropped: "link to Docs dropped: a graph edit
+///   made it a cycle", with a notice. A cycle that no task `before` entry closes is left alone.
+///
+/// Done, exhausted and closed items are not touched, nor are item links (they name items of the
+/// same queue, which keep their names). The result has no change on a second run with the same
+/// graph.
+pub fn reconcile_links(items: &mut [Item], tasks: &dyn TaskFacts, at: &str) -> LinksReconciled {
+    let mut reconciled = LinksReconciled::default();
+    for index in 0..items.len() {
+        let item = &items[index];
+        if !matches!(item.state, ItemState::Open | ItemState::Claimed)
+            || (item.before.is_empty() && item.after.is_empty())
+        {
+            continue;
+        }
+        let mut next = item.clone();
+        let mut notes: Vec<String> = Vec::new();
+        for list in [&mut next.before, &mut next.after] {
+            list.retain_mut(|link| {
+                if link.kind != LinkKind::Task {
+                    return true;
+                }
+                if !tasks.exists(&link.id) {
+                    notes.push(format!(
+                        "link to {} dropped: the task was removed",
+                        link.name
+                    ));
+                    return false;
+                }
+                if let Some(name) = tasks.name(&link.id)
+                    && name != link.name
+                {
+                    notes.push(format!("link renamed: {} is now {name}", link.name));
+                    link.name = name;
+                }
+                true
+            });
+        }
+        for dropped in drop_cycles(&mut next, items, tasks) {
+            notes.push(format!(
+                "link to {} dropped: a graph edit made it a cycle",
+                dropped.name
+            ));
+            reconciled.notices.push(format!(
+                "{}: link to {} dropped: a graph edit made it a cycle",
+                item_name(&next),
+                dropped.name
+            ));
+        }
+        if notes.is_empty() {
+            continue;
+        }
+        for note in notes {
+            next.push_note(note, at);
+        }
+        reconciled.changed.push(next.id.clone());
+        items[index] = next;
+    }
+    reconciled
+}
+
+/// Drops from `item` each task `before` entry that closes a cycle with the others of `items`,
+/// putting them back one by one in order; answers the entries dropped. Nothing is dropped when
+/// the links make no cycle, or when the cycle stays without any task `before` entry.
+fn drop_cycles(item: &mut Item, items: &[Item], tasks: &dyn TaskFacts) -> Vec<Link> {
+    if check_links(item, items, tasks).is_ok() {
+        return Vec::new();
+    }
+    let is_task = |link: &Link| link.kind == LinkKind::Task;
+    let mut trial = item.clone();
+    trial.before.retain(|link| !is_task(link));
+    if check_links(&trial, items, tasks).is_err() {
+        return Vec::new();
+    }
+    let mut kept: Vec<Link> = Vec::new();
+    let mut dropped = Vec::new();
+    for (position, link) in item.before.iter().enumerate() {
+        if !is_task(link) {
+            kept.push(link.clone());
+            continue;
+        }
+        trial.before = kept
+            .iter()
+            .cloned()
+            .chain(std::iter::once(link.clone()))
+            .chain(
+                item.before[position + 1..]
+                    .iter()
+                    .filter(|later| !is_task(later))
+                    .cloned(),
+            )
+            .collect();
+        if check_links(&trial, items, tasks).is_ok() {
+            kept.push(link.clone());
+        } else {
+            dropped.push(link.clone());
+        }
+    }
+    item.before = kept;
+    dropped
+}
+
+/// [`reconcile_links`] over the local `queues` in `writer`: each queue is read, and only when a
+/// link changes is it reconciled again in one transaction that writes the changed items, so the
+/// decision is made on the version written over. A queue that fails is left as it was.
+pub fn reconcile_local(
+    writer: &StateWriter,
+    queues: &[String],
+    tasks: &LinkTasks,
+    at: &str,
+) -> LinksReconciled {
+    let mut all = LinksReconciled::default();
+    for queue in queues {
+        let reconciled = writer
+            .read(|read| read_items(&read.kv(QUEUES_NAMESPACE), queue))
+            .and_then(|mut items| {
+                if reconcile_links(&mut items, tasks, at).changed.is_empty() {
+                    return Ok(LinksReconciled::default());
+                }
+                writer.transact(|tx| {
+                    let mut items = read_items(&tx.as_read().kv(QUEUES_NAMESPACE), queue)?;
+                    let reconciled = reconcile_links(&mut items, tasks, at);
+                    for item in &items {
+                        if reconciled.changed.contains(&item.id) {
+                            put_item(tx, item)?;
+                        }
+                    }
+                    Ok(reconciled)
+                })
+            });
+        all.extend(reconciled.unwrap_or_else(|error| LinksReconciled {
+            failed: vec![format!("{queue}: {error:#}")],
+            ..LinksReconciled::default()
+        }));
+    }
+    all
+}
+
+/// [`reconcile_links`] over the remote `queues` of `store`: one swap of each queue's record at
+/// the version read, none when nothing changes. A lost swap reads again and decides again, so of
+/// two engines reconciling at once the second finds nothing left to change. A queue that fails is
+/// left as it was.
+pub async fn reconcile_remote(
+    store: &RemoteQueueStore,
+    queues: &[String],
+    tasks: &LinkTasks,
+    at: &str,
+) -> LinksReconciled {
+    let mut all = LinksReconciled::default();
+    for queue in queues {
+        let reconciled = store
+            .change_items(queue, "reconciling the links of", |items| {
+                let reconciled = reconcile_links(items, tasks, at);
+                Ok((!reconciled.changed.is_empty()).then_some(reconciled))
+            })
+            .await;
+        match reconciled {
+            Ok(Some(reconciled)) => all.extend(reconciled),
+            Ok(None) => {}
+            Err(error) => all.failed.push(format!("{queue}: {error:#}")),
+        }
+    }
+    all
 }

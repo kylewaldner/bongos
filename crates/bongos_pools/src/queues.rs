@@ -176,7 +176,7 @@ pub fn read_all_items(kv: &KvRead) -> Result<Vec<Item>> {
     Ok(parse_items(kv.scan("item/")?))
 }
 
-fn put_item(tx: &mut StateTx, item: &Item) -> Result<()> {
+pub(crate) fn put_item(tx: &mut StateTx, item: &Item) -> Result<()> {
     let value = toml::Value::try_from(item).context("serializing a queue item")?;
     tx.kv(QUEUES_NAMESPACE).put(&item.key(), value)
 }

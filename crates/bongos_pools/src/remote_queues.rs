@@ -365,6 +365,33 @@ impl RemoteQueueStore {
         .await
     }
 
+    /// Changes the items of `queue` with `change`, as one swap of the record read: `change` gets
+    /// the items as read, changes them in place and answers what it changed, or `None` to write
+    /// nothing. It may change items but not add, remove or reorder them. After a lost swap it
+    /// decides again on the new read.
+    pub async fn change_items<T>(
+        &self,
+        queue: &str,
+        what: &str,
+        mut change: impl FnMut(&mut [Item]) -> Result<Option<T>>,
+    ) -> Result<Option<T>> {
+        self.change(queue, what, |record| {
+            let mut items: Vec<Item> = record
+                .items
+                .iter()
+                .map(|remote| remote.item.clone())
+                .collect();
+            let Some(value) = change(&mut items)? else {
+                return Ok(None);
+            };
+            for (remote, item) in record.items.iter_mut().zip(items) {
+                remote.item = item;
+            }
+            Ok(Some(value))
+        })
+        .await
+    }
+
     /// Takes the oldest takeable item of `queue` (by commit position) for this engine, claimed by
     /// `by` with the reserved `run`. `None` when no item is takeable, with nothing written.
     pub async fn take(&self, queue: &str, by: ClaimBy, run: &str) -> Result<Option<Item>> {
