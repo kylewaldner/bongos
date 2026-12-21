@@ -149,6 +149,16 @@ pub(crate) fn reason_edges(task: &TaskId, reason: &WaitReason, ctx: &WaitContext
         WaitReason::Held { .. } | WaitReason::Hook { .. } => {
             one(person(why.clone()), EdgeKind::Gate)
         }
+        WaitReason::Fix {
+            exhausted: false, ..
+        } => one(running("the fix runs first"), EdgeKind::Prerequisite),
+        WaitReason::Fix {
+            fix,
+            exhausted: true,
+        } => one(
+            person(format!("close or requeue fix {fix}")),
+            EdgeKind::Prerequisite,
+        ),
         WaitReason::Failed(_) => one(person(why.clone()), EdgeKind::Owner),
         WaitReason::Environment(_) => one(running("environment"), EdgeKind::Environment),
         WaitReason::Other(_) => one(person(why.clone()), EdgeKind::Gate),
