@@ -14,6 +14,9 @@
 //! profile). The profile crate, which sits above this one, gives the engine-only secrets and the
 //! preflight through [`on_hosted_settings`] and [`set_runner_preflight`].
 //!
+//! The writer also serves `branch`, for `github branch`: one branch of a fan-out spread over
+//! hosted jobs ([`crate::github_branch`]).
+//!
 //! The writer also serves `verify-job`, for `github verify-job`: the runner checks of the verify
 //! job (the sandbox, the agent CLI, each clone, the profile check [`set_runner_verify`] gives), then
 //! [`bongos_hosted::verify_job::run_verify_job`], which reads the host's files and writes
@@ -1306,8 +1309,8 @@ async fn dispatch_dispatcher(repository: Option<RepoRef>) -> Result<(), String> 
 
 /// The shared state of the remote authority as the dispatcher pass uses it. Each call blocks the
 /// pass's own thread on the store's task.
-struct PassState {
-    state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+pub(crate) struct PassState {
+    pub(crate) state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
 }
 
 impl PassStore for PassState {
@@ -2450,6 +2453,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "progress" => return progress(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
+        "branch" => return crate::github_branch::branch(repo, payload, cx),
         _ => {}
     }
     cx.background_spawn(async move {
@@ -2468,7 +2472,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare or verify-job",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job or branch",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;

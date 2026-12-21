@@ -92,6 +92,12 @@ pub struct DetachedFinish {
     pub worktree: PathBuf,
 }
 
+/// Reads the definition in `dir` (its `workflow.toml` and the output schemas beside it), as a run
+/// reads the definition it starts: for a caller that finds the definition of a detached node.
+pub fn read_definition_dir(dir: &Path) -> Result<Definition, String> {
+    crate::lifecycle::read_definition(dir)
+}
+
 /// The reason the node cannot run detached, from the node itself and what was given.
 fn unavailable_for(request: &DetachedNode) -> Option<String> {
     let node = request.definition.node(&request.node)?;

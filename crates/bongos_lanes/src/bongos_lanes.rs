@@ -32,6 +32,7 @@ mod engine_scope;
 mod env;
 mod exporter;
 mod gate_notify;
+mod github_branch;
 pub mod github_host;
 mod hooks;
 mod host;

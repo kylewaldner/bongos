@@ -104,6 +104,17 @@ pub(super) fn in_host(
     verb: &'static str,
     payload: serde_json::Value,
 ) -> Outcome {
+    in_host_steps(project, env, label, vec![(verb, payload)])
+}
+
+/// [`in_host`] with several `github` commands sent in order to one host; the first that fails
+/// ends the sequence, and its outcome is the answer. Otherwise the last command's outcome is.
+pub(super) fn in_host_steps(
+    project: &ProjectRef,
+    env: &dyn Env,
+    label: &str,
+    steps: Vec<(&'static str, serde_json::Value)>,
+) -> Outcome {
     let started = match env.writer(project) {
         Some(writer) if !writer.window => false,
         writer => {
@@ -114,11 +125,21 @@ pub(super) fn in_host(
             true
         }
     };
-    let mut command = extension("github", verb, payload);
-    if let Command::Extension { no_writer, .. } = &mut command {
-        *no_writer = NoWriter::Refuse;
+    let mut outcome = Outcome {
+        code: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    for (verb, payload) in steps {
+        let mut command = extension("github", verb, payload);
+        if let Command::Extension { no_writer, .. } = &mut command {
+            *no_writer = NoWriter::Refuse;
+        }
+        outcome = run_command(project, command, env);
+        if outcome.code != 0 {
+            break;
+        }
     }
-    let outcome = run_command(project, command, env);
     if started {
         // The host this command started is gone before it returns, so a next command never
         // reaches a host that is stopping.
