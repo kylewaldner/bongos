@@ -22,6 +22,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_buffers_model.workspace = true
 any_vec.workspace = true
 bitflags.workspace = true
 collections.workspace = true

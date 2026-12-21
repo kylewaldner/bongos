@@ -551,6 +551,10 @@ impl Focusable for EditsView {
 impl Item for EditsView {
     type Event = ();
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("graph-edits-mode"))
+    }
+
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         "Graph edits".into()
     }

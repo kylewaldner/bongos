@@ -337,6 +337,10 @@ impl Render for ScratchListView {
 impl Item for ScratchListView {
     type Event = ScratchListEvent;
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("scratch-list-mode"))
+    }
+
     fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
         "Scratch notes".into()
     }

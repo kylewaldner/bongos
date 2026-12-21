@@ -267,3 +267,15 @@ async fn a_click_on_the_minimap_pans_the_canvas_to_that_point(cx: &mut TestAppCo
         view.minimap_click(bounds.origin - point(px(5.0), px(5.0)), cx)
     }));
 }
+
+#[gpui::test]
+async fn a_diagram_tab_reports_diagram_mode(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (view, cx) = open(cx, &temp);
+    let mode = cx.read(|cx| {
+        workspace::item::ItemHandle::major_mode(&view, cx)
+            .as_str()
+            .to_string()
+    });
+    assert_eq!(mode, "diagram-mode");
+}

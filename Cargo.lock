@@ -2383,6 +2383,7 @@ name = "bongos_builder"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers_model",
  "bongos_builder_model",
  "bongos_chat",
  "bongos_mcp",
@@ -2567,6 +2568,7 @@ name = "bongos_diagram"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers_model",
  "bongos_chat",
  "bongos_diagram_model",
  "bongos_emacs",
@@ -2749,6 +2751,7 @@ name = "bongos_graph"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers_model",
  "bongos_checks",
  "bongos_emacs",
  "bongos_engine_host",
@@ -3121,6 +3124,7 @@ dependencies = [
 name = "bongos_mcp"
 version = "0.1.0"
 dependencies = [
+ "bongos_buffers_model",
  "bongos_chat",
  "bongos_chat_model",
  "bongos_mcp_model",
@@ -3428,6 +3432,7 @@ name = "bongos_project_profile"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers_model",
  "bongos_confine",
  "bongos_emacs",
  "bongos_engine_host",
@@ -3609,6 +3614,7 @@ name = "bongos_review"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers_model",
  "bongos_emacs",
  "bongos_minibuffer",
  "bongos_review_model",
@@ -3665,9 +3671,13 @@ name = "bongos_scratch"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
  "bongos_emacs",
  "bongos_markdown",
  "bongos_minibuffer",
+ "bongos_modes",
  "bongos_navigation",
  "bongos_prompts",
  "bongos_scratch_model",
@@ -3683,6 +3693,7 @@ dependencies = [
  "parking_lot",
  "project",
  "rand 0.9.4",
+ "serde_json",
  "settings",
  "tempfile",
  "text",
@@ -3759,6 +3770,7 @@ name = "bongos_supervision"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers_model",
  "bongos_confine",
  "bongos_engine_host",
  "bongos_inbox_model",
@@ -3838,6 +3850,7 @@ name = "bongos_unattended"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers_model",
  "bongos_checks",
  "bongos_checks_model",
  "bongos_emacs",
@@ -3907,6 +3920,7 @@ name = "bongos_undo_tree"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_buffers_model",
  "bongos_emacs",
  "bongos_prompts",
  "bongos_undo_tree_model",
@@ -15628,6 +15642,7 @@ dependencies = [
  "any_vec",
  "anyhow",
  "bitflags 2.10.0",
+ "bongos_buffers_model",
  "collections",
  "editor",
  "file_icons",
