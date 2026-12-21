@@ -903,6 +903,7 @@ fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
             url: "https://example.invalid/run/77".into(),
         },
         rounds: Vec::new(),
+        started_by: String::new(),
     };
     let key = request_record(&request.id());
     let body = request.to_toml_string();
@@ -963,6 +964,7 @@ fn two_dispatched_fan_request() -> bongos_hosted_model::fan::FanRequest {
             url: "https://example.invalid/run/77".into(),
         },
         rounds: Vec::new(),
+        started_by: String::new(),
     }
 }
 

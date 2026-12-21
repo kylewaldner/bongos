@@ -396,3 +396,32 @@ fn detached_node_that_outlives_its_deadline_fails_with_the_time_cap() {
         bongos_workflow_model::FailureReason::TimeCapHit
     );
 }
+
+// A materialized project layer's files are read-only: the prompt rendered into the attempt's copy
+// replaces the copy, so the node is not refused for its worktree.
+#[test]
+fn detached_agent_prompt_from_a_read_only_layer_is_rendered() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let Some(fixture) = Fixture::new(COMMITTING) else {
+        return;
+    };
+    let layer = fixture.root.path().join("layer");
+    fs::create_dir_all(&layer).unwrap();
+    let prompt = layer.join("ask.md");
+    fs::write(&prompt, "Look at {{item}}.").unwrap();
+    fs::set_permissions(&prompt, fs::Permissions::from_mode(0o444)).unwrap();
+    let mut request = fixture.request("read_only");
+    request.definition = parse(AGENT_FLOW).unwrap();
+    request.definition_dir = layer.clone();
+    let work_dir = request.work_dir.clone();
+    let outcome = fixture.run(request);
+    if let DetachedOutcome::Finished(finish) = &outcome {
+        assert_ne!(
+            finish.failure.as_ref().map(|failure| failure.reason),
+            Some(bongos_workflow_model::FailureReason::WorktreeUnavailable),
+            "{outcome:?}"
+        );
+    }
+    let copied = crate::lifecycle::definition_copy_dir(&work_dir.join("attempt"), 0).join("ask.md");
+    assert_eq!(fs::read_to_string(copied).unwrap(), "Look at apple.");
+}

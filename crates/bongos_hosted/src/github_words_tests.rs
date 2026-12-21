@@ -288,6 +288,7 @@ fn fan_request(dispatched: u32, requested: u32) -> FanRequest {
             url: "https://example.invalid/run/77".into(),
         },
         rounds: Vec::new(),
+        started_by: String::new(),
     }
 }
 

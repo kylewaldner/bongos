@@ -102,6 +102,8 @@ pub struct FanSpec {
     pub inputs: BTreeMap<String, Value>,
     pub upstream: BTreeMap<String, Value>,
     pub driver: HostedRun,
+    /// Who started the run ([`FanRequest::started_by`]).
+    pub started_by: String,
     /// The local fan-out branch of an index, which its branch is fetched into.
     pub local_branch: Box<dyn Fn(u32) -> String>,
 }
@@ -352,6 +354,7 @@ impl<'a> Driver<'a> {
             upstream: spec.upstream,
             driver: spec.driver,
             rounds: Vec::new(),
+            started_by: spec.started_by,
         };
         let id = new.id();
         if let Err(error) = self.git.push_create(&head_ref(&id), &new.head) {

@@ -259,6 +259,28 @@ fn merge_branch_joins_each_fan_out_branch_into_the_run_branch() {
     assert_eq!(unbound.reason, FailureReason::WorktreeUnavailable);
 }
 
+// A branch placed elsewhere comes back as its fan-out branch alone, with no worktree here: the
+// join merges it as it merges a branch that ran here.
+#[test]
+fn merge_branch_joins_a_fan_out_branch_that_has_no_worktree_here() {
+    let repo = repo(&[("README.md", "readme\n")]);
+    let worktree =
+        futures::executor::block_on(create_branch(&repo.git, &repo.run, "plan", 0)).unwrap();
+    repo.commit(&worktree.path, "placed.txt", "placed");
+    git_run(
+        &repo.git,
+        &repo.run.path,
+        &["worktree", "remove", "--force", &worktree.path.to_string_lossy()],
+    );
+    assert!(!worktree.path.exists());
+    let mut runner = repo.runner();
+
+    runner
+        .merge_branch(RUN, "test", &branch("plan", 0))
+        .unwrap();
+    assert!(repo.run.path.join("placed.txt").is_file());
+}
+
 #[test]
 fn merge_branch_of_a_snapshot_run_has_nothing_to_merge() {
     let temp = TempDir::new().unwrap();
