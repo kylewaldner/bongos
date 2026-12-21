@@ -25,8 +25,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use bongos_confine::safe_git::SafeGit;
@@ -36,18 +36,19 @@ use bongos_hosted::fan::{
     News,
 };
 use bongos_hosted_model::HostedSettings;
-use bongos_hosted_model::fan::IndexState;
+use bongos_hosted_model::fan::{IndexState, request_id};
 use bongos_hosted_model::note::HostedRun;
 use bongos_lanes_model::{BranchState, FanProgress, IndexProgress};
-use bongos_workflow::fan_placement::{FanNews, FanPlacement, FanSpec, Placed};
+use bongos_workflow::fan_placement::{Adopt, FanNews, FanPlacement, FanSpec, Placed};
 use bongos_workflow::runtime::{Runner, Runtime};
 use bongos_workflow::worktrees::fan_out_branch_name;
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 use gpui::{App, Global};
 use serde_json::Value;
 
-/// The longest `place` waits for the worker's answer before it keeps the fan inside the run.
-const PLACE_LIMIT: Duration = Duration::from_secs(600);
+/// The longest `place` waits for the worker's answer before it keeps the fan inside the run; it
+/// waits on the runtime's thread. A request the worker places after that is ended again.
+const PLACE_LIMIT: Duration = Duration::from_secs(60);
 
 /// The longest a cancel the caller waits for ([`FanSeam::cancel_now`]) is waited for.
 const CANCEL_LIMIT: Duration = Duration::from_secs(600);
@@ -208,13 +209,41 @@ struct Inner {
 /// A run's worker as the seam holds it.
 struct Worker {
     commands: Sender<Command>,
-    /// Disconnected once the worker's thread has ended.
-    stopped: Receiver<()>,
+    stopped: Arc<Stopped>,
 }
 
 impl Worker {
     fn is_stopped(&self) -> bool {
-        matches!(self.stopped.try_recv(), Err(TryRecvError::Disconnected))
+        *lock(&self.stopped.done)
+    }
+}
+
+/// Set once a worker's thread has ended, however it ended.
+#[derive(Default)]
+struct Stopped {
+    done: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Stopped {
+    /// Waits up to `limit` for the thread to end; whether it has.
+    fn wait(&self, limit: Duration) -> bool {
+        let done = lock(&self.done);
+        let (done, _) = self
+            .changed
+            .wait_timeout_while(done, limit, |done| !*done)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *done
+    }
+}
+
+/// Marks its worker stopped when the thread ends, a panic included.
+struct StopOnDrop(Arc<Stopped>);
+
+impl Drop for StopOnDrop {
+    fn drop(&mut self) {
+        *lock(&self.0.done) = true;
+        self.0.changed.notify_all();
     }
 }
 
@@ -228,6 +257,8 @@ struct Outbox {
 
 enum Command {
     Place(Box<FanSpec>, Sender<Placed>),
+    /// Takes up a request an earlier engine placed.
+    Adopt(Box<Adopt>),
     /// Ends the run's fans; the answer is what failed.
     Cancel(Option<Sender<Vec<String>>>),
     /// Polls once now.
@@ -302,14 +333,12 @@ impl FanSeam {
     /// Waits up to `limit` for the worker of `run` to stop; whether it has (a run with no worker
     /// has).
     pub fn wait_stopped(&self, run: &str, limit: Duration) -> bool {
-        let workers = lock(&self.inner.workers);
-        let Some(worker) = workers.get(run) else {
-            return true;
+        // The seam's lock is not held while waiting: the runtime's calls go on meanwhile.
+        let stopped = match lock(&self.inner.workers).get(run) {
+            Some(worker) => worker.stopped.clone(),
+            None => return true,
         };
-        matches!(
-            worker.stopped.recv_timeout(limit),
-            Err(RecvTimeoutError::Disconnected)
-        )
+        stopped.wait(limit)
     }
 
     /// Sends `command` to the live worker of `run`; whether there is one that took it.
@@ -330,15 +359,16 @@ impl FanSeam {
         }
         let parts = (self.inner.parts)(repository)?;
         let (commands, receive) = mpsc::channel();
-        let (done, stopped) = mpsc::channel::<()>();
+        let stopped = Arc::new(Stopped::default());
+        let done = StopOnDrop(stopped.clone());
         let config = self.inner.config.clone();
         let outbox = self.inner.outbox.clone();
         let owner = run.to_string();
         std::thread::Builder::new()
             .name("fan placement".to_string())
             .spawn(move || {
+                let _done = done;
                 work(&owner, &config, parts, &receive, &outbox);
-                drop(done);
             })
             .map_err(|error| format!("the placement worker did not start: {error}"))?;
         workers.insert(
@@ -378,6 +408,39 @@ impl FanPlacement for FanSeam {
     fn cancel(&mut self, run: &str) {
         self.send(run, Command::Cancel(None));
     }
+
+    /// Hands the fan to the run's worker without waiting; a fan whose worker does not start has
+    /// its keys returned to the run.
+    fn adopt(&mut self, fan: Adopt) {
+        let worker = self.worker(&fan.run, &fan.repository);
+        let sent = worker.and_then(|commands| {
+            commands
+                .send(Command::Adopt(Box::new(fan.clone())))
+                .map_err(|_| "the placement worker stopped".to_string())
+        });
+        if let Err(why) = sent {
+            log::warn!(
+                "fan placement: run {}: request {} not taken up: {why}",
+                fan.run,
+                fan.request
+            );
+            lock(&self.inner.outbox)
+                .news
+                .extend(returned(&fan.run, &fan.keys, &why));
+        }
+    }
+}
+
+/// The news that returns each of `keys` of `run` to it, lost, for `why`.
+fn returned(run: &str, keys: &[NodeKey], why: &str) -> Vec<FanNews> {
+    keys.iter()
+        .map(|key| FanNews::Returned {
+            run: run.to_string(),
+            key: key.clone(),
+            reason: format!("its placement was not taken up after a restart: {why}"),
+            lost: true,
+        })
+        .collect()
 }
 
 /// One fan the worker placed.
@@ -453,8 +516,21 @@ fn work(
         match commands.recv_timeout(config.tick) {
             Ok(Command::Place(spec, reply)) => {
                 let placed = worker.place(*spec);
-                reply.send(placed).ok();
+                // `place` gave up waiting and the run keeps the fan: the request is ended.
+                if let Err(mpsc::SendError(Placed::Request(id))) = reply.send(placed) {
+                    log::warn!(
+                        "fan placement: run {run}: request {id} was placed too late and is ended"
+                    );
+                    worker.give_up(&id);
+                    worker.end_fans();
+                }
                 // A run that placed nothing keeps no worker.
+                if worker.fans.is_empty() {
+                    worker.stopping = true;
+                }
+            }
+            Ok(Command::Adopt(fan)) => {
+                worker.adopt(*fan);
                 if worker.fans.is_empty() {
                     worker.stopping = true;
                 }
@@ -501,6 +577,36 @@ impl RunWorker<'_> {
                 ));
             }
         };
+        // The shipped and profile layers record no commit: the branch job reads them as
+        // shipped. Any other layer's branch job needs the commit to read the definition at.
+        let definition_commit = match &spec.definition_commit {
+            Some(commit) => commit.clone(),
+            None if matches!(spec.layer.as_str(), "shipped" | "profile") => String::new(),
+            None => {
+                return Placed::Kept(format!(
+                    "the run's record names no definition commit for its {} layer",
+                    if spec.layer.is_empty() {
+                        "unread"
+                    } else {
+                        spec.layer.as_str()
+                    }
+                ));
+            }
+        };
+        // The same request still being ended (canceled, its refs deleted) would lose a new
+        // placement to that end.
+        let id = request_id(
+            &spec.run,
+            spec.attempt,
+            &spec.fan.to_string(),
+            &spec.node,
+            &head,
+        );
+        if self.ending.contains(&id) {
+            return Placed::Kept(format!(
+                "request {id} of an earlier placement is still being ended"
+            ));
+        }
         let run_branch = spec.branch.clone();
         let node = spec.node.clone();
         let hosted = driver_fan::FanSpec {
@@ -508,9 +614,7 @@ impl RunWorker<'_> {
             attempt: spec.attempt,
             workflow: spec.workflow.clone(),
             layer: spec.layer.clone(),
-            // The shipped and profile layers record no commit: the branch job reads them as
-            // shipped.
-            definition_commit: spec.definition_commit.clone().unwrap_or_default(),
+            definition_commit,
             fan: spec.fan.to_string(),
             node: spec.node.clone(),
             head,
@@ -525,10 +629,7 @@ impl RunWorker<'_> {
         match self.driver.place(hosted) {
             driver_fan::Placed::Kept(reason) => Placed::Kept(reason),
             driver_fan::Placed::Request(id) => {
-                if !self.fans.contains_key(&id) {
-                    self.order.push(id.clone());
-                }
-                self.fans.insert(
+                self.track(
                     id.clone(),
                     PlacedFan {
                         fan: spec.fan,
@@ -537,12 +638,71 @@ impl RunWorker<'_> {
                         items: spec.items,
                     },
                 );
-                // A run a retry reopened places again: it is not stopping any more.
-                self.stopping = false;
-                self.publish();
                 Placed::Request(id)
             }
         }
+    }
+
+    /// Follows the placed request `id` from now on.
+    fn track(&mut self, id: String, fan: PlacedFan) {
+        if !self.fans.contains_key(&id) {
+            self.order.push(id.clone());
+            // A request placed again after its end starts over: its earlier news is not its.
+            self.told.retain(|(request, _)| *request != id);
+            self.ended.retain(|(request, _), _| *request != id);
+            self.waited.remove(&id);
+        }
+        self.fans.insert(id, fan);
+        // A run a retry reopened places again: it is not stopping any more.
+        self.stopping = false;
+        self.publish();
+    }
+
+    /// Takes up the request an earlier engine placed; its keys go back to the run, and the
+    /// request is ended, when it cannot be followed.
+    fn adopt(&mut self, fan: Adopt) {
+        if self.fans.contains_key(&fan.request) {
+            return;
+        }
+        let run_branch = fan.branch.clone();
+        let node = fan.node.clone();
+        let local_branch = Box::new(move |index| fan_out_branch_name(&run_branch, &node, index));
+        let adopted = if self.ending.contains(&fan.request) {
+            Err(format!("request {} is being ended", fan.request))
+        } else {
+            self.driver.adopt(&fan.request, local_branch)
+        };
+        match adopted {
+            Ok(items) => self.track(
+                fan.request,
+                PlacedFan {
+                    fan: fan.fan,
+                    node: fan.node,
+                    keys: fan.keys,
+                    items,
+                },
+            ),
+            Err(why) => {
+                log::warn!(
+                    "fan placement: run {}: request {} not taken up: {why}",
+                    self.run,
+                    fan.request
+                );
+                lock(self.outbox)
+                    .news
+                    .extend(returned(self.run, &fan.keys, &why));
+                self.ending.insert(fan.request);
+                self.end_fans();
+            }
+        }
+    }
+
+    /// Gives up the request `id`: from now on the worker only ends it.
+    fn give_up(&mut self, id: &str) {
+        self.fans.remove(id);
+        self.order.retain(|placed| placed != id);
+        self.ending.insert(id.to_string());
+        self.publish();
     }
 
     /// Gives up every fan of the run: from now on the worker only ends them.
@@ -771,15 +931,20 @@ fn item_text(item: &Value) -> String {
 
 /// The run's failure of a branch job's: its reason by label or by name. A reason not known
 /// here (a cancel record's [`CANCELLED`] among them) keeps its text in the detail.
-fn failure_of(failure: &bongos_hosted_model::fan::Failure, key: &NodeKey) -> Failure {
-    let name = failure
-        .reason
-        .trim()
-        .to_ascii_lowercase()
-        .replace([' ', '-'], "_");
-    match serde_json::from_value::<FailureReason>(Value::String(name)) {
-        Ok(reason) => Failure::new(reason, Some(key.clone()), failure.detail.clone()),
-        Err(_) => {
+pub(crate) fn failure_of(failure: &bongos_hosted_model::fan::Failure, key: &NodeKey) -> Failure {
+    let text = failure.reason.trim();
+    // The branch job records the reason's label (`FailureReason::label`); a name is read too.
+    let by_label = FailureReason::ALL
+        .iter()
+        .copied()
+        .find(|reason| reason.label() == text);
+    let by_name = || {
+        let name = text.to_ascii_lowercase().replace([' ', '-'], "_");
+        serde_json::from_value::<FailureReason>(Value::String(name)).ok()
+    };
+    match by_label.or_else(by_name) {
+        Some(reason) => Failure::new(reason, Some(key.clone()), failure.detail.clone()),
+        None => {
             let reason = if failure.reason == CANCELLED {
                 FailureReason::InterruptedNotResumed
             } else {

@@ -980,6 +980,8 @@ pub struct Runtime<R: Runner> {
     fan_placement: Option<Box<dyn FanPlacement>>,
     /// The runs the placement was told to give up (once each, whichever way the run ended).
     placement_released: BTreeSet<String>,
+    /// The runs loaded from disk whose placed fans the placement has not been offered yet.
+    to_adopt: Vec<String>,
 }
 
 /// Why a spread is kept when no placement is set.
@@ -1018,6 +1020,7 @@ impl<R: Runner> Runtime<R> {
             gate_rules: None,
             fan_placement: None,
             placement_released: BTreeSet::new(),
+            to_adopt: Vec::new(),
         }
     }
 
@@ -1649,6 +1652,9 @@ impl<R: Runner> Runtime<R> {
             } else {
                 run.status = Status::Queued;
                 self.queue.push_back(run.id.clone());
+            }
+            if !state.placed.is_empty() {
+                self.to_adopt.push(run.id.clone());
             }
             self.runs.push(run);
         }
@@ -2663,6 +2669,7 @@ impl<R: Runner> Runtime<R> {
     /// do now (its only work waits for an admission or runs elsewhere) is parked and frees its
     /// slot.
     fn step_runs(&mut self) -> bool {
+        self.adopt_placed();
         let mut changed = self.take_fan_news();
         self.release_ended_placements();
         for index in 0..self.runs.len() {
@@ -2910,6 +2917,32 @@ impl<R: Runner> Runtime<R> {
     /// of a placed key is appended as a local try's would be, a returned key gets only its
     /// `FanReturned` (the scheduler starts it again here, as a first try), a fan still waiting
     /// is logged. News of a key no run has placed changes nothing. Whether anything changed.
+    /// Offers the placement the fans each run loaded from disk still has placed, once per run
+    /// ([`FanPlacement::adopt`]); with no placement set they wait for one.
+    fn adopt_placed(&mut self) {
+        if self.fan_placement.is_none() || self.to_adopt.is_empty() {
+            return;
+        }
+        for id in std::mem::take(&mut self.to_adopt) {
+            let Some(index) = self.find(&id) else {
+                continue;
+            };
+            let run = &self.runs[index];
+            let fans =
+                fan_placement::adoptions(&id, &run.events, run.binding.as_ref(), &run.state());
+            let Some(placement) = self.fan_placement.as_mut() else {
+                return;
+            };
+            for fan in fans {
+                let adopted =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| placement.adopt(fan)));
+                if adopted.is_err() {
+                    log::warn!("workflows: run {id}: the placement failed to adopt a fan");
+                }
+            }
+        }
+    }
+
     fn take_fan_news(&mut self) -> bool {
         let Some(placement) = self.fan_placement.as_mut() else {
             return false;

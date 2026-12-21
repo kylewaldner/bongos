@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use bongos_forge::{CallOptions, FakeForge, ForgeError, JobInfo, RepoRef, RunInfo};
 use bongos_hosted::dispatch::{PassWrite, Records, Stored};
-use bongos_hosted::fan::{FanClock, FanGit, FanStore};
+use bongos_hosted::fan::{CANCELLED, FanClock, FanGit, FanStore};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::fan::{
     FAN_FILE, FanRequest, FanResult, IndexState, branch_job_name, branch_ref, head_ref,
@@ -20,15 +20,19 @@ use bongos_hosted_model::fan::{
 use bongos_hosted_model::note::HostedRun;
 use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, Progress};
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_workflow::fan_placement::{FanPlacement, FanSpec, Placed};
+use bongos_workflow::lifecycle::RUN_FILE;
 use bongos_workflow::runtime::fake::FakeRunner;
-use bongos_workflow::runtime::{RunSpec, Runtime};
+use bongos_workflow::runtime::{RunBinding, RunSpec, Runtime};
+use bongos_workflow::worktrees::{RunWorktree, TaskCheckout};
 use bongos_workflow_model::record::{EndState, Lifecycle};
-use bongos_workflow_model::{Event, Limits, NodeKey, parse};
+use bongos_workflow_model::{Event, FailureReason, Limits, NodeKey, parse};
 use serde_json::json;
 use tempfile::TempDir;
 
 use crate::fan_seam::{
     Conditions, FanSeam, Installed, PartsFactory, SeamConfig, SeamGit, SeamParts, SeamSlot,
+    failure_of,
 };
 
 /// `split` lists three items; `each` runs once per item as a spread, and `gather` joins them.
@@ -316,17 +320,66 @@ fn runtime(
     world: &World,
     conditions: &Conditions,
 ) -> (Runtime<FakeRunner>, Installed) {
+    layered_runtime(root, slot, world, conditions, "shipped")
+}
+
+/// [`runtime`] for a run whose record names `layer` and no definition commit.
+fn layered_runtime(
+    root: &TempDir,
+    slot: &mut SeamSlot,
+    world: &World,
+    conditions: &Conditions,
+    layer: &str,
+) -> (Runtime<FakeRunner>, Installed) {
     let mut runtime = Runtime::new(Limits::default(), runner());
     let installed = slot.install(&mut runtime, conditions, |_label| world.seam());
-    runtime
-        .add(RunSpec {
-            id: RUN.to_string(),
-            definition: parse(SPREAD).unwrap(),
-            attempt_dir: root.path().join(format!("runs/{RUN}/attempts/1")),
-            loop_bound: 5,
-        })
-        .unwrap();
+    runtime.add(run_spec(root)).unwrap();
+    let binding = binding(root);
+    std::fs::create_dir_all(&binding.run_dir).unwrap();
+    std::fs::write(
+        binding.run_dir.join(RUN_FILE),
+        format!(
+            "schema = 1\nid = \"{RUN}\"\nworkflow = \"spread\"\nlayer = \"{layer}\"\n\
+             task_id = \"\"\ncreated = \"2026-01-01T00:00:00Z\"\nstarted_by = \"person\"\n"
+        ),
+    )
+    .unwrap();
+    runtime.bind(RUN, binding);
     (runtime, installed)
+}
+
+fn run_spec(root: &TempDir) -> RunSpec {
+    RunSpec {
+        id: RUN.to_string(),
+        definition: parse(SPREAD).unwrap(),
+        attempt_dir: root.path().join(format!("runs/{RUN}/attempts/1")),
+        loop_bound: 5,
+    }
+}
+
+/// The run's binding: its record is read from its run directory.
+fn binding(root: &TempDir) -> RunBinding {
+    let root = root.path();
+    RunBinding {
+        workflow: "spread".to_string(),
+        task_id: "task".to_string(),
+        task_dir: root.join("task"),
+        run_dir: root.join(format!("runs/{RUN}")),
+        attempt_dir: root.join(format!("runs/{RUN}/attempts/1")),
+        worktree: RunWorktree {
+            run_dir: root.join("wt"),
+            path: root.join("wt/tree"),
+            branch: "run-branch".to_string(),
+            git_dir: root.join("wt/git"),
+        },
+        checkout: TaskCheckout {
+            slug: "acme/app".to_string(),
+            worktree: None,
+            branch: None,
+        },
+        inputs: Vec::new(),
+        setup: Default::default(),
+    }
 }
 
 fn settle(runtime: &mut Runtime<FakeRunner>) {
@@ -625,4 +678,158 @@ fn the_progress_names_the_request_with_each_index_state_and_job_link() {
     let text = toml::to_string(&progress).unwrap();
     assert!(text.contains(&id), "{text}");
     assert_eq!(toml::from_str::<Progress>(&text).unwrap(), progress);
+}
+
+#[test]
+fn a_restarted_engine_takes_the_placed_fan_up_again_and_its_results_finish_the_run() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (mut runtime, slot, id) = placed(&root, &world);
+    // The engine quits: its seam goes, and the request stays for the next one.
+    runtime.quit();
+    drop(runtime);
+    drop(slot);
+    assert_eq!(world.requests(), vec![id.clone()]);
+
+    let mut slot = SeamSlot::default();
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    assert_eq!(
+        slot.install(&mut reloaded, &all_present(), |_| world.seam()),
+        Installed::New
+    );
+    reloaded.load(run_spec(&root)).unwrap();
+    reloaded.bind(RUN, binding(&root));
+    settle(&mut reloaded);
+    let seam = slot.seam().unwrap().clone();
+    assert_eq!(seam.runs(), vec![RUN.to_string()], "a worker follows it");
+    assert_eq!(
+        placed_requests(&events(&reloaded)),
+        vec![id.clone()],
+        "it is not placed again"
+    );
+
+    world.dispatch(&id, &[0, 1, 2]);
+    world.list_run(&id, "completed", Some("success"));
+    for index in 0..3 {
+        world.finish(&id, index);
+    }
+    seam.poll_now(RUN);
+    settle(&mut reloaded);
+
+    assert!(succeeded(&reloaded));
+    assert!(started_each(&reloaded).is_empty(), "no placed key ran here");
+    assert!(seam.wait_stopped(RUN, HANG_GUARD));
+    assert!(world.records.lock().unwrap().is_empty());
+    assert!(world.refs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_restarted_engine_whose_request_is_gone_runs_the_keys_itself() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (mut runtime, slot, _id) = placed(&root, &world);
+    runtime.quit();
+    drop(runtime);
+    drop(slot);
+    world.records.lock().unwrap().clear();
+
+    let mut slot = SeamSlot::default();
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    slot.install(&mut reloaded, &all_present(), |_| world.seam());
+    reloaded.load(run_spec(&root)).unwrap();
+    reloaded.bind(RUN, binding(&root));
+    settle(&mut reloaded);
+    let seam = slot.seam().unwrap().clone();
+    assert!(seam.wait_stopped(RUN, HANG_GUARD));
+    settle(&mut reloaded);
+
+    assert_eq!(started_each(&reloaded), (0..3).map(each).collect::<Vec<_>>());
+    assert!(succeeded(&reloaded));
+    assert!(world.refs.lock().unwrap().is_empty(), "its head ref is deleted");
+}
+
+#[test]
+fn a_project_run_whose_record_names_no_definition_commit_keeps_its_fan() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let mut slot = SeamSlot::default();
+    let (mut runtime, _) = layered_runtime(&root, &mut slot, &world, &all_present(), "project");
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    let kept: Vec<&String> = events
+        .iter()
+        .filter_map(|event| match event {
+            Event::FanKept { reason, .. } => Some(reason),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(kept.len(), 1, "{events:?}");
+    assert!(kept[0].contains("no definition commit"), "{}", kept[0]);
+    assert_eq!(started_each(&runtime), (0..3).map(each).collect::<Vec<_>>());
+    assert!(succeeded(&runtime));
+    assert!(world.requests().is_empty());
+}
+
+#[test]
+fn a_request_still_being_ended_is_not_placed_again() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, slot, id) = placed(&root, &world);
+    world.dispatch(&id, &[0, 1, 2]);
+    world.list_run(&id, "in_progress", None);
+    world
+        .forge
+        .push_run_cancel(Err(ForgeError::Other("the host is down".to_string())));
+    let mut seam = slot.seam().unwrap().clone();
+    assert_eq!(seam.cancel_now(RUN).len(), 1);
+
+    let again = seam.place(FanSpec {
+        run: RUN.to_string(),
+        attempt: 1,
+        workflow: "spread".to_string(),
+        layer: "shipped".to_string(),
+        definition_commit: None,
+        fan: NodeKey::new("split", 1),
+        node: "each".to_string(),
+        items: vec![json!("a"), json!("b"), json!("c")],
+        keys: (0..3).map(each).collect(),
+        inputs: BTreeMap::new(),
+        upstream: BTreeMap::new(),
+        branch: "run-branch".to_string(),
+        repository: "acme/app".to_string(),
+    });
+    match again {
+        Placed::Kept(reason) => assert!(reason.contains("still being ended"), "{reason}"),
+        other => panic!("placed: {other:?}"),
+    }
+
+    // The end that was under way finishes as before.
+    assert_eq!(seam.cancel_now(RUN), Vec::<String>::new());
+    assert!(seam.wait_stopped(RUN, HANG_GUARD));
+    assert!(world.records.lock().unwrap().is_empty());
+    assert!(world.refs.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_branch_failure_keeps_its_reason_by_label_or_by_name() {
+    let key = each(0);
+    let hosted = |reason: &str| bongos_hosted_model::fan::Failure {
+        reason: reason.to_string(),
+        detail: "why".to_string(),
+    };
+    for reason in FailureReason::ALL {
+        let failure = failure_of(&hosted(reason.label()), &key);
+        assert_eq!(failure.reason, reason, "label {}", reason.label());
+        assert_eq!(failure.detail, "why");
+        assert_eq!(failure.node, Some(key.clone()));
+        let name = serde_json::to_value(reason).unwrap();
+        let name = name.as_str().unwrap();
+        assert_eq!(failure_of(&hosted(name), &key).reason, reason, "name {name}");
+    }
+    let cancelled = failure_of(&hosted(CANCELLED), &key);
+    assert_eq!(cancelled.reason, FailureReason::InterruptedNotResumed);
+    assert_eq!(cancelled.detail, format!("{CANCELLED}: why"));
+    let unknown = failure_of(&hosted("something new"), &key);
+    assert_eq!(unknown.reason, FailureReason::AgentExitedNonzero);
 }
