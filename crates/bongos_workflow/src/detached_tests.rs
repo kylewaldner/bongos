@@ -412,7 +412,7 @@ fn detached_agent_prompt_from_a_read_only_layer_is_rendered() {
     fs::set_permissions(&prompt, fs::Permissions::from_mode(0o444)).unwrap();
     let mut request = fixture.request("read_only");
     request.definition = parse(AGENT_FLOW).unwrap();
-    request.definition_dir = layer.clone();
+    request.definition_dir = layer;
     let work_dir = request.work_dir.clone();
     let outcome = fixture.run(request);
     if let DetachedOutcome::Finished(finish) = &outcome {
