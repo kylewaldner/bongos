@@ -318,7 +318,7 @@ pub fn with_presence_options(
     };
     for requirement in &mut list {
         match requirement.kind {
-            Kind::Token | Kind::Secret => checker.secret(requirement),
+            Kind::Token | Kind::Secret | Kind::FanSecret => checker.secret(requirement),
             Kind::Repository => checker.repository(requirement),
             Kind::MergeMethod => checker.merge_method(requirement),
             Kind::WorkflowHost => checker.host(requirement),
