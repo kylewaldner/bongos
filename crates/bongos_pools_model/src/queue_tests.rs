@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use crate::decl::{ExhaustedAction, FieldType, ItemField, QueueDecl};
 use crate::queue::{
-    Claim, ClaimBy, Item, ItemRefusal, ItemState, Priority, Stamp, Unattended, UnattendedFrom,
-    check_fields, item_inputs, item_key, item_prefix, oldest_takeable, parse_pulls, secret_field,
-    seq_key, unattended_choice,
+    Claim, ClaimBy, Item, ItemRefusal, ItemState, Link, LinkKind, MAX_LINK_NOTES, Priority, Stamp,
+    Unattended, UnattendedFrom, check_fields, item_inputs, item_key, item_prefix, oldest_takeable,
+    parse_pulls, secret_field, seq_key, unattended_choice,
 };
 
 fn field(name: &str, ty: FieldType, optional: bool) -> ItemField {
@@ -61,6 +61,9 @@ fn item(seq: u64, state: ItemState) -> Item {
         ended: None,
         unattended: None,
         refused: None,
+        before: Vec::new(),
+        after: Vec::new(),
+        link_notes: Vec::new(),
     }
 }
 
@@ -240,4 +243,106 @@ fn the_unattended_choice_is_the_first_that_states_it() {
     assert_eq!(choice(None, None, None, all, Some(true)), (false, Queue));
     assert_eq!(choice(None, None, None, None, all), (false, Lane));
     assert_eq!(choice(None, None, None, None, None), (true, Project));
+}
+
+fn stamp(by: &str, at: &str) -> Stamp {
+    Stamp {
+        by: by.to_string(),
+        at: at.to_string(),
+    }
+}
+
+fn linked_item() -> Item {
+    let mut linked = item(4, ItemState::Open);
+    linked.before = vec![
+        Link {
+            kind: LinkKind::Task,
+            id: "0190task-a".to_string(),
+            name: "Build".to_string(),
+            started: true,
+            added: stamp("kim", "2026-03-02T09:00:00Z"),
+        },
+        Link {
+            kind: LinkKind::Item,
+            id: "0190item-b".to_string(),
+            name: "Other".to_string(),
+            started: false,
+            added: stamp("lee", "2026-03-02T09:01:00Z"),
+        },
+    ];
+    linked.after = vec![Link {
+        kind: LinkKind::Task,
+        id: "0190task-c".to_string(),
+        name: "Ship".to_string(),
+        started: false,
+        added: stamp("kim", "2026-03-02T09:02:00Z"),
+    }];
+    linked.push_note("linked Build", "2026-03-02T09:00:00Z");
+    linked
+}
+
+#[test]
+fn an_item_without_links_serializes_as_before() {
+    let text = toml::to_string(&item(1, ItemState::Open)).unwrap();
+    let expected = r#"id = "id-1"
+queue = "fixes"
+seq = 1
+state = "open"
+attempts = 0
+
+[fields]
+test = "t"
+
+[pushed]
+by = "kim"
+at = "2026-03-01T10:00:00Z"
+"#;
+    assert_eq!(text, expected);
+    for key in ["before", "after", "link_notes"] {
+        assert!(!text.contains(key), "{key} in {text}");
+    }
+}
+
+#[test]
+fn an_item_with_links_round_trips_through_toml() {
+    let linked = linked_item();
+    let text = toml::to_string(&linked).unwrap();
+    assert_eq!(text.matches("started = true").count(), 1);
+    assert_eq!(text.matches("started").count(), 1);
+    let back: Item = toml::from_str(&text).unwrap();
+    assert_eq!(back, linked);
+    let value = toml::Value::try_from(&linked).unwrap();
+    let back: Item = value.try_into().unwrap();
+    assert_eq!(back, linked);
+    assert_eq!(back.before[0].kind, LinkKind::Task);
+    assert!(text.contains("kind = \"item\""));
+}
+
+#[test]
+fn an_old_record_parses_with_no_links() {
+    let old = r#"id = "id-1"
+queue = "fixes"
+seq = 1
+state = "open"
+
+[pushed]
+by = "kim"
+at = "2026-03-01T10:00:00Z"
+"#;
+    let parsed: Item = toml::from_str(old).unwrap();
+    assert!(parsed.before.is_empty());
+    assert!(parsed.after.is_empty());
+    assert!(parsed.link_notes.is_empty());
+}
+
+#[test]
+fn push_note_keeps_the_last_ten() {
+    let mut notes = item(1, ItemState::Open);
+    for n in 0..12 {
+        notes.push_note(format!("note {n}"), format!("2026-03-03T10:00:{n:02}Z"));
+    }
+    assert_eq!(notes.link_notes.len(), MAX_LINK_NOTES);
+    assert_eq!(notes.link_notes[0].text, "note 2");
+    assert_eq!(notes.link_notes[9].text, "note 11");
+    assert_eq!(notes.link_notes[9].at, "2026-03-03T10:00:11Z");
 }

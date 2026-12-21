@@ -92,6 +92,9 @@ pub(crate) fn put_item(writer: &StateWriter, seq: u64, pairs: &[(&str, &str)]) {
         ended: None,
         unattended: None,
         refused: None,
+        before: Vec::new(),
+        after: Vec::new(),
+        link_notes: Vec::new(),
     };
     writer
         .transact(|tx| {
