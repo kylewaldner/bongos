@@ -2830,6 +2830,11 @@ impl PickExtension for QueuePulls {
         if !self.links() {
             return Holds::default();
         }
+        // Until the verified commit's queues are in the book, a pick could run the picker past a
+        // fix pushed before the lanes started, or start a task a fix holds.
+        if !self.book.is_set(project) {
+            return Holds::NotReady(QUEUES_NOT_BOOKED.to_string());
+        }
         let queues = self.book.queues(project);
         if queues.is_empty() {
             return Holds::default();
@@ -2912,6 +2917,9 @@ impl PickExtension for QueuePulls {
 
 /// What a lane waits on while a remote queue's first refresh has not landed.
 const NOT_READ_YET: &str = "queue fixes not read yet";
+
+/// What a lane waits on while the project's verified commit's queues are not in the book yet.
+const QUEUES_NOT_BOOKED: &str = "the queues of the verified commit not read yet";
 
 /// The remote queues of each project as [`QueuePulls`] last saw them, by project and queue.
 type RemoteViews = Arc<Mutex<BTreeMap<String, BTreeMap<String, CachedQueue>>>>;
