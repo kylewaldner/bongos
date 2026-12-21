@@ -859,3 +859,70 @@ fn a_runs_listing_that_fails_leaves_the_caps_out_and_keeps_the_held_tasks() {
     );
     assert_eq!(view.held.len(), 1);
 }
+
+#[test]
+fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::fan::{FanRequest, IndexState, branch_list, request_record};
+    use bongos_hosted_model::note::HostedRun;
+
+    let items: Vec<serde_json::Value> = (0..3)
+        .map(|i| serde_json::json!(format!("item {i}")))
+        .collect();
+    let request = FanRequest {
+        run: "run-one".into(),
+        attempt: 1,
+        workflow: "ship".into(),
+        layer: "project".into(),
+        definition_commit: "d".repeat(40),
+        fan: "tests".into(),
+        node: "each".into(),
+        head: "a".repeat(40),
+        repository: "app".into(),
+        label: "ubuntu-24.04".into(),
+        created_at: 1,
+        branch_list: branch_list(&items),
+        items,
+        inputs: Default::default(),
+        upstream: Default::default(),
+        indexes: vec![
+            IndexState::Dispatched(1),
+            IndexState::Dispatched(1),
+            IndexState::Requested,
+        ],
+        driver: HostedRun {
+            run_id: "77".into(),
+            attempt: 1,
+            url: "https://example.invalid/run/77".into(),
+        },
+        rounds: Vec::new(),
+    };
+    let key = request_record(&request.id());
+    let body = request.to_toml_string();
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 3;
+    settings.caps.fan_out = 2;
+    settings.caps.kinds.insert("build".into(), 2);
+    let kinds = vec!["build".to_string()];
+    let runs = vec![lane_run(77, "bongos build-1", "in_progress")];
+    let view = hosted_view_of([(&key, body.as_str())], &runs, &settings, &kinds);
+    let line = crate::lanes_rows::caps_line(&view.caps);
+    assert_eq!(
+        line.as_deref(),
+        Some("hosted jobs: total 3 of 3, fan-out 2 of 2, build 1 of 2")
+    );
+    assert!(view.waits.contains(&HostedWait::CapFull {
+        name: "total".into()
+    }));
+    assert!(view.waits.contains(&HostedWait::FanCapFull {
+        name: "fan-out".into()
+    }));
+
+    // With no fan request the usage is left out and the total counts lane runs only.
+    let view = hosted_view_of(std::iter::empty(), &runs, &settings, &kinds);
+    assert_eq!(
+        crate::lanes_rows::caps_line(&view.caps).as_deref(),
+        Some("hosted jobs: total 1 of 3, build 1 of 2")
+    );
+}

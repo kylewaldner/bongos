@@ -6,7 +6,9 @@
 use std::collections::BTreeMap;
 
 use bongos_hosted_model::note::HostedRun;
-use bongos_lanes_model::{AreaExemption, DryRun, LaneId, LaneState, PickOutcome, TaskId};
+use bongos_lanes_model::{
+    AreaExemption, BranchState, DryRun, LaneId, LaneState, PickOutcome, Progress, TaskId,
+};
 use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
 
 use crate::remote_claims::LaneClaim;
@@ -266,6 +268,114 @@ pub struct HostedRow {
     pub in_job: Option<String>,
     /// Where the row was read from and how old it is; empty when live.
     pub provenance: String,
+    /// One row per branch of the run's fan-outs placed in hosted jobs.
+    pub branches: Vec<BranchRow>,
+}
+
+/// How many characters of a branch's item its row shows.
+const BRANCH_ITEM_CHARS: usize = 40;
+
+/// The state text of a branch row.
+pub fn branch_state_text(state: BranchState) -> &'static str {
+    match state {
+        BranchState::Requested => "requested",
+        BranchState::Dispatched => "dispatched",
+        BranchState::Running => "running",
+        BranchState::Retry => "lost, running again",
+        BranchState::Local => "inside the run",
+        BranchState::Done => "done",
+        BranchState::Failed => "failed",
+        BranchState::Canceled => "canceled",
+    }
+}
+
+/// One branch of a fan-out under a hosted lane's row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchRow {
+    pub node: String,
+    pub index: u32,
+    /// The first 40 characters of the branch's item.
+    pub item: String,
+    pub state: BranchState,
+    /// The matrix job's log link, or the round's run link until the job is listed.
+    pub link: Option<String>,
+    pub in_job: Option<String>,
+    pub provenance: String,
+}
+
+impl BranchRow {
+    /// The row as the Lanes view shows it: "branch  review  3  fix the parser  running  https://...
+    /// 4m  (remote, 4 s ago)". Parts that are not known are left out.
+    pub fn text(&self) -> String {
+        let mut parts = vec![
+            "branch".to_string(),
+            self.node.clone(),
+            self.index.to_string(),
+            self.item.clone(),
+            branch_state_text(self.state).to_string(),
+        ];
+        parts.extend(self.link.clone());
+        parts.extend(self.in_job.clone());
+        let mut text = parts.join("  ");
+        if !self.provenance.is_empty() {
+            text.push_str(&format!("  ({})", self.provenance));
+        }
+        text
+    }
+}
+
+/// The link of the branch `key` placed under `request`, from the fans a lane's progress lists:
+/// its job's log link, or its round's run link until the job is listed. For the Runs view's
+/// branch jobs ([`bongos_workflow::runs_panel::branch_jobs`]).
+pub fn branch_link(
+    fans: &[bongos_lanes_model::FanProgress],
+    request: &str,
+    key: &bongos_workflow_model::NodeKey,
+) -> Option<String> {
+    let index = key.branch.last()?.1;
+    fans.iter()
+        .filter(|fan| fan.request == request)
+        .flat_map(|fan| &fan.indexes)
+        .find(|progress| progress.index == index)
+        .and_then(|progress| {
+            progress
+                .job_url
+                .clone()
+                .or_else(|| progress.run_url.clone())
+        })
+        .filter(|url| !url.is_empty())
+}
+
+fn branch_rows(
+    progress: Option<&Progress>,
+    now: chrono::DateTime<chrono::Utc>,
+    provenance: &str,
+) -> Vec<BranchRow> {
+    let Some(progress) = progress else {
+        return Vec::new();
+    };
+    progress
+        .fans
+        .iter()
+        .flat_map(|fan| {
+            fan.indexes.iter().map(move |index| BranchRow {
+                node: fan.node.clone(),
+                index: index.index,
+                item: index.item.chars().take(BRANCH_ITEM_CHARS).collect(),
+                state: index.state,
+                link: index
+                    .job_url
+                    .clone()
+                    .or_else(|| index.run_url.clone())
+                    .filter(|url| !url.is_empty()),
+                in_job: index
+                    .started_at
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .and_then(|started| time_in_job(&started.to_rfc3339(), now)),
+                provenance: provenance.to_string(),
+            })
+        })
+        .collect()
 }
 
 impl HostedRow {
@@ -322,6 +432,11 @@ pub fn hosted_rows(
                 .filter(|phase| !phase.is_empty()),
             in_job: lane.started.and_then(|started| time_in_job(started, now)),
             provenance: lane.provenance.label(now_secs),
+            branches: branch_rows(
+                lane.claim.progress.as_ref(),
+                now,
+                &lane.provenance.label(now_secs),
+            ),
         })
         .collect()
 }
@@ -422,7 +537,7 @@ pub struct CapUsage {
     pub cap: u32,
 }
 
-/// The header's live-per-cap line: "hosted jobs: total 3 of 16, build 1 of 2". `None` when there
+/// The header's live-per-cap line: "hosted jobs: total 3 of 16, fan-out 2 of 8, build 1 of 2". `None` when there
 /// is no cap to report, so a view with the setting off adds nothing to its header.
 pub fn caps_line(caps: &[CapUsage]) -> Option<String> {
     if caps.is_empty() {

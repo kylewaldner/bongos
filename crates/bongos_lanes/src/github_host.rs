@@ -2353,11 +2353,26 @@ pub(crate) fn hosted_view_of<'a>(
             })
             .count() as u32
     };
+    let records: Vec<(&RecordKey, &str)> = records.into_iter().collect();
+    let stored: bongos_hosted::dispatch::Records = records
+        .iter()
+        .map(|(key, body)| {
+            (
+                (*key).clone(),
+                bongos_hosted::dispatch::Stored {
+                    version: String::new(),
+                    body: (*body).to_string(),
+                },
+            )
+        })
+        .collect();
+    let fans = bongos_hosted::fan_pass::listed_fans(&stored).0;
+    let fan_jobs = bongos_hosted::fan_pass::live(&fans);
     let mut caps = Vec::new();
     let mut waits = Vec::new();
     let total = CapUsage {
         name: "total".into(),
-        live: kinds.iter().map(|kind| live_of(kind)).sum(),
+        live: kinds.iter().map(|kind| live_of(kind)).sum::<u32>() + fan_jobs,
         cap: settings.caps.total,
     };
     if total.live >= total.cap {
@@ -2366,6 +2381,19 @@ pub(crate) fn hosted_view_of<'a>(
         });
     }
     caps.push(total);
+    if !fans.is_empty() {
+        let usage = CapUsage {
+            name: "fan-out".into(),
+            live: fan_jobs,
+            cap: settings.caps.fan_out,
+        };
+        if usage.live >= usage.cap {
+            waits.push(HostedWait::FanCapFull {
+                name: usage.name.clone(),
+            });
+        }
+        caps.push(usage);
+    }
     for kind in kinds {
         let usage = CapUsage {
             name: kind.clone(),
