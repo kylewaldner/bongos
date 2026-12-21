@@ -138,6 +138,8 @@ pub struct WorkflowEngine {
     /// Whether a node's gate reads the project's `[[gates]]` rules (`github_lanes.enabled`), set
     /// at every tick ([`crate::gate_policy`]).
     gate_policy_on: Arc<AtomicBool>,
+    /// Project id to the master commit its unattended approvals are on at.
+    unattended: crate::gate_policy::UnattendedProjects,
     /// The runs loaded from disk whose project is not known yet ([`Self::place_runs`]).
     unplaced: Arc<Mutex<BTreeSet<RunId>>>,
     /// The runs whose `runs.unsandboxed` was warned about as misread.
@@ -517,6 +519,7 @@ impl WorkflowEngine {
         let projects = RunProjects::default();
         let gate_rules = crate::gate_policy::VerifiedGateRules::new(projects.clone());
         let gate_policy_on = gate_rules.enabled();
+        let unattended = gate_rules.unattended_projects();
         lifecycle.runtime_mut().set_gate_rules(Box::new(gate_rules));
         Self {
             dirs,
@@ -525,6 +528,7 @@ impl WorkflowEngine {
             merger: git_merger(),
             projects,
             gate_policy_on,
+            unattended,
             unplaced: Arc::default(),
             misread: Arc::default(),
             lookup: ProjectLookup::default(),
@@ -540,6 +544,23 @@ impl WorkflowEngine {
             resettle: Arc::default(),
             cancelling: Arc::default(),
             landing_ends: Arc::default(),
+        }
+    }
+
+    /// Switches the unattended approvals of project `project_id` on at master commit `commit`
+    /// (`Some`) or off (`None`). Read at each gate that opens, so a change applies at the next one.
+    pub fn set_unattended_approvals(&self, project_id: &str, commit: Option<String>) {
+        let mut projects = self
+            .unattended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match commit {
+            Some(commit) => {
+                projects.insert(project_id.to_string(), commit);
+            }
+            None => {
+                projects.remove(project_id);
+            }
         }
     }
 
