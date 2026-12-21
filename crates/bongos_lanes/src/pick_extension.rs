@@ -9,20 +9,25 @@
 //! claim and the job commit together. Every change of an extension job (its work is
 //! `AssignedWork::Extension`) goes to [`PickExtension::job_changed`] in the transaction that
 //! records it, instead of the default end and refusal handling, whenever an extension answers.
+//!
+//! The tasks every extension holds ([`PickExtension::holds`]) join the options of each pick, read
+//! in the lane's transaction after `before_pick`. An extension that fetches what its holds need
+//! from elsewhere does so in [`PickExtension::refresh`], which each pass starts and never awaits.
 
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_lanes_model::{
     Assignment, Author, InstanceUse, JobRecord, LaneId, LaneState, LaneTable, LanesState,
-    OwnerState, PickGraph, WaitReason, stop_at_job_boundary,
+    OwnerState, PickGraph, PickOptions, TaskId, WaitReason, stop_at_job_boundary,
 };
-use bongos_project_repo::StateTx;
+use bongos_project_repo::{StateRead, StateTx};
 use bongos_workflow::RunStatus;
 use bongos_workflow_model::record::Lifecycle;
-use gpui::{App, Global};
+use gpui::{App, Global, Task};
 
 use crate::dispatch_job::job_owner;
 use crate::dispatcher::{JobEngine, held_task};
@@ -107,6 +112,71 @@ pub trait PickExtension {
     /// `table`. Reads them only and writes nothing.
     fn explain(&self, _project: &str, _state: &LanesState, _table: &LaneTable) -> Vec<String> {
         Vec::new()
+    }
+
+    /// The tasks this extension holds from every lane of project `project` now, each with what a
+    /// lane waiting on it shows, read from `read` (the lane's own transaction in a pick, so holds
+    /// and pick see one state) and from the extension's own cache. Synchronous and never touches
+    /// the network; [`Holds::NotReady`] says the cache has not seen what the holds need yet.
+    fn holds(&self, _read: &StateRead, _project: &str, _graph: &PickGraph) -> Holds {
+        Holds::Ready(BTreeMap::new())
+    }
+
+    /// Fetches what [`PickExtension::holds`] needs from elsewhere into the extension's own cache,
+    /// and resolves `true` when the cache changed (a first landing counts, a success or a
+    /// failure), else `false`. The dispatcher runs one at a time per extension and project and
+    /// passes again when it resolves `true`; a dry run awaits it. The extension never holds its
+    /// cache lock across an await.
+    fn refresh(&self, _project: &str, _cx: &App) -> Task<bool> {
+        Task::ready(false)
+    }
+}
+
+/// What an extension holds from the lanes ([`PickExtension::holds`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Holds {
+    /// The held tasks, each with what a lane waiting on it shows.
+    Ready(BTreeMap<TaskId, WaitReason>),
+    /// The extension has not yet seen what its holds need: no lane picks until it has. The text
+    /// says why and is the lanes' pick reason.
+    NotReady(String),
+}
+
+impl Default for Holds {
+    fn default() -> Self {
+        Holds::Ready(BTreeMap::new())
+    }
+}
+
+/// Every extension's holds merged (the first extension to hold a task gives its reason), or the
+/// first extension's [`Holds::NotReady`].
+pub(crate) fn extension_holds(
+    extensions: &[Arc<dyn PickExtension>],
+    read: &StateRead,
+    project: &str,
+    graph: &PickGraph,
+) -> Holds {
+    let mut merged = BTreeMap::new();
+    for extension in extensions {
+        match extension.holds(read, project, graph) {
+            Holds::Ready(holds) => {
+                for (task, reason) in holds {
+                    merged.entry(task).or_insert(reason);
+                }
+            }
+            not_ready @ Holds::NotReady(_) => return not_ready,
+        }
+    }
+    Holds::Ready(merged)
+}
+
+/// Adds `holds` to the holds of `options`; one already there keeps its reason.
+pub(crate) fn merge_holds(options: &mut PickOptions, holds: &BTreeMap<TaskId, WaitReason>) {
+    for (task, reason) in holds {
+        options
+            .holds
+            .entry(task.clone())
+            .or_insert_with(|| reason.clone());
     }
 }
 
