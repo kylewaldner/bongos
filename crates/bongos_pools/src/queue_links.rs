@@ -10,18 +10,27 @@
 //!   ([`check_links`]) against the other items of its queue. The callers run it inside the write
 //!   that keeps the item (one transaction locally, one swap on a remote authority), so the check
 //!   sees the version it writes over: two pushes at once can never make a cycle together.
+//! - [`reconcile_links`] follows a new verified commit: ids never change on a rename, so a link
+//!   keeps following its task and only its name is brought up to date; a link to a removed task
+//!   and a `before` entry a graph edit made into a cycle are dropped, each with a note. Each queue
+//!   is one write ([`reconcile_local`], one transaction; [`reconcile_remote`], one swap of its
+//!   record), decided on the version it writes over, and nothing is written when nothing changes,
+//!   so it is idempotent and two engines doing it at once agree.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use anyhow::Result;
 use bongos_lanes::GraphFacts;
 use bongos_lanes_model::PickGraph;
-use bongos_pools_model::links::TaskFacts;
-use bongos_pools_model::{Item, ItemState, Link, LinkKind, Stamp, check_links};
+use bongos_pools_model::links::{TaskFacts, item_name};
+use bongos_pools_model::{Item, ItemState, Link, LinkKind, QUEUES_NAMESPACE, Stamp, check_links};
+use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::DefinitionTree;
 
-use crate::queues::state_name;
+use crate::queues::{put_item, read_items, state_name};
+use crate::remote_queues::RemoteQueueStore;
 
 /// The refusal of a push or a link with links while the setting `queues.links` is off.
 pub const LINKS_OFF: &str = "fix links are off (queues.links)";
