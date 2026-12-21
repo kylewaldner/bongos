@@ -36,6 +36,7 @@ use bongos_project_repo_model::authority::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+use crate::queues::{Dedupe, Pushed};
 use crate::remote_ledgers::{LedgerWatch, ledger_key};
 use crate::triggers::stamp;
 
@@ -298,8 +299,30 @@ impl RemoteQueueStore {
         fields: BTreeMap<String, String>,
         unattended: Option<bool>,
         by: &str,
-        mut link: impl FnMut(&mut Item, &[Item]) -> Result<()>,
+        link: impl FnMut(&mut Item, &[Item]) -> Result<()>,
     ) -> Result<Item> {
+        self.enqueue_folding(queue, id, fields, unattended, by, None, link)
+            .await
+            .map(|pushed| pushed.item)
+    }
+
+    /// [`RemoteQueueStore::enqueue_linked`], except that with `dedupe` a push whose dedupe field
+    /// matches a live item of the queue as read folds into that item, in the same swap, instead of
+    /// adding one (the item keeps its `seq` and state; an exhausted item stays exhausted). The
+    /// links `link` gives the new item are merged into the item folded into. After a lost swap the
+    /// fold is decided again on the new read; a swap that fails folds nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) async fn enqueue_folding(
+        &self,
+        queue: &str,
+        id: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        by: &str,
+        dedupe: Option<Dedupe<'_>>,
+        mut link: impl FnMut(&mut Item, &[Item]) -> Result<()>,
+    ) -> Result<Pushed> {
+        let folds = dedupe.filter(|dedupe| dedupe.decl.dedupe.is_some());
         let at = self.now_stamp();
         self.change(queue, "pushing onto", |record| {
             let mut item = Item {
@@ -329,11 +352,27 @@ impl RemoteQueueStore {
                 .map(|remote| remote.item.clone())
                 .collect();
             link(&mut item, &items)?;
+            if let Some(dedupe) = folds
+                && let Some(folded) = dedupe.decide(&items, &mut item)
+                && let Some(remote) = record
+                    .items
+                    .iter_mut()
+                    .find(|remote| remote.item.id == folded.id && remote.item.seq == folded.seq)
+            {
+                remote.item = folded.clone();
+                return Ok(Some(Pushed {
+                    item: folded,
+                    folded: true,
+                }));
+            }
             record.items.push(RemoteItem {
                 holder: None,
                 item: item.clone(),
             });
-            Ok(Some(item))
+            Ok(Some(Pushed {
+                item,
+                folded: false,
+            }))
         })
         .await?
         .context("a push always writes")

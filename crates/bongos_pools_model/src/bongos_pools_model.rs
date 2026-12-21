@@ -27,7 +27,7 @@ pub use decl::{
     Parsed, PoolDecl, PoolKind, PoolScope, QueueDecl, RunResult, TriggerDecl, lane_fields,
     parse_pools, parse_queues, parse_triggers,
 };
-pub use dedupe::{fold, target};
+pub use dedupe::{STOPS_KEPT, fold, target};
 pub use grant::{
     Admit, Blocked, Blockers, Grant, GrantedPool, GuardReading, GuardReadings, GuardState,
     GuardValue, Hold, PoolState, PoolTable, PoolWait, QueueError, Request, RequestId, Satisfied,

@@ -419,16 +419,6 @@ fn parse_guard(
 
 /// Parses `queues/queues.toml`. Blank text (a missing file) declares nothing.
 pub fn parse_queues(text: &str) -> Result<Parsed<QueueDecl>, ParseError> {
-    parse_queues_with(text, false)
-}
-
-/// Parses queues with `dedupe` accepted, for the tests of its parsing.
-#[cfg(test)]
-pub(crate) fn parse_queues_allowing_dedupe(text: &str) -> Result<Parsed<QueueDecl>, ParseError> {
-    parse_queues_with(text, true)
-}
-
-fn parse_queues_with(text: &str, allow_dedupe: bool) -> Result<Parsed<QueueDecl>, ParseError> {
     let file = read_file(text, "queue", QUEUE_KEYS, "[[queue]]")?;
     let mut out = file.diagnostics;
     let mut decls = Vec::new();
@@ -522,13 +512,6 @@ fn parse_queues_with(text: &str, allow_dedupe: bool) -> Result<Parsed<QueueDecl>
         };
         let dedupe = string_field(entry, "dedupe", &mut out);
         let dedupe = match dedupe {
-            Some(_) if !allow_dedupe => {
-                out.push(Diagnostic {
-                    line: entry.key_line("dedupe"),
-                    message: format!("queue `{name}`: dedupe is not yet available in this release"),
-                });
-                None
-            }
             Some(field) if !item.iter().any(|declared| declared.name == field) => {
                 out.push(Diagnostic {
                     line: entry.key_line("dedupe"),

@@ -7,6 +7,10 @@ use crate::decl::QueueDecl;
 use crate::links::is_live;
 use crate::queue::{Healing, Item, Link, StopEntry};
 
+/// The stops a folded item keeps when the caller names no other bound: the newest this many.
+/// The same as the default of the hosted setting `self_healing.stops_kept`.
+pub const STOPS_KEPT: usize = 20;
+
 /// The live item (open, claimed or exhausted) whose dedupe field holds the push's value, or `None`
 /// when the queue declares no dedupe or the push lacks the field. The oldest such item wins.
 pub fn target<'a>(

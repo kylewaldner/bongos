@@ -532,3 +532,164 @@ fn a_record_round_trips_an_item_with_healing() {
     let back: QueueRecord = toml::from_str(&body).unwrap();
     assert_eq!(back, record);
 }
+
+/// `fixes` de-duplicating on its `title`.
+fn dedupe_decl() -> bongos_pools_model::QueueDecl {
+    let text = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { title = { type = \"text\" } }\ndedupe = \"title\"\n";
+    bongos_pools_model::parse_queues(text)
+        .unwrap()
+        .decls
+        .remove(0)
+}
+
+async fn push_deduped(
+    store: &RemoteQueueStore,
+    decl: &bongos_pools_model::QueueDecl,
+    id: &str,
+    title: &str,
+) -> anyhow::Result<crate::queues::Pushed> {
+    let dedupe = crate::queues::Dedupe {
+        decl,
+        kept: bongos_pools_model::STOPS_KEPT,
+    };
+    store
+        .enqueue_folding(
+            QUEUE,
+            id,
+            fields(title),
+            None,
+            "desk",
+            Some(dedupe),
+            |_, _| Ok(()),
+        )
+        .await
+}
+
+fn count_of(item: &Item) -> u32 {
+    item.healing.as_ref().map_or(0, |healing| healing.count)
+}
+
+#[gpui::test]
+async fn a_second_remote_push_with_the_same_title_folds_into_one_item(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    let decl = dedupe_decl();
+
+    let first = push_deduped(&desk, &decl, "id-a", "a").await.unwrap();
+    assert!(!first.folded);
+    assert_eq!((first.item.seq, count_of(&first.item)), (1, 1));
+    let swaps = remote.swaps();
+    let second = push_deduped(&desk, &decl, "id-b", "a").await.unwrap();
+    assert!(second.folded);
+    assert_eq!(second.item.id, "id-a");
+    assert_eq!((second.item.seq, count_of(&second.item)), (1, 2));
+    assert_eq!(remote.swaps(), swaps + 1, "the fold is one swap");
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items.len(), 1);
+    assert_eq!(record.items[0].item, second.item);
+
+    let other = push_deduped(&desk, &decl, "id-c", "c").await.unwrap();
+    assert!(!other.folded);
+    assert_eq!(record_items(&remote), 2);
+}
+
+fn record_items(remote: &FakeRemote) -> usize {
+    record(remote).unwrap().items.len()
+}
+
+#[gpui::test]
+async fn two_engines_pushing_one_title_with_a_lost_swap_give_one_item_with_two_stops(
+    cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    let laptop = Arc::new(store(&remote, "laptop", &clock));
+    let decl = Arc::new(dedupe_decl());
+
+    // The laptop reads the empty queue first, but its swap is slow to reach the remote.
+    let open = remote.gate_next_swap(&cx.background_executor);
+    let racing = cx.foreground_executor().spawn({
+        let laptop = laptop.clone();
+        let decl = decl.clone();
+        async move { push_deduped(&laptop, &decl, "id-l", "same").await }
+    });
+    cx.run_until_parked();
+    let desk_pushed = push_deduped(&desk, &decl, "id-d", "same").await.unwrap();
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    let laptop_pushed = racing.await.unwrap();
+
+    assert_eq!(remote.lost_swaps(), 1);
+    assert!(!desk_pushed.folded);
+    assert!(laptop_pushed.folded, "the loser re-read and folded");
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items.len(), 1);
+    let item = &record.items[0].item;
+    assert_eq!(item.id, "id-d");
+    assert_eq!(count_of(item), 2);
+    assert_eq!(item.healing.as_ref().unwrap().stops.len(), 2);
+}
+
+#[gpui::test]
+async fn a_remote_fold_onto_an_exhausted_item_keeps_it_exhausted(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    let decl = dedupe_decl();
+    push_deduped(&desk, &decl, "id-a", "a").await.unwrap();
+    desk.change_items(QUEUE, "exhausting", |items| {
+        items[0].state = ItemState::Exhausted;
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+
+    let folded = push_deduped(&desk, &decl, "id-b", "a").await.unwrap();
+    assert!(folded.folded);
+    assert_eq!(folded.item.state, ItemState::Exhausted);
+    assert_eq!(count_of(&folded.item), 2);
+    assert_eq!(record_items(&remote), 1);
+}
+
+#[gpui::test]
+async fn a_failed_swap_folds_nothing_and_says_why(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    let decl = dedupe_decl();
+    push_deduped(&desk, &decl, "id-a", "a").await.unwrap();
+    let before = record(&remote).unwrap();
+
+    remote.set_unreachable(true);
+    let error = push_deduped(&desk, &decl, "id-b", "a").await.unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref::<StateError>(),
+            Some(StateError::RemoteUnreachable(_))
+        ),
+        "{error:#}"
+    );
+    assert!(format!("{error:#}").contains("pushing onto queue fixes"));
+    remote.set_unreachable(false);
+    assert_eq!(record(&remote).unwrap(), before, "nothing was folded");
+}
+
+#[gpui::test]
+async fn a_remote_queue_without_dedupe_pushes_every_time(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    let mut decl = dedupe_decl();
+    decl.dedupe = None;
+    for seq in 1..=2 {
+        let pushed = push_deduped(&desk, &decl, &format!("id-{seq}"), "a")
+            .await
+            .unwrap();
+        assert!(!pushed.folded);
+        assert_eq!(pushed.item.seq, seq);
+        assert_eq!(pushed.item.healing, None);
+    }
+    assert_eq!(record_items(&remote), 2);
+}
