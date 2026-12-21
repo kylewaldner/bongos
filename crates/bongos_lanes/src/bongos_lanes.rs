@@ -31,6 +31,8 @@ mod dry_run;
 mod engine_scope;
 mod env;
 mod exporter;
+#[allow(dead_code)]
+mod fix_facts;
 mod gate_notify;
 pub mod github_host;
 mod hooks;
@@ -248,6 +250,8 @@ mod engine_scope_tests;
 mod env_tests;
 #[cfg(test)]
 mod exporter_tests;
+#[cfg(test)]
+mod fix_facts_tests;
 #[cfg(test)]
 mod github_host_tests;
 #[cfg(test)]
