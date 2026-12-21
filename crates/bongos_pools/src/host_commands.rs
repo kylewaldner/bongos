@@ -22,9 +22,10 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_engine_host::{HostCommands, MOVING_REFUSAL};
-use bongos_lanes_model::short_run;
+use bongos_lanes_model::{PickGraph, from_work_tree, short_run};
 use bongos_pools_model::{Action, Item, ItemState, On, PoolTable, TriggerDecl};
 use bongos_project_repo::{PeerIdentity, ProjectRepositorySettings, StateWriter};
+use bongos_work_engine::WorkStore;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use gpui::{App, Task};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -32,7 +33,7 @@ use serde_json::{Value, json};
 use settings::Settings as _;
 
 use crate::broker::PoolBroker;
-use crate::queue_links::Links;
+use crate::queue_links::{Links, TasksSource};
 use crate::queues::{Queues, QueuesParts, RemoteQueues, state_name, system_clock};
 use crate::triggers::{FireOutcome, Firing, TriggerRecord, Triggers, TriggersCommand, stamp};
 use crate::{PoolsSettings, QueuesSettings, queue_book, trigger_book};
@@ -82,6 +83,27 @@ pub enum QueueCommand {
         /// The item's own unattended choice: a bool, or `"on"` or `"off"`.
         #[serde(default, deserialize_with = "on_off")]
         unattended: Option<bool>,
+        /// What the item comes before: item references, task ids or task folder slugs.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        before: Vec<String>,
+        /// What the item comes after.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        after: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        person: Option<String>,
+    },
+    /// Adds links to an item already in a queue: the one `reference` names, or the one the run
+    /// `own` holds. Exactly one of the two is given.
+    Link {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reference: Option<String>,
+        /// The id of the run whose claimed item is linked.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        own: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        before: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        after: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
     },
@@ -200,19 +222,59 @@ fn pushed_reply(item: &Item) -> Result<Value> {
     Ok(reply)
 }
 
+/// What a link answers.
+fn linked_reply(item: &Item) -> Result<Value> {
+    let mut reply = message(format!("linked item {}#{}", item.queue, item.seq));
+    reply["item"] = item_json(item)?;
+    Ok(reply)
+}
+
+/// The item a `link` names: its reference or the run it is claimed by, never both or neither.
+enum LinkTarget {
+    Reference(String),
+    Own(String),
+}
+
+fn link_target(reference: Option<String>, own: Option<String>) -> Result<LinkTarget> {
+    match (reference, own) {
+        (Some(reference), None) => Ok(LinkTarget::Reference(reference)),
+        (None, Some(run)) => Ok(LinkTarget::Own(run)),
+        (Some(_), Some(_)) => bail!("name the item or the run that holds it, not both"),
+        (None, None) => bail!("name the item to link, or the run that holds it"),
+    }
+}
+
 pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> Result<Value> {
     match command {
         QueueCommand::Push {
             queue,
             fields,
             unattended,
+            before,
+            after,
             person,
         } => {
             let by = by_of(person.as_deref(), may_attest);
             let item = queues
-                .push(&queue, fields, unattended, Links::default(), &by)
+                .push(&queue, fields, unattended, Links { before, after }, &by)
                 .map_err(|refused| anyhow!("{refused}"))?;
             pushed_reply(&item)
+        }
+        QueueCommand::Link {
+            reference,
+            own,
+            before,
+            after,
+            person,
+        } => {
+            let by = by_of(person.as_deref(), may_attest);
+            let links = Links { before, after };
+            let item = match link_target(reference, own)? {
+                LinkTarget::Reference(reference) => queues.link(&reference, links, &by),
+                LinkTarget::Own(run) => queues.link_own(&run, links, &by),
+            }
+            .map_err(|refused| anyhow!("{refused}"))?;
+            linked_reply(&item)
         }
         QueueCommand::List { queue, state } => {
             check_state(state.as_deref())?;
@@ -536,6 +598,12 @@ fn handle_pool(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task
     pool_reply(&broker, command, peer.may_attest_person())
 }
 
+/// The pick graph of `project` now, from the work store's snapshot; `None` when none is open.
+fn task_graph(project: &str, cx: &App) -> Option<Arc<PickGraph>> {
+    let tree = WorkStore::global(cx)?.read(cx).snapshot()?;
+    from_work_tree(&tree, project, &bongos_lanes::live_facts(&tree, cx)).map(Arc::new)
+}
+
 fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task<Result<Value>>> {
     pools_enabled(cx)?;
     let command: QueueCommand = parse(payload, "queue")?;
@@ -554,6 +622,16 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
     let remote = cx
         .try_global::<RemoteQueues>()
         .and_then(|remotes| remotes.get(&project));
+    // The task graph as of this command, for the links that name tasks; only read when the
+    // command has links.
+    let tasks = match &command {
+        QueueCommand::Push { before, after, .. } | QueueCommand::Link { before, after, .. }
+            if !before.is_empty() || !after.is_empty() =>
+        {
+            task_graph(&project, cx)
+        }
+        _ => None,
+    };
     let queues = Queues::new(QueuesParts {
         project,
         writer,
@@ -562,22 +640,46 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
         now: system_clock(),
     })
     .with_remote(remote.clone())
-    .with_links(QueuesSettings::try_get(cx).is_some_and(|settings| settings.links));
+    .with_links(QueuesSettings::try_get(cx).is_some_and(|settings| settings.links))
+    .with_tasks(tasks.map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) }));
     let may_attest = peer.may_attest_person();
     match command {
         QueueCommand::Push {
             queue,
             fields,
             unattended,
+            before,
+            after,
             person,
         } if remote.is_some() => {
             let by = by_of(person.as_deref(), may_attest);
             Ok(cx.foreground_executor().spawn(async move {
                 let item = queues
-                    .push_shared(&queue, fields, unattended, Links::default(), &by)
+                    .push_shared(&queue, fields, unattended, Links { before, after }, &by)
                     .await
                     .map_err(|refused| anyhow!("{refused}"))?;
                 pushed_reply(&item)
+            }))
+        }
+        QueueCommand::Link {
+            reference,
+            own,
+            before,
+            after,
+            person,
+        } if remote.is_some() => {
+            let by = by_of(person.as_deref(), may_attest);
+            let target = link_target(reference, own)?;
+            Ok(cx.foreground_executor().spawn(async move {
+                let links = Links { before, after };
+                let item = match target {
+                    LinkTarget::Reference(reference) => {
+                        queues.link_shared(&reference, links, &by).await
+                    }
+                    LinkTarget::Own(run) => queues.link_own_shared(&run, links, &by).await,
+                }
+                .map_err(|refused| anyhow!("{refused}"))?;
+                linked_reply(&item)
             }))
         }
         command => Ok(ready(queue_reply(&queues, command, may_attest))),
