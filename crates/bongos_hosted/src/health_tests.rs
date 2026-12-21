@@ -3,9 +3,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bongos_forge::{CallOptions, FakeForge, ForgeError, RepoRef, RunInfo};
-use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::WorkItem;
+use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopSource};
 use bongos_hosted_model::note::{self, EndClass, HostedNote, RunEnd};
+use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
 
 use crate::dispatch::{
@@ -116,6 +117,49 @@ struct Fake {
     cede_error: Option<WriteError>,
     create_error: Option<String>,
     read_error: Option<String>,
+    rewrite_error: Option<WriteError>,
+    /// The fix queue, while self-healing has a sink to file through.
+    queue: Option<FakeQueue>,
+    /// Every filing that answered, with its facts, in order.
+    filed: Vec<(StopFacts, Filed)>,
+}
+
+/// A fix queue that de-duplicates its stops on their signature, as the real sink's queue does.
+#[derive(Default)]
+struct FakeQueue {
+    /// The signature of each item's stops, by item sequence (from 1).
+    items: Vec<String>,
+    stops: Vec<u32>,
+    fails: bool,
+    /// Answers every stop as one only a person can act on.
+    person: bool,
+}
+
+impl FakeQueue {
+    fn file(&mut self, facts: &StopFacts) -> Result<Filed, String> {
+        if self.fails {
+            return Err("the fix queue cannot be reached".to_string());
+        }
+        let signature = facts.signature();
+        let (seq, new) = match self.items.iter().position(|item| *item == signature) {
+            Some(at) => {
+                self.stops[at] += 1;
+                (at + 1, false)
+            }
+            None => {
+                self.items.push(signature);
+                self.stops.push(1);
+                (self.items.len(), true)
+            }
+        };
+        Ok(Filed {
+            id: format!("fixes#{seq}.{}", self.stops[seq - 1]),
+            item: format!("fixes#{seq}"),
+            new,
+            person: self.person || facts.person_must_act().is_some(),
+            stops: self.stops[seq - 1],
+        })
+    }
 }
 
 impl Fake {
@@ -253,6 +297,40 @@ impl HealthSeams for Fake {
 
     fn project(&self) -> String {
         "project-1".into()
+    }
+
+    fn rewrite(&mut self, key: &RecordKey, version: &str, body: &str) -> Result<(), WriteError> {
+        self.log.push(format!("rewrite {}", key.ref_name()));
+        if let Some(error) = &self.rewrite_error {
+            return Err(error.clone());
+        }
+        if self.records.get(key).map(|stored| stored.version.as_str()) != Some(version) {
+            return Err(WriteError::Lost("contention".into()));
+        }
+        let version = self.version();
+        self.records.insert(
+            key.clone(),
+            Stored {
+                version,
+                body: body.to_string(),
+            },
+        );
+        Ok(())
+    }
+
+    fn files_stops(&self) -> bool {
+        self.queue.is_some()
+    }
+
+    fn file_stop(&mut self, facts: &StopFacts) -> Result<Filed, String> {
+        self.log.push(format!(
+            "file {}",
+            facts.task.as_deref().unwrap_or_default()
+        ));
+        let queue = self.queue.as_mut().expect("filed only with a queue");
+        let filed = queue.file(facts)?;
+        self.filed.push((facts.clone(), filed.clone()));
+        Ok(filed)
     }
 }
 
@@ -1111,4 +1189,395 @@ fn a_cancel_record_of_a_run_that_is_not_live_and_not_held_is_deleted() {
     assert!(fake.writes().is_empty(), "{:?}", fake.log);
     assert!(has(&report, "would delete hosted/cancel-6502"));
     assert!(has(&report, "would delete hosted/cancel-6503"));
+}
+
+const HALTED: &str = "state = \"halted\"\n[note]\nattempts = 3\nclass = \"runner-lost\"\ntree = \"x\"\ncancels = 0\n";
+
+/// A pass that acts, with self-healing on.
+fn healing_pass() -> Pass {
+    let mut pass = Pass::new(true);
+    pass.settings.self_healing = SelfHealing::on_for_tests("fixes");
+    pass
+}
+
+/// The shared state of `read`, with a fix queue to file in.
+fn healing_fake(read: &Records) -> Fake {
+    Fake {
+        queue: Some(FakeQueue::default()),
+        ..Fake::new(read)
+    }
+}
+
+fn queue_items(fake: &Fake) -> usize {
+    fake.queue.as_ref().unwrap().items.len()
+}
+
+fn count(report: &SeamReport, text: &str) -> usize {
+    report
+        .notes
+        .iter()
+        .filter(|line| line.contains(text))
+        .count()
+}
+
+/// One claim of each case left for a person, the unknown run's first seen `age` seconds ago: no
+/// run, an unknown run, a lane ref gone and a lane ref naming another task.
+fn left_for_a_person_read(age: u64) -> Records {
+    let read = Read::default()
+        .put(task("no-run"), &claim("hosted-build-3", None, None))
+        .put(task("error"), &claim("hosted-build-4", Some("400"), None))
+        .put(task("t-gone"), &claim("hosted-build-6", Some("600"), None))
+        .put(task("t-other"), &claim("hosted-build-7", Some("700"), None))
+        .put(lane_of("hosted-build-7"), &lane_body("t9"));
+    let record = PassRecord {
+        claims_seen: vec![ClaimSeen {
+            task: "error".into(),
+            version: read.0[&task("error")].version.clone(),
+            at: NOW - age,
+        }],
+        ..PassRecord::default()
+    };
+    read.put(hosted(PASS_RECORD), &record.to_toml_string()).0
+}
+
+/// The provider's answers for [`left_for_a_person_read`], in the order the claims are read.
+fn left_for_a_person_forge(pass: &Pass) {
+    pass.forge.push_run_view(Err(ForgeError::Offline)); // run 400, "error"
+    pass.forge
+        .push_run_view(Ok(run(600, "completed", Some("failure"))));
+    pass.forge
+        .push_run_view(Ok(run(700, "completed", Some("failure"))));
+}
+
+fn grace(pass: &Pass) -> u64 {
+    u64::from(pass.settings.timing.unknown_run_grace_minutes) * 60
+}
+
+#[test]
+fn healing_files_each_case_left_for_a_person_once_per_pass_and_folds_on_the_next() {
+    let pass = healing_pass();
+    let read = left_for_a_person_read(grace(&pass));
+    let mut fake = healing_fake(&read);
+    left_for_a_person_forge(&pass);
+
+    let first = pass.run(&mut fake, &read);
+
+    assert_eq!(fake.records, read, "every claim stays: {:?}", fake.log);
+    assert!(fake.cedes.is_empty() && fake.created.is_empty());
+    let health = |stop| StopSource::Health(stop);
+    assert_eq!(
+        fake.filed
+            .iter()
+            .map(|(facts, _)| (facts.task.clone().unwrap(), facts.source.clone()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("error".to_string(), health(HealthStop::UnknownRun)),
+            ("no-run".to_string(), health(HealthStop::NoRun)),
+            ("t-gone".to_string(), health(HealthStop::LaneRefGone)),
+            ("t-other".to_string(), health(HealthStop::LaneRefOther)),
+        ]
+    );
+    assert!(fake.filed.iter().all(|(_, filed)| filed.new));
+    assert_eq!(queue_items(&fake), 4);
+    assert_eq!(
+        count(&first, "filed in the fix queue as fixes#"),
+        4,
+        "{first:?}"
+    );
+    assert_eq!(count(&first, "left for a person"), 0, "{first:?}");
+    assert_eq!(unknown_lines(&first), 0, "{first:?}");
+
+    // The next pass files each again: folded into the same items, none new.
+    let again = healing_pass();
+    left_for_a_person_forge(&again);
+    let second = again.run(&mut fake, &read);
+    assert_eq!(fake.filed.len(), 8);
+    let (one, two) = fake.filed.split_at(4);
+    for ((_, before), (_, after)) in one.iter().zip(two) {
+        assert_eq!(before.item, after.item);
+        assert!(!after.new);
+    }
+    assert_eq!(queue_items(&fake), 4, "no duplicate item");
+    assert_eq!(
+        count(&second, "already in the fix queue as fixes#"),
+        4,
+        "{second:?}"
+    );
+    assert_eq!(fake.records, read);
+}
+
+#[test]
+fn healing_the_last_attempt_files_attempts_reached_and_the_halted_record_names_the_item() {
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+    let mut fake = healing_fake(&read);
+    let pass = healing_pass();
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+
+    let report = pass.run(&mut fake, &read);
+
+    assert_eq!(fake.filed.len(), 1);
+    let (facts, filed) = &fake.filed[0];
+    assert_eq!(
+        facts.source,
+        StopSource::Health(HealthStop::AttemptsReached)
+    );
+    assert_eq!(facts.task.as_deref(), Some("t1"));
+    assert_eq!(facts.run.as_deref(), Some("6502"));
+    assert!(filed.new);
+    assert_eq!(
+        fake.writes(),
+        vec!["file t1", "cede"],
+        "filed before the one cede, and no inbox item"
+    );
+    assert_eq!(
+        fake.body(&task("t1")).unwrap()["state"].as_str(),
+        Some("halted")
+    );
+    let written = fake.note(&task("t1"));
+    assert_eq!(written.attempts, 3);
+    assert_eq!(written.held_by.as_deref(), Some("fixes#1"));
+    assert_eq!(
+        written.ending,
+        Some(Ending::FixQueued {
+            item: "fixes#1".into()
+        })
+    );
+    assert!(fake.created.is_empty(), "{:?}", fake.created);
+    assert!(
+        report.gave_back[0].contains("fix queued: fixes#1"),
+        "{report:?}"
+    );
+
+    // The next pass finds the record held: nothing is filed or written.
+    let next = fake.records.clone();
+    healing_pass().run(&mut fake, &next);
+    assert_eq!(fake.filed.len(), 1, "a held record is not filed again");
+    assert!(fake.created.is_empty());
+    assert_eq!(fake.records, next);
+}
+
+#[test]
+fn healing_a_crash_between_the_filing_and_the_cede_folds_and_marks_on_the_next_pass() {
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+    let mut fake = healing_fake(&read);
+    fake.cede_error = Some(WriteError::Remote("the runner died".into()));
+    let pass = healing_pass();
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+
+    pass.run(&mut fake, &read);
+    assert_eq!(fake.filed.len(), 1);
+    assert_eq!(fake.records, read, "the claim is left as it was");
+    assert!(fake.created.is_empty());
+
+    fake.cede_error = None;
+    pass.run(&mut fake, &read);
+    assert_eq!(fake.filed.len(), 2);
+    assert_eq!(fake.filed[0].1.item, fake.filed[1].1.item);
+    assert!(!fake.filed[1].1.new, "the second filing folds");
+    assert_eq!(queue_items(&fake), 1);
+    assert_eq!(fake.cedes.len(), 1);
+    assert_eq!(fake.note(&task("t1")).held_by.as_deref(), Some("fixes#1"));
+    assert!(fake.created.is_empty());
+}
+
+#[test]
+fn healing_a_failed_filing_is_a_note_and_the_next_pass_files() {
+    // A claim left for a person stays held, with today's note.
+    let read = Read::default()
+        .put(task("no-run"), &claim("hosted-build-3", None, None))
+        .0;
+    let mut fake = healing_fake(&read);
+    fake.queue.as_mut().unwrap().fails = true;
+    let report = healing_pass().run(&mut fake, &read);
+    assert!(has(&report, "was not filed in the fix queue"), "{report:?}");
+    assert!(has(&report, "names no hosted run: left for a person"));
+    assert!(fake.filed.is_empty());
+    assert_eq!(fake.records, read);
+    fake.queue.as_mut().unwrap().fails = false;
+    healing_pass().run(&mut fake, &read);
+    assert_eq!(fake.filed.len(), 1);
+    assert!(fake.filed[0].1.new);
+
+    // The last attempt is ceded as today, with its inbox item; the next pass files and marks.
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+    let mut fake = healing_fake(&read);
+    fake.queue.as_mut().unwrap().fails = true;
+    let pass = healing_pass();
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+    let report = pass.run(&mut fake, &read);
+    assert!(has(&report, "was not filed in the fix queue"), "{report:?}");
+    assert!(report.gave_back[0].contains("halted for a person"));
+    assert_eq!(fake.cedes.len(), 1);
+    assert_eq!(fake.note(&task("t1")).held_by, None);
+    assert_eq!(fake.created.len(), 1, "today's needs-you item");
+
+    fake.queue.as_mut().unwrap().fails = false;
+    let next = fake.records.clone();
+    let report = healing_pass().run(&mut fake, &next);
+    assert_eq!(fake.filed.len(), 1);
+    assert_eq!(
+        fake.filed[0].0.source,
+        StopSource::Health(HealthStop::AttemptsReached)
+    );
+    let held = fake.note(&task("t1"));
+    assert_eq!(held.held_by.as_deref(), Some("fixes#1"));
+    assert_eq!(held.attempts, 3);
+    assert_eq!(
+        fake.body(&task("t1")).unwrap()["state"].as_str(),
+        Some("halted")
+    );
+    assert!(
+        has(&report, "halted task t1 is held by fixes#1"),
+        "{report:?}"
+    );
+    assert_eq!(fake.created.len(), 1, "no new inbox item");
+
+    let marked = fake.records.clone();
+    healing_pass().run(&mut fake, &marked);
+    assert_eq!(fake.filed.len(), 1, "marked once");
+    assert_eq!(fake.records, marked);
+}
+
+#[test]
+fn healing_two_passes_over_one_read_fold_into_one_item_and_write_once() {
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+    let mut fake = healing_fake(&read);
+    let pass = healing_pass();
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+    pass.run(&mut fake, &read);
+    let second = pass.run(&mut fake, &read);
+    assert_eq!(fake.cedes.len(), 1, "the cede is at the version read");
+    assert_eq!(fake.filed.len(), 2);
+    assert_eq!(queue_items(&fake), 1);
+    assert!(has(&second, "left for the next pass"), "{second:?}");
+    assert_eq!(fake.note(&task("t1")).held_by.as_deref(), Some("fixes#1"));
+
+    // A kept halted record held by no item is marked once, at the version read.
+    let read = Read::default().put(task("halted"), HALTED).0;
+    let mut fake = healing_fake(&read);
+    let pass = healing_pass();
+    pass.run(&mut fake, &read);
+    let second = pass.run(&mut fake, &read);
+    assert_eq!(fake.filed.len(), 2);
+    assert_eq!(queue_items(&fake), 1);
+    assert!(has(&second, "changed since it was read"), "{second:?}");
+    assert_eq!(
+        fake.note(&task("halted")).held_by.as_deref(),
+        Some("fixes#1")
+    );
+    assert!(fake.created.is_empty());
+}
+
+#[test]
+fn healing_off_writes_todays_notes_and_items_and_files_nothing() {
+    let read = Read(left_alone_read())
+        .claimed("t1", "6502", Some(&prev_note(2)))
+        .put(task("halted"), HALTED)
+        .0;
+    let run_with = |fake: &mut Fake, pass: &Pass| {
+        left_alone_forge(pass);
+        pass.forge
+            .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+        pass.run(fake, &read)
+    };
+    let mut today = Fake::new(&read);
+    let expected = run_with(&mut today, &Pass::new(true));
+    assert_eq!(
+        today.created.len(),
+        2,
+        "the needs-you items of t1 and halted"
+    );
+
+    // Self-healing off with a sink, and on with no sink to file through.
+    for (enabled, sink) in [(false, true), (true, false)] {
+        let mut fake = Fake::new(&read);
+        if sink {
+            fake.queue = Some(FakeQueue::default());
+        }
+        let mut pass = Pass::new(true);
+        if enabled {
+            pass.settings.self_healing = SelfHealing::on_for_tests("fixes");
+        }
+        let report = run_with(&mut fake, &pass);
+        assert_eq!(report, expected, "enabled {enabled}, sink {sink}");
+        assert_eq!(fake.records, today.records);
+        assert_eq!(fake.created, today.created);
+        assert!(fake.filed.is_empty());
+        assert!(!fake.log.iter().any(|line| line.starts_with("file")));
+    }
+}
+
+#[test]
+fn healing_under_report_or_with_health_actions_off_files_nothing() {
+    for report_only in [false, true] {
+        let probe = healing_pass();
+        let read = Read(left_for_a_person_read(grace(&probe)))
+            .claimed("t1", "6502", Some(&prev_note(2)))
+            .put(task("halted"), HALTED)
+            .0;
+        let mut fake = healing_fake(&read);
+        let mut pass = healing_pass();
+        pass.settings.switches.health_actions = report_only;
+        pass.report_only = report_only;
+        left_for_a_person_forge(&pass);
+        pass.forge
+            .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+
+        let report = pass.run(&mut fake, &read);
+
+        assert!(fake.filed.is_empty(), "{:?}", fake.filed);
+        assert!(fake.writes().is_empty(), "{:?}", fake.log);
+        assert_eq!(fake.records, read);
+        for text in [
+            "would give back task t1",
+            "names no hosted run: left for a person",
+            "whose lane ref is gone",
+            "would deliver a needs-you item for halted task halted",
+        ] {
+            assert!(has(&report, text), "{text}: {report:?}");
+        }
+    }
+}
+
+#[test]
+fn healing_with_an_empty_state_files_nothing() {
+    let read = Read::default()
+        .put(task("free"), "")
+        .put(hosted(PASS_RECORD), &PassRecord::default().to_toml_string())
+        .0;
+    let mut fake = healing_fake(&read);
+    let pass = healing_pass();
+    let report = pass.run(&mut fake, &read);
+    assert!(fake.log.is_empty(), "{:?}", fake.log);
+    assert!(fake.filed.is_empty());
+    assert!(report.notes.is_empty(), "{report:?}");
+}
+
+#[test]
+fn healing_a_person_only_stop_is_filed_and_keeps_todays_note_and_item() {
+    let read = Read::default()
+        .put(task("no-run"), &claim("hosted-build-3", None, None))
+        .claimed("t1", "6502", Some(&prev_note(2)))
+        .0;
+    let mut fake = healing_fake(&read);
+    fake.queue.as_mut().unwrap().person = true;
+    let pass = healing_pass();
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+
+    let report = pass.run(&mut fake, &read);
+
+    assert_eq!(fake.filed.len(), 2);
+    assert!(fake.filed.iter().all(|(_, filed)| filed.person));
+    assert!(
+        has(&report, "names no hosted run: left for a person"),
+        "{report:?}"
+    );
+    let item = fake.filed[1].1.item.clone();
+    assert_eq!(fake.note(&task("t1")).held_by, Some(item));
+    assert_eq!(fake.created.len(), 1, "the needs-you item of t1");
 }
