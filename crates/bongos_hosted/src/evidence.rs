@@ -1,0 +1,567 @@
+//! The evidence record of a hosted run's stop, and when it is written.
+//!
+//! A hosted run that stops leaves `hosted/evidence-<run id>` behind, so whoever answers the stop
+//! (a heal run, a person) sees what the run saw without the machine it ran on. This module holds
+//! the pure part:
+//!
+//! - [`build`] renders the record from a plain [`EvidenceInput`]: the run's facts (run id,
+//!   workflow, task, failure reason and class, failed node, stop item, the text of its
+//!   `run.toml`) and the newest lines of its `events.jsonl` that fit `evidence_max_kib`. The
+//!   oldest events are dropped first; `events_dropped` says how many (0 when none) and a comment
+//!   line in `events` marks the gap. When the facts alone pass the cap, they are cut (at char
+//!   boundaries, in a fixed order) and `truncated` names the fields that were cut.
+//! - [`Scrub`] runs last, over every string of the rendered record: each secret value the job
+//!   holds reads `<secret>`, also in its TOML-escaped and JSON-escaped forms, and, when the
+//!   hosted settings name a `workflow_host`, every other code repository name reads
+//!   `<repository N>`.
+//! - [`EvidenceWriter`] decides when to write: only with a live or just-ended run, only when the
+//!   record changed since the last successful write, at most every `evidence_every_minutes`
+//!   (unless forced, at give-back), and never two writes at once.
+//! - [`evidence_name`]: the name of the record under `hosted/`.
+
+use crate::progress::WriteResult;
+
+/// The start of the name of an evidence record, `evidence-<run id>`, under `hosted/`.
+pub const EVIDENCE_PREFIX: &str = "evidence-";
+
+/// What a secret value reads in the record.
+pub const SECRET: &str = "<secret>";
+
+/// The name, under `hosted/`, of the evidence record of the hosted run `run_id`. The name is a
+/// valid record segment whatever the id holds: a slash, whitespace or a control character reads
+/// `_`, and so does a `.` right after another `.`. A run id without those (every id the engine
+/// makes) gives `evidence-<run id>` unchanged, like the run's cancel record.
+pub fn evidence_name(run_id: &str) -> String {
+    let mut name = String::from(EVIDENCE_PREFIX);
+    for c in run_id.chars() {
+        let unsafe_char =
+            c == '/' || c.is_whitespace() || c.is_control() || (c == '.' && name.ends_with('.'));
+        name.push(if unsafe_char { '_' } else { c });
+    }
+    name
+}
+
+/// What the host reads of a stopped run. An empty field is unknown.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EvidenceInput {
+    pub run: String,
+    pub workflow: String,
+    pub task: String,
+    /// The failure reason, as a word.
+    pub reason: String,
+    /// The failure class, as a word.
+    pub class: String,
+    /// The key of the node that failed.
+    pub failed_node: String,
+    /// The stop-list item the run met.
+    pub stop_item: String,
+    /// The text of the run's `run.toml`, as read.
+    pub run_toml: String,
+    /// The lines of the run's `events.jsonl`, oldest first, each without its newline. Blank
+    /// lines are not events and are left out.
+    pub events: Vec<String>,
+}
+
+/// The fact fields in the order the record lists them.
+const FACTS: [&str; 8] = [
+    "run",
+    "workflow",
+    "task",
+    "reason",
+    "class",
+    "failed_node",
+    "stop_item",
+    "run_toml",
+];
+
+/// The order in which facts are cut when they alone pass the cap: the bulkiest and least needed
+/// first, the run id last.
+const CUT_ORDER: [usize; 8] = [7, 3, 5, 6, 2, 1, 4, 0];
+
+impl EvidenceInput {
+    fn facts(&self) -> [&str; 8] {
+        [
+            &self.run,
+            &self.workflow,
+            &self.task,
+            &self.reason,
+            &self.class,
+            &self.failed_node,
+            &self.stop_item,
+            &self.run_toml,
+        ]
+    }
+}
+
+/// One text the scrub replaces.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Pattern {
+    text: String,
+    replacement: String,
+}
+
+/// The values the record must not show, and what each reads instead.
+///
+/// Matching is plain substring matching, longest pattern first at each place, left to right, and
+/// a replacement is never matched again. A repository name is replaced wherever it appears, also
+/// inside a longer word; the workflow host's name is kept whole even when another repository's
+/// name is part of it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Scrub {
+    patterns: Vec<Pattern>,
+}
+
+impl Scrub {
+    /// A scrub of `secrets` (every secret value the job holds; empty ones are ignored) and, when
+    /// `workflow_host` is set, of every name in `repositories` (the code repositories of
+    /// `project.toml`, in their declared order) other than the host. The n-th distinct such
+    /// name, counting from 1 and skipping the host, reads `<repository n>`. Without a workflow
+    /// host no repository name is replaced.
+    pub fn new<S, R>(
+        secrets: impl IntoIterator<Item = S>,
+        repositories: impl IntoIterator<Item = R>,
+        workflow_host: Option<&str>,
+    ) -> Self
+    where
+        S: AsRef<str>,
+        R: AsRef<str>,
+    {
+        // (pattern, kind, replacement); kind orders ties: secrets win over names.
+        let mut all: Vec<(String, u8, String)> = Vec::new();
+        for secret in secrets {
+            let secret = secret.as_ref();
+            if secret.is_empty() {
+                continue;
+            }
+            for form in forms(secret) {
+                all.push((form, 0, SECRET.to_string()));
+            }
+        }
+        if let Some(host) = workflow_host {
+            if !host.is_empty() {
+                for form in forms(host) {
+                    all.push((form.clone(), 1, form));
+                }
+            }
+            let mut named: Vec<String> = Vec::new();
+            for name in repositories {
+                let name = name.as_ref();
+                if name.is_empty() || name == host || named.iter().any(|seen| seen == name) {
+                    continue;
+                }
+                named.push(name.to_string());
+                let replacement = format!("<repository {}>", named.len());
+                for form in forms(name) {
+                    all.push((form, 2, replacement.clone()));
+                }
+            }
+        }
+        all.sort_by(|a, b| {
+            b.0.len()
+                .cmp(&a.0.len())
+                .then(a.1.cmp(&b.1))
+                .then(a.0.cmp(&b.0))
+        });
+        let mut patterns: Vec<Pattern> = Vec::new();
+        for (text, _, replacement) in all {
+            if !patterns.iter().any(|pattern| pattern.text == text) {
+                patterns.push(Pattern { text, replacement });
+            }
+        }
+        Self { patterns }
+    }
+
+    /// The places of `value` the scrub replaces: `(start, end, replacement)`, in order and
+    /// never overlapping.
+    fn matches<'a>(&'a self, value: &str) -> Vec<(usize, usize, &'a str)> {
+        let mut found = Vec::new();
+        let mut at = 0;
+        while at < value.len() {
+            let rest = &value[at..];
+            match self
+                .patterns
+                .iter()
+                .find(|pattern| rest.starts_with(&pattern.text))
+            {
+                Some(pattern) => {
+                    found.push((at, at + pattern.text.len(), pattern.replacement.as_str()));
+                    at += pattern.text.len();
+                }
+                None => at += rest.chars().next().map_or(1, char::len_utf8),
+            }
+        }
+        found
+    }
+
+    /// `value` with every secret and repository name replaced.
+    pub fn text(&self, value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        let mut copied = 0;
+        for (start, end, replacement) in self.matches(value) {
+            out.push_str(&value[copied..start]);
+            out.push_str(replacement);
+            copied = end;
+        }
+        out.push_str(&value[copied..]);
+        out
+    }
+
+    /// The largest place at or before `at` (a char boundary of `value`) that does not split a
+    /// replaced value, so a cut there leaves no part of a secret behind.
+    fn safe_cut(&self, value: &str, at: usize) -> usize {
+        self.matches(value)
+            .into_iter()
+            .find(|(start, end, _)| *start < at && at < *end)
+            .map_or(at, |(start, _, _)| start)
+    }
+
+    /// Scrubs every basic string of `document`, a TOML text as [`build`] renders it (bare keys,
+    /// numbers, basic strings and comments without quotes): each string is decoded, scrubbed with
+    /// [`Self::text`] and escaped again, so a secret split across an escape is still caught and
+    /// the text stays valid TOML.
+    pub fn document(&self, document: &str) -> String {
+        if self.patterns.is_empty() {
+            return document.to_string();
+        }
+        let mut out = String::with_capacity(document.len());
+        let mut chars = document.chars();
+        while let Some(c) = chars.next() {
+            out.push(c);
+            if c != '"' {
+                continue;
+            }
+            let mut value = String::new();
+            while let Some(c) = chars.next() {
+                match c {
+                    '"' => break,
+                    '\\' => decode_escape(&mut chars, &mut value),
+                    c => value.push(c),
+                }
+            }
+            out.push_str(&toml_escape(&self.text(&value)));
+            out.push('"');
+        }
+        out
+    }
+}
+
+/// The forms in which `value` may stand in a decoded string of the record: as itself, escaped
+/// inside a TOML basic string (in `run.toml`), and escaped inside a JSON string (in an event).
+fn forms(value: &str) -> Vec<String> {
+    let mut forms = vec![value.to_string(), toml_escape(value), json_escape(value)];
+    forms.sort();
+    forms.dedup();
+    forms
+}
+
+/// `value` escaped for a TOML basic string, without the quotes.
+fn toml_escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\u{8}' => out.push_str("\\b"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\u{c}' => out.push_str("\\f"),
+            '\r' => out.push_str("\\r"),
+            c if c.is_control() => out.push_str(&format!("\\u{:04X}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `value` escaped for a JSON string, without the quotes.
+fn json_escape(value: &str) -> String {
+    let quoted = serde_json::to_string(value).unwrap_or_default();
+    quoted
+        .strip_prefix('"')
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap_or(&quoted)
+        .to_string()
+}
+
+/// Reads one escape of a TOML basic string (after its backslash) into `value`.
+fn decode_escape(chars: &mut std::str::Chars<'_>, value: &mut String) {
+    let hex = |chars: &mut std::str::Chars<'_>, digits: usize, value: &mut String| {
+        let code: String = chars.take(digits).collect();
+        match u32::from_str_radix(&code, 16).ok().and_then(char::from_u32) {
+            Some(c) => value.push(c),
+            None => value.push(char::REPLACEMENT_CHARACTER),
+        }
+    };
+    match chars.next() {
+        Some('b') => value.push('\u{8}'),
+        Some('t') => value.push('\t'),
+        Some('n') => value.push('\n'),
+        Some('f') => value.push('\u{c}'),
+        Some('r') => value.push('\r'),
+        Some('u') => hex(chars, 4, value),
+        Some('U') => hex(chars, 8, value),
+        Some(c) => value.push(c),
+        None => {}
+    }
+}
+
+/// The record before the scrub.
+fn render(facts: &[&str; 8], truncated: &[&str], events: &[&str], dropped: usize) -> String {
+    let mut out = String::new();
+    for (key, value) in FACTS.iter().zip(facts) {
+        out.push_str(&format!("{key} = \"{}\"\n", toml_escape(value)));
+    }
+    let truncated: Vec<String> = truncated.iter().map(|key| format!("\"{key}\"")).collect();
+    out.push_str(&format!("truncated = [{}]\n", truncated.join(", ")));
+    out.push_str(&format!("events_dropped = {dropped}\n"));
+    if events.is_empty() && dropped == 0 {
+        out.push_str("events = []\n");
+        return out;
+    }
+    out.push_str("events = [\n");
+    if dropped > 0 {
+        out.push_str(&format!("    # {dropped} earlier events dropped\n"));
+    }
+    for event in events {
+        out.push_str(&format!("    \"{}\",\n", toml_escape(event)));
+    }
+    out.push_str("]\n");
+    out
+}
+
+/// The first `at` bytes of `value` (a char boundary), less any part of a replaced value.
+fn cut<'a>(scrub: &Scrub, value: &'a str, at: usize) -> &'a str {
+    &value[..scrub.safe_cut(value, at)]
+}
+
+/// The evidence record of `input`, scrubbed by `scrub`, never longer than `max_kib` KiB (1024
+/// bytes each; below 1 reads as 1). It keeps the newest events that fit, and cuts the facts only
+/// when they alone do not fit.
+pub fn build(input: &EvidenceInput, scrub: &Scrub, max_kib: u32) -> String {
+    let cap = max_kib.max(1) as usize * 1024;
+    let events: Vec<&str> = input
+        .events
+        .iter()
+        .map(String::as_str)
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let mut facts = input.facts();
+    let finished = |facts: &[&str; 8], truncated: &[&str], dropped: usize| {
+        scrub.document(&render(facts, truncated, &events[dropped..], dropped))
+    };
+    let fits = |text: &String| text.len() <= cap;
+
+    let whole = finished(&facts, &[], 0);
+    if fits(&whole) {
+        return whole;
+    }
+    let all = events.len();
+    let facts_only = finished(&facts, &[], all);
+    if all > 0 && fits(&facts_only) {
+        // Dropping none does not fit, dropping all does: find the fewest to drop.
+        let (mut lo, mut hi) = (0, all);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if fits(&finished(&facts, &[], mid)) {
+                hi = mid;
+            } else {
+                lo = mid;
+            }
+        }
+        return finished(&facts, &[], hi);
+    }
+
+    // The facts alone pass the cap: cut them, one field at a time, in a fixed order.
+    let mut truncated: Vec<&str> = Vec::new();
+    for index in CUT_ORDER {
+        let full = facts[index];
+        if full.is_empty() {
+            continue;
+        }
+        truncated.push(FACTS[index]);
+        truncated.sort_by_key(|key| FACTS.iter().position(|fact| fact == key));
+        let bounds: Vec<usize> = full
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain([full.len()])
+            .collect();
+        let prefix = |chars: usize| cut(scrub, full, bounds[chars]);
+        let with = |facts: &[&str; 8], chars: usize| {
+            let mut facts = *facts;
+            facts[index] = prefix(chars);
+            finished(&facts, &truncated, all)
+        };
+        if !fits(&with(&facts, 0)) {
+            facts[index] = "";
+            continue;
+        }
+        // Keeping no char fits, keeping all does not: find a long prefix that fits.
+        let (mut lo, mut hi) = (0, bounds.len() - 1);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if fits(&with(&facts, mid)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        facts[index] = prefix(lo);
+        return finished(&facts, &truncated, all);
+    }
+    // Every fact is empty: the frame alone is far below 1 KiB.
+    finished(&facts, &truncated, all)
+}
+
+/// What one tick of the writer did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// No live or just-ended run: nothing is written.
+    NoRun,
+    /// The record is what the last successful write carried.
+    Unchanged,
+    /// It changed, but the last attempt was less than the interval ago.
+    NotDue,
+    /// An earlier write has not ended yet.
+    InFlight,
+    Written,
+    BudgetSpent,
+    NoClaim,
+    Failed(String),
+}
+
+impl Outcome {
+    /// One line for the job's detail file; no task text.
+    pub fn text(&self) -> String {
+        match self {
+            Outcome::NoRun => "no live run: no evidence to write".to_string(),
+            Outcome::Unchanged => "evidence unchanged: nothing written".to_string(),
+            Outcome::NotDue => "evidence changed, not due yet".to_string(),
+            Outcome::InFlight => "the last evidence write is still running".to_string(),
+            Outcome::Written => "evidence written".to_string(),
+            Outcome::BudgetSpent => "the write budget is spent: evidence skipped".to_string(),
+            Outcome::NoClaim => "the lane holds no claim: no evidence written".to_string(),
+            Outcome::Failed(error) => format!("the evidence write failed: {error}"),
+        }
+    }
+}
+
+impl From<WriteResult> for Outcome {
+    fn from(result: WriteResult) -> Self {
+        match result {
+            WriteResult::Written => Outcome::Written,
+            WriteResult::BudgetSpent => Outcome::BudgetSpent,
+            WriteResult::NoClaim => Outcome::NoClaim,
+            WriteResult::Failed(error) => Outcome::Failed(error),
+        }
+    }
+}
+
+/// What [`EvidenceWriter::begin`] decided.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Begin {
+    /// Nothing to write (the reason).
+    Skip(Outcome),
+    /// Write this record; end it with [`EvidenceWriter::finish`].
+    Write(String),
+}
+
+/// The write of an evidence record through the store, for [`EvidenceWriter::tick`].
+pub trait EvidenceSink {
+    fn write(&mut self, record: &str) -> WriteResult;
+}
+
+/// Decides when the evidence of a run is written. `now` is Unix seconds, passed in by the caller.
+#[derive(Debug)]
+pub struct EvidenceWriter {
+    /// Seconds between attempts.
+    interval: u64,
+    /// What the last successful write carried.
+    written: Option<String>,
+    /// When the last write was handed out, whatever it gave.
+    last_attempt: Option<u64>,
+    in_flight: bool,
+}
+
+impl EvidenceWriter {
+    /// A writer that writes at most every `every_minutes` (at least one).
+    pub fn new(every_minutes: u32) -> Self {
+        Self {
+            interval: Self::seconds(every_minutes),
+            written: None,
+            last_attempt: None,
+            in_flight: false,
+        }
+    }
+
+    fn seconds(every_minutes: u32) -> u64 {
+        u64::from(every_minutes.max(1)) * 60
+    }
+
+    /// The interval follows the settings.
+    pub fn set_interval(&mut self, every_minutes: u32) {
+        self.interval = Self::seconds(every_minutes);
+    }
+
+    /// Whether a write is handed out and not ended yet.
+    pub fn in_flight(&self) -> bool {
+        self.in_flight
+    }
+
+    /// Decides at `now` what to do with `current`, the record of the live or just-ended run
+    /// (`None` when there is none). `force` (at give-back) skips the interval only: an unchanged
+    /// record is still not written, and never while a write is in flight. A [`Begin::Write`]
+    /// marks a write in flight until [`Self::finish`], and counts as an attempt for the interval.
+    pub fn begin(&mut self, now: u64, current: Option<&str>, force: bool) -> Begin {
+        let Some(current) = current else {
+            // No run: the next run starts from nothing written.
+            self.written = None;
+            self.last_attempt = None;
+            return Begin::Skip(Outcome::NoRun);
+        };
+        if self.in_flight {
+            return Begin::Skip(Outcome::InFlight);
+        }
+        if self.written.as_deref() == Some(current) {
+            return Begin::Skip(Outcome::Unchanged);
+        }
+        if !force
+            && self
+                .last_attempt
+                .is_some_and(|last| now.saturating_sub(last) < self.interval)
+        {
+            return Begin::Skip(Outcome::NotDue);
+        }
+        self.in_flight = true;
+        self.last_attempt = Some(now);
+        Begin::Write(current.to_string())
+    }
+
+    /// Ends the write [`Self::begin`] handed out, whatever it gave: only a written record is
+    /// remembered, so one that was skipped or failed is offered again once the interval from
+    /// its attempt has passed.
+    pub fn finish(&mut self, record: String, result: &WriteResult) {
+        self.in_flight = false;
+        if *result == WriteResult::Written {
+            self.written = Some(record);
+        }
+    }
+
+    /// [`Self::begin`], the write through `sink` and [`Self::finish`], for a caller that writes
+    /// in line.
+    pub fn tick(
+        &mut self,
+        now: u64,
+        current: Option<&str>,
+        force: bool,
+        sink: &mut dyn EvidenceSink,
+    ) -> Outcome {
+        match self.begin(now, current, force) {
+            Begin::Skip(outcome) => outcome,
+            Begin::Write(record) => {
+                let result = sink.write(&record);
+                self.finish(record, &result);
+                result.into()
+            }
+        }
+    }
+}
