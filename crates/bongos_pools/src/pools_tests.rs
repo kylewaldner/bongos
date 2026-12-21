@@ -68,7 +68,7 @@ fn settings_defaults_match_the_design(cx: &mut TestAppContext) {
             QueuesSettings {
                 max_attempts: 3,
                 failures_kept: 10,
-                links: false,
+                links: true,
             }
         );
         assert_eq!(
