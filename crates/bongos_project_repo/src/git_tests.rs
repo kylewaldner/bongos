@@ -773,11 +773,44 @@ mod remote_swap {
             // An unreachable remote shows that nothing ran: each call would fail otherwise.
             let gone = TempDir::new().unwrap();
             let missing = url(&gone.path().join("not-here"));
-            for branch in ["", "-main", "a:b", "a..b", "a b", "a\tb", "a\n"] {
+            for branch in [
+                "",
+                "-main",
+                "a:b",
+                "a..b",
+                "a b",
+                "a\tb",
+                "a\n",
+                "a\u{7f}b",
+                "a\u{1}b",
+                ".hidden",
+                "a/.hidden",
+                "a@{1}",
+                "a.lock",
+                "a/b.lock/c",
+                "a/",
+                "a.",
+                "a//b",
+                "/a",
+                "a~1",
+                "a^",
+                "a?",
+                "a*",
+                "a[b",
+                "a\\b",
+                "refs/heads/main",
+                "HEAD",
+                "@",
+            ] {
                 let result = git
                     .push_branch_cas(repo.path(), &missing, branch, &commit, None, pending())
                     .await;
                 assert!(matches!(result, Err(PushFailure::Other(_))), "{branch:?}");
+                assert!(!crate::is_valid_branch_name(branch), "{branch:?}");
+            }
+            // The names the landing and the handoff push stay valid.
+            for branch in ["main", "master", BRANCH, "work/t-1", "feature/x.y", "a@b"] {
+                assert!(crate::is_valid_branch_name(branch), "{branch:?}");
             }
             let upper = commit.to_uppercase();
             let short = &commit[..12];

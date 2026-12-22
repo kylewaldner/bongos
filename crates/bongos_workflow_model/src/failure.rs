@@ -139,10 +139,13 @@ pub enum FailureReason {
     PushRejected,
     /// A change touched a path the repository protects.
     ProtectedPath,
+    /// A task of a branch-owning group starts from the group's branch on the remote, and the
+    /// remote has no such branch.
+    GroupBranchMissing,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 54] = [
+    pub const ALL: [FailureReason; 55] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -197,6 +200,7 @@ impl FailureReason {
         Self::RepositoryUnavailable,
         Self::PushRejected,
         Self::ProtectedPath,
+        Self::GroupBranchMissing,
     ];
 
     /// The text the run view and the run record show.
@@ -256,6 +260,7 @@ impl FailureReason {
             Self::RepositoryUnavailable => "repository unavailable",
             Self::PushRejected => "push rejected",
             Self::ProtectedPath => "protected path touched",
+            Self::GroupBranchMissing => "group branch missing",
         }
     }
 
@@ -307,7 +312,8 @@ impl FailureReason {
             | Self::ProgramDeclared
             | Self::NoOutcomeReported
             | Self::PushRejected
-            | Self::ProtectedPath => FailureClass::Task,
+            | Self::ProtectedPath
+            | Self::GroupBranchMissing => FailureClass::Task,
             Self::AgentNotInstalledOrLoggedOut
             | Self::ProgramInterpreterMissing
             | Self::McpServerUnavailable

@@ -24,7 +24,7 @@ use crate::branch_sync::SyncTarget;
 use crate::projects_engine::create_old_format_project;
 use crate::repositories_engine::RepositorySource;
 use crate::worktrees_engine::{
-    Layout, Plan, StartRefused, plan, start_planned, start_task_headless,
+    Layout, Plan, Recorded, StartRefused, plan, start_planned, start_task_headless,
 };
 use crate::{WorkDirs, WorkStore};
 
@@ -288,6 +288,19 @@ fn checkout_with_remote(base: &Path) -> (PathBuf, String) {
 /// Plans the start of `l1` as `start_task_headless` does, synced with `real`'s `origin`, and runs
 /// it through `start_planned`; why it was refused.
 async fn synced_start_refusal(cx: &mut TestAppContext, real: &Path) -> StartRefused {
+    synced_start(cx, real, None)
+        .await
+        .err()
+        .expect("the start is refused")
+}
+
+/// Plans the start of `l1` as `start_task_headless` does, synced with `real`'s `origin` and, with
+/// `group`, as a leaf of the group whose branch that is, and runs it through `start_planned`.
+async fn synced_start(
+    cx: &mut TestAppContext,
+    real: &Path,
+    group: Option<&str>,
+) -> Result<Recorded, StartRefused> {
     let request = cx.update(|cx| {
         let tree = WorkStore::global(cx).unwrap().read(cx).snapshot().unwrap();
         let layout = Layout {
@@ -305,13 +318,12 @@ async fn synced_start_refusal(cx: &mut TestAppContext, real: &Path) -> StartRefu
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1");
     let probe = cx.new(|_| Probe);
+    let request = request
+        .with_sync(target)
+        .with_group_branch(group.map(str::to_string));
     probe
-        .update(cx, |_, cx| {
-            start_planned(request.with_sync(target), None, ctx(), cx)
-        })
+        .update(cx, |_, cx| start_planned(request, None, ctx(), cx))
         .await
-        .err()
-        .expect("the start is refused")
 }
 
 /// The engine on a project with the leaf `l1` in the repository at `real`, its store loaded.
@@ -386,6 +398,64 @@ async fn a_start_whose_fetch_fails_tells_the_caller_an_environment_reason(cx: &m
         refused.reason.map(FailureReason::class),
         Some(FailureClass::Environment)
     );
+    assert_eq!(git(&real, &["branch", "--list", "backfill"]), "");
+    assert_eq!(recorded_worktree(&root), None, "nothing is recorded");
+}
+
+#[gpui::test]
+async fn a_group_leaf_starts_from_the_remote_group_branch_and_records_it_as_its_base(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let temp = TempDir::new().unwrap();
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    let root = base.join("work");
+    let (real, main) = checkout_with_remote(&base);
+    let tree = git(&real, &["rev-parse", "main^{tree}"]);
+    let landed = git(
+        &real,
+        &["commit-tree", &tree, "-p", &main, "-m", "group work"],
+    );
+    let stale = git(&real, &["commit-tree", &tree, "-p", &main, "-m", "stale"]);
+    git(
+        &real,
+        &["push", "-q", "origin", &format!("{landed}:refs/heads/g1")],
+    );
+    // A stale local copy of the group branch, which the start must not read.
+    git(&real, &["update-ref", "refs/heads/g1", &stale]);
+    engine_on(cx, &root, &real).await;
+
+    let recorded = synced_start(cx, &real, Some("g1"))
+        .await
+        .expect("the leaf starts");
+
+    let started = &recorded.record.started;
+    assert_eq!(started.base.as_deref(), Some("g1"));
+    assert_eq!(started.base_sha.as_deref(), Some(landed.as_str()));
+    let worktree = PathBuf::from(&started.worktree);
+    assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), landed);
+    assert_eq!(git(&real, &["rev-parse", "refs/heads/g1"]), stale);
+}
+
+#[gpui::test]
+async fn a_group_leaf_whose_group_branch_is_not_on_the_remote_is_refused_as_missing(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let temp = TempDir::new().unwrap();
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    let root = base.join("work");
+    let (real, main) = checkout_with_remote(&base);
+    git(&real, &["update-ref", "refs/heads/g1", &main]);
+    engine_on(cx, &root, &real).await;
+
+    let refused = synced_start(cx, &real, Some("g1"))
+        .await
+        .err()
+        .expect("the start is refused");
+
+    assert_eq!(refused.reason, Some(FailureReason::GroupBranchMissing));
+    assert!(refused.message.contains("no group branch g1"), "{refused}");
     assert_eq!(git(&real, &["branch", "--list", "backfill"]), "");
     assert_eq!(recorded_worktree(&root), None, "nothing is recorded");
 }

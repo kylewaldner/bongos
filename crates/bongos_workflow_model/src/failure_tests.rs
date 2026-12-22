@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 54] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 55] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -78,6 +78,7 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 54] = [
     (RepositoryUnavailable, "repository unavailable", Environment),
     (PushRejected, "push rejected", Task),
     (ProtectedPath, "protected path touched", Task),
+    (GroupBranchMissing, "group branch missing", Task),
 ];
 
 /// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.
@@ -137,7 +138,8 @@ fn every_variant_is_named(reason: FailureReason) {
         | MissingSecret
         | RepositoryUnavailable
         | PushRejected
-        | ProtectedPath => {}
+        | ProtectedPath
+        | GroupBranchMissing => {}
     }
 }
 
@@ -192,7 +194,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 54);
+    assert_eq!(FailureReason::ALL.len(), 55);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -229,6 +231,7 @@ fn serde_names_are_stable_and_distinct() {
         (RepositoryUnavailable, "repository_unavailable"),
         (PushRejected, "push_rejected"),
         (ProtectedPath, "protected_path"),
+        (GroupBranchMissing, "group_branch_missing"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
     }
