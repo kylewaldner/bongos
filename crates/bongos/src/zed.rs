@@ -8,6 +8,8 @@ mod buffer_spike_tests;
 #[cfg(test)]
 mod buffers_keymap_tests;
 #[cfg(test)]
+mod buffers_model_keymap_tests;
+#[cfg(test)]
 mod builder_keymap_tests;
 #[cfg(test)]
 mod chat_keymap_tests;
@@ -102,6 +104,8 @@ mod server_restore_tests;
 mod supervision_keymap_tests;
 #[cfg(test)]
 mod supervision_view_keymap_tests;
+#[cfg(test)]
+mod surface_inventory_tests;
 pub(crate) mod surfaces;
 #[cfg(test)]
 mod surfaces_tests;
@@ -127,7 +131,6 @@ mod workflow_keymap_tests;
 mod workflow_tests;
 
 use agent_settings::{UserAgentsMdState, init_user_agents_md};
-use agent_ui::AgentDiffToolbar;
 use anyhow::Context as _;
 pub use app_menus::*;
 use assets::Assets;
@@ -146,11 +149,11 @@ use git_ui::git_panel::GitPanel;
 use git_ui::project_diff::{BranchDiffToolbar, ProjectDiffToolbar};
 use git_ui::solo_diff_view::{SoloDiffGitToolbar, SoloDiffStyleToolbar};
 use gpui::{
-    Action, App, AppContext as _, AsyncApp, AsyncWindowContext, ClipboardItem, Context,
-    DismissEvent, Element, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding,
-    ParentElement, PathPromptOptions, PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt,
-    TitlebarOptions, UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, actions, image_cache, img, point, px, retain_all,
+    Action, App, AppContext as _, AsyncApp, ClipboardItem, Context, DismissEvent, Element, Entity,
+    FocusHandle, Focusable, Image, ImageFormat, KeyBinding, ParentElement, PathPromptOptions,
+    PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt, TitlebarOptions, UpdateGlobal,
+    WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions,
+    image_cache, img, point, px, retain_all,
 };
 use image_viewer::ImageInfo;
 use language::Capability;
@@ -166,7 +169,7 @@ use paths::{
     local_debug_file_relative_path, local_settings_file_relative_path,
     local_tasks_file_relative_path,
 };
-use project::{DirectoryLister, DisableAiSettings, ProjectItem};
+use project::{DirectoryLister, ProjectItem};
 use project_panel::ProjectPanel;
 use quick_action_bar::QuickActionBar;
 use recent_projects::open_remote_project;
@@ -179,7 +182,6 @@ use settings::{
     initial_local_debug_tasks_content, initial_project_settings_content, initial_tasks_content,
     update_settings_file,
 };
-use sidebar::Sidebar;
 #[cfg(debug_assertions)]
 use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 
@@ -202,9 +204,9 @@ use vim_mode_setting::VimModeSetting;
 use workspace::notifications::{NotificationId, dismiss_app_notification, show_app_notification};
 
 use workspace::{
-    AppState, MultiWorkspace, NewFile, NewWindow, OpenLog, Panel, Toast, Workspace,
-    WorkspaceSettings, create_and_open_local_file,
-    notifications::simple_message_notification::MessageNotification, open_new,
+    AppState, MultiWorkspace, NewFile, NewWindow, OpenLog, Toast, Workspace, WorkspaceSettings,
+    create_and_open_local_file, notifications::simple_message_notification::MessageNotification,
+    open_new,
 };
 use workspace::{CloseIntent, CloseProject, CloseWindow, with_active_or_new_workspace};
 use workspace::{Pane, notifications::DetachAndPromptErr};
@@ -638,52 +640,6 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
                 })
                 .unwrap_or(true)
         });
-
-        let window_handle = window.window_handle();
-        let multi_workspace_handle = cx.entity();
-        cx.subscribe_in(
-            &multi_workspace_handle,
-            window,
-            |this, _multi_workspace, event: &workspace::MultiWorkspaceEvent, window, cx| {
-                let workspace::MultiWorkspaceEvent::ActiveWorkspaceChanged { source_workspace } =
-                    event
-                else {
-                    return;
-                };
-
-                let active_workspace = this.workspace().clone();
-                let source_workspace = source_workspace.clone();
-                active_workspace.update(cx, |workspace, cx| {
-                    if let Some(ref source) = source_workspace {
-                        if let Some(panel) = workspace.panel::<agent_ui::AgentPanel>(cx) {
-                            panel.update(cx, |panel, cx| {
-                                panel.initialize_from_source_workspace_if_needed(
-                                    source.clone(),
-                                    window,
-                                    cx,
-                                );
-                            });
-                        }
-                    }
-
-                    ensure_agent_panel_for_workspace(workspace, source_workspace, window, cx)
-                        .detach_and_log_err(cx);
-                });
-            },
-        )
-        .detach();
-
-        cx.defer(move |cx| {
-            window_handle
-                .update(cx, |_, window, cx| {
-                    let sidebar =
-                        cx.new(|cx| Sidebar::new(multi_workspace_handle.clone(), window, cx));
-                    multi_workspace_handle.update(cx, |multi_workspace, cx| {
-                        multi_workspace.register_sidebar(sidebar, cx);
-                    });
-                })
-                .ok();
-        });
     })
     .detach();
 
@@ -876,8 +832,6 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|_| go_to_line::cursor_position::CursorPosition::new(workspace));
         let line_ending_indicator =
             cx.new(|_| line_ending_selector::LineEndingIndicator::default());
-        let merge_conflict_indicator =
-            cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
         let key_hint = cx.new(|_| bongos_minibuffer::KeyHintItem::new());
         workspace.status_bar().update(cx, |status_bar, cx| {
             status_bar.add_left_item(search_button, window, cx);
@@ -893,7 +847,6 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             status_bar.add_left_item(prompts_mode_line, window, cx);
             status_bar.add_left_item(diagnostic_summary, window, cx);
             status_bar.add_left_item(active_file_name, window, cx);
-            status_bar.add_left_item(merge_conflict_indicator, window, cx);
             status_bar.add_left_item(activity_indicator, window, cx);
             // First, so that it is the rightmost item: right items are laid out in reverse.
             status_bar.add_right_item(inbox_badge, window, cx);
@@ -1034,12 +987,15 @@ fn show_software_emulation_warning_if_needed(
 
 fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<anyhow::Result<()>> {
     cx.spawn_in(window, async move |workspace_handle, cx| {
-        // While buffers are enabled the project tree, the outline and the git panel are surface
-        // buffers, made hidden here, and none of the three panels is added. The git surface is
-        // made once its panel has loaded with its saved state.
+        // While buffers are enabled the project tree, the outline, the debugger and the git panel
+        // are surface buffers, made hidden here, and none of their panels is added. The
+        // debugger's actions and session provider are installed first, so a debug session
+        // started before any show lands in its hidden surface. The git surface is made once its
+        // panel has loaded with its saved state.
         let buffers_enabled = cx.update(|_, cx| bongos_buffers_core::live::enabled(cx))?;
         if buffers_enabled {
             let workspace = workspace_handle.upgrade().context("workspace dropped")?;
+            workspace.update(cx, |workspace, _| DebugPanel::install(workspace));
             cx.update(|window, cx| {
                 surfaces::begin_git_load(workspace.entity_id(), cx);
                 bongos_buffers_core::surface::create_hidden(&workspace, window, cx)
@@ -1050,7 +1006,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         // While buffers are enabled terminals are buffers and there is no terminal panel.
         let terminal_panel = terminals::load_panel(workspace_handle.clone(), cx.clone());
         let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
-        let debug_panel = DebugPanel::load(workspace_handle.clone(), cx);
+        let debug_panel = (!buffers_enabled).then(|| DebugPanel::load(workspace_handle.clone(), cx));
 
         async fn add_panel_when_ready(
             panel_task: impl Future<Output = anyhow::Result<Entity<impl workspace::Panel>>> + 'static,
@@ -1102,8 +1058,11 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             tree_and_outline,
             terminal_panel.map(|result| result.context("failed to load panel").log_err()),
             git,
-            add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()),
-            initialize_agent_panel(workspace_handle.clone(), cx.clone()).map(|r| r.log_err()),
+            async {
+                if let Some(debug_panel) = debug_panel {
+                    add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()).await;
+                }
+            },
         );
 
         // The Work panel follows `work.enabled`: it is added while on and removed when off.
@@ -1127,100 +1086,6 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
 
         anyhow::Ok(())
     })
-}
-
-fn setup_or_teardown_ai_panel<P: Panel>(
-    workspace: &mut Workspace,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-    load_panel: impl FnOnce(
-        WeakEntity<Workspace>,
-        AsyncWindowContext,
-    ) -> Task<anyhow::Result<Entity<P>>>
-    + 'static,
-) -> Task<anyhow::Result<()>> {
-    let disable_ai = SettingsStore::global(cx)
-        .get::<DisableAiSettings>(None)
-        .disable_ai
-        || cfg!(test);
-    let existing_panel = workspace.panel::<P>(cx);
-    match (disable_ai, existing_panel) {
-        (false, None) => cx.spawn_in(window, async move |workspace, cx| {
-            let panel = load_panel(workspace.clone(), cx.clone()).await?;
-            workspace.update_in(cx, |workspace, window, cx| {
-                let disable_ai = SettingsStore::global(cx)
-                    .get::<DisableAiSettings>(None)
-                    .disable_ai;
-                let have_panel = workspace.panel::<P>(cx).is_some();
-                if !disable_ai && !have_panel {
-                    workspace.add_panel(panel, window, cx);
-                }
-            })
-        }),
-        (true, Some(existing_panel)) => {
-            workspace.remove_panel::<P>(&existing_panel, window, cx);
-            Task::ready(Ok(()))
-        }
-        _ => Task::ready(Ok(())),
-    }
-}
-
-fn ensure_agent_panel_for_workspace(
-    workspace: &mut Workspace,
-    source_workspace: Option<WeakEntity<Workspace>>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> Task<anyhow::Result<()>> {
-    let task = setup_or_teardown_ai_panel(workspace, window, cx, move |workspace, cx| {
-        agent_ui::AgentPanel::load(workspace, cx)
-    });
-
-    cx.spawn_in(window, async move |workspace, cx| {
-        task.await?;
-        workspace.update_in(cx, |workspace, window, cx| {
-            if let Some(source_workspace) = source_workspace.clone()
-                && let Some(panel) = workspace.panel::<agent_ui::AgentPanel>(cx)
-            {
-                panel.update(cx, |panel, cx| {
-                    panel.initialize_from_source_workspace_if_needed(source_workspace, window, cx);
-                });
-            }
-        })
-    })
-}
-
-async fn initialize_agent_panel(
-    workspace_handle: WeakEntity<Workspace>,
-    mut cx: AsyncWindowContext,
-) -> anyhow::Result<()> {
-    workspace_handle
-        .update_in(&mut cx, |workspace, window, cx| {
-            ensure_agent_panel_for_workspace(workspace, None, window, cx)
-        })?
-        .await?;
-
-    workspace_handle.update_in(&mut cx, |workspace, window, cx| {
-        cx.observe_global_in::<SettingsStore>(window, move |workspace, window, cx| {
-            ensure_agent_panel_for_workspace(workspace, None, window, cx).detach_and_log_err(cx);
-        })
-        .detach();
-
-        // Register the actions that are shared between `assistant` and `assistant2`.
-        //
-        // We need to do this here instead of within the individual `init`
-        // functions so that we only register the actions once.
-        //
-        // Once we ship `assistant2` we can push this back down into `agent::agent_panel::init`.
-        if !cfg!(test) {
-            workspace
-                .register_action(agent_ui::AgentPanel::toggle_focus)
-                .register_action(agent_ui::AgentPanel::focus)
-                .register_action(agent_ui::AgentPanel::toggle)
-                .register_action(agent_ui::InlineAssistant::inline_assist);
-        }
-    })?;
-
-    anyhow::Ok(())
 }
 
 fn register_actions(
@@ -1641,8 +1506,6 @@ fn register_actions(
         });
     }
 
-    workspace.register_action(sidebar::dump_workspace_info);
-
     #[cfg(debug_assertions)]
     workspace.register_action(|workspace, _: &ShowWorkspaceError, _, cx| {
         struct DebugError;
@@ -1715,8 +1578,6 @@ fn initialize_pane(
             toolbar.add_item(lsp_log_item, window, cx);
             let dap_log_item = cx.new(|_| debugger_tools::DapLogToolbarItemView::new());
             toolbar.add_item(dap_log_item, window, cx);
-            let acp_tools_item = cx.new(|_| acp_tools::AcpToolsToolbarItemView::new());
-            toolbar.add_item(acp_tools_item, window, cx);
             let syntax_tree_item = cx.new(|_| language_tools::SyntaxTreeToolbarItemView::new());
             toolbar.add_item(syntax_tree_item, window, cx);
             let migration_banner =
@@ -1733,8 +1594,6 @@ fn initialize_pane(
             toolbar.add_item(solo_diff_git_toolbar, window, cx);
             let commit_view_toolbar = cx.new(|_| CommitViewToolbar::new());
             toolbar.add_item(commit_view_toolbar, window, cx);
-            let agent_diff_toolbar = cx.new(AgentDiffToolbar::new);
-            toolbar.add_item(agent_diff_toolbar, window, cx);
             let basedpyright_banner = cx.new(|cx| BasedPyrightBanner::new(workspace, cx));
             toolbar.add_item(basedpyright_banner, window, cx);
             let image_view_toolbar = cx.new(|_| image_viewer::ImageViewToolbarControls::new());
@@ -3319,7 +3178,6 @@ mod tests {
     use languages::{markdown_lang, rust_lang};
     use pretty_assertions::{assert_eq, assert_ne};
     use project::{Project, ProjectPath};
-    use prompt_store::PromptBuilder;
     use semver::Version;
     use serde_json::json;
     use settings::{SaturatingBool, SettingsStore, watch_config_file};
@@ -3517,7 +3375,6 @@ mod tests {
         multi_workspace_1
             .update(cx, |multi_workspace, _window, cx| {
                 assert_eq!(multi_workspace.workspaces().count(), 2);
-                assert!(multi_workspace.sidebar_open());
                 let workspace = multi_workspace.workspace().read(cx);
                 assert_eq!(
                     workspace
@@ -6037,7 +5894,6 @@ mod tests {
                 "icon_theme_selector",
                 "image_viewer",
                 "inbox",
-                "inline_assistant",
                 "isearch",
                 "java",
                 "journal",
@@ -6418,7 +6274,6 @@ mod tests {
             image_viewer::init(cx);
             language_model::init(cx);
             language_models::init(app_state.client.clone(), cx);
-            let prompt_builder = PromptBuilder::load(app_state.fs.clone(), false, cx);
             project::AgentRegistryStore::init_global(
                 cx,
                 app_state.fs.clone(),
@@ -6426,7 +6281,6 @@ mod tests {
             );
             agent_ui::init(
                 app_state.fs.clone(),
-                prompt_builder,
                 app_state.languages.clone(),
                 true,
                 false,
@@ -6649,6 +6503,113 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_no_sidebar_action_registers_and_no_keymap_names_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(init);
+        cx.update(|cx| {
+            let sidebar_actions = cx
+                .all_action_names()
+                .iter()
+                .filter(|name| name.starts_with("multi_workspace::") && name.contains("Sidebar"))
+                .collect::<Vec<_>>();
+            assert!(
+                sidebar_actions.is_empty(),
+                "sidebar actions still registered: {sidebar_actions:?}"
+            );
+        });
+
+        let keymaps_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps");
+        let mut checked = 0;
+        for path in walkdir_json(&keymaps_dir) {
+            let text = std::fs::read_to_string(&path).unwrap();
+            for removed in [
+                "ToggleWorkspaceSidebar",
+                "FocusWorkspaceSidebar",
+                "CloseWorkspaceSidebar",
+            ] {
+                assert!(
+                    !text.contains(removed),
+                    "{} still binds {removed}",
+                    path.display()
+                );
+            }
+            checked += 1;
+        }
+        assert!(checked > 0);
+    }
+
+    #[gpui::test]
+    async fn test_directory_opened_from_an_open_window_joins_it(cx: &mut gpui::TestAppContext) {
+        let app_state = init_test(cx);
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(
+                path!("/root"),
+                json!({ "first": { "a.txt": "" }, "second": { "b.txt": "" } }),
+            )
+            .await;
+
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/root/first"))],
+                app_state.clone(),
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+
+        // With the default `cli_default_open_behavior`, another directory joins the open window.
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/root/second"))],
+                app_state.clone(),
+                workspace::OpenOptions::default(),
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.windows().len()), 1);
+        let window = cx
+            .read(|cx| cx.windows()[0].downcast::<MultiWorkspace>())
+            .unwrap();
+        window
+            .update(cx, |multi_workspace, _, _| {
+                assert_eq!(multi_workspace.workspaces().count(), 2);
+            })
+            .unwrap();
+
+        // A window opened with `add_dirs_to_sidebar` off does not take the directory.
+        app_state
+            .fs
+            .as_fake()
+            .insert_tree(path!("/root3"), json!({ "c.txt": "" }))
+            .await;
+        cx.update(|cx| {
+            open_paths(
+                &[PathBuf::from(path!("/root3"))],
+                app_state.clone(),
+                workspace::OpenOptions {
+                    add_dirs_to_sidebar: false,
+                    ..Default::default()
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| cx.windows().len()), 2);
+    }
+
+    #[gpui::test]
     async fn test_prefer_focused_window(cx: &mut gpui::TestAppContext) {
         let app_state = init_test(cx);
         let paths = [PathBuf::from(path!("/dir/document.txt"))];
@@ -6745,7 +6706,7 @@ mod tests {
         });
         window
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -6953,7 +6914,7 @@ mod tests {
         });
         window1
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -6984,7 +6945,7 @@ mod tests {
         });
         window2
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -7248,7 +7209,7 @@ mod tests {
 
         window_a
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -7280,7 +7241,7 @@ mod tests {
 
         window_b
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -7396,7 +7357,8 @@ mod tests {
             )
         };
 
-        // Window A (dir1+dir2): 1 workspace restored, but 2 project group keys.
+        // Window A (dir1+dir2): every project group is reopened (2 workspaces),
+        // with the saved active one (dir1) still active.
         restored_a
             .read_with(cx, |mw, _| {
                 assert_eq!(
@@ -7406,7 +7368,7 @@ mod tests {
                         ProjectGroupKey::new(None, PathList::new(&[dir1])),
                     ]
                 );
-                assert_eq!(mw.workspaces().count(), 1);
+                assert_eq!(mw.workspaces().count(), 2);
             })
             .unwrap();
 
@@ -7458,7 +7420,7 @@ mod tests {
 
         window
             .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.open_sidebar(cx);
+                multi_workspace.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -7603,7 +7565,9 @@ mod tests {
             .await
             .expect("failed to open workspace");
 
-        window.update(cx, |mw, _, cx| mw.open_sidebar(cx)).unwrap();
+        window
+            .update(cx, |mw, _, cx| mw.retain_active_workspace(cx))
+            .unwrap();
 
         window
             .update(cx, |mw, window, cx| {
@@ -7745,7 +7709,9 @@ mod tests {
             .await
             .unwrap();
 
-        window.update(cx, |mw, _, cx| mw.open_sidebar(cx)).unwrap();
+        window
+            .update(cx, |mw, _, cx| mw.retain_active_workspace(cx))
+            .unwrap();
         cx.background_executor.run_until_parked();
 
         let project_key = ProjectGroupKey::new(None, PathList::new(&[path!("/my-project")]));

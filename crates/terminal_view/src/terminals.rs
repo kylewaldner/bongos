@@ -61,11 +61,6 @@ pub fn panel(workspace: &Workspace, cx: &App) -> Option<Entity<TerminalPanel>> {
     workspace.panel::<TerminalPanel>(cx)
 }
 
-/// Whether the terminals of `workspace` offer the inline assistant.
-pub fn assistant_enabled(workspace: &Workspace, cx: &App) -> bool {
-    panel(workspace, cx).is_some_and(|panel| panel.read(cx).assistant_enabled())
-}
-
 /// The active terminal view: the terminal panel's active terminal while buffers are off, the
 /// active center item when it is a terminal while they are enabled.
 pub fn active_terminal_view(workspace: &Workspace, cx: &App) -> Option<Entity<TerminalView>> {

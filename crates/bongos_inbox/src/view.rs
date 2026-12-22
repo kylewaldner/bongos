@@ -967,6 +967,24 @@ impl Focusable for InboxView {
     }
 }
 
+/// The major mode of the inbox view.
+pub const INBOX_MODE: &str = "inbox-mode";
+
+/// Registers `inbox-mode`.
+pub(crate) fn register_mode(cx: &mut App) {
+    let registry = cx.default_global::<bongos_buffers_core::modes::ModeRegistry>();
+    let mode = bongos_buffers_model::ModeName::new(INBOX_MODE);
+    if !registry.contains(&mode) {
+        registry
+            .register(bongos_buffers_core::modes::Mode::new(
+                mode,
+                bongos_buffers_core::modes::ModeKind::Major,
+                "The inbox of things that need you",
+            ))
+            .log_err();
+    }
+}
+
 impl Item for InboxView {
     type Event = ();
 
@@ -976,6 +994,24 @@ impl Item for InboxView {
 
     fn tab_icon(&self, _window: &Window, _cx: &App) -> Option<Icon> {
         Some(Icon::new(IconName::Envelope))
+    }
+
+    fn major_mode(&self, _cx: &App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new(INBOX_MODE))
+    }
+
+    fn can_split(&self) -> bool {
+        true
+    }
+
+    fn clone_on_split(
+        &self,
+        _workspace_id: Option<workspace::WorkspaceId>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Task<Option<Entity<Self>>> {
+        let workspace = self.workspace.clone();
+        gpui::Task::ready(Some(cx.new(|cx| InboxView::new(workspace, cx))))
     }
 
     fn to_item_events(_event: &(), f: &mut dyn FnMut(ItemEvent)) {

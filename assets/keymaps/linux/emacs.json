@@ -170,15 +170,6 @@
     },
   },
   {
-    // The agent's message editor keeps its thinking-mode and keep-all keys over the Emacs ones. Keep this
-    // block after the `Editor` block above.
-    "context": "AcpThread > Editor",
-    "bindings": {
-      "ctrl-alt-k": "agent::ToggleThinkingMode",
-      "alt-shift-y": "agent::KeepAll",
-    },
-  },
-  {
     // Prompts mode (feature 25). `ctrl-c` is already a prefix here (C-c w, C-c c). Keep this
     // block after every `Editor`-level `ctrl-c ctrl-<letter>` binding. `prompts: open` and
     // `prompts: mode` stay unbound; `C-c c e` (chat::FocusPrompts) still works.
@@ -273,9 +264,9 @@
   {
     // The goto stack on the arrows, in editors of the center panes only, with or without a region (keep this
     // block after the `selection_mode` block above, which it outranks). Every other place keeps its own
-    // arrows: small and dock editors, terminals, panels, agent threads, editors showing completions, code
+    // arrows: small and dock editors, terminals, panels, editors showing completions, code
     // actions or signature help, and vim's modes. `down` keeps its default row.
-    "context": "!Dock && Pane > Editor && mode == full && !AcpThread && !showing_completions && !showing_code_actions && !showing_signature_help && !vim_mode",
+    "context": "!Dock && Pane > Editor && mode == full && !showing_completions && !showing_code_actions && !showing_signature_help && !vim_mode",
     "bindings": {
       "left": "emacs::GotoStackBack", // goto-stack-back
       "right": "emacs::GotoStackForward", // goto-stack-forward
@@ -315,6 +306,7 @@
     "bindings": {
       "alt-x": "command_palette::Toggle", // execute-extended-command
       "ctrl-h e": "minibuffer::ShowMessages", // view-echo-area-messages (ctrl-h is a pending prefix)
+      "ctrl-h m": "help::DescribeMode", // describe-mode
       "ctrl-x b": "navigation::SwitchBuffer", // switch-to-buffer
       "alt-?": "navigation::FindInFiles", // project-find-regexp (references stay on alt-shift-f12)
       "ctrl-x ctrl-b": ["tab_switcher::Toggle", { "confirm_on_release": false }], // list-buffers
@@ -325,7 +317,7 @@
       "ctrl-x 5 o": "window::Other", // other-frame
       "ctrl-x 5 l": "window::List", // list the windows
       "ctrl-x o": "window::SwitchWindow", // other-window
-      "ctrl-x k": "buffer::Kill", // kill-buffer
+      "ctrl-x k": "buffer::KillBuffer", // kill-buffer
       "ctrl-x 1": "window::ToggleDeleteOtherWindows", // delete-other-windows
       "ctrl-x 2": "window::SplitWindowBelow", // split-window-below
       "ctrl-x 3": "window::SplitWindowRight", // split-window-right
@@ -345,7 +337,7 @@
       "ctrl-c x h": "emacs::XrefHistoryList", // xref-history-list
       // Work panel (C-c w): tasks, todos, projects and artifacts. The unbound commands are in
       // the command palette.
-      "ctrl-c w w": "work::TogglePanel",
+      "ctrl-c w w": "work::Show",
       "ctrl-c w G": "work::Graph",
       "ctrl-c w g e": "project::Edit",
       "ctrl-c w g w": "project::OpenWorkingCopy",
@@ -426,7 +418,7 @@
       "ctrl-c w L s": "task::ShowLinearSuggestions",
       // Chats (C-c c): chat sessions. The unbound commands are in the command palette.
       "ctrl-c c n": "chat::New",
-      "ctrl-c c P": "chat::TogglePanel",
+      "ctrl-c c P": "chat::ShowList",
       "ctrl-c c o": "chat::Open",
       "ctrl-c c ]": "chat::Next",
       "ctrl-c c [": "chat::Previous",
@@ -806,7 +798,7 @@
     "context": "ChatPanel > Terminal",
     "bindings": {
       "ctrl-c c n": "chat::New",
-      "ctrl-c c P": "chat::TogglePanel",
+      "ctrl-c c P": "chat::ShowList",
       "ctrl-c c o": "chat::Open",
       "ctrl-c c ]": "chat::Next",
       "ctrl-c c [": "chat::Previous",
@@ -833,7 +825,7 @@
     "context": "ChatBuffer > Terminal",
     "bindings": {
       "ctrl-c c n": "chat::New",
-      "ctrl-c c P": "chat::TogglePanel",
+      "ctrl-c c P": "chat::ShowList",
       "ctrl-c c o": "chat::Open",
       "ctrl-c c ]": "chat::Next",
       "ctrl-c c [": "chat::Previous",
@@ -866,12 +858,6 @@
     "context": "Markdown",
     "bindings": {
       "ctrl-c": "markdown::Copy",
-    },
-  },
-  {
-    "context": "AgentPanel > Markdown",
-    "bindings": {
-      "ctrl-c": "markdown::CopyAsMarkdown",
     },
   },
   {

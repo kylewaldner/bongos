@@ -348,6 +348,10 @@ impl Render for McpLogView {
 impl Item for McpLogView {
     type Event = McpLogViewEvent;
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("mcp-log-mode"))
+    }
+
     fn to_item_events(_: &Self::Event, _: &mut dyn FnMut(ItemEvent)) {}
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
@@ -439,6 +443,17 @@ mod tests {
                 .collect();
             assert_eq!(tools, ["c", "b", "a"]);
         });
+    }
+
+    #[gpui::test]
+    fn the_log_tab_reports_mcp_log_mode(cx: &mut TestAppContext) {
+        let view = filter_view(cx);
+        let mode = cx.read(|cx| {
+            workspace::item::ItemHandle::major_mode(&view, cx)
+                .as_str()
+                .to_string()
+        });
+        assert_eq!(mode, "mcp-log-mode");
     }
 
     fn filter_view(cx: &mut TestAppContext) -> gpui::Entity<McpLogView> {

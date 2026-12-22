@@ -55,8 +55,6 @@ pub mod worktree_names;
 pub mod worktree_picker;
 pub mod worktree_service;
 
-pub use conflict_view::MergeConflictIndicator;
-
 pub fn get_provider_icon(name: &str) -> IconName {
     match name {
         "Bitbucket" => IconName::Bitbucket,

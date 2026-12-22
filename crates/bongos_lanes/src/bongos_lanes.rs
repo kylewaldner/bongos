@@ -197,6 +197,7 @@ pub use wait_text::{WaitTextFn, WaitTextFormatters};
 pub fn init(cx: &mut App) {
     use ::settings::Settings as _;
     LanesSettings::register(cx);
+    lanes_view::register_mode(cx);
     definitions::register(cx);
     LanesExporter::register();
     let runs = LaneRuns::default();

@@ -1618,6 +1618,10 @@ impl Render for ReviewView {
 impl Item for ReviewView {
     type Event = ReviewViewEvent;
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("review-mode"))
+    }
+
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
         match event {
             ReviewViewEvent::LayoutChanged | ReviewViewEvent::ThreadChosen { .. } => {}

@@ -627,7 +627,19 @@ pub fn init_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
 
 fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let enabled = WorkflowsSettings::get_global(cx).enabled;
-    match (enabled, workspace.panel::<RunsPanel>(cx)) {
+    // While buffers are on the Runs view is a surface buffer, made hidden here, and there is no
+    // panel.
+    let buffers = buffers_enabled(cx);
+    if buffers {
+        crate::surface::register_runs_surface(cx);
+        if enabled {
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| {
+                bongos_buffers_core::surface::create_hidden(&this, window, cx)
+            });
+        }
+    }
+    match (enabled && !buffers, workspace.panel::<RunsPanel>(cx)) {
         (true, None) => {
             let weak = cx.entity().downgrade();
             let panel = cx.new(|cx| RunsPanel::new(weak, cx));
@@ -638,11 +650,23 @@ fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     }
 }
 
-/// `workflow: show runs`: focuses the Runs panel, or hides it when it already has focus.
+/// Whether the Runs view is a buffer: `buffers.enabled` is on and the live buffer registry is
+/// installed.
+fn buffers_enabled(cx: &App) -> bool {
+    bongos_buffers_core::live::enabled(cx)
+        && bongos_buffers_core::live::LiveBuffers::global(cx).is_some()
+}
+
+/// `workflow: show runs`: shows the Runs view in a window at the bottom while buffers are on;
+/// with buffers off it focuses the Runs panel, or hides it when it already has focus.
 pub(crate) fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &workflow::ShowRuns, window, cx| {
         if !WorkflowsSettings::get_global(cx).enabled {
             show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            return;
+        }
+        if buffers_enabled(cx) {
+            workspace::buffers::show_surface::<RunsPanel>(workspace, true, window, cx);
             return;
         }
         workspace.toggle_panel_focus::<RunsPanel>(window, cx);

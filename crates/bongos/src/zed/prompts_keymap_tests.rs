@@ -151,7 +151,7 @@ async fn the_chat_keys_still_work_in_a_prompts_editor(cx: &mut TestAppContext) {
         for (input, action) in [
             ("ctrl-c c e", "chat::FocusPrompts"),
             ("ctrl-c c n", "chat::New"),
-            ("ctrl-c w w", "work::TogglePanel"),
+            ("ctrl-c w w", "work::Show"),
         ] {
             let (names, pending) = resolve(&keymap, input, &PROMPTS_EDITOR);
             assert_eq!(names.first(), Some(&action), "{emacs}: {input}");

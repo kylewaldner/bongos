@@ -1483,3 +1483,15 @@ fn a_replacement_is_refused_while_a_lane_of_the_project_runs(cx: &mut TestAppCon
     assert_eq!(setup.active().as_deref(), Some("lab"));
     assert!(setup.path("units/fake-nightly.timer").is_file());
 }
+
+#[gpui::test]
+fn the_install_view_reports_profile_install_mode(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    let mode = view.read_with(cx, |view, cx| {
+        workspace::item::Item::major_mode(view, cx).map(|mode| mode.as_str().to_string())
+    });
+    assert_eq!(mode.as_deref(), Some("profile-install-mode"));
+}

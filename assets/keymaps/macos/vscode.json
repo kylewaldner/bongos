@@ -8,4 +8,11 @@
       "ctrl-g": "menu::Cancel",
     },
   },
+  {
+    // describe-mode, next to the Emacs `C-h m`.
+    "context": "Workspace",
+    "bindings": {
+      "cmd-k cmd-h": "help::DescribeMode",
+    },
+  },
 ]

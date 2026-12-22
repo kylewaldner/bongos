@@ -11,7 +11,7 @@ const MACOS: (&str, &str) = ("keymaps/default-macos.json", "keymaps/macos/emacs.
 
 /// Every key sequence of the D17 table and the action it runs.
 const WORK_KEYS: &[(&str, &str)] = &[
-    ("ctrl-c w w", "work::TogglePanel"),
+    ("ctrl-c w w", "work::Show"),
     ("ctrl-c w G", "work::Graph"),
     ("ctrl-c w n", "task::New"),
     ("ctrl-c w N", "task::NewChild"),
@@ -297,10 +297,6 @@ async fn emacs_keeps_ctrl_c_where_it_was_bound(cx: &mut TestAppContext) {
             "project_panel::Copy",
         ),
         (&["Workspace", "Pane", "Markdown"][..], "markdown::Copy"),
-        (
-            &["Workspace", "AgentPanel", "Markdown"][..],
-            "markdown::CopyAsMarkdown",
-        ),
         (
             &["Workspace", "VariableList"][..],
             "variable_list::CopyVariableValue",

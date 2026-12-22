@@ -1,5 +1,5 @@
-//! The project tree, the outline and the git panel as surface buffers: shown in their side
-//! windows while buffers are enabled, docked panels while they are off.
+//! The project tree, the outline, the debugger and the git panel as surface buffers: shown in their
+//! side windows while buffers are enabled, docked panels while they are off.
 
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -7,6 +7,8 @@ use bongos_buffers_core::{
     live::{self, LiveBuffers},
     surface::{SurfaceItem, surface_buffer},
 };
+use dap::adapters::DebugTaskDefinition;
+use debugger_ui::debugger_panel::DebugPanel;
 use editor::Editor;
 use git_ui::{git_panel::GitPanel, project_diff::ProjectDiffToolbar};
 use gpui::{
@@ -17,16 +19,19 @@ use outline_panel::OutlinePanel;
 use project::{Project, ProjectPath, WorktreeId};
 use project_panel::ProjectPanel;
 use serde_json::json;
-use settings::{DockSide, SettingsStore};
+use settings::{DockPosition, DockSide, SettingsStore};
+use settings_ui::SettingsWindow;
+use task::SharedTaskContext;
 use util::rel_path::rel_path;
-use workspace::{AppState, Member, MultiWorkspace, Pane, Workspace};
+use workspace::{AppState, Member, ModeName, MultiWorkspace, Pane, Workspace};
 
 use super::{
-    surfaces::{Show, ShowOutline, ShowPanel},
+    surfaces::{Show, ShowDebugger, ShowOutline, ShowPanel},
     tests::init_test,
 };
 
 const TREE_WIDTH: f32 = 320.;
+const DEBUGGER_SIZE: f32 = 300.;
 
 fn init(enabled: bool, cx: &mut TestAppContext) -> Arc<AppState> {
     let app_state = init_test(cx);
@@ -40,8 +45,10 @@ fn init(enabled: bool, cx: &mut TestAppContext) -> Arc<AppState> {
                 tree.dock = Some(DockSide::Right);
                 tree.default_width = Some(TREE_WIDTH);
                 content.outline_panel.get_or_insert_default().dock = Some(DockSide::Left);
+                content.debugger.get_or_insert_default().dock = Some(DockPosition::Right);
             });
         });
+        dap_adapters::init(cx);
     });
     app_state
 }
@@ -390,6 +397,372 @@ async fn off_both_panels_are_docked(cx: &mut TestAppContext) {
     );
 }
 
+fn debugger(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<Entity<DebugPanel>> {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace::buffers::surface::<DebugPanel>(workspace, cx)
+    })
+}
+
+/// Starts a debug session on the fake adapter, through the workspace's debugger provider, and
+/// waits for it to be registered in the debugger panel.
+fn start_session(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let scenario = DebugTaskDefinition {
+        adapter: "fake-adapter".into(),
+        label: "test".into(),
+        config: json!({ "request": "launch" }),
+        tcp_connection: None,
+    }
+    .to_scenario();
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.start_debug_session(
+            scenario,
+            SharedTaskContext::default(),
+            None,
+            None,
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+}
+
+/// The id of the debugger panel's active session.
+fn active_session(
+    panel: &Entity<DebugPanel>,
+    cx: &mut VisualTestContext,
+) -> Option<gpui::EntityId> {
+    panel.read_with(cx, |panel, _| {
+        panel.active_session().map(|session| session.entity_id())
+    })
+}
+
+/// The panes of the workspace that show the debugger buffer, one per held view.
+fn debugger_shown_in(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Vec<Option<Entity<Pane>>> {
+    let id = cx
+        .update(|_, cx| surface_buffer::<DebugPanel>(workspace, cx))
+        .expect("the debugger buffer");
+    cx.update(|_, cx| {
+        LiveBuffers::global(cx)
+            .expect("the registry")
+            .read(cx)
+            .held_views(id)
+            .iter()
+            .map(|view| view.pane.as_ref().and_then(|pane| pane.upgrade()))
+            .collect()
+    })
+}
+
+/// Hides the debugger buffer's view, keeping the buffer.
+fn hide_debugger(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
+    let id = cx
+        .update(|_, cx| surface_buffer::<DebugPanel>(workspace, cx))
+        .expect("the debugger buffer");
+    let item = cx.update(|_, cx| {
+        LiveBuffers::global(cx)
+            .expect("the registry")
+            .read(cx)
+            .held_views(id)
+            .first()
+            .expect("a held view")
+            .item
+            .boxed_clone()
+    });
+    cx.update(|window, cx| live::hide(item.as_ref(), window, cx));
+    cx.run_until_parked();
+    assert_eq!(debugger_shown_in(workspace, cx), vec![None]);
+}
+
+#[gpui::test]
+async fn debugger_opens_at_its_side(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(!docked::<DebugPanel>(&workspace, cx));
+    let hidden = debugger(&workspace, cx).expect("the debugger is made hidden at setup");
+    let main = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+    focus_main_pane(&workspace, cx);
+    dispatch(ShowDebugger, cx);
+
+    let (axis, panes, flexes) = root(&workspace, cx);
+    assert_eq!(axis, Axis::Horizontal);
+    assert_eq!(panes.len(), 2);
+    assert_eq!(panes[0].as_ref(), Some(&main));
+    let side = panes[1].clone().expect("the side pane");
+    let shown = side.read_with(cx, |pane, cx| {
+        assert!(pane.is_dedicated());
+        assert_eq!(pane.items_len(), 1);
+        pane.active_item()
+            .and_then(|item| item.downcast::<SurfaceItem<DebugPanel>>())
+            .map(|item| item.read(cx).view().clone())
+    });
+    assert_eq!(shown, Some(hidden));
+    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
+    let share = DEBUGGER_SIZE / width;
+    assert_eq!(flexes.len(), 2);
+    assert!((flexes[0] - (1. - share) * 2.).abs() < 0.001, "{flexes:?}");
+    assert!((flexes[1] - share * 2.).abs() < 0.001, "{flexes:?}");
+}
+
+#[gpui::test]
+async fn session_started_while_hidden_shows_in_the_debugger_on_show(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let _sessions = project::debugger::test::intercept_debug_sessions(cx, |_| {});
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = debugger(&workspace, cx).expect("the debugger is made hidden at setup");
+    assert_eq!(active_session(&panel, cx), None);
+
+    start_session(&workspace, cx);
+    let session = active_session(&panel, cx).expect("the session lands in the hidden panel");
+    assert_eq!(debugger(&workspace, cx), Some(panel.clone()));
+
+    hide_debugger(&workspace, cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(ShowDebugger, cx);
+
+    assert_eq!(debugger(&workspace, cx), Some(panel.clone()));
+    assert_eq!(active_session(&panel, cx), Some(session));
+    let side = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    assert!(side.read_with(cx, |pane, _| pane.is_dedicated()));
+    assert_eq!(debugger_shown_in(&workspace, cx), vec![Some(side.clone())]);
+    side.read_with(cx, |pane, _| assert_eq!(pane.items_len(), 1));
+
+    // Shown again, the show command selects the side window and makes no second view.
+    focus_main_pane(&workspace, cx);
+    dispatch(ShowDebugger, cx);
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.active_pane().clone()),
+        side
+    );
+    assert_eq!(debugger_shown_in(&workspace, cx), vec![Some(side)]);
+}
+
+#[gpui::test]
+async fn rerun_reaches_the_hidden_debugger(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let _sessions = project::debugger::test::intercept_debug_sessions(cx, |_| {});
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let panel = debugger(&workspace, cx).expect("the debugger is made hidden at setup");
+    start_session(&workspace, cx);
+    let first = active_session(&panel, cx).expect("the first session");
+
+    hide_debugger(&workspace, cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(debugger_ui::Rerun, cx);
+
+    let second = active_session(&panel, cx).expect("the rerun session");
+    assert_ne!(
+        second, first,
+        "the rerun started a session in the hidden panel"
+    );
+}
+
+#[gpui::test]
+async fn debugger_is_listed_in_the_buffer_list(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    let id = cx
+        .update(|_, cx| surface_buffer::<DebugPanel>(&workspace, cx))
+        .expect("the debugger buffer");
+    let row = cx
+        .update(|_, cx| live::list(cx))
+        .into_iter()
+        .find(|row| row.id == id)
+        .expect("the debugger is in the buffer list while hidden");
+    assert_eq!(row.name.as_ref(), "Debugger");
+    assert_eq!(row.mode, ModeName::new("debugger-mode"));
+    assert_eq!(row.kind, "surface");
+    assert!(row.shown_in.is_empty());
+}
+
+#[gpui::test]
+async fn off_the_debugger_is_docked(cx: &mut TestAppContext) {
+    let app_state = init(false, cx);
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(docked::<DebugPanel>(&workspace, cx));
+    assert!(
+        cx.update(|_, cx| surface_buffer::<DebugPanel>(&workspace, cx))
+            .is_none()
+    );
+
+    focus_main_pane(&workspace, cx);
+    dispatch(ShowDebugger, cx);
+    let panel = debugger(&workspace, cx).expect("the docked debugger");
+    let focused =
+        cx.update(|window, cx| panel.read(cx).focus_handle(cx).contains_focused(window, cx));
+    assert!(focused, "off, the show command focuses the docked panel");
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
+        1
+    );
+}
+
+fn settings_view(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<Entity<SettingsWindow>> {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace::buffers::surface::<SettingsWindow>(workspace, cx)
+    })
+}
+
+/// The panes of the workspace that show the settings buffer, one per held view.
+fn settings_shown_in(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Vec<Option<Entity<Pane>>> {
+    let id = cx
+        .update(|_, cx| surface_buffer::<SettingsWindow>(workspace, cx))
+        .expect("the settings buffer");
+    cx.update(|_, cx| {
+        LiveBuffers::global(cx)
+            .expect("the registry")
+            .read(cx)
+            .held_views(id)
+            .iter()
+            .map(|view| view.pane.as_ref().and_then(|pane| pane.upgrade()))
+            .collect()
+    })
+}
+
+fn settings_windows(cx: &mut VisualTestContext) -> usize {
+    cx.update(|_, cx| {
+        cx.windows()
+            .into_iter()
+            .filter(|window| window.downcast::<SettingsWindow>().is_some())
+            .count()
+    })
+}
+
+#[gpui::test]
+async fn opening_settings_shows_a_settings_mode_buffer(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    cx.update(|cx| settings_ui::init(cx));
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    assert_eq!(
+        settings_view(&workspace, cx),
+        None,
+        "none is made before the command"
+    );
+
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+
+    let view = settings_view(&workspace, cx).expect("the settings are shown as a buffer");
+    assert_eq!(settings_windows(cx), 0, "no window of their own opens");
+    let id = cx
+        .update(|_, cx| surface_buffer::<SettingsWindow>(&workspace, cx))
+        .expect("the settings buffer");
+    let row = cx
+        .update(|_, cx| live::list(cx))
+        .into_iter()
+        .find(|row| row.id == id)
+        .expect("the settings are in the buffer list");
+    assert_eq!(row.mode, ModeName::new("settings-mode"));
+    assert_eq!(row.kind, "surface");
+    let shown = settings_shown_in(&workspace, cx);
+    assert_eq!(shown.len(), 1);
+    let side = shown[0].clone().expect("a pane shows the settings");
+    assert!(side.read_with(cx, |pane, _| pane.is_dedicated()));
+    let focused =
+        cx.update(|window, cx| view.read(cx).focus_handle(cx).contains_focused(window, cx));
+    assert!(focused || side == workspace.read_with(cx, |w, _| w.active_pane().clone()));
+
+    // A second command selects the one buffer.
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+    assert_eq!(settings_view(&workspace, cx), Some(view));
+    assert_eq!(settings_shown_in(&workspace, cx).len(), 1);
+}
+
+#[gpui::test]
+async fn splitting_right_moves_the_settings(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    cx.update(|cx| {
+        settings_ui::init(cx);
+        bongos_window::init(cx);
+    });
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+    let before = settings_shown_in(&workspace, cx);
+    assert_eq!(before.len(), 1);
+
+    // `C-x 3` with the settings focused.
+    dispatch(bongos_window::actions::SplitWindowRight, cx);
+
+    let after = settings_shown_in(&workspace, cx);
+    assert_eq!(after.len(), 1, "the one view moves, none is added");
+    assert_ne!(after, before, "the settings are in the new window");
+    assert!(after[0].is_some());
+}
+
+#[gpui::test]
+async fn killing_the_settings_and_opening_them_again_works(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    cx.update(|cx| settings_ui::init(cx));
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+    let first = settings_view(&workspace, cx).expect("the settings are shown");
+
+    // `C-x k` with the settings focused.
+    dispatch(bongos_buffers::actions::KillBuffer, cx);
+    assert_eq!(
+        settings_view(&workspace, cx),
+        None,
+        "the settings are killed"
+    );
+    drop(first);
+    cx.run_until_parked();
+
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+    assert!(
+        settings_view(&workspace, cx).is_some(),
+        "opening makes them again"
+    );
+    assert_eq!(settings_shown_in(&workspace, cx).len(), 1);
+    assert_eq!(settings_windows(cx), 0);
+}
+
+#[gpui::test]
+async fn off_the_settings_open_in_a_window(cx: &mut TestAppContext) {
+    let app_state = init(false, cx);
+    cx.update(|cx| settings_ui::init(cx));
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+
+    assert_eq!(
+        settings_windows(cx),
+        1,
+        "the settings open in a window of their own"
+    );
+    assert!(
+        cx.update(|_, cx| surface_buffer::<SettingsWindow>(&workspace, cx))
+            .is_none()
+    );
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
+        1
+    );
+}
+
 const GIT_WIDTH: f32 = 280.;
 
 /// Like [`init`], with the git panel docked on the left at [`GIT_WIDTH`].
@@ -399,7 +772,7 @@ fn init_git(enabled: bool, cx: &mut TestAppContext) -> Arc<AppState> {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
                 let git = content.git_panel.get_or_insert_default();
-                git.dock = Some(settings::DockPosition::Left);
+                git.dock = Some(DockPosition::Left);
                 git.default_width = Some(GIT_WIDTH);
             });
         });
@@ -582,7 +955,7 @@ async fn git_surface_is_listed_in_the_buffer_switcher(cx: &mut TestAppContext) {
         .find(|row| row.id == id)
         .expect("the git buffer is listed");
     assert_eq!(row.name.as_ref(), "Git");
-    assert_eq!(row.mode, workspace::ModeName::new("git-mode"));
+    assert_eq!(row.mode, ModeName::new("git-mode"));
     assert!(row.shown_in.is_empty(), "listed while hidden");
 }
 

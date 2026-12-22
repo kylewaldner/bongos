@@ -132,6 +132,10 @@ impl Focusable for ProblemsView {
 impl Item for ProblemsView {
     type Event = ();
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("profile-problems-mode"))
+    }
+
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         self.title.clone()
     }

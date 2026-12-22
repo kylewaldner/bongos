@@ -887,3 +887,15 @@ async fn show_again(
     cx.run_until_parked();
     show(workspace, cx).await
 }
+
+#[gpui::test]
+async fn the_proposal_tab_reports_builder_proposal_mode(cx: &mut TestAppContext) {
+    let (_h, workspace, cx) = harness(cx, true, Some("b"), &[proposal(1, LAYERS, false)]).await;
+    let view = show(&workspace, cx).await;
+    let mode = cx.read(|cx| {
+        workspace::item::ItemHandle::major_mode(&view, cx)
+            .as_str()
+            .to_string()
+    });
+    assert_eq!(mode, "builder-proposal-mode");
+}
