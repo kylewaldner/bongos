@@ -340,6 +340,10 @@ impl HealthSeams for Fake {
         Ok(filed)
     }
 
+    fn person_must_act(&self, facts: &StopFacts) -> bool {
+        self.queue.as_ref().is_some_and(|queue| queue.person) || facts.person_must_act().is_some()
+    }
+
     /// The fake queue record is one line per item: `<name> <state> [<evidence path>...]`.
     fn ended_items(&mut self, queue: &str, body: &str) -> Result<Vec<EndedItem>, String> {
         self.log.push(format!("read queue {queue}"));
@@ -1991,4 +1995,69 @@ fn an_evidence_path_outside_the_evidence_records_is_never_deleted() {
     assert_eq!(fake.writes(), vec![release_line("t1", "fixes#1")]);
     assert!(fake.records.contains_key(&hosted("verify")));
     assert!(fake.records.contains_key(&evidence("r1")));
+}
+
+#[test]
+fn healing_a_person_only_items_inbox_write_that_failed_at_the_mark_is_made_by_the_next_pass() {
+    let read = Read::default().put(task("halted"), HALTED).0;
+    let mut fake = healing_fake(&read);
+    fake.queue.as_mut().unwrap().person = true;
+    fake.create_error = Some("the remote is down".into());
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert_eq!(
+        fake.note(&task("halted")).held_by.as_deref(),
+        Some("fixes#1")
+    );
+    assert!(
+        has(&report, "the needs-you item of task halted was not written"),
+        "{report:?}"
+    );
+    assert!(fake.created.is_empty());
+
+    fake.create_error = None;
+    let marked = fake.records.clone();
+    let report = healing_pass().run(&mut fake, &marked);
+    assert_eq!(fake.filed.len(), 1, "a held record is not filed again");
+    assert_eq!(fake.created.len(), 1, "{:?}", fake.log);
+    assert!(
+        has(&report, "needs you: task halted is halted"),
+        "{report:?}"
+    );
+
+    // Delivered once: the pass after finds the item.
+    let delivered = fake.records.clone();
+    healing_pass().run(&mut fake, &delivered);
+    assert_eq!(fake.created.len(), 1);
+    assert_eq!(fake.records, delivered);
+}
+
+#[test]
+fn healing_a_person_only_held_record_whose_item_ended_gets_no_inbox_item() {
+    // `t1` held by `fixes#1` at its last attempt, so its inbox item is due while it is held.
+    let mut table: toml::Table = held("fixes#1").parse().unwrap();
+    let mut note: HostedNote = table["note"].clone().try_into().unwrap();
+    note.attempts = 3;
+    table.insert("note".into(), toml::Value::try_from(&note).unwrap());
+    let last = toml::to_string(&table).unwrap();
+    let read = Read(settled_read()).put(task("t1"), &last).0;
+    let mut fake = healing_fake(&read);
+    fake.queue.as_mut().unwrap().person = true;
+
+    healing_pass().run(&mut fake, &read);
+
+    assert!(released_from_hold(&fake, "t1"));
+    assert!(fake.created.is_empty(), "{:?}", fake.created);
+    assert!(!fake.log.iter().any(|line| line.starts_with("create")));
+
+    // The same hold on an item still open keeps its inbox item.
+    let open = Read(read)
+        .put(queue_key(), "fixes#1 open hosted/evidence-r1\n")
+        .0;
+    let mut fake = healing_fake(&open);
+    fake.queue.as_mut().unwrap().person = true;
+    healing_pass().run(&mut fake, &open);
+    assert_eq!(fake.created.len(), 1, "{:?}", fake.log);
+    assert!(!fake.log.iter().any(|line| line.starts_with("release")));
 }

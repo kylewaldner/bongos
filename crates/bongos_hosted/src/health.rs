@@ -115,6 +115,11 @@ pub trait HealthSeams {
     fn file_stop(&mut self, _facts: &StopFacts) -> Result<Filed, String> {
         Err("no stop sink".to_string())
     }
+    /// Whether only a person can answer the stop `facts`, as a filing of it answers
+    /// `Filed::person`.
+    fn person_must_act(&self, facts: &StopFacts) -> bool {
+        facts.person_must_act().is_some()
+    }
     /// The items of the fix queue `queue` that ended (`Done` or `Closed`), read from `body`, the
     /// queue's record as the pass read it; `Err` when it cannot be read.
     fn ended_items(&mut self, _queue: &str, _body: &str) -> Result<Vec<EndedItem>, String> {
@@ -448,6 +453,21 @@ fn held_records(records: &Records) -> Vec<(String, String)> {
     held
 }
 
+/// The fix queue's ended items, with the queue's name: `None` with self-healing off, no queue
+/// set or no queue record in the read; an `Err` inside when the record cannot be read.
+type Ended = Option<(String, Result<Vec<EndedItem>, String>)>;
+
+/// The items of the fix queue of the read that ended (see [`Ended`]).
+fn read_ended(seams: &mut dyn HealthSeams, input: &SeamInput) -> Ended {
+    let healing = &input.settings.self_healing;
+    if !healing.enabled {
+        return None;
+    }
+    let queue = healing.queue.as_deref()?;
+    let stored = input.records.get(&RecordKey::Queue(queue.to_string()))?;
+    Some((queue.to_string(), seams.ended_items(queue, &stored.body)))
+}
+
 /// The backstop of the release on settle: with self-healing on, every halted record of the read
 /// held by an item that ended (`Done` or `Closed` in the fix queue's record of the read) is
 /// released, and then the evidence records the item names are deleted at the version read. The
@@ -460,21 +480,15 @@ fn held_records(records: &Records) -> Vec<(String, String)> {
 fn release_settled(
     seams: &mut dyn HealthSeams,
     input: &SeamInput,
+    ended: &Ended,
     acting: bool,
     why_not: &str,
     report: &mut SeamReport,
 ) {
-    let healing = &input.settings.self_healing;
-    if !healing.enabled {
-        return;
-    }
-    let Some(queue) = healing.queue.as_deref() else {
+    let Some((queue, ended)) = ended else {
         return;
     };
-    let Some(stored) = input.records.get(&RecordKey::Queue(queue.to_string())) else {
-        return;
-    };
-    let ended = match seams.ended_items(queue, &stored.body) {
+    let ended = match ended {
         Ok(ended) => ended,
         Err(error) => {
             report.notes.push(format!(
@@ -487,7 +501,7 @@ fn release_settled(
         return;
     }
     let held = held_records(input.records);
-    for item in &ended {
+    for item in ended {
         for (task, _) in held.iter().filter(|(_, by)| *by == item.name) {
             if !acting {
                 report.notes.push(format!(
@@ -821,15 +835,15 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
     // With self-healing on, a kept halted record is held by a fix-queue item instead: one held
     // by none yet is filed and marked at the version read, and only a stop a person must answer
     // keeps its inbox item.
+    let ended = read_ended(seams, input);
+    let ended_names: BTreeSet<&str> = match &ended {
+        Some((_, Ok(items))) => items.iter().map(|item| item.name.as_str()).collect(),
+        _ => BTreeSet::new(),
+    };
     let mut kept: Vec<(String, HostedNote)> = Vec::new();
     for record in halted_records(input.records, timing.max_attempts) {
         if !healing || remote_error {
             kept.push((record.task, record.note));
-            continue;
-        }
-        // A record held already has its item (released by `release_settled` once it ends); its
-        // inbox item, if only a person could answer its stop, was written when it was marked.
-        if record.note.held_by.is_some() {
             continue;
         }
         let facts = health_facts(
@@ -838,6 +852,15 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             HealthStop::AttemptsReached,
             class_word(record.note.class),
         );
+        // A record held already has its item (released by `release_settled` once it ends). Its
+        // inbox item, if only a person can answer its stop, is delivered every pass (a delivery
+        // that failed is made by the next), unless its item ended this pass and it is released.
+        if let Some(by) = &record.note.held_by {
+            if seams.person_must_act(&facts) && !ended_names.contains(by.as_str()) {
+                kept.push((record.task, record.note));
+            }
+            continue;
+        }
         let Some(filed) = filings.file(seams, &facts, &record.task, &mut report.notes) else {
             kept.push((record.task, record.note));
             continue;
@@ -877,7 +900,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         }
     }
     if !remote_error {
-        release_settled(seams, input, acting, why_not, &mut report);
+        release_settled(seams, input, &ended, acting, why_not, &mut report);
     }
     let mut items: BTreeMap<String, (String, HostedNote)> = BTreeMap::new();
     for (task, note) in kept.into_iter().chain(halted_now) {

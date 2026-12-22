@@ -2375,22 +2375,31 @@ struct HostHealth {
 }
 
 /// The items of a fix queue's record `body` that ended (`Done` or `Closed`), each named
-/// `<queue>#<seq>` with the evidence records its stops name.
+/// `<queue>#<seq>` with the evidence records its stops name, less any that an item of the queue
+/// that has not ended also names (that evidence is still in use, so it is never deleted).
 pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
     use bongos_pools_model::ItemState;
     let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
-    Ok(view
+    let evidence_of = |item: &bongos_pools_model::Item| -> Vec<String> {
+        item.healing
+            .iter()
+            .flat_map(|healing| &healing.stops)
+            .filter_map(|stop| stop.evidence.clone())
+            .collect()
+    };
+    let (ended, open): (Vec<_>, Vec<_>) = view
         .items
         .into_iter()
         .map(|entry| entry.item)
-        .filter(|item| matches!(item.state, ItemState::Done | ItemState::Closed))
+        .partition(|item| matches!(item.state, ItemState::Done | ItemState::Closed));
+    let in_use: BTreeSet<String> = open.iter().flat_map(evidence_of).collect();
+    Ok(ended
+        .iter()
         .map(|item| bongos_hosted::health::EndedItem {
-            name: bongos_pools_model::links::item_name(&item),
-            evidence: item
-                .healing
-                .iter()
-                .flat_map(|healing| &healing.stops)
-                .filter_map(|stop| stop.evidence.clone())
+            name: bongos_pools_model::links::item_name(item),
+            evidence: evidence_of(item)
+                .into_iter()
+                .filter(|path| !in_use.contains(path))
                 .collect(),
         })
         .collect())
