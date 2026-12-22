@@ -558,6 +558,7 @@ impl<'c, 'a> Work<'c, 'a> {
             activity: None,
             after: Vec::new(),
             stacked_on: None,
+            group_branch: None,
             todos,
             planned_result: None,
             extra: Extra::new(),
