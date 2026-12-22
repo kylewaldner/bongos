@@ -3,7 +3,8 @@ use std::collections::BTreeMap;
 use crate::decl::Inherit;
 use crate::effective::{Applicability, Dropped, EffectiveSet, Row, Source};
 use crate::evidence::Scope;
-use crate::evidence_tests::{current, record, row, row_named};
+use crate::evidence_tests::{current, flaky_fail, flaky_test, known, record, row, row_named};
+use crate::flaky::TestVerdict;
 use crate::section::{Live, Tone, TreeState, section, source_rows};
 use crate::verdict::{NoVerdictReason, Verdict};
 
@@ -173,6 +174,79 @@ fn fail_no_verdict_and_stale_rows() {
     assert_eq!(out[0].1, Tone::Muted);
     assert!(out[0].0.contains("stale: ran on an earlier tree"));
     assert!(out[0].2.contains(&"last result: pass".to_string()));
+}
+
+#[test]
+fn flaky_a_cleared_row_shows_the_note_and_each_flaky_test() {
+    let rec = flaky_fail(
+        "1",
+        &["t::a", "t::b"],
+        vec![
+            known("t::a", &["r1", "r2"]),
+            flaky_test(
+                "t::b",
+                TestVerdict::FirstTime {
+                    tip: vec!["r3".into()],
+                    base: vec!["r4".into()],
+                },
+            ),
+        ],
+    );
+    let out = text_of(vec![row("")], &[rec], &BTreeMap::new());
+    let (text, tone, detail) = &out[0];
+    assert_eq!(*tone, Tone::Success);
+    assert!(
+        text.contains("| pass, 2 flaky (1 rerun and passed, 1 first time) |"),
+        "{text}"
+    );
+    assert!(text.contains("tree tree1"), "{text}");
+    assert!(
+        detail.contains(&"flaky: t::a, rerun and passed: r1, r2".to_string()),
+        "{detail:?}"
+    );
+    assert!(
+        detail.contains(&"flaky: t::b, first time: tip r3, base r4".to_string()),
+        "{detail:?}"
+    );
+    assert!(
+        !detail.iter().any(|d| d.starts_with("failing:")),
+        "{detail:?}"
+    );
+}
+
+#[test]
+fn flaky_a_failing_row_lists_its_regressions_with_reasons() {
+    let rec = flaky_fail(
+        "1",
+        &["t::a", "t::b", "t::c"],
+        vec![
+            known("t::a", &["r1"]),
+            flaky_test("t::b", TestVerdict::Regression { rerun: "r2".into() }),
+            flaky_test(
+                "t::c",
+                TestVerdict::NotAccepted {
+                    why: "over the rate threshold".into(),
+                },
+            ),
+        ],
+    );
+    let out = text_of(vec![row("")], &[rec], &BTreeMap::new());
+    let (text, tone, detail) = &out[0];
+    assert_eq!(*tone, Tone::Error);
+    assert!(text.contains("fail (3 items)"), "{text}");
+    assert!(detail.contains(&"failing: t::b".to_string()), "{detail:?}");
+    assert!(
+        detail.contains(&"regression: t::b, rerun r2 failed".to_string()),
+        "{detail:?}"
+    );
+    assert!(
+        detail.contains(&"not accepted: t::c, over the rate threshold".to_string()),
+        "{detail:?}"
+    );
+    assert!(
+        !detail.iter().any(|d| d.starts_with("flaky:")),
+        "{detail:?}"
+    );
 }
 
 #[test]
