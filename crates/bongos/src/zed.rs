@@ -3315,7 +3315,6 @@ mod tests {
             .update(cx, |multi_workspace, window, cx| {
                 multi_workspace.workspace().update(cx, |workspace, cx| {
                     assert_eq!(workspace.worktrees(cx).count(), 2);
-                    assert!(workspace.right_dock().read(cx).is_open());
                     assert!(
                         workspace
                             .active_pane()
@@ -4035,6 +4034,16 @@ mod tests {
     #[gpui::test]
     async fn test_open_paths(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
+        // The project tree is a surface buffer, made only while buffers are enabled.
+        cx.update(|cx| {
+            bongos_buffers_core::init(cx);
+            bongos_buffers::init(cx);
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.buffers.get_or_insert_default().enabled = Some(true);
+                });
+            });
+        });
 
         app_state
             .fs
@@ -5893,7 +5902,6 @@ mod tests {
                 "outline_panel",
                 "overrun",
                 "pane",
-                "panel",
                 "picker",
                 "pool",
                 "project",
