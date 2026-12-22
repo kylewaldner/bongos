@@ -2579,6 +2579,10 @@ impl<R: Runner> Runtime<R> {
                                 facts: run.facts(),
                                 permit: permit.clone(),
                                 mode,
+                                unattended_approvals: self
+                                    .gate_rules
+                                    .as_ref()
+                                    .is_some_and(|source| source.unattended(&run.id).is_some()),
                             })
                         })
                 })
@@ -3177,7 +3181,11 @@ impl<R: Runner> Runtime<R> {
                         grant.as_ref(),
                     )
                 });
-                let start = BuiltinStart {
+                let switch_on = self
+                    .gate_rules
+                    .as_ref()
+                    .is_some_and(|source| source.unattended(&run.id).is_some());
+                let mut start = BuiltinStart {
                     run: &run.id,
                     definition: &run.definition,
                     state: &state,
@@ -3187,7 +3195,17 @@ impl<R: Runner> Runtime<R> {
                     facts: run.facts(),
                     permit,
                     mode,
+                    unattended_approvals: false,
                 };
+                // With the switch on a built-in may refuse where it would have asked, and then it
+                // has no question to match. A person's approval of the question it asks with the
+                // switch off still sends: only a key nobody approved is subject to the switch.
+                if switch_on {
+                    let approved = builtin.start_gate(&start).is_some_and(|question| {
+                        record::start_gate_approved(&run.events, &key, &question, BY_PERSON)
+                    });
+                    start.unattended_approvals = !approved;
+                }
                 if let Some(question) = builtin.start_gate(&start)
                     && !record::start_gate_approved(&run.events, &key, &question, BY_PERSON)
                 {

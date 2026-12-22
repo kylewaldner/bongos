@@ -38,6 +38,10 @@ pub struct BuiltinStart<'a> {
     pub permit: Permit,
     /// The effective `workflows.programs.unsandboxed` mode. The `wait` built-in decides with both.
     pub mode: Mode,
+    /// Whether the run's project has unattended approvals switched on: nobody answers a question
+    /// for its runs, so a built-in that would ask a person fails instead. `false` when nothing
+    /// is set.
+    pub unattended_approvals: bool,
 }
 
 impl BuiltinStart<'_> {
