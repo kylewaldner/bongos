@@ -255,8 +255,15 @@ fn budget_op(heal_id: &str, claim: &HealClaim) -> HealOp {
 
 /// The claim a `budget/` row holds; `None` for a row that names no item, engine or run.
 fn claim_of(value: &toml::Value) -> Option<HealClaim> {
+    let item = value.get("item")?.as_str()?;
+    // An item the queue could never end (`queue#seq`) is no claim: its row would be swept for
+    // good.
+    let (queue, seq) = item.rsplit_once('#')?;
+    if queue.is_empty() || seq.parse::<u64>().is_err() {
+        return None;
+    }
     Some(HealClaim {
-        item: value.get("item")?.as_str()?.to_string(),
+        item: item.to_string(),
         engine: value.get("engine")?.as_str()?.to_string(),
         run: value.get("run")?.as_str()?.to_string(),
     })
@@ -1289,6 +1296,11 @@ impl Coordinator {
         }
         self.seams.budgets.claims(&self.project)?;
         Some(self.sweep_claims())
+    }
+
+    /// Whether the last sweep did all its work: no claim is left due ([`Self::sweep_claims_due`]).
+    pub fn claims_swept(&self) -> bool {
+        self.claims_swept.load(Ordering::SeqCst)
     }
 
     /// [`Self::sweep_claims`] with the pass lock held.

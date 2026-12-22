@@ -173,6 +173,54 @@ struct Shared {
     /// Each project's bound on the heals of a stop, with the `[self_healing]` table it was built
     /// under (on or off: the claims of heals begun while it was on end through it).
     budgets: BTreeMap<String, (bongos_hosted_model::SelfHealing, SharedHealBudget)>,
+    /// Whether a claim sweep is running, and how long the timer waits after sweeps that stayed due.
+    sweep: SweepPacing,
+}
+
+/// The most timer passes skipped between two sweeps that stayed due.
+const SWEEP_SKIP_MAX: u32 = 31;
+
+/// Paces the timer's claim sweeps: at most one runs at a time, and each sweep that leaves claims
+/// due doubles the passes skipped before the next (up to [`SWEEP_SKIP_MAX`]); a sweep that did
+/// all its work, or a change of the hosted settings, starts the pace over.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct SweepPacing {
+    running: bool,
+    skip: u32,
+    failures: u32,
+}
+
+impl SweepPacing {
+    /// Whether a sweep may start at this pass; when it may, it counts as running.
+    pub(crate) fn begin(&mut self) -> bool {
+        if self.running {
+            return false;
+        }
+        if self.skip > 0 {
+            self.skip -= 1;
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    /// A sweep ended; `done` when it left nothing due.
+    pub(crate) fn finish(&mut self, done: bool) {
+        self.running = false;
+        if done {
+            self.failures = 0;
+            self.skip = 0;
+        } else {
+            self.failures = self.failures.saturating_add(1).min(8);
+            self.skip = ((1u32 << self.failures) - 1).min(SWEEP_SKIP_MAX);
+        }
+    }
+
+    /// The next pass sweeps (unless one is running): the settings changed.
+    pub(crate) fn reset(&mut self) {
+        self.skip = 0;
+        self.failures = 0;
+    }
 }
 
 /// The heal wiring of this process.
@@ -530,7 +578,17 @@ impl HealContext {
             return;
         }
         let hub = self.hub.clone();
+        // Only when a sweep is due at all: an idle timer neither spawns nor backs off.
+        let due = projects.iter().any(|project| {
+            hub.coordinator(project)
+                .is_some_and(|coordinator| !coordinator.claims_swept())
+        });
+        if !due || !self.shared().sweep.begin() {
+            return;
+        }
+        let context = self.clone();
         cx.background_spawn(async move {
+            let mut done = true;
             for project in projects {
                 let Some(coordinator) = hub.coordinator(&project) else {
                     continue;
@@ -538,7 +596,9 @@ impl HealContext {
                 if let Some(Err(error)) = coordinator.sweep_claims_due() {
                     log::error!("supervision: sweeping the fix-queue claims of {project}: {error}");
                 }
+                done &= coordinator.claims_swept();
             }
+            context.shared().sweep.finish(done);
         })
         .detach();
     }
@@ -2041,6 +2101,7 @@ pub fn install_with(
         std::rc::Rc::new(move |_, cx| {
             budgets.refresh_budgets(cx);
             // A fix queue ready only now gets the sweep the start could not make.
+            budgets.shared().sweep.reset();
             budgets.sweep_due_claims(cx);
         }),
         cx,

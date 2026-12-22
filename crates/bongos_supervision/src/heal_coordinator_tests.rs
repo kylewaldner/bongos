@@ -1821,6 +1821,31 @@ fn a_due_sweep_keeps_a_live_heals_claim_and_a_failed_end_makes_it_due_again() {
     assert_eq!(queue.only().claim, None);
 }
 
+// A `budget/` row whose item is no `queue#seq` could never be ended: the sweep drops it instead of
+// staying due for good.
+#[test]
+fn a_budget_row_whose_item_cannot_be_parsed_is_dropped_and_the_sweep_is_done() {
+    let queue = Arc::new(FakeQueue::default());
+    let fixture = budgeted_fixture(&queue, "desk");
+    fixture.heal_budget(&queue, "desk", 2);
+    for (heal, item) in [("h-1", "not-an-item"), ("h-2", "fixes#x"), ("h-3", "#4")] {
+        let mut row = toml::Table::new();
+        row.insert("item".into(), item.into());
+        row.insert("engine".into(), "desk".into());
+        row.insert("run".into(), "heal-claim-1".into());
+        fixture.store.rows.lock().unwrap().insert(
+            (HEAL_NAMESPACE.to_string(), format!("{BUDGET_PREFIX}{heal}")),
+            toml::Value::Table(row),
+        );
+    }
+    assert_eq!(fixture.budget_rows().len(), 3);
+
+    fixture.coordinator.sweep_claims().unwrap();
+
+    assert!(fixture.budget_rows().is_empty());
+    assert!(fixture.coordinator.claims_swept());
+}
+
 // A stale `budget/` row (its claim ended already, its drop lost) names an earlier claim of this
 // engine on the same item a heal in progress claims again: the sweep drops the stale row without
 // releasing the later claim, whose own end then releases it.
