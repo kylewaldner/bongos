@@ -1,7 +1,7 @@
 //! Which chat a prompts editor sends to (design D13), the effective auto-submit (D15) and
 //! `prompts: toggle auto-submit`.
 //!
-//! In the Chats panel's prompts pane it is the chat the panel shows. In the center it is one of
+//! In the Chats list's prompts pane it is the chat the panel shows. In the center it is one of
 //! the non-archived chats whose prompts file is this file: the one running; with several running,
 //! the one picked ("Send to which chat?"), remembered in the mode until the editor closes or that
 //! chat ends; with none running, the closed one active last (to offer a resume); else none.
@@ -34,7 +34,7 @@ pub(crate) type OnSent = Box<dyn FnOnce(Result<Sent, SendError>, &mut Window, &m
 
 /// What the prompts mode asks of the chats.
 pub(crate) trait ChatLink {
-    /// The chat the Chats panel shows, when `editor` is the editor of its prompts pane.
+    /// The chat the Chats list shows, when `editor` is the editor of its prompts pane.
     fn panel_chat(
         &self,
         workspace: &Workspace,

@@ -165,7 +165,7 @@ async fn a_work_panel_and_a_closed_dock_are_skipped(cx: &mut TestAppContext) {
     assert_eq!(current_targets(&workspace, cx), vec![center]);
 }
 
-/// The real terminal panel and the Chats panel are too heavy to build in this crate's tests, so
+/// The real terminal panel and the Chats list are too heavy to build in this crate's tests, so
 /// test panels stand in: one whose pane shows a display-only terminal, one whose pane shows an
 /// editor, as a Chats session's prompts pane does.
 #[gpui::test]

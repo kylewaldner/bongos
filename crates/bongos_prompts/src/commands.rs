@@ -65,7 +65,7 @@ pub(crate) enum Copied {
 }
 
 /// The prompts editor a command acts on: the one with focus, else the active item when it has
-/// the mode, else the one focused last (the prompts pane of the Chats panel is not an item).
+/// the mode, else the one focused last (the prompts pane of the Chats list is not an item).
 pub(crate) fn target(
     workspace: &Workspace,
     window: &Window,

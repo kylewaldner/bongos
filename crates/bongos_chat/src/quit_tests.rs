@@ -16,11 +16,11 @@ fn test_quit_prompt_text_names_the_chats() {
     assert_eq!(quit_prompt_text(&[]), None);
     assert_eq!(
         quit_prompt_text(&["fix-bug".to_string()]).as_deref(),
-        Some("1 chat is running (fix-bug). Quitting ends it; it resumes from the Chats panel.")
+        Some("1 chat is running (fix-bug). Quitting ends it; it resumes from the Chats list.")
     );
     assert_eq!(
         quit_prompt_text(&["a".to_string(), "b".to_string()]).as_deref(),
-        Some("2 chats are running (a, b). Quitting ends them; they resume from the Chats panel.")
+        Some("2 chats are running (a, b). Quitting ends them; they resume from the Chats list.")
     );
 }
 
@@ -136,7 +136,7 @@ async fn test_quit_ends_the_chats_and_leaves_their_records_open(cx: &mut TestApp
             .await
         );
     }
-    // The record is still there for the Chats panel to list after the next launch.
+    // The record is still there for the Chats list to list after the next launch.
     assert!(path.is_file());
     assert!(!read_record(&path).unwrap().archived);
 }

@@ -231,10 +231,10 @@ pub fn quit_prompt_text(names: &[String]) -> Option<String> {
     match names.len() {
         0 => None,
         1 => Some(format!(
-            "1 chat is running ({list}). Quitting ends it; it resumes from the Chats panel."
+            "1 chat is running ({list}). Quitting ends it; it resumes from the Chats list."
         )),
         count => Some(format!(
-            "{count} chats are running ({list}). Quitting ends them; they resume from the Chats panel."
+            "{count} chats are running ({list}). Quitting ends them; they resume from the Chats list."
         )),
     }
 }
