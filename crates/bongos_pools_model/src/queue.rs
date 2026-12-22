@@ -153,6 +153,48 @@ pub struct Healing {
     pub heals: u32,
 }
 
+impl Healing {
+    /// The text `queue list` and the queue view show for the record: the last stop's run and
+    /// evidence with the stop count, `repair of <subject>` for a repair item, and `a person must
+    /// act: <why>` for an item only a person may take. None for a record that says nothing.
+    pub fn text(&self) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if self.count > 0 || !self.stops.is_empty() {
+            let count = self.count.max(self.stops.len() as u32);
+            let stops = if count == 1 {
+                "1 stop".to_string()
+            } else {
+                format!("{count} stops")
+            };
+            let mut head = String::new();
+            if let Some(last) = self.stops.last() {
+                head.push_str(&format!("run {}", last.run));
+                if let Some(evidence) = last.evidence.as_deref().filter(|text| !text.is_empty()) {
+                    head.push_str(&format!(
+                        ", {}",
+                        evidence.lines().next().unwrap_or_default()
+                    ));
+                }
+                head.push_str(", ");
+            }
+            parts.push(format!("{head}{stops}"));
+        }
+        if self.depth >= 2
+            && let Some(subject) = &self.subject
+        {
+            parts.push(format!("repair of {subject}"));
+        }
+        if let Some(why) = &self.person {
+            parts.push(format!("a person must act: {why}"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("; "))
+        }
+    }
+}
+
 /// One stop of an item's work.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StopEntry {

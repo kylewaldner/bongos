@@ -80,3 +80,39 @@ fn the_reasons_are_read_from_the_listed_item() {
     );
     assert_eq!(ItemReasons::from_json(&json!({})).text(), None);
 }
+
+#[test]
+fn a_row_shows_the_healing_of_an_item() {
+    use bongos_pools_model::{Healing, StopEntry};
+    let stop = |run: &str| StopEntry {
+        run: run.to_string(),
+        task: "build".to_string(),
+        at: "2026-03-01T08:30:00Z".to_string(),
+        evidence: Some("tests red".to_string()),
+    };
+    let mut data = data(BTreeMap::new());
+    data.items[0].healing = Some(Healing {
+        stops: vec![stop("a"), stop("b")],
+        count: 2,
+        depth: 2,
+        subject: Some("fixes#2".to_string()),
+        person: None,
+        heals: 1,
+    });
+    let plain = row(&data, 2);
+    let folded = row(&data, 1);
+    assert!(
+        folded.ends_with("  run b, tests red, 2 stops; repair of fixes#2"),
+        "{folded}"
+    );
+    assert!(!plain.contains("stop"), "{plain}");
+    data.items[1].healing = Some(Healing {
+        person: Some("the branch is protected".to_string()),
+        ..Healing::default()
+    });
+    assert!(
+        row(&data, 2).ends_with("  a person must act: the branch is protected"),
+        "{}",
+        row(&data, 2)
+    );
+}
