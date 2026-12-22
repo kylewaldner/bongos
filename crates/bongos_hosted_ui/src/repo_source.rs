@@ -66,14 +66,20 @@ impl HostedSource for RepoSource {
         let fan_cap = fan_cap(&loaded);
         drop(loaded);
         // The one read that feeds the counts; the word counts from the same function.
-        let fresh = smol::block_on(read_status_records(&self.repo, &planned, fan_cap))
-            .map_err(|error| format!("reading the shared state: {error:#}"))?;
+        let fresh = smol::block_on(read_status_records(
+            &self.repo,
+            &planned,
+            fan_cap,
+            settings.self_healing.enabled,
+        ))
+        .map_err(|error| format!("reading the shared state: {error:#}"))?;
         let live = LiveCounts::from_records(&planned, fan_cap, &fresh);
         let record = |name: &str| fresh.get(&RecordKey::Hosted(name.to_string()));
         Ok(StatusData {
             settings,
             kinds: live.kinds,
             fan: live.fan,
+            endings: live.endings,
             pass: record(PASS_RECORD).and_then(|stored| PassRecord::parse(&stored.body)),
             verify: record(VERIFY_RECORD)
                 .and_then(|stored| toml::from_str::<VerifyRecord>(&stored.body).ok()),
