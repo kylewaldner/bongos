@@ -145,6 +145,7 @@ impl NodeJob {
             items: self.items.clone().unwrap_or_default(),
             repeat_index: (self.repeat > 1).then_some(repeat_index),
             tree: (self.tree == TreeKind::Base).then_some(TreeKind::Base),
+            at: None,
         });
         RunChecksRequest {
             task_id: task_id.to_string(),

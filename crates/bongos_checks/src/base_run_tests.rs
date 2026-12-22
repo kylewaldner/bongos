@@ -147,6 +147,7 @@ fn params(tree: TreeKind, repeat: Option<u32>, items: &[&str]) -> Params {
         items: items.iter().map(|item| item.to_string()).collect(),
         repeat_index: repeat,
         tree: Some(tree),
+        at: None,
     }
 }
 

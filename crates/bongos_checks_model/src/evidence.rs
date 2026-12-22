@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::decl::{self, CheckDecl, Digest};
 use crate::effective::Row;
+use crate::flaky::FlakyOutcome;
 use crate::verdict::{Exit, Verdict};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,6 +39,9 @@ pub struct Params {
     pub repeat_index: Option<u32>,
     #[serde(default)]
     pub tree: Option<TreeKind>,
+    /// The commit a base-kind run checks out instead of the merge-base.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +145,9 @@ pub struct EvidenceRecord {
     pub started_by: StartedBy,
     #[serde(default)]
     pub parts: Vec<PartRecord>,
+    /// What the flaky test rerun decided, when it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flaky: Option<FlakyOutcome>,
     pub output: Output,
     /// Bytes cut from the middle of the output.
     #[serde(default)]
