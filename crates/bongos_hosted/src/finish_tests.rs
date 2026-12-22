@@ -105,6 +105,9 @@ pub(crate) struct Fake {
     pub(crate) evidence: Option<bool>,
     /// The evidence records written, in order (the run's task each was written for).
     pub(crate) evidence_written: Vec<String>,
+    /// The lane releases its claim kept halted right after the give-back read it, before the
+    /// give-back's own release (the lane's stop racing the job's end).
+    lane_releases_after_read: bool,
 }
 
 impl Fake {
@@ -139,12 +142,21 @@ impl GiveBackSeams for Fake {
         if self.unreachable {
             return Err("the remote cannot be reached".to_string());
         }
-        Ok(self.holder().cloned().map(|holder| Held {
+        let held = self.holder().cloned().map(|holder| Held {
             task: TASK.to_string(),
             this_run: Some(&holder) == self.this_run.as_ref(),
             run: Some(holder),
             succeeded: self.succeeded,
-        }))
+        });
+        if self.lane_releases_after_read
+            && let Some(record) = self.record.as_mut()
+        {
+            self.calls.push("lane releases kept halted".to_string());
+            record.owner = None;
+            record.halted = true;
+            record.note = None;
+        }
+        Ok(held)
     }
 
     fn push(&mut self, task: &str) -> Result<(), String> {
@@ -968,6 +980,46 @@ fn healing_a_task_the_lane_already_kept_halted_is_held_by_the_filed_item() {
     assert_eq!(again.released, None);
     assert_eq!(filings(&fake), 1);
     assert_eq!(fake.writes.len(), writes);
+}
+
+#[test]
+fn healing_a_task_the_lane_released_after_the_read_is_held_by_the_filed_item() {
+    // The give-back read the claim held, then the lane's own stop released it kept halted: the
+    // give-back's release finds nothing to write, and the filed item holds the record instead.
+    let mut fake = Fake {
+        lane_releases_after_read: true,
+        ..healing(halt_facts())
+    };
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    let item = "fixes#1".to_string();
+    assert_eq!(
+        done.released,
+        Some((TASK.to_string(), Release::HeldByFix { item: item.clone() }))
+    );
+    assert_eq!(filings(&fake), 1);
+    let record = fake.record.clone().unwrap();
+    assert!(record.owner.is_none() && record.halted);
+    let note = record.note.unwrap();
+    assert_eq!(note.held_by, Some(item.clone()));
+    assert_eq!(note.ending, Some(Ending::FixQueued { item }));
+    assert!(index(&fake, "file stop") < index(&fake, "hold t1 fixes#1"));
+    assert!(!fake.calls.iter().any(|call| call == "release t1"));
+    assert!(done.refreshed && done.dispatched);
+}
+
+#[test]
+fn a_task_the_lane_released_after_the_read_with_healing_off_is_left_kept_halted() {
+    let mut fake = Fake {
+        lane_releases_after_read: true,
+        facts: Some(halt_facts()),
+        ..Fake::holding(run("7", 1), run("7", 1))
+    };
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    assert_eq!(done.released, None);
+    assert_eq!(filings(&fake), 0);
+    assert!(!fake.calls.iter().any(|call| call.starts_with("hold ")));
+    let record = fake.record.unwrap();
+    assert!(record.owner.is_none() && record.halted && record.note.is_none());
 }
 
 #[test]

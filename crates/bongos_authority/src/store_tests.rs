@@ -818,3 +818,17 @@ async fn a_hosted_cede_racing_the_owners_release_has_one_winner(cx: &mut TestApp
     assert_eq!(fixture.remote_value(&lane("hosted-r1", "l1")), None);
     assert_eq!(body(&ceder, &task("t1")).await.as_deref(), Some(winner));
 }
+
+#[test]
+fn fetches_into_one_repository_take_one_lock_and_other_repositories_their_own() {
+    let root = TempDir::new().unwrap();
+    let one = root.path().join("one");
+    let other = root.path().join("other");
+    let held = crate::store::fetch_lock(&one);
+    let _fetching = held.try_lock().expect("nobody fetches yet");
+    // A second fetch into the same repository waits for the one in flight.
+    assert!(Arc::ptr_eq(&held, &crate::store::fetch_lock(&one)));
+    assert!(crate::store::fetch_lock(&one).try_lock().is_none());
+    // A fetch into another repository does not.
+    assert!(crate::store::fetch_lock(&other).try_lock().is_some());
+}

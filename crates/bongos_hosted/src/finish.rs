@@ -20,7 +20,9 @@
 //!    by the filed item ([`Release::HeldByFix`]); a stop that cannot be filed is reported and the
 //!    task is kept halted as with self-healing off. A lane that halted and released its claim
 //!    kept halted before the give-back read it has its stop filed the same way, and the filed
-//!    item then holds the released record ([`GiveBackSeams::hold`]).
+//!    item then holds the released record ([`GiveBackSeams::hold`]); so does one whose lane
+//!    released it after the give-back read it, before its own release (which then finds the
+//!    claim gone).
 //!    A give-back for a cancel (class `Cancelled`) then deletes the cancel record it honored,
 //!    `hosted/cancel-<run id>`; one that cannot is reported, and the record is left for the
 //!    next give-back or the dispatcher's pass.
@@ -368,15 +370,22 @@ fn hold_released(seams: &mut dyn GiveBackSeams, tasks: &[String], done: &mut Gav
             }
         }
         if let Release::HeldByFix { item } = held_by_fix(task, seams, &mut done.notes) {
-            match seams.hold(task, &item) {
-                Ok(true) => done.released = Some((task.clone(), Release::HeldByFix { item })),
-                Ok(false) => {}
-                Err(error) => done.notes.push(format!(
-                    "the halted task {task} was not held by {item}: {error}"
-                )),
-            }
+            hold_filed(seams, task, item, done);
         }
         return;
+    }
+}
+
+/// Holds `task`, released kept halted by its lane, by `item`, the item its stop was filed as. A
+/// record that is not kept halted with no holder (owned again, or held already) is left alone;
+/// a remote error is reported in the notes.
+fn hold_filed(seams: &mut dyn GiveBackSeams, task: &str, item: String, done: &mut GaveBack) {
+    match seams.hold(task, &item) {
+        Ok(true) => done.released = Some((task.to_string(), Release::HeldByFix { item })),
+        Ok(false) => {}
+        Err(error) => done.notes.push(format!(
+            "the halted task {task} was not held by {item}: {error}"
+        )),
     }
 }
 
@@ -469,6 +478,10 @@ pub fn give_back(
             .map_err(GiveBackError::Remote)?
         {
             done.released = Some((held.task.clone(), release));
+        } else if let Release::HeldByFix { item } = release {
+            // The lane released its claim kept halted between the read and this release (its
+            // own stop releases it): the stop is filed already, so the item holds the record.
+            hold_filed(seams, &held.task, item, &mut done);
         }
     } else if request.caller != Caller::Start
         && matches!(request.outcome, JobOutcome::Halted | JobOutcome::Deferred)
