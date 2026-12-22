@@ -93,13 +93,11 @@ const EXCEPTIONS: &[(&str, &str)] = &[];
 /// `(type, step that removes it)`: the panels that are still docked panels. Each is removed when
 /// its surface replaces it, in steps 47 and 48.
 const FORMER_PANELS: &[(&str, u32)] = &[
-    ("RunsPanel", 47),
     ("ProjectPanel", 47),
     ("DebugPanel", 47),
     ("OutlinePanel", 47),
     ("TerminalPanel", 48),
     ("GitPanel", 48),
-    ("InboxSidebar", 48),
 ];
 
 /// `(panel type, file that defines it)`: the types whose by-type dock lookup is gone outside the
@@ -109,7 +107,6 @@ const MIGRATED_PANELS: &[(&str, &str)] = &[
     ("ProjectPanel", "project_panel/src/project_panel.rs"),
     ("OutlinePanel", "outline_panel/src/outline_panel.rs"),
     ("DebugPanel", "debugger_ui/src/debugger_panel.rs"),
-    ("RunsPanel", "bongos_workflow/src/runs_panel.rs"),
     ("TerminalPanel", "terminal_view/src/terminal_panel.rs"),
 ];
 
@@ -395,6 +392,44 @@ fn every_item_impl_is_listed() {
     }
     for (name, reason) in EXCEPTIONS {
         assert!(!reason.is_empty(), "exception {name} has no reason");
+    }
+}
+
+/// The Runs panel and the inbox sidebar are gone: no source implements `Panel` for them or names
+/// them, and they are in no list of the guard. The Runs buffer keeps its view type, which is no
+/// panel.
+#[test]
+fn the_runs_panel_and_the_inbox_sidebar_are_gone() {
+    for gone in ["RunsPanel", "InboxSidebar"] {
+        assert!(
+            !FORMER_PANELS.iter().any(|row| row.0 == gone),
+            "{gone} is still a listed former panel"
+        );
+        assert!(
+            !MIGRATED_PANELS.iter().any(|row| row.0 == gone),
+            "{gone} is still a listed migrated panel"
+        );
+    }
+    let sources = workspace_sources();
+    for (path, text) in &sources {
+        if is_test_file(path) {
+            continue;
+        }
+        let source = strip_tests(text);
+        for found in impls(&source) {
+            let last = found.trait_path.rsplit("::").next().unwrap_or("");
+            let is_gone_panel =
+                last == "Panel" && matches!(found.type_name.as_str(), "RunsPanel" | "InboxSidebar");
+            assert!(
+                !is_gone_panel,
+                "{path}: `impl Panel for {}` is back",
+                found.type_name
+            );
+        }
+        assert!(
+            !source.contains("InboxSidebar"),
+            "{path} still names InboxSidebar"
+        );
     }
 }
 
