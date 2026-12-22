@@ -3539,6 +3539,11 @@
     "tree_key_debounce_ms": 2000,
     // At most one live-state write per task per this many milliseconds.
     "live_write_ms": 1000,
+    // The flaky test registry is off until this is true.
+    "flaky_registry": false,
+    // How many times a landing check that failed on a registered flaky test is run again
+    // before the landing fails.
+    "flaky_land_retries": 3,
   },
   "confinement": {
     // Run agent steps inside the sandbox (writes only to the job tree, scratch, declared
