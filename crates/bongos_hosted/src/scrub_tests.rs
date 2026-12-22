@@ -47,12 +47,14 @@ fn with_a_workflow_host_every_other_repository_reads_its_number() {
 }
 
 #[test]
-fn with_no_workflow_host_known_no_name_changes() {
-    // The project repository hosts the workflows, and is not known: no host, no name changes.
+fn with_the_project_host_unknown_code_repositories_are_still_private() {
+    // The project repository hosts the workflows, and is not known: no host form is kept.
     let plan = host_is_project().build().unwrap();
     let scrub = scrub_of(&plan, None, &env(&[]));
-    let line = "cloned https://example.com/owner/app.git into owner/app";
-    assert_eq!(scrub.text(line), line);
+    assert_eq!(
+        scrub.text("cloned https://example.com/owner/app.git into owner/app"),
+        "cloned https://example.com/<repository 1>.git into <repository 1>"
+    );
     // Known, it is the host and keeps its name; the code repository is private.
     let scrub = scrub_of(&plan, Some("owner/project"), &env(&[]));
     assert_eq!(
@@ -77,6 +79,14 @@ fn a_token_value_from_the_environment_reads_secret() {
     // A value no variable of the plan holds is kept, and an empty one scrubs nothing.
     let scrub = scrub_of(&plan, None, &env(&[("OTHER", "ghp_other")]));
     assert_eq!(scrub.text("ghp_other here"), "ghp_other here");
+}
+
+#[test]
+fn the_actions_token_value_reads_secret() {
+    let mut plan = private_with_host().build().unwrap();
+    plan.tokens.actions = Some("GITHUB_TOKEN".into());
+    let scrub = scrub_of(&plan, None, &env(&[("GITHUB_TOKEN", "ghs_job789")]));
+    assert_eq!(scrub.text("job ghs_job789"), format!("job {SECRET}"));
 }
 
 #[test]

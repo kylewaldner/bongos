@@ -24,18 +24,23 @@ pub const SECRET: &str = "<secret>";
 /// are skipped), except the project repository's URL, which is a name, not a credential. The
 /// repositories are the project repository's slug and every code repository's slug (its URL as
 /// written when it gives none), never a bare key. The workflow host is a code repository's slug,
-/// or the project repository's when it hosts the workflows; with no host known, no name changes.
+/// or the project repository's when it hosts the workflows (unknown, it keeps no name, and every
+/// code repository is private).
 /// Variable names are never scrubbed.
 pub fn for_plan(
     plan: &HostedPlan,
     project_repository: Option<&RepoRef>,
     env: impl Fn(&str) -> Option<String>,
 ) -> Scrub {
+    // The actions token is among the secrets unless it is the job token, which the plan leaves
+    // out; its value is scrubbed all the same.
     let secrets: Vec<String> = plan
         .secrets
         .iter()
         .filter(|secret| secret.role != SecretRole::ProjectRepository)
-        .filter_map(|secret| env(&secret.name))
+        .map(|secret| secret.name.as_str())
+        .chain(plan.tokens.actions.as_deref())
+        .filter_map(&env)
         .filter(|value| !value.is_empty())
         .collect();
     let project = project_repository.map(RepoRef::to_string).or_else(|| {
@@ -51,6 +56,15 @@ pub fn for_plan(
             .map(|repository| slug_of(&repository.url)),
     );
     let host = match &plan.host {
+        // The project repository hosts the workflows, and is unknown: every code repository is
+        // still private, and no host form is kept.
+        WorkflowHost::ProjectRepository if project.is_none() => {
+            let private = repositories
+                .iter()
+                .map(|item| Repository::of(item))
+                .collect();
+            return Scrub::of(secrets, None, private);
+        }
         WorkflowHost::ProjectRepository => project,
         WorkflowHost::Repository(key) => plan
             .repositories
