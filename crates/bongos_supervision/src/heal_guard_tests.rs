@@ -5,6 +5,7 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use bongos_unattended_model::edit_match::unparseable_after;
 use bongos_unattended_model::hook::{self, HookOutput, LOG_FILE, POLICY_FILE};
@@ -13,13 +14,15 @@ use bongos_workflow::tool_policy::{ExtraPolicyRules, PolicyRun, PolicyTry, repor
 use bongos_workflow_model::NodeKey;
 use bongos_workflow_model::record::StartedBy;
 use chrono::{TimeZone as _, Utc};
-use gpui::TestAppContext;
+use gpui::{App, TestAppContext};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::heal_guard::{
     FIX_NODE, HEALER_NO_SHELL, HEALER_OUTSIDE_COPY, HEALER_PROTECTED, HEALER_REPO_CONFIG,
-    PROTECTED_MESSAGE, REPO_CONFIG_MESSAGE, heal_mode, heal_rules, register_heal_guard,
+    HOSTED_DECLARATIONS_MESSAGE, PROTECTED_MESSAGE, REPAIR_HOSTED_DECLARATIONS, REPAIR_PROTECTED,
+    REPAIR_PROTECTED_MESSAGE, REPO_CONFIG_MESSAGE, RepairClaim, RepairClaimSource, RepairClaims,
+    heal_mode, heal_rules, register_heal_guard, repair_mode, repair_rules,
 };
 
 const WORKFLOW: &str = r#"schema = 1
@@ -497,5 +500,391 @@ fn repository_data_and_tool_configuration_in_the_copy_are_refused() {
             json!({ "file_path": copy.join(path), "content": "x" }),
         );
         assert_eq!(output, HookOutput::default(), "{path}");
+    }
+}
+
+const LANES: &str = "schema = 1\n\n[[kind]]\nname = \"hosted\"\ncount = 1\nrunner = \"ubuntu-latest\"\n\n[[kind]]\nname = \"local\"\ncount = 2\n";
+
+/// The node a repair run's tool calls are checked on unless a test says otherwise; not `fix`.
+const WORK_NODE: &str = "work";
+
+/// A run a lane started, claiming an item, in the same working copy as [`Heal`]'s, with a lane
+/// table and a hosted lanes' settings file.
+fn repair_copy() -> Heal {
+    let heal = Heal::new();
+    let lanes = heal.definitions().join("lanes");
+    fs::create_dir_all(&lanes).unwrap();
+    fs::write(lanes.join("lanes.toml"), LANES).unwrap();
+    let github = heal.definitions().join("github");
+    fs::create_dir_all(&github).unwrap();
+    fs::write(github.join("github.toml"), "runner = \"ubuntu-latest\"\n").unwrap();
+    fs::create_dir_all(heal.copy().join("src")).unwrap();
+    fs::write(heal.copy().join("src/main.rs"), "fn main() {}\n").unwrap();
+    heal
+}
+
+/// The `policy.json` of node `node` of `run` with claim `claim`, as the runner compiles it: the
+/// forced mode when there is one (`allow`'s default otherwise) and the repair rules.
+fn repair_policy_of(run: &PolicyRun, node: &str, claim: RepairClaim) -> PolicyFile {
+    PolicyFile {
+        mode: repair_mode(run, claim).unwrap_or_default(),
+        unattended: true,
+        rules: repair_rules(run, node, claim),
+        ..PolicyFile::default()
+    }
+}
+
+/// The hook's answer to `tool` with `input` on node `node` of a lane run with claim `claim`.
+fn repair_hook(heal: &Heal, node: &str, claim: RepairClaim, tool: &str, input: Value) -> HookOutput {
+    repair_hook_of(heal, &heal.run(StartedBy::Lane), node, claim, tool, input)
+}
+
+fn repair_hook_of(
+    heal: &Heal,
+    run: &PolicyRun,
+    node: &str,
+    claim: RepairClaim,
+    tool: &str,
+    input: Value,
+) -> HookOutput {
+    let path = heal.policy_path();
+    let file = repair_policy_of(run, node, claim);
+    fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+    let call = json!({ "tool_name": tool, "tool_input": input, "cwd": heal.copy() });
+    let now = Utc.with_ymd_and_hms(2026, 12, 7, 10, 0, 0).unwrap();
+    hook::run(&path, &call.to_string(), now)
+}
+
+fn write(path: &Path) -> Value {
+    json!({ "file_path": path, "content": "x\n" })
+}
+
+fn hosted_refusal() -> HookOutput {
+    refused(REPAIR_HOSTED_DECLARATIONS, HOSTED_DECLARATIONS_MESSAGE)
+}
+
+fn rule_ids(rules: &[bongos_unattended_model::policy::Rule]) -> Vec<&str> {
+    rules.iter().map(|rule| rule.id.as_str()).collect()
+}
+
+#[test]
+fn a_repair_run_cannot_edit_the_hosted_lanes_settings() {
+    let heal = repair_copy();
+    let github = heal.definitions().join("github");
+    for path in [
+        github.join("github.toml"),
+        github.join("other.toml"),
+        github.clone(),
+    ] {
+        let output = repair_hook(&heal, WORK_NODE, RepairClaim::Repair, "Write", write(&path));
+        assert_eq!(output, hosted_refusal(), "{}", path.display());
+    }
+    let output = repair_hook(
+        &heal,
+        WORK_NODE,
+        RepairClaim::Repair,
+        "Edit",
+        edit(&github.join("github.toml"), "ubuntu-latest", "self-hosted"),
+    );
+    assert_eq!(output, hosted_refusal());
+}
+
+#[test]
+fn a_repair_run_cannot_edit_a_generated_workflow() {
+    let heal = repair_copy();
+    let workflows = heal.copy().join(".github/workflows");
+    for name in ["bongos-ci.yml", "bongos-review.yml"] {
+        let path = workflows.join(name);
+        let output = repair_hook(&heal, WORK_NODE, RepairClaim::Repair, "Write", write(&path));
+        assert_eq!(output, hosted_refusal(), "{name}");
+    }
+    // Workflows the project wrote itself, and files only named alike, stay editable.
+    for name in [
+        "ci.yml",
+        "bongos-ci.yaml",
+        "nested/bongos-ci.yml",
+        "release-bongos-ci.yml",
+    ] {
+        let path = workflows.join(name);
+        let output = repair_hook(&heal, WORK_NODE, RepairClaim::Repair, "Write", write(&path));
+        assert_eq!(output, HookOutput::default(), "{name}");
+    }
+}
+
+#[test]
+fn a_repair_run_cannot_change_a_lane_kinds_runner() {
+    let heal = repair_copy();
+    let table = heal.definitions().join("lanes/lanes.toml");
+    for (old, new) in [
+        ("runner = \"ubuntu-latest\"", "runner = \"self-hosted\""),
+        ("runner = \"ubuntu-latest\"\n", ""),
+        ("name = \"local\"", "name = \"local\"\nrunner = \"ubuntu-latest\""),
+    ] {
+        let output = repair_hook(
+            &heal,
+            WORK_NODE,
+            RepairClaim::Repair,
+            "Edit",
+            edit(&table, old, new),
+        );
+        assert_eq!(output, hosted_refusal(), "{new}");
+    }
+    // Another key of the same table may change.
+    let output = repair_hook(
+        &heal,
+        WORK_NODE,
+        RepairClaim::Repair,
+        "Edit",
+        edit(&table, "count = 2", "count = 3"),
+    );
+    assert_eq!(output, HookOutput::default());
+}
+
+#[test]
+fn a_repair_run_cannot_edit_the_protected_section() {
+    let heal = repair_copy();
+    let project = heal.definitions().join("project.toml");
+    let output = repair_hook(
+        &heal,
+        WORK_NODE,
+        RepairClaim::Repair,
+        "Edit",
+        edit(&project, "unsandboxed = \"refuse\"", "unsandboxed = \"allow\""),
+    );
+    assert_eq!(
+        output,
+        refused(REPAIR_PROTECTED, REPAIR_PROTECTED_MESSAGE)
+    );
+    let output = repair_hook(
+        &heal,
+        WORK_NODE,
+        RepairClaim::Repair,
+        "Edit",
+        edit(&workflow_file(&heal), "max_turns = 10", "max_turns = 50"),
+    );
+    assert_eq!(
+        output,
+        refused(REPAIR_PROTECTED, REPAIR_PROTECTED_MESSAGE)
+    );
+}
+
+#[test]
+fn a_repair_run_edits_ordinary_code_and_runs_the_shell_on_any_node() {
+    let heal = repair_copy();
+    let run = heal.run(StartedBy::Lane);
+    let rules = repair_rules(&run, WORK_NODE, RepairClaim::Repair);
+    assert_eq!(
+        rule_ids(&rules),
+        [REPAIR_PROTECTED, REPAIR_HOSTED_DECLARATIONS]
+    );
+    let main = heal.copy().join("src/main.rs");
+    for node in [WORK_NODE, FIX_NODE, "triage", "review"] {
+        assert_eq!(
+            repair_rules(&run, node, RepairClaim::Repair),
+            rules,
+            "{node}"
+        );
+        let output = repair_hook(
+            &heal,
+            node,
+            RepairClaim::Repair,
+            "Edit",
+            edit(&main, "fn main() {}", "fn main() { run(); }"),
+        );
+        assert_eq!(output, HookOutput::default(), "{node}");
+        let output = repair_hook(
+            &heal,
+            node,
+            RepairClaim::Repair,
+            "Bash",
+            json!({ "command": "ls" }),
+        );
+        assert_eq!(output, HookOutput::default(), "{node}");
+        let output = repair_hook(
+            &heal,
+            node,
+            RepairClaim::Repair,
+            "Write",
+            write(&heal.definitions().join("github/github.toml")),
+        );
+        assert_eq!(output, hosted_refusal(), "{node}");
+    }
+}
+
+#[test]
+fn a_plain_or_unclaimed_run_edits_the_same_paths_freely() {
+    let heal = repair_copy();
+    let run = heal.run(StartedBy::Lane);
+    let table = heal.definitions().join("lanes/lanes.toml");
+    let project = heal.definitions().join("project.toml");
+    for claim in [RepairClaim::Plain, RepairClaim::NoClaim] {
+        assert!(repair_rules(&run, WORK_NODE, claim).is_empty(), "{claim:?}");
+        assert_eq!(repair_mode(&run, claim), None, "{claim:?}");
+        let calls = [
+            write(&heal.definitions().join("github/github.toml")),
+            write(&heal.copy().join(".github/workflows/bongos-ci.yml")),
+            edit(&table, "runner = \"ubuntu-latest\"", "runner = \"x\""),
+            edit(&project, "unsandboxed = \"refuse\"", "unsandboxed = \"allow\""),
+            write(&heal.copy().join("src/main.rs")),
+        ];
+        for input in calls {
+            let tool = if input.get("content").is_some() {
+                "Write"
+            } else {
+                "Edit"
+            };
+            let output = repair_hook(&heal, WORK_NODE, claim, tool, input.clone());
+            assert_eq!(output, HookOutput::default(), "{claim:?} {input}");
+        }
+    }
+}
+
+#[test]
+fn an_unreadable_claim_gets_the_repair_rules_and_enforce() {
+    let heal = repair_copy();
+    let run = heal.run(StartedBy::Lane);
+    assert_eq!(
+        repair_rules(&run, WORK_NODE, RepairClaim::Unreadable),
+        repair_rules(&run, WORK_NODE, RepairClaim::Repair)
+    );
+    assert_eq!(
+        repair_mode(&run, RepairClaim::Unreadable),
+        Some(Mode::Enforce)
+    );
+    assert_eq!(repair_mode(&run, RepairClaim::Repair), Some(Mode::Enforce));
+    let output = repair_hook(
+        &heal,
+        WORK_NODE,
+        RepairClaim::Unreadable,
+        "Write",
+        write(&heal.copy().join(".github/workflows/bongos-ci.yml")),
+    );
+    assert_eq!(output, hosted_refusal());
+}
+
+#[test]
+fn a_repair_run_with_no_working_copy_refuses_every_edit() {
+    let heal = repair_copy();
+    let run = PolicyRun {
+        working_copy: None,
+        ..heal.run(StartedBy::Lane)
+    };
+    for claim in [RepairClaim::Repair, RepairClaim::Unreadable] {
+        for path in [
+            heal.copy().join("src/main.rs"),
+            heal.definitions().join("workflows/flow/work.md"),
+            heal.root.path().join("elsewhere/notes.md"),
+        ] {
+            let output = repair_hook_of(&heal, &run, WORK_NODE, claim, "Write", write(&path));
+            assert_eq!(output.code, 2, "{claim:?} {}", path.display());
+            assert!(
+                output.stderr.contains(REPAIR_PROTECTED),
+                "{}",
+                output.stderr
+            );
+        }
+        let rules = repair_rules(&run, WORK_NODE, claim);
+        assert_eq!(
+            rule_ids(&rules),
+            [REPAIR_PROTECTED, REPAIR_HOSTED_DECLARATIONS]
+        );
+        assert!(
+            rules
+                .iter()
+                .all(|rule| rule.matcher.edit_paths == ["**".to_string()]),
+            "{claim:?}"
+        );
+    }
+}
+
+#[test]
+fn a_heal_run_keeps_exactly_its_four_rules_whatever_its_claim() {
+    let heal = repair_copy();
+    let run = heal.run(StartedBy::Healer);
+    let ids = [
+        HEALER_PROTECTED,
+        HEALER_REPO_CONFIG,
+        HEALER_OUTSIDE_COPY,
+        HEALER_NO_SHELL,
+    ];
+    assert_eq!(rule_ids(&heal_rules(&run, FIX_NODE)), ids);
+    for claim in [
+        RepairClaim::NoClaim,
+        RepairClaim::Plain,
+        RepairClaim::Repair,
+        RepairClaim::Unreadable,
+    ] {
+        assert!(repair_rules(&run, FIX_NODE, claim).is_empty(), "{claim:?}");
+        assert_eq!(repair_mode(&run, claim), None, "{claim:?}");
+    }
+}
+
+/// A claim source that answers `claim` for every run.
+struct FixedClaim(RepairClaim);
+
+impl RepairClaims for FixedClaim {
+    fn claim_of(&self, _run_id: &str, _cx: &App) -> RepairClaim {
+        self.0
+    }
+}
+
+#[gpui::test]
+fn the_registered_guard_reads_no_claim_when_no_source_is_registered(cx: &mut TestAppContext) {
+    let heal = repair_copy();
+    cx.update(register_heal_guard);
+    let nodes = [WORK_NODE, FIX_NODE].map(str::to_string);
+    let extra = cx.update(|cx| ExtraPolicyRules::of_run(&heal.run(StartedBy::Lane), &nodes, cx));
+    assert_eq!(extra.forced_mode, None);
+    assert!(extra.nodes.is_empty());
+    assert_eq!(
+        cx.update(|cx| RepairClaimSource::claim_of("heal-1", cx)),
+        RepairClaim::NoClaim
+    );
+}
+
+#[gpui::test]
+fn the_registered_guard_asks_the_claim_source(cx: &mut TestAppContext) {
+    let heal = repair_copy();
+    cx.update(register_heal_guard);
+    let nodes = [WORK_NODE, FIX_NODE, "review"].map(str::to_string);
+    let run = heal.run(StartedBy::Lane);
+    for claim in [
+        RepairClaim::NoClaim,
+        RepairClaim::Plain,
+        RepairClaim::Repair,
+        RepairClaim::Unreadable,
+    ] {
+        cx.update(|cx| RepairClaimSource::register(Rc::new(FixedClaim(claim)), cx));
+        let extra = cx.update(|cx| ExtraPolicyRules::of_run(&run, &nodes, cx));
+        if claim.is_guarded() {
+            assert_eq!(extra.forced_mode, Some(Mode::Enforce), "{claim:?}");
+            assert_eq!(extra.nodes.len(), nodes.len(), "{claim:?}");
+            for node in &nodes {
+                assert_eq!(
+                    rule_ids(&extra.nodes[node]),
+                    [REPAIR_PROTECTED, REPAIR_HOSTED_DECLARATIONS],
+                    "{claim:?} {node}"
+                );
+            }
+        } else {
+            assert_eq!(extra.forced_mode, None, "{claim:?}");
+            assert!(extra.nodes.is_empty(), "{claim:?}");
+        }
+        // A heal run keeps its own four rules on its fix node only.
+        let healer = cx.update(|cx| {
+            ExtraPolicyRules::of_run(&heal.run(StartedBy::Healer), &nodes, cx)
+        });
+        assert_eq!(healer.forced_mode, Some(Mode::Enforce), "{claim:?}");
+        assert_eq!(healer.nodes.keys().collect::<Vec<_>>(), [FIX_NODE]);
+        assert_eq!(
+            rule_ids(&healer.nodes[FIX_NODE]),
+            [
+                HEALER_PROTECTED,
+                HEALER_REPO_CONFIG,
+                HEALER_OUTSIDE_COPY,
+                HEALER_NO_SHELL
+            ],
+            "{claim:?}"
+        );
     }
 }
