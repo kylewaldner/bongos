@@ -347,6 +347,9 @@ pub enum RecordKey {
     /// A record of the GitHub-hosted lanes (such as `pass`, `verify`, `pause`,
     /// `cancel-<run id>` or `firing-<id>`).
     Hosted(String),
+    /// The run record of a branch-owning task group, keyed by the group's task id. Kept apart
+    /// from the group's task record so a write of one never touches the other.
+    Group(String),
 }
 
 /// A kind of record, for listing the records of one kind that exist.
@@ -399,6 +402,7 @@ pub mod refs {
             RecordKey::Handoff(n) => format!("{state}handoff/{n}"),
             RecordKey::Lock(name) => format!("{PREFIX}locks/{name}"),
             RecordKey::Hosted(name) => format!("{state}hosted/{name}"),
+            RecordKey::Group(id) => format!("{state}group/{id}"),
         }
     }
 
@@ -425,6 +429,7 @@ pub mod refs {
             "trigger" => RecordKey::Trigger(segment(tail)?.to_string()),
             "inbox" => RecordKey::Inbox(segment(tail)?.to_string()),
             "hosted" => RecordKey::Hosted(segment(tail)?.to_string()),
+            "group" => RecordKey::Group(segment(tail)?.to_string()),
             "ledger" => RecordKey::Ledger(EngineId::new(tail).ok()?),
             "handoff" => {
                 let n: u64 = segment(tail)?.parse().ok()?;
@@ -460,7 +465,8 @@ impl RecordKey {
             | RecordKey::Trigger(name)
             | RecordKey::Inbox(name)
             | RecordKey::Lock(name)
-            | RecordKey::Hosted(name) => validate_segment(name)?,
+            | RecordKey::Hosted(name)
+            | RecordKey::Group(name) => validate_segment(name)?,
         }
         Ok(self)
     }

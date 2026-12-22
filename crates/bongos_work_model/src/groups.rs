@@ -1,8 +1,11 @@
 //! Branch-owning task groups: a group that declares a `[group_branch]` owns one branch for its
 //! children.
 
+use serde::{Deserialize, Serialize};
+
 use crate::error::{Error, ErrorKind, Result};
 use crate::store::{Task, WorkTree};
+use crate::types::Timestamp;
 use crate::{GroupBranch, LandingMode, ProjectFile};
 
 /// Whether the task declares a `[group_branch]`.
@@ -53,6 +56,277 @@ fn find_path<'a>(root: &'a Task, target: &Task, path: &mut Vec<&'a Task>) -> boo
     }
     path.pop();
     false
+}
+
+/// The identifier of one run of a group job (a design or finish workflow run).
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct GroupRunId(pub String);
+
+impl std::fmt::Display for GroupRunId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// The jobs of a group that keep a [`Phase`] in its [`GroupRecord`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum GroupJob {
+    /// The design run, which creates the group's children.
+    Design,
+    /// The finish run, which lands the group branch.
+    Finish,
+}
+
+impl GroupJob {
+    fn word(self) -> &'static str {
+        match self {
+            GroupJob::Design => "design",
+            GroupJob::Finish => "finish",
+        }
+    }
+}
+
+/// Where one job of a group stands.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum Phase {
+    /// The job has not run, or a failed run was released or retaken.
+    #[default]
+    NotRun,
+    /// A run of the job is going on.
+    Running { run: GroupRunId },
+    /// The job finished; `created` counts what it made (the children a design created).
+    Done { created: u32 },
+    /// The job failed. `fix` names the fix item holding the failure, when one does.
+    Failed {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fix: Option<String>,
+    },
+}
+
+/// How a run of a design or finish job ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PhaseEnd {
+    Done { created: u32 },
+    Failed { reason: String },
+}
+
+/// A pending request to bring the group branch up to date with its base.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateRequest {
+    /// When the update was asked for.
+    pub at: Timestamp,
+}
+
+/// How an update of the group branch ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum UpdateOutcome {
+    /// The branch already held its base; nothing was merged.
+    UpToDate,
+    /// The base was merged into the branch.
+    Merged,
+    /// The merge met conflicts and was not made.
+    Conflicted,
+    /// The update could not run.
+    Failed { reason: String },
+}
+
+/// The run record of a branch-owning group. A group with no record reads as the default: every
+/// phase [`Phase::NotRun`], nothing requested.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GroupRecord {
+    pub finish_requested: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_update_at: Option<Timestamp>,
+    pub design: Phase,
+    pub finish: Phase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateRequest>,
+}
+
+impl GroupRecord {
+    /// The phase of `job`.
+    pub fn phase(&self, job: GroupJob) -> &Phase {
+        match job {
+            GroupJob::Design => &self.design,
+            GroupJob::Finish => &self.finish,
+        }
+    }
+
+    fn phase_mut(&mut self, job: GroupJob) -> &mut Phase {
+        match job {
+            GroupJob::Design => &mut self.design,
+            GroupJob::Finish => &mut self.finish,
+        }
+    }
+}
+
+/// Why a transition of a [`GroupRecord`] was refused; the record is left as it was.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum GroupRefusal {
+    #[error("the group's {} is already running (run {run})", .job.word())]
+    AlreadyRunning { job: GroupJob, run: GroupRunId },
+    #[error("the group's {} is already done", .job.word())]
+    AlreadyDone { job: GroupJob },
+    #[error("the group's {} failed; release or retake it first", .job.word())]
+    StillFailed { job: GroupJob },
+    #[error("the group's {} has no run going on", .job.word())]
+    NotRunning { job: GroupJob },
+    #[error("the group's {} is running as run {running}, not run {ended}", .job.word())]
+    OtherRun {
+        job: GroupJob,
+        running: GroupRunId,
+        ended: GroupRunId,
+    },
+    #[error("the group's {} has not failed", .job.word())]
+    NotFailed { job: GroupJob },
+    #[error("the group's failed {} is held by fix {held}", .job.word())]
+    HeldByOther { job: GroupJob, held: String },
+    #[error("the group's {} is not a failure held by fix {item}", .job.word())]
+    NotHeldBy { job: GroupJob, item: String },
+}
+
+/// The result of a transition: the new record, or why it was refused.
+pub type Transition = Result<GroupRecord, GroupRefusal>;
+
+fn started(record: &GroupRecord, job: GroupJob, run: GroupRunId) -> Transition {
+    match record.phase(job) {
+        Phase::NotRun => {}
+        Phase::Running { run } => {
+            return Err(GroupRefusal::AlreadyRunning {
+                job,
+                run: run.clone(),
+            });
+        }
+        Phase::Done { .. } => return Err(GroupRefusal::AlreadyDone { job }),
+        Phase::Failed { .. } => return Err(GroupRefusal::StillFailed { job }),
+    }
+    let mut next = record.clone();
+    *next.phase_mut(job) = Phase::Running { run };
+    Ok(next)
+}
+
+fn ended(record: &GroupRecord, job: GroupJob, run: &GroupRunId, end: PhaseEnd) -> Transition {
+    match record.phase(job) {
+        Phase::Running { run: running } if running == run => {}
+        Phase::Running { run: running } => {
+            return Err(GroupRefusal::OtherRun {
+                job,
+                running: running.clone(),
+                ended: run.clone(),
+            });
+        }
+        _ => return Err(GroupRefusal::NotRunning { job }),
+    }
+    let mut next = record.clone();
+    *next.phase_mut(job) = match end {
+        PhaseEnd::Done { created } => Phase::Done { created },
+        PhaseEnd::Failed { reason } => Phase::Failed { reason, fix: None },
+    };
+    Ok(next)
+}
+
+/// Starts the design run `run`. Refused unless the design has not run.
+pub fn design_started(record: &GroupRecord, run: GroupRunId) -> Transition {
+    started(record, GroupJob::Design, run)
+}
+
+/// Ends the design run `run`. Refused unless that run is the one going on.
+pub fn design_ended(record: &GroupRecord, run: &GroupRunId, end: PhaseEnd) -> Transition {
+    ended(record, GroupJob::Design, run, end)
+}
+
+/// Starts the finish run `run` and clears `finish_requested`. Refused unless the finish has not
+/// run. It does not check the design phase: the caller decides when a finish is due.
+pub fn finish_started(record: &GroupRecord, run: GroupRunId) -> Transition {
+    let mut next = started(record, GroupJob::Finish, run)?;
+    next.finish_requested = false;
+    Ok(next)
+}
+
+/// Ends the finish run `run`. Refused unless that run is the one going on.
+pub fn finish_ended(record: &GroupRecord, run: &GroupRunId, end: PhaseEnd) -> Transition {
+    ended(record, GroupJob::Finish, run, end)
+}
+
+/// Asks for an update of the group branch. A request already pending is kept (it is the older).
+pub fn update_requested(record: &GroupRecord, request: UpdateRequest) -> Transition {
+    let mut next = record.clone();
+    next.update.get_or_insert(request);
+    Ok(next)
+}
+
+/// Starts an update of the group branch, which takes the pending request: a request made while
+/// it runs stays pending for the next one.
+pub fn update_started(record: &GroupRecord) -> Transition {
+    let mut next = record.clone();
+    next.update = None;
+    Ok(next)
+}
+
+/// Ends an update of the group branch at `at`. An update that left the branch current (up to
+/// date or merged) sets `last_update_at`.
+pub fn update_ended(record: &GroupRecord, outcome: &UpdateOutcome, at: Timestamp) -> Transition {
+    let mut next = record.clone();
+    if matches!(outcome, UpdateOutcome::UpToDate | UpdateOutcome::Merged) {
+        next.last_update_at = Some(at);
+    }
+    Ok(next)
+}
+
+/// Marks the failed `job` as held by the fix `item`. Refused unless the job failed and no other
+/// fix holds it.
+pub fn failed_held(record: &GroupRecord, job: GroupJob, item: &str) -> Transition {
+    let mut next = record.clone();
+    match next.phase_mut(job) {
+        Phase::Failed {
+            fix: Some(held), ..
+        } if held != item => Err(GroupRefusal::HeldByOther {
+            job,
+            held: held.clone(),
+        }),
+        Phase::Failed { fix, .. } => {
+            *fix = Some(item.to_string());
+            Ok(next)
+        }
+        _ => Err(GroupRefusal::NotFailed { job }),
+    }
+}
+
+/// Releases the failed `job` held by the fix `item` back to [`Phase::NotRun`]. Only a failure
+/// held by that same item is released, never an unheld one or one another item holds.
+pub fn failed_released(record: &GroupRecord, job: GroupJob, item: &str) -> Transition {
+    match record.phase(job) {
+        Phase::Failed {
+            fix: Some(held), ..
+        } if held == item => {
+            let mut next = record.clone();
+            *next.phase_mut(job) = Phase::NotRun;
+            Ok(next)
+        }
+        _ => Err(GroupRefusal::NotHeldBy {
+            job,
+            item: item.to_string(),
+        }),
+    }
+}
+
+/// Takes the failed `job` back to [`Phase::NotRun`], held by a fix or not; a retaken finish is
+/// also requested again (`finish_requested`).
+pub fn retake(record: &GroupRecord, job: GroupJob) -> Transition {
+    if !matches!(record.phase(job), Phase::Failed { .. }) {
+        return Err(GroupRefusal::NotFailed { job });
+    }
+    let mut next = record.clone();
+    *next.phase_mut(job) = Phase::NotRun;
+    if job == GroupJob::Finish {
+        next.finish_requested = true;
+    }
+    Ok(next)
 }
 
 /// The group defaults a project's `[task_groups]` table declares; every field is optional.

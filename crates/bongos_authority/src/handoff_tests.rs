@@ -1329,3 +1329,23 @@ async fn a_second_handoff_in_this_process_is_refused_while_one_runs(cx: &mut Tes
     handed_over(local.hand_over(local.config(&remote, cx)).await.unwrap());
     assert_eq!(local.authority().system, GITHUB);
 }
+
+// A handoff cedes the task and lane claims and keeps the other records, a group's among them,
+// untouched.
+#[test]
+fn ceding_claims_keeps_a_group_record_as_it_is() {
+    let group = RecordKey::Group("group-1".into());
+    let group_body = "design = \"done\"\n".to_string();
+    let task = RecordKey::Task("task-1".into());
+    let lane = RecordKey::Lane {
+        engine: EngineId::new("engine-a").unwrap(),
+        lane: "lane-1".into(),
+    };
+    let (kept, ceded) = crate::handoff::cede_claims(vec![
+        (task.clone(), "state = \"started\"\n".into()),
+        (group.clone(), group_body.clone()),
+        (lane.clone(), "task = \"task-1\"\n".into()),
+    ]);
+    assert_eq!(kept, vec![(group, group_body)]);
+    assert_eq!(ceded, vec![task, lane]);
+}

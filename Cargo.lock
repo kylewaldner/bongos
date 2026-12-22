@@ -4646,6 +4646,7 @@ dependencies = [
  "settings",
  "smol",
  "tempfile",
+ "toml 0.8.23",
  "util",
  "which 6.0.3",
 ]
