@@ -16,9 +16,9 @@ use project::DisableAiSettings;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings::{
-    DockPosition, DockSide, LanguageModelParameters, LanguageModelSelection,
-    NotifyWhenAgentWaiting, PlaySoundWhenAgentDone, RegisterSetting, Settings, SettingsContent,
-    SettingsStore, SidebarDockPosition, SidebarSide, ThinkingBlockDisplay, ToolPermissionMode,
+    DockPosition, LanguageModelParameters, LanguageModelSelection, NotifyWhenAgentWaiting,
+    PlaySoundWhenAgentDone, RegisterSetting, Settings, SettingsContent, SettingsStore,
+    SidebarDockPosition, SidebarSide, ThinkingBlockDisplay, ToolPermissionMode,
     update_settings_file, update_settings_file_with_completion,
 };
 use util::ResultExt as _;
@@ -34,27 +34,18 @@ pub const COMPACTION_PROMPT: &str = include_str!("prompts/compaction_prompt.txt"
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PanelLayout {
     pub(crate) agent_dock: Option<DockPosition>,
-    pub(crate) project_panel_dock: Option<DockSide>,
-    pub(crate) outline_panel_dock: Option<DockSide>,
     pub(crate) collaboration_panel_dock: Option<DockPosition>,
-    pub(crate) git_panel_dock: Option<DockPosition>,
 }
 
 impl PanelLayout {
     const AGENT: Self = Self {
         agent_dock: Some(DockPosition::Left),
-        project_panel_dock: Some(DockSide::Right),
-        outline_panel_dock: Some(DockSide::Right),
         collaboration_panel_dock: Some(DockPosition::Right),
-        git_panel_dock: Some(DockPosition::Right),
     };
 
     const EDITOR: Self = Self {
         agent_dock: Some(DockPosition::Right),
-        project_panel_dock: Some(DockSide::Left),
-        outline_panel_dock: Some(DockSide::Left),
         collaboration_panel_dock: Some(DockPosition::Left),
-        git_panel_dock: Some(DockPosition::Left),
     };
 
     pub fn is_agent_layout(&self) -> bool {
@@ -68,37 +59,22 @@ impl PanelLayout {
     fn read_from(content: &SettingsContent) -> Self {
         Self {
             agent_dock: content.agent.as_ref().and_then(|a| a.dock),
-            project_panel_dock: content.project_panel.as_ref().and_then(|p| p.dock),
-            outline_panel_dock: content.outline_panel.as_ref().and_then(|p| p.dock),
             collaboration_panel_dock: content.collaboration_panel.as_ref().and_then(|p| p.dock),
-            git_panel_dock: content.git_panel.as_ref().and_then(|p| p.dock),
         }
     }
 
     fn write_to(&self, settings: &mut SettingsContent) {
         settings.agent.get_or_insert_default().dock = self.agent_dock;
-        settings.project_panel.get_or_insert_default().dock = self.project_panel_dock;
-        settings.outline_panel.get_or_insert_default().dock = self.outline_panel_dock;
         settings.collaboration_panel.get_or_insert_default().dock = self.collaboration_panel_dock;
-        settings.git_panel.get_or_insert_default().dock = self.git_panel_dock;
     }
 
     fn write_diff_to(&self, current_merged: &PanelLayout, settings: &mut SettingsContent) {
         if self.agent_dock != current_merged.agent_dock {
             settings.agent.get_or_insert_default().dock = self.agent_dock;
         }
-        if self.project_panel_dock != current_merged.project_panel_dock {
-            settings.project_panel.get_or_insert_default().dock = self.project_panel_dock;
-        }
-        if self.outline_panel_dock != current_merged.outline_panel_dock {
-            settings.outline_panel.get_or_insert_default().dock = self.outline_panel_dock;
-        }
         if self.collaboration_panel_dock != current_merged.collaboration_panel_dock {
             settings.collaboration_panel.get_or_insert_default().dock =
                 self.collaboration_panel_dock;
-        }
-        if self.git_panel_dock != current_merged.git_panel_dock {
-            settings.git_panel.get_or_insert_default().dock = self.git_panel_dock;
         }
     }
 
@@ -106,18 +82,9 @@ impl PanelLayout {
         if user_layout.agent_dock.is_none() {
             settings.agent.get_or_insert_default().dock = self.agent_dock;
         }
-        if user_layout.project_panel_dock.is_none() {
-            settings.project_panel.get_or_insert_default().dock = self.project_panel_dock;
-        }
-        if user_layout.outline_panel_dock.is_none() {
-            settings.outline_panel.get_or_insert_default().dock = self.outline_panel_dock;
-        }
         if user_layout.collaboration_panel_dock.is_none() {
             settings.collaboration_panel.get_or_insert_default().dock =
                 self.collaboration_panel_dock;
-        }
-        if user_layout.git_panel_dock.is_none() {
-            settings.git_panel.get_or_insert_default().dock = self.git_panel_dock;
         }
     }
 }
@@ -1576,19 +1543,16 @@ mod tests {
             panic!("expected Agent(Some), got {:?}", layout);
         };
         assert_eq!(user_layout.agent_dock, Some(DockPosition::Left));
-        assert_eq!(user_layout.project_panel_dock, None);
-        assert_eq!(user_layout.outline_panel_dock, None);
         assert_eq!(user_layout.collaboration_panel_dock, None);
-        assert_eq!(user_layout.git_panel_dock, None);
 
         // User sets a combination that doesn't match either preset:
-        // agent on the left but project panel also on the left.
+        // agent on the left but collaboration panel also on the left.
         SettingsStore::update_global(cx, |store, cx| {
             store
                 .set_user_settings(
                     r#"{
                         "agent": { "dock": "left" },
-                        "project_panel": { "dock": "left" }
+                        "collaboration_panel": { "dock": "left" }
                     }"#,
                     cx,
                 )
@@ -1600,7 +1564,10 @@ mod tests {
             panic!("expected Custom, got {:?}", layout);
         };
         assert_eq!(user_layout.agent_dock, Some(DockPosition::Left));
-        assert_eq!(user_layout.project_panel_dock, Some(DockSide::Left));
+        assert_eq!(
+            user_layout.collaboration_panel_dock,
+            Some(DockPosition::Left)
+        );
     }
 
     #[gpui::test]
@@ -1610,14 +1577,14 @@ mod tests {
         project::DisableAiSettings::register(cx);
         AgentSettings::register(cx);
 
-        // User has a custom layout: agent on the right with project panel
+        // User has a custom layout: agent on the right with collaboration panel
         // also on the right. This doesn't match either preset.
         SettingsStore::update_global(cx, |store, cx| {
             store
                 .set_user_settings(
                     r#"{
                         "agent": { "dock": "right" },
-                        "project_panel": { "dock": "right" }
+                        "collaboration_panel": { "dock": "right" }
                     }"#,
                     cx,
                 )
@@ -1630,10 +1597,9 @@ mod tests {
         };
         assert_eq!(original_user_layout.agent_dock, Some(DockPosition::Right));
         assert_eq!(
-            original_user_layout.project_panel_dock,
-            Some(DockSide::Right)
+            original_user_layout.collaboration_panel_dock,
+            Some(DockPosition::Right)
         );
-        assert_eq!(original_user_layout.outline_panel_dock, None);
 
         // Switch to the agent layout. This overwrites the user settings.
         SettingsStore::update_global(cx, |store, cx| {
@@ -1659,10 +1625,9 @@ mod tests {
         };
         assert_eq!(restored_user_layout.agent_dock, Some(DockPosition::Right));
         assert_eq!(
-            restored_user_layout.project_panel_dock,
-            Some(DockSide::Right)
+            restored_user_layout.collaboration_panel_dock,
+            Some(DockPosition::Right)
         );
-        assert_eq!(restored_user_layout.outline_panel_dock, None);
     }
 
     #[gpui::test]
@@ -1672,7 +1637,7 @@ mod tests {
             paths::settings_file().as_path(),
             &serde_json::json!({
                 "agent": { "dock": "left" },
-                "project_panel": { "dock": "left" }
+                "collaboration_panel": { "dock": "left" }
             })
             .to_string()
             .into(),
@@ -1687,13 +1652,13 @@ mod tests {
             project::DisableAiSettings::register(cx);
             AgentSettings::register(cx);
 
-            // User has agent=left (matches preset) and project_panel=left (does not)
+            // User has agent=left (matches preset) and collaboration_panel=left (does not)
             SettingsStore::update_global(cx, |store, cx| {
                 store
                     .set_user_settings(
                         r#"{
                             "agent": { "dock": "left" },
-                            "project_panel": { "dock": "left" }
+                            "collaboration_panel": { "dock": "left" }
                         }"#,
                         cx,
                     )
@@ -1717,7 +1682,7 @@ mod tests {
             });
 
             // The user settings should still have agent=left (preserved)
-            // and now project_panel=right (changed to match preset).
+            // and now collaboration_panel=right (changed to match preset).
             let store = cx.global::<SettingsStore>();
             let user_layout = store
                 .raw_user_settings()
@@ -1725,9 +1690,11 @@ mod tests {
                 .unwrap_or_default();
 
             assert_eq!(user_layout.agent_dock, Some(DockPosition::Left));
-            assert_eq!(user_layout.project_panel_dock, Some(DockSide::Right));
+            assert_eq!(
+                user_layout.collaboration_panel_dock,
+                Some(DockPosition::Right)
+            );
             // Other fields weren't in user settings and didn't need changing.
-            assert_eq!(user_layout.outline_panel_dock, None);
 
             // And the merged result should now match agent.
             let layout = AgentSettings::get_layout(cx);
@@ -1738,11 +1705,11 @@ mod tests {
     #[gpui::test]
     async fn test_backfill_editor_layout(cx: &mut TestAppContext) {
         let fs = fs::FakeFs::new(cx.background_executor.clone());
-        // User has only customized project_panel to "right".
+        // User has only customized collaboration_panel to "right".
         fs.save(
             paths::settings_file().as_path(),
             &serde_json::json!({
-                "project_panel": { "dock": "right" }
+                "collaboration_panel": { "dock": "right" }
             })
             .to_string()
             .into(),
@@ -1764,10 +1731,10 @@ mod tests {
                 });
             });
 
-            // User has only customized project_panel to "right".
+            // User has only customized collaboration_panel to "right".
             SettingsStore::update_global(cx, |store, cx| {
                 store
-                    .set_user_settings(r#"{ "project_panel": { "dock": "right" } }"#, cx)
+                    .set_user_settings(r#"{ "collaboration_panel": { "dock": "right" } }"#, cx)
                     .unwrap();
             });
 
@@ -1784,7 +1751,7 @@ mod tests {
                 store.set_user_settings(&written, cx).unwrap();
             });
 
-            // The user's project_panel=right should be preserved (they set it).
+            // The user's collaboration_panel=right should be preserved (they set it).
             // All other fields should now have the editor preset values
             // written into user settings.
             let store = cx.global::<SettingsStore>();
@@ -1794,13 +1761,10 @@ mod tests {
                 .unwrap_or_default();
 
             assert_eq!(user_layout.agent_dock, Some(DockPosition::Right));
-            assert_eq!(user_layout.project_panel_dock, Some(DockSide::Right));
-            assert_eq!(user_layout.outline_panel_dock, Some(DockSide::Left));
             assert_eq!(
                 user_layout.collaboration_panel_dock,
-                Some(DockPosition::Left)
+                Some(DockPosition::Right)
             );
-            assert_eq!(user_layout.git_panel_dock, Some(DockPosition::Left));
 
             // Even though defaults are now agent, the backfilled user settings
             // keep everything in the editor layout. The user's experience
@@ -1813,7 +1777,10 @@ mod tests {
                 );
             };
             assert_eq!(user_layout.agent_dock, Some(DockPosition::Right));
-            assert_eq!(user_layout.project_panel_dock, Some(DockSide::Right));
+            assert_eq!(
+                user_layout.collaboration_panel_dock,
+                Some(DockPosition::Right)
+            );
         });
     }
 }

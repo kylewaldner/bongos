@@ -1,5 +1,5 @@
 //! The project tree, the outline, the debugger and the git panel as surface buffers: shown in their
-//! side windows while buffers are enabled, docked panels while they are off.
+//! side windows while buffers are enabled; the tree, outline and git panel have no docked form.
 
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -19,7 +19,7 @@ use outline_panel::OutlinePanel;
 use project::{Project, ProjectPath, WorktreeId};
 use project_panel::ProjectPanel;
 use serde_json::json;
-use settings::{DockPosition, DockSide, SettingsStore};
+use settings::{DockPosition, SettingsStore};
 use settings_ui::SettingsWindow;
 use task::SharedTaskContext;
 use util::rel_path::rel_path;
@@ -42,9 +42,7 @@ fn init(enabled: bool, cx: &mut TestAppContext) -> Arc<AppState> {
             store.update_user_settings(cx, |content| {
                 content.buffers.get_or_insert_default().enabled = Some(enabled);
                 let tree = content.project_panel.get_or_insert_default();
-                tree.dock = Some(DockSide::Right);
                 tree.default_width = Some(TREE_WIDTH);
-                content.outline_panel.get_or_insert_default().dock = Some(DockSide::Left);
                 content.debugger.get_or_insert_default().dock = Some(DockPosition::Right);
             });
         });
@@ -366,34 +364,6 @@ async fn outline_follows_the_active_editor_of_the_main_window(cx: &mut TestAppCo
     assert_eq!(
         outline.read_with(cx, |outline, _| outline.active_editor()),
         Some(lib_rs)
-    );
-}
-
-#[gpui::test]
-async fn off_both_panels_are_docked(cx: &mut TestAppContext) {
-    let app_state = init(false, cx);
-    let (window, workspace, _) = open_window(&app_state, cx).await;
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(docked::<ProjectPanel>(&workspace, cx));
-    assert!(docked::<OutlinePanel>(&workspace, cx));
-    assert!(
-        cx.update(|_, cx| surface_buffer::<ProjectPanel>(&workspace, cx))
-            .is_none()
-    );
-    assert!(
-        cx.update(|_, cx| surface_buffer::<OutlinePanel>(&workspace, cx))
-            .is_none()
-    );
-
-    focus_main_pane(&workspace, cx);
-    dispatch(Show, cx);
-    let tree = project_tree(&workspace, cx).expect("the docked tree");
-    let focused =
-        cx.update(|window, cx| tree.read(cx).focus_handle(cx).contains_focused(window, cx));
-    assert!(focused, "off, the show command focuses the docked panel");
-    assert_eq!(
-        workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
-        1
     );
 }
 
@@ -765,14 +735,13 @@ async fn off_the_settings_open_in_a_window(cx: &mut TestAppContext) {
 
 const GIT_WIDTH: f32 = 280.;
 
-/// Like [`init`], with the git panel docked on the left at [`GIT_WIDTH`].
+/// Like [`init`], with the git panel at [`GIT_WIDTH`].
 fn init_git(enabled: bool, cx: &mut TestAppContext) -> Arc<AppState> {
     let app_state = init(enabled, cx);
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
                 let git = content.git_panel.get_or_insert_default();
-                git.dock = Some(DockPosition::Left);
                 git.default_width = Some(GIT_WIDTH);
             });
         });
@@ -855,11 +824,11 @@ async fn git_surface_opens_at_its_side_and_width(cx: &mut TestAppContext) {
     assert_eq!(axis, Axis::Horizontal);
     assert_eq!(panes.len(), 2);
     assert_eq!(
-        panes[1].as_ref(),
+        panes[0].as_ref(),
         Some(&main),
-        "the git surface is on the left"
+        "the git surface is on the right"
     );
-    let side = panes[0].clone().expect("the side pane");
+    let side = panes[1].clone().expect("the side pane");
     let shown = side.read_with(cx, |pane, cx| {
         assert!(pane.is_dedicated());
         assert_eq!(pane.items_len(), 1);
@@ -870,8 +839,8 @@ async fn git_surface_opens_at_its_side_and_width(cx: &mut TestAppContext) {
     assert_eq!(shown, Some(hidden.clone()));
     let width = cx.update(|window, _| f32::from(window.viewport_size().width));
     let share = GIT_WIDTH / width;
-    assert!((flexes[0] - share * 2.).abs() < 0.001, "{flexes:?}");
-    assert!((flexes[1] - (1. - share) * 2.).abs() < 0.001, "{flexes:?}");
+    assert!((flexes[0] - (1. - share) * 2.).abs() < 0.001, "{flexes:?}");
+    assert!((flexes[1] - share * 2.).abs() < 0.001, "{flexes:?}");
     let focused = cx.update(|window, cx| {
         hidden
             .read(cx)
@@ -960,71 +929,6 @@ async fn git_surface_is_listed_in_the_buffer_switcher(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn off_the_git_panel_is_docked(cx: &mut TestAppContext) {
-    let app_state = init_git(false, cx);
-    let (window, workspace) = open_repo_window(&app_state, cx).await;
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(docked::<GitPanel>(&workspace, cx));
-    assert!(
-        cx.update(|_, cx| surface_buffer::<GitPanel>(&workspace, cx))
-            .is_none()
-    );
-
-    focus_main_pane(&workspace, cx);
-    dispatch(ShowPanel, cx);
-    let panel = git_surface(&workspace, cx).expect("the docked git panel");
-    let focused =
-        cx.update(|window, cx| panel.read(cx).focus_handle(cx).contains_focused(window, cx));
-    assert!(focused, "off, the show command focuses the docked panel");
-    assert_eq!(
-        workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
-        1
-    );
-}
-
-#[gpui::test]
-async fn turned_off_after_setup_the_panels_load_on_first_use(cx: &mut TestAppContext) {
-    let app_state = init_git(true, cx);
-    let (window, workspace) = open_repo_window(&app_state, cx).await;
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(!docked::<ProjectPanel>(&workspace, cx));
-    assert!(!docked::<GitPanel>(&workspace, cx));
-    cx.update(|_, cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(false);
-            });
-        });
-    });
-    cx.run_until_parked();
-
-    for _ in 0..2 {
-        focus_main_pane(&workspace, cx);
-        dispatch(Show, cx);
-    }
-    focus_main_pane(&workspace, cx);
-    dispatch(ShowPanel, cx);
-
-    assert!(docked::<ProjectPanel>(&workspace, cx), "the tree is loaded");
-    assert!(
-        docked::<GitPanel>(&workspace, cx),
-        "the git panel is loaded"
-    );
-    let docked_trees = workspace.read_with(cx, |workspace, cx| {
-        workspace
-            .all_docks()
-            .iter()
-            .filter(|dock| dock.read(cx).panel_view::<ProjectPanel>().is_some())
-            .count()
-    });
-    assert_eq!(docked_trees, 1, "two shows load one tree");
-    let panel = git_surface(&workspace, cx).expect("the docked git panel");
-    let focused =
-        cx.update(|window, cx| panel.read(cx).focus_handle(cx).contains_focused(window, cx));
-    assert!(focused, "the loaded git panel is focused");
-}
-
-#[gpui::test]
 async fn git_surface_without_a_repository_holds_focus(cx: &mut TestAppContext) {
     let app_state = init_git(true, cx);
     let (window, workspace, _) = open_window(&app_state, cx).await;
@@ -1037,4 +941,83 @@ async fn git_surface_without_a_repository_holds_focus(cx: &mut TestAppContext) {
     let focused =
         cx.update(|window, cx| panel.read(cx).focus_handle(cx).contains_focused(window, cx));
     assert!(focused, "with no repository the panel itself takes focus");
+}
+
+/// The show commands open the project tree, the outline and the git panel as buffers in their own
+/// side windows, each focused as it is shown, and nothing is docked.
+#[gpui::test]
+async fn the_show_commands_open_each_buffer(cx: &mut TestAppContext) {
+    let app_state = init_git(true, cx);
+    let (window, workspace) = open_repo_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    assert!(!docked::<ProjectPanel>(&workspace, cx));
+    assert!(!docked::<OutlinePanel>(&workspace, cx));
+    assert!(!docked::<GitPanel>(&workspace, cx));
+
+    let tree = project_tree(&workspace, cx).expect("the tree is made hidden at setup");
+    let outline = outline(&workspace, cx);
+    let git = git_surface(&workspace, cx).expect("the git surface is made hidden at setup");
+
+    focus_main_pane(&workspace, cx);
+    dispatch(Show, cx);
+    let focused =
+        cx.update(|window, cx| tree.read(cx).focus_handle(cx).contains_focused(window, cx));
+    assert!(focused, "the tree is focused once shown");
+
+    focus_main_pane(&workspace, cx);
+    dispatch(ShowOutline, cx);
+    let focused = cx.update(|window, cx| {
+        outline
+            .read(cx)
+            .focus_handle(cx)
+            .contains_focused(window, cx)
+    });
+    assert!(focused, "the outline is focused once shown");
+
+    focus_main_pane(&workspace, cx);
+    dispatch(ShowPanel, cx);
+    let focused =
+        cx.update(|window, cx| git.read(cx).focus_handle(cx).contains_focused(window, cx));
+    assert!(focused, "the git surface is focused once shown");
+
+    assert_eq!(project_tree(&workspace, cx), Some(tree));
+    assert!(!docked::<ProjectPanel>(&workspace, cx));
+    assert!(!docked::<OutlinePanel>(&workspace, cx));
+    assert!(!docked::<GitPanel>(&workspace, cx));
+}
+
+/// Settings written while the panels were docked still hold `dock` and `button` keys: they load,
+/// are ignored, and the width the side windows read is kept.
+#[gpui::test]
+async fn old_settings_with_a_dock_and_a_button_still_load(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store
+                .set_user_settings(
+                    r#"{
+                        "project_panel": { "dock": "left", "button": false, "default_width": 411 },
+                        "outline_panel": { "dock": "left", "button": false, "default_width": 412 },
+                        "git_panel": { "dock": "left", "button": false, "default_width": 413 }
+                    }"#,
+                    cx,
+                )
+                .expect("settings with the removed keys load");
+        });
+        use settings::Settings as _;
+        assert_eq!(
+            project_panel::project_panel_settings::ProjectPanelSettings::get_global(cx)
+                .default_width,
+            gpui::px(411.)
+        );
+        assert_eq!(
+            outline_panel::outline_panel_settings::OutlinePanelSettings::get_global(cx)
+                .default_width,
+            gpui::px(412.)
+        );
+        assert_eq!(
+            git_ui::git_panel_settings::GitPanelSettings::get_global(cx).default_width,
+            gpui::px(413.)
+        );
+    });
 }

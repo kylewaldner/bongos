@@ -535,7 +535,6 @@ impl VsCodeSettings {
 
     fn git_panel_settings_content(&self) -> Option<GitPanelSettingsContent> {
         skip_default(GitPanelSettingsContent {
-            button: self.read_bool("git.enabled"),
             fallback_branch_name: self.read_string("git.defaultBranchName"),
             ..Default::default()
         })
@@ -838,9 +837,7 @@ impl VsCodeSettings {
             auto_fold_dirs: self.read_bool("explorer.compactFolders"),
             auto_reveal_entries: self.read_bool("explorer.autoReveal"),
             bold_folder_labels: None,
-            button: None,
             default_width: None,
-            dock: None,
             drag_and_drop: None,
             entry_spacing: None,
             file_icons: None,

@@ -9,7 +9,6 @@ use ui::{
     px,
     scrollbars::{ScrollbarVisibility, ShowScrollbar},
 };
-use workspace::dock::DockPosition;
 
 #[derive(Copy, Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
 pub struct ScrollbarSettings {
@@ -18,8 +17,6 @@ pub struct ScrollbarSettings {
 
 #[derive(Debug, Clone, PartialEq, RegisterSetting)]
 pub struct GitPanelSettings {
-    pub button: bool,
-    pub dock: DockPosition,
     pub default_width: Pixels,
     pub status_style: StatusStyle,
     pub file_icons: bool,
@@ -61,8 +58,6 @@ impl Settings for GitPanelSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
         let git_panel = content.git_panel.clone().unwrap();
         Self {
-            button: git_panel.button.unwrap(),
-            dock: git_panel.dock.unwrap().into(),
             default_width: px(git_panel.default_width.unwrap()),
             status_style: git_panel.status_style.unwrap(),
             file_icons: git_panel.file_icons.unwrap(),

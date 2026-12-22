@@ -14,11 +14,7 @@ use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFon
 
 use editor::{Editor, EditorElement};
 use gpui::*;
-use util::ResultExt;
-use workspace::{
-    ModalView, Workspace,
-    dock::{Dock, PanelHandle},
-};
+use workspace::{ModalView, Workspace};
 
 // nate: It is a pain to get editors to size correctly and not overflow.
 //
@@ -64,7 +60,6 @@ impl ModalContainerProperties {
 pub struct CommitModal {
     git_panel: Entity<GitPanel>,
     commit_editor: Entity<Editor>,
-    restore_dock: RestoreDock,
     properties: ModalContainerProperties,
     branch_list_handle: PopoverMenuHandle<BranchList>,
     commit_menu_handle: PopoverMenuHandle<ContextMenu>,
@@ -80,29 +75,14 @@ impl EventEmitter<DismissEvent> for CommitModal {}
 impl ModalView for CommitModal {
     fn on_before_dismiss(
         &mut self,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> workspace::DismissDecision {
         self.git_panel.update(cx, |git_panel, cx| {
             git_panel.set_modal_open(false, cx);
         });
-        self.restore_dock
-            .dock
-            .update(cx, |dock, cx| {
-                if let Some(active_index) = self.restore_dock.active_index {
-                    dock.activate_panel(active_index, window, cx)
-                }
-                dock.set_open(self.restore_dock.is_open, window, cx)
-            })
-            .log_err();
         workspace::DismissDecision::Dismiss(true)
     }
-}
-
-struct RestoreDock {
-    dock: WeakEntity<Dock>,
-    is_open: bool,
-    active_index: Option<usize>,
 }
 
 pub enum ForceMode {
@@ -155,28 +135,13 @@ impl CommitModal {
             git_panel.set_modal_open(true, cx);
         });
 
-        let dock = workspace.dock_at_position(git_panel.position(window, cx));
-        let is_open = dock.read(cx).is_open();
-        let active_index = dock.read(cx).active_panel_index();
-        let dock = dock.downgrade();
-        let restore_dock_position = RestoreDock {
-            dock,
-            is_open,
-            active_index,
-        };
-
         workspace::buffers::show_surface::<GitPanel>(workspace, false, window, cx);
         workspace.toggle_modal(window, cx, move |window, cx| {
-            CommitModal::new(git_panel, restore_dock_position, window, cx)
+            CommitModal::new(git_panel, window, cx)
         })
     }
 
-    fn new(
-        git_panel: Entity<GitPanel>,
-        restore_dock: RestoreDock,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    fn new(git_panel: Entity<GitPanel>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let panel = git_panel.read(cx);
         let suggested_commit_message = panel.suggest_commit_message(cx);
 
@@ -221,7 +186,6 @@ impl CommitModal {
         Self {
             git_panel,
             commit_editor,
-            restore_dock,
             properties,
             branch_list_handle: PopoverMenuHandle::default(),
             commit_menu_handle: PopoverMenuHandle::default(),

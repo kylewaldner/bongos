@@ -297,28 +297,6 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
 
     cx.run_until_parked();
 
-    // Create and add the project panel
-    let (weak_workspace, async_window_cx) = workspace_window
-        .update(&mut cx, |workspace, window, cx| {
-            (workspace.weak_handle(), window.to_async(cx))
-        })
-        .context("Failed to get workspace handle")?;
-
-    cx.background_executor.allow_parking();
-    let panel = cx
-        .foreground_executor
-        .block_test(ProjectPanel::load(weak_workspace, async_window_cx))
-        .context("Failed to load project panel")?;
-    cx.background_executor.forbid_parking();
-
-    workspace_window
-        .update(&mut cx, |workspace, window, cx| {
-            workspace.add_panel(panel, window, cx);
-        })
-        .log_err();
-
-    cx.run_until_parked();
-
     // Open the project panel
     workspace_window
         .update(&mut cx, |workspace, window, cx| {

@@ -2,7 +2,8 @@
 //! `buffers.enabled` is on, each workspace gets a hidden `project-tree-mode` buffer over a
 //! `ProjectPanel`, an `outline-mode` buffer over an `OutlinePanel`, a `debugger-mode` buffer over a
 //! `DebugPanel` and a `git-mode` buffer over a `GitPanel` instead of the docked panels, and the
-//! show commands put them in a side window on their panel's dock side at its default width. The
+//! show commands put them in a side window at their default width (the tree, outline and git panel
+//! on the right). The
 //! settings are a `settings-mode` buffer over the settings view: while buffers are enabled the
 //! open-settings command shows it in the active window, and makes it only then, so no workspace
 //! holds one until the command is run.
@@ -24,16 +25,14 @@ use gpui::{
 use outline_panel::{OutlinePanel, outline_panel_settings::OutlinePanelSettings};
 use project::{Fs, Project, ProjectEntryId, WorktreeId};
 use project_panel::{ProjectPanel, project_panel_settings::ProjectPanelSettings};
-use settings::{DockPosition, DockSide, Settings as _, SettingsStore};
+use settings::{DockPosition, Settings as _, SettingsStore};
 use settings_ui::SettingsWindow;
-use workspace::{ModeName, Panel as _, ShowRule, Workspace, dock::PanelEvent};
+use workspace::{ModeName, ShowRule, Workspace, dock::PanelEvent};
 
 actions!(
     project_tree,
     [
         /// Shows the project tree in its side window, or selects that window when it is shown.
-        /// While buffers are off it toggles focus on the docked project panel instead, so a
-        /// second `Show` moves focus out of the panel.
         Show
     ]
 );
@@ -42,8 +41,6 @@ actions!(
     outline,
     [
         /// Shows the outline in its side window, or selects that window when it is shown.
-        /// While buffers are off it toggles focus on the docked outline panel instead, so a
-        /// second `ShowOutline` moves focus out of the panel.
         ShowOutline
     ]
 );
@@ -52,8 +49,6 @@ actions!(
     git,
     [
         /// Shows the git panel in its side window, or selects that window when it is shown.
-        /// While buffers are off it toggles focus on the docked git panel instead, so a second
-        /// `ShowPanel` moves focus out of the panel.
         ShowPanel
     ]
 );
@@ -110,8 +105,8 @@ struct Surfaces {
 
 impl Global for Surfaces {}
 
-/// Registers the project tree, outline, debugger and git surfaces, keeps their side and size in step with
-/// the panels' `dock` and `default_width` settings, and adds the show commands to every
+/// Registers the project tree, outline, debugger and git surfaces, keeps their size in step with
+/// the panels' `default_width` settings, and adds the show commands to every
 /// workspace.
 pub fn init(cx: &mut App) {
     cx.default_global::<Surfaces>();
@@ -142,15 +137,10 @@ pub fn init(cx: &mut App) {
             .detach();
 
             workspace.register_action(|workspace, _: &Show, window, cx| {
-                show::<ProjectPanel>(
-                    workspace,
-                    &zed_actions::project_panel::ToggleFocus,
-                    window,
-                    cx,
-                )
+                workspace::buffers::show_surface::<ProjectPanel>(workspace, true, window, cx);
             });
             workspace.register_action(|workspace, _: &ShowOutline, window, cx| {
-                show::<OutlinePanel>(workspace, &outline_panel::ToggleFocus, window, cx)
+                workspace::buffers::show_surface::<OutlinePanel>(workspace, true, window, cx);
             });
             workspace.register_action(|workspace, _: &ShowDebugger, window, cx| {
                 show::<DebugPanel>(
@@ -161,7 +151,7 @@ pub fn init(cx: &mut App) {
                 )
             });
             workspace.register_action(|workspace, _: &ShowPanel, window, cx| {
-                show::<GitPanel>(workspace, &git_ui::git_panel::ToggleFocus, window, cx)
+                workspace::buffers::show_surface::<GitPanel>(workspace, true, window, cx);
             });
         },
     )
@@ -222,12 +212,8 @@ fn show<V: 'static>(
     }
 }
 
-fn side(dock: DockSide) -> Side {
-    match dock {
-        DockSide::Left => Side::Left,
-        DockSide::Right => Side::Right,
-    }
-}
+/// The side the project tree, outline and git surfaces open on.
+const SIDE: Side = Side::Right;
 
 fn side_of(position: DockPosition) -> Side {
     match position {
@@ -248,10 +234,10 @@ fn register_surfaces(cx: &mut App) {
     let debugger = DebuggerSettings::get_global(cx);
     let git = GitPanelSettings::get_global(cx);
     let placements = [
-        (side(tree.dock), size(tree.default_width)),
-        (side(outline.dock), size(outline.default_width)),
+        (SIDE, size(tree.default_width)),
+        (SIDE, size(outline.default_width)),
         (side_of(debugger.dock), SurfaceSize::Pixels(DEBUGGER_SIZE)),
-        (side_of(git.dock.into()), size(git.default_width)),
+        (SIDE, size(git.default_width)),
     ];
     let surfaces = cx.default_global::<Surfaces>();
     if surfaces.placements == Some(placements) {
