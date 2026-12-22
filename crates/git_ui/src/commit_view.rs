@@ -868,8 +868,7 @@ impl CommitView {
                 };
 
                 let repo = workspace.update(cx, |workspace, cx| {
-                    workspace
-                        .panel::<GitPanel>(cx)
+                    workspace::buffers::surface::<GitPanel>(workspace, cx)
                         .and_then(|p| p.read(cx).active_repository.clone())
                 });
 

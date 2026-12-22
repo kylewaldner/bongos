@@ -96,9 +96,11 @@ actions!(
     [
         /// Closes the git panel.
         Close,
-        /// Toggles the git panel.
+        /// Toggles the git panel. While buffers are enabled it only shows the git surface,
+        /// focused, in its side window.
         Toggle,
-        /// Toggles focus on the git panel.
+        /// Toggles focus on the git panel. While buffers are enabled it only shows the git
+        /// surface, focused, in its side window.
         ToggleFocus,
         /// Opens the git panel menu.
         OpenMenu,
@@ -326,11 +328,19 @@ const UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 const TREE_INDENT: f32 = 16.0;
 
 pub fn register(workspace: &mut Workspace) {
+    // A workspace whose docks hold no git panel shows the panel as a surface while buffers are
+    // enabled, and loads the panel into its dock on first use while they are off.
     workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
-        workspace.toggle_panel_focus::<GitPanel>(window, cx);
+        if workspace.panel::<GitPanel>(cx).is_some() {
+            workspace.toggle_panel_focus::<GitPanel>(window, cx);
+        } else {
+            workspace::buffers::focus_or_load_panel(workspace, GitPanel::load, window, cx);
+        }
     });
     workspace.register_action(|workspace, _: &Toggle, window, cx| {
-        if !workspace.toggle_panel_focus::<GitPanel>(window, cx) {
+        if workspace.panel::<GitPanel>(cx).is_none() {
+            workspace::buffers::focus_or_load_panel(workspace, GitPanel::load, window, cx);
+        } else if !workspace.toggle_panel_focus::<GitPanel>(window, cx) {
             workspace.close_panel::<GitPanel>(window, cx);
         }
     });
@@ -338,19 +348,19 @@ pub fn register(workspace: &mut Workspace) {
         CommitModal::toggle(workspace, None, window, cx)
     });
     workspace.register_action(|workspace, _: &ToggleFillCommitEditor, window, cx| {
-        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+        if let Some(panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) {
             panel.update(cx, |panel, cx| {
                 panel.toggle_fill_commit_editor(&Default::default(), window, cx)
             });
         }
     });
     workspace.register_action(|workspace, _: &git::Init, window, cx| {
-        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+        if let Some(panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) {
             panel.update(cx, |panel, cx| panel.git_init(window, cx));
         }
     });
     workspace.register_action(|workspace, _: &ShowGitJobQueue, window, cx| {
-        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+        if let Some(panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) {
             panel.update(cx, |panel, cx| {
                 panel.show_git_job_queue(window, cx);
             });
@@ -824,9 +834,24 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
-        let project = workspace.project().clone();
-        let app_state = workspace.app_state().clone();
-        let fs = app_state.fs.clone();
+        Self::new_detached(
+            workspace.weak_handle(),
+            workspace.project().clone(),
+            workspace.app_state().fs.clone(),
+            window,
+            cx,
+        )
+    }
+
+    /// Makes a panel for `workspace` without reading it, so a panel can be made while the
+    /// workspace is being updated. Unlike [`Self::load`], it starts from no saved state.
+    pub fn new_detached(
+        workspace: WeakEntity<Workspace>,
+        project: Entity<Project>,
+        fs: Arc<dyn Fs>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let git_store = project.read(cx).git_store().clone();
         let active_repository = project.read(cx).active_repository(cx);
 
@@ -990,7 +1015,7 @@ impl GitPanel {
                 show_placeholders: false,
                 commit_template: None,
                 context_menu: None,
-                workspace: workspace.weak_handle(),
+                workspace,
                 modal_open: false,
                 entry_count: 0,
                 bulk_staging: None,
@@ -7009,7 +7034,13 @@ impl Render for GitPanel {
 
 impl Focusable for GitPanel {
     fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
-        if self.entries.is_empty() {
+        // The commit editor is rendered only on the changes tab of a repository: otherwise
+        // focusing it would leave focus on nothing shown, and a pane holding the panel would
+        // focus it again forever.
+        if self.entries.is_empty()
+            && self.active_repository.is_some()
+            && self.active_tab == GitPanelTab::Changes
+        {
             self.commit_editor.focus_handle(cx)
         } else {
             self.focus_handle.clone()
@@ -7038,7 +7069,8 @@ impl editor::Addon for GitPanelAddon {
         cx: &App,
     ) -> Option<AnyElement> {
         let file = buffer.file()?;
-        let git_panel = self.workspace.upgrade()?.read(cx).panel::<GitPanel>(cx)?;
+        let workspace = self.workspace.upgrade()?;
+        let git_panel = workspace::buffers::surface::<GitPanel>(workspace.read(cx), cx)?;
 
         git_panel
             .read(cx)

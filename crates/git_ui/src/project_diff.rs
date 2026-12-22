@@ -707,7 +707,7 @@ impl ProjectDiff {
         let mut unstage_all = false;
         self.workspace
             .read_with(cx, |workspace, cx| {
-                if let Some(git_panel) = workspace.panel::<GitPanel>(cx) {
+                if let Some(git_panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) {
                     let git_panel = git_panel.read(cx);
                     stage_all = git_panel.can_stage_all();
                     unstage_all = git_panel.can_unstage_all();
@@ -739,7 +739,9 @@ impl ProjectDiff {
                 };
                 self.workspace
                     .update(cx, |workspace, cx| {
-                        if let Some(git_panel) = workspace.panel::<GitPanel>(cx) {
+                        if let Some(git_panel) =
+                            workspace::buffers::surface::<GitPanel>(workspace, cx)
+                        {
                             git_panel.update(cx, |git_panel, cx| {
                                 git_panel.select_entry_by_path(project_path, window, cx)
                             })
@@ -1397,11 +1399,10 @@ impl Render for ProjectDiff {
                 )
             })
             .when(is_empty && !is_loading, |el| {
-                let remote_button = if let Some(panel) = self
-                    .workspace
-                    .upgrade()
-                    .and_then(|workspace| workspace.read(cx).panel::<GitPanel>(cx))
-                {
+                let remote_button = if let Some(panel) =
+                    self.workspace.upgrade().and_then(|workspace| {
+                        workspace::buffers::surface::<GitPanel>(workspace.read(cx), cx)
+                    }) {
                     panel.update(cx, |panel, cx| panel.render_remote_button(cx))
                 } else {
                     None
@@ -1612,10 +1613,11 @@ impl ProjectDiffToolbar {
         })
     }
 
-    fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Stages every change of the active repository through the workspace's git panel.
+    pub fn stage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace
             .update(cx, |workspace, cx| {
-                if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+                if let Some(panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) {
                     panel.update(cx, |panel, cx| {
                         panel.stage_all(&Default::default(), window, cx);
                     });
@@ -1627,7 +1629,7 @@ impl ProjectDiffToolbar {
     fn unstage_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace
             .update(cx, |workspace, cx| {
-                let Some(panel) = workspace.panel::<GitPanel>(cx) else {
+                let Some(panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) else {
                     return;
                 };
                 panel.update(cx, |panel, cx| {

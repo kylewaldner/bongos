@@ -448,3 +448,89 @@ async fn a_rerun_waiting_in_a_closed_window_leaves_no_entry(cx: &mut TestAppCont
     );
     assert!(rerun.await.is_err(), "the closed window got no rerun");
 }
+
+#[gpui::test]
+async fn loads_asked_for_together_share_one_panel_load(cx: &mut TestAppContext) {
+    let World {
+        workspace,
+        cx: mut window_cx,
+    } = setup(false, cx).await;
+    let async_cx = window_cx.update(|window, cx| window.to_async(cx));
+    let mut first = Box::pin(terminals::load_panel(
+        workspace.downgrade(),
+        async_cx.clone(),
+    ));
+    let mut second = Box::pin(terminals::load_panel(workspace.downgrade(), async_cx));
+    assert!(futures::poll!(first.as_mut()).is_pending());
+    assert!(futures::poll!(second.as_mut()).is_pending());
+    assert_eq!(
+        window_cx.update(|_, cx| terminals::panel_loads(cx)),
+        (1, 1),
+        "the second caller waits for the first load"
+    );
+
+    first.await.expect("the first caller's load");
+    second.await.expect("the second caller's load");
+    window_cx.run_until_parked();
+
+    assert_eq!(
+        window_cx.update(|_, cx| terminals::panel_loads(cx)),
+        (0, 1),
+        "the finished load leaves no entry"
+    );
+    let panels = workspace.read_with(&window_cx, |workspace, cx| {
+        workspace
+            .all_docks()
+            .iter()
+            .filter(|dock| dock.read(cx).panel::<crate::TerminalPanel>().is_some())
+            .count()
+    });
+    assert_eq!(panels, 1);
+}
+
+#[gpui::test]
+async fn a_released_workspace_drops_its_waiting_reruns(cx: &mut TestAppContext) {
+    let World {
+        workspace,
+        cx: mut window_cx,
+    } = setup(true, cx).await;
+    let concurrent = SpawnInTerminal {
+        allow_concurrent_runs: true,
+        use_new_terminal: true,
+        ..build_task()
+    };
+    let mut runs = Vec::new();
+    for _ in 0..2 {
+        let spawn = window_cx
+            .update(|window, cx| terminals::spawn_task(&workspace, &concurrent, window, cx));
+        window_cx.run_until_parked();
+        let terminal = spawn.await.expect("the concurrent run spawns");
+        runs.push(terminal.upgrade().expect("the run's terminal lives"));
+    }
+    let rerun =
+        window_cx.update(|window, cx| terminals::spawn_task(&workspace, &build_task(), window, cx));
+    window_cx.run_until_parked();
+    assert_eq!(
+        window_cx.update(|_, cx| terminals::deferred_spawn_count(cx)),
+        1
+    );
+    assert_eq!(
+        window_cx.update(|_, cx| terminals::deferred_watched_count(cx)),
+        1
+    );
+
+    drop(workspace);
+    window_cx.update(|window, _| window.remove_window());
+    window_cx.run_until_parked();
+
+    // The older runs never ended, so only the workspace's release can drop the rerun.
+    let app: &mut TestAppContext = &mut window_cx;
+    assert_eq!(
+        app.update(|cx| terminals::deferred_spawn_count(cx)),
+        0,
+        "the release dropped the waiting rerun"
+    );
+    assert_eq!(app.update(|cx| terminals::deferred_watched_count(cx)), 0);
+    assert!(rerun.await.is_err(), "the dropped rerun reports no run");
+    drop(runs);
+}

@@ -126,7 +126,7 @@ impl CommitModal {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let Some(git_panel) = workspace.panel::<GitPanel>(cx) else {
+        let Some(git_panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) else {
             return;
         };
 
@@ -165,7 +165,7 @@ impl CommitModal {
             active_index,
         };
 
-        workspace.open_panel::<GitPanel>(window, cx);
+        workspace::buffers::show_surface::<GitPanel>(workspace, false, window, cx);
         workspace.toggle_modal(window, cx, move |window, cx| {
             CommitModal::new(git_panel, restore_dock_position, window, cx)
         })

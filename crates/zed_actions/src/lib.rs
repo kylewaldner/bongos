@@ -414,9 +414,11 @@ pub mod project_panel {
     actions!(
         project_panel,
         [
-            /// Toggles the project panel.
+            /// Toggles the project panel. While buffers are enabled it only shows the project
+            /// tree, focused, in its side window.
             Toggle,
-            /// Toggles focus on the project panel.
+            /// Toggles focus on the project panel. While buffers are enabled it only shows the
+            /// project tree, focused, in its side window.
             ToggleFocus
         ]
     );

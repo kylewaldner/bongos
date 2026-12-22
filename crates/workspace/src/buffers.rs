@@ -3,9 +3,11 @@
 //! Every hook is optional. With no hook set, panes close and save items
 //! exactly as they always have.
 
-use std::{any::TypeId, collections::HashMap, rc::Rc};
+use std::{any::TypeId, collections::HashMap, future::Future, rc::Rc};
 
-use gpui::{AnyView, App, Context, Entity, Global, Window};
+use gpui::{
+    AnyView, App, AsyncWindowContext, Context, Entity, Global, TaskExt as _, WeakEntity, Window,
+};
 
 use crate::{Workspace, item::ItemHandle};
 
@@ -137,6 +139,49 @@ pub fn show_surface<V: 'static>(
             .ok(),
         None => workspace.show_dock_view::<V>(focus, window, cx),
     }
+}
+
+/// Whether a surface hook answers for `V`, so `surface`, `show_surface` and
+/// `close_surface` do not read the docks.
+pub fn has_surface_hook<V: 'static>(cx: &App) -> bool {
+    surface_hook::<V>(cx).is_some()
+}
+
+/// Shows and focuses the panel of type `P` for a workspace whose docks may
+/// hold none, as when the workspace was made while a surface stood in for
+/// the panel. A docked panel is focused; otherwise, while a surface hook
+/// answers for `P`, its surface is shown and focused; otherwise the panel is
+/// loaded with `load`, added to the docks unless one was added meanwhile, and
+/// focused.
+pub fn focus_or_load_panel<P, F, Fut>(
+    workspace: &mut Workspace,
+    load: F,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) where
+    P: crate::Panel,
+    F: FnOnce(WeakEntity<Workspace>, AsyncWindowContext) -> Fut + 'static,
+    Fut: Future<Output = anyhow::Result<Entity<P>>> + 'static,
+{
+    if workspace.panel::<P>(cx).is_some() {
+        workspace.focus_panel::<P>(window, cx);
+        return;
+    }
+    if has_surface_hook::<P>(cx) {
+        show_surface::<P>(workspace, true, window, cx);
+        return;
+    }
+    cx.spawn_in(window, async move |workspace, cx| {
+        let panel = load(workspace.clone(), cx.clone()).await?;
+        workspace.update_in(cx, |workspace, window, cx| {
+            // Another load may have added a panel first.
+            if workspace.panel::<P>(cx).is_none() {
+                workspace.add_panel(panel, window, cx);
+            }
+            workspace.focus_panel::<P>(window, cx);
+        })
+    })
+    .detach_and_log_err(cx);
 }
 
 /// Closes the surface of type `V`. Without a hook this closes the dock

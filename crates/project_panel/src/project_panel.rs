@@ -456,17 +456,18 @@ impl FoldedAncestors {
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
-        // A workspace whose docks hold no project panel shows the panel as a surface instead.
+        // A workspace whose docks hold no project panel shows the panel as a surface while buffers
+        // are enabled, and loads the panel into its dock on first use while they are off.
         workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
             if workspace.panel::<ProjectPanel>(cx).is_some() {
                 workspace.toggle_panel_focus::<ProjectPanel>(window, cx);
             } else {
-                workspace::buffers::show_surface::<ProjectPanel>(workspace, true, window, cx);
+                workspace::buffers::focus_or_load_panel(workspace, ProjectPanel::load, window, cx);
             }
         });
         workspace.register_action(|workspace, _: &Toggle, window, cx| {
             if workspace.panel::<ProjectPanel>(cx).is_none() {
-                workspace::buffers::show_surface::<ProjectPanel>(workspace, true, window, cx);
+                workspace::buffers::focus_or_load_panel(workspace, ProjectPanel::load, window, cx);
             } else if !workspace.toggle_panel_focus::<ProjectPanel>(window, cx) {
                 workspace.close_panel::<ProjectPanel>(window, cx);
             }
