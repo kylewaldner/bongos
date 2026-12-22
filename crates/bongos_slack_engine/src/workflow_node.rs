@@ -772,7 +772,7 @@ impl SlackPostNode {
     /// has unattended approvals on, unless a person is attending the run.
     fn ask(&self, start: &BuiltinStart<'_>) -> Ask {
         match self.ask_person(start) {
-            Ask::Question(question) if start.unattended_approvals && !attended(start) => {
+            Ask::Question(_) if start.unattended_approvals && !attended(start) => {
                 let conversation = PostJob::read(start)
                     .map(|job| job.channel.label())
                     .unwrap_or_default();
