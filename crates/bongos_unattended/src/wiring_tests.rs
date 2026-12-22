@@ -15,23 +15,127 @@ use tempfile::TempDir;
 
 use crate::deferred_approvals::{DeferredLog, on_change};
 use crate::deferred_approvals_tests::{FakeHalts, FakeSystem, at, blocked_state};
-use crate::{ASK_CONFLICT, ApprovalsSwitch, apply_approvals_switch, approvals_switch, policy_asks};
+use crate::engine_waits::EngineWaits;
+use crate::participant::UnattendedParticipant;
+use crate::{
+    ASK_CONFLICT, ApprovalsSwitch, apply_approvals_switch, approvals_switch, policy_asks,
+    sync_unattended_approvals,
+};
+use bongos_engine_host::WriterParticipant as _;
+use std::rc::Rc;
+use std::time::Duration;
 
 const COMMIT: &str = "0123456789abcdef0123";
 
 fn run_toml() -> RunToml {
-    RunToml::parse(
+    RunToml::parse(&format!(
         r#"
 schema = 1
 id = "0190a0a0-0000-7000-8000-000000000001"
 workflow = "single"
 layer = "shipped"
 task_id = "leaf"
-created = "2026-01-01T00:00:00Z"
+created = "{}"
 started_by = "person"
 "#,
-    )
+        at().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    ))
     .unwrap()
+}
+
+const INTERVAL: Duration = Duration::from_secs(60);
+
+fn participant() -> UnattendedParticipant {
+    UnattendedParticipant::new(Rc::new(EngineWaits), INTERVAL)
+}
+
+fn refused_switch(
+    linked: &bongos_workflow::test_world::Linked,
+    project: &str,
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        cx.set_global(linked.engine.clone());
+        apply_approvals_switch(&linked.engine, project, &ApprovalsSwitch::Refused, cx);
+    });
+}
+
+fn switched_on(
+    linked: &bongos_workflow::test_world::Linked,
+    project: &str,
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        cx.set_global(linked.engine.clone());
+        let on = ApprovalsSwitch::On(COMMIT.to_string());
+        apply_approvals_switch(&linked.engine, project, &on, cx);
+    });
+    assert_eq!(
+        linked.engine.unattended_approvals(project).as_deref(),
+        Some(COMMIT)
+    );
+}
+
+#[gpui::test]
+fn a_sync_with_no_open_repository_clears_a_stale_switch(cx: &mut TestAppContext) {
+    let world = World::new();
+    let linked = linked(&world, auto_runner(), cx);
+    switched_on(&linked, "p", cx);
+    cx.update(|cx| sync_unattended_approvals("p", cx));
+    assert_eq!(linked.engine.unattended_approvals("p"), None);
+
+    // A refused project is cleared the same way: its starts are no longer refused.
+    refused_switch(&linked, "p", cx);
+    cx.update(|cx| sync_unattended_approvals("p", cx));
+    cx.update(|cx| {
+        let refused = cx
+            .try_global::<crate::Registration>()
+            .is_some_and(|registration| registration.refused.contains("p"));
+        assert!(!refused);
+    });
+}
+
+#[gpui::test]
+fn a_tick_with_unattended_runs_off_clears_a_stale_switch(cx: &mut TestAppContext) {
+    with_settings(cx);
+    let world = World::new();
+    let linked = linked(&world, auto_runner(), cx);
+    cx.update(|cx| {
+        crate::UnattendedRunsSettings::register(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.unattended_runs.get_or_insert_default().enabled = Some(false);
+            });
+        });
+        assert!(!crate::is_enabled(cx));
+    });
+    let participant = participant();
+    cx.update(|cx| participant.started("p", cx));
+    switched_on(&linked, "p", cx);
+    cx.executor().advance_clock(INTERVAL);
+    cx.run_until_parked();
+    assert_eq!(linked.engine.unattended_approvals("p"), None);
+}
+
+#[gpui::test]
+fn draining_the_writer_clears_the_switch_and_the_refusal(cx: &mut TestAppContext) {
+    let world = World::new();
+    let linked = linked(&world, auto_runner(), cx);
+    let participant = participant();
+    switched_on(&linked, "p", cx);
+    refused_switch(&linked, "p", cx);
+    cx.update(|cx| {
+        let refused = cx
+            .try_global::<crate::Registration>()
+            .is_some_and(|registration| registration.refused.contains("p"));
+        assert!(refused);
+        participant.drain("p", cx).detach();
+        let refused = cx
+            .try_global::<crate::Registration>()
+            .is_some_and(|registration| registration.refused.contains("p"));
+        assert!(!refused);
+    });
+    assert_eq!(linked.engine.unattended_approvals("p"), None);
 }
 
 fn set_ask(on: bool, cx: &mut TestAppContext) {
@@ -227,7 +331,7 @@ fn pending_decision(run: &str) -> Decision {
         run: run.to_string(),
         node: "work#1".to_string(),
         task: "t2".to_string(),
-        at: "2026-12-01T08:00:00Z".to_string(),
+        at: (at() - chrono::Duration::hours(1)).to_rfc3339(),
         status: DecisionStatus::Pending,
         ..Decision::default()
     }

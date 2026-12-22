@@ -163,9 +163,8 @@ fn count(log: &DeferredLog, wanted: impl Fn(&LogEntry) -> bool) -> usize {
 }
 
 pub(crate) fn at() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-12-01T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
+    // An instant counted from the epoch: no calendar date, no wall clock.
+    DateTime::<Utc>::UNIX_EPOCH + chrono::Duration::hours(9)
 }
 
 pub(crate) fn blocked_state() -> RunState {
@@ -190,7 +189,7 @@ fn pending_decision(run: &str) -> Decision {
         run: run.to_string(),
         node: "work#1".to_string(),
         task: "t2".to_string(),
-        at: "2026-12-01T08:00:00Z".to_string(),
+        at: (at() - chrono::Duration::hours(1)).to_rfc3339(),
         status: DecisionStatus::Pending,
         ..Decision::default()
     }

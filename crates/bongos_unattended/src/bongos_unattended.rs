@@ -372,6 +372,11 @@ pub fn apply_approvals_switch(
         ApprovalsSwitch::Off | ApprovalsSwitch::Refused => None,
     };
     engine.set_unattended_approvals(project, commit);
+    // Every start source is refused, not only the ones the start check gates.
+    engine.refuse_starts(
+        project,
+        matches!(switch, ApprovalsSwitch::Refused).then(|| ASK_CONFLICT.to_string()),
+    );
     let refused = matches!(switch, ApprovalsSwitch::Refused);
     let registration = cx.default_global::<Registration>();
     if refused {
@@ -406,6 +411,14 @@ impl StartPreflight for AskConflictCheck {
     }
 }
 
+/// Clears the unattended approvals of `project` and its refused starts (its writer drained, or
+/// unattended runs are off).
+pub fn clear_unattended_approvals(project: &str, cx: &mut App) {
+    if let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>().cloned() {
+        apply_approvals_switch(&engine, project, &ApprovalsSwitch::Off, cx);
+    }
+}
+
 /// Whether the effective `unattended.policy` is `"ask"`.
 pub fn policy_asks(cx: &App) -> bool {
     WorkflowsSettings::try_get(cx).is_some_and(|settings| settings.unattended_rules.ask)
@@ -419,6 +432,7 @@ pub fn sync_unattended_approvals(project: &str, cx: &mut App) {
         return;
     };
     let Some(repo) = engine_waits::repo_of(project, cx) else {
+        apply_approvals_switch(&engine, project, &ApprovalsSwitch::Off, cx);
         return;
     };
     let deferred = deferred_approvals::system_or_log(&repo, cx)

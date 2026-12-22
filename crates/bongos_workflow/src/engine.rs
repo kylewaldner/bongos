@@ -140,6 +140,9 @@ pub struct WorkflowEngine {
     gate_policy_on: Arc<AtomicBool>,
     /// Project id to the master commit its unattended approvals are on at.
     unattended: crate::gate_policy::UnattendedProjects,
+    /// Project id to why every run start in it is refused, whatever started it
+    /// ([`Self::refuse_starts`]).
+    start_refusals: Arc<Mutex<BTreeMap<String, String>>>,
     /// The runs loaded from disk whose project is not known yet ([`Self::place_runs`]).
     unplaced: Arc<Mutex<BTreeSet<RunId>>>,
     /// The runs whose `runs.unsandboxed` was warned about as misread.
@@ -529,6 +532,7 @@ impl WorkflowEngine {
             projects,
             gate_policy_on,
             unattended,
+            start_refusals: Arc::default(),
             unplaced: Arc::default(),
             misread: Arc::default(),
             lookup: ProjectLookup::default(),
@@ -560,6 +564,23 @@ impl WorkflowEngine {
             }
             None => {
                 projects.remove(project_id);
+            }
+        }
+    }
+
+    /// Refuses every run start in project `project_id`, whoever starts it (a hand start, a lane, a
+    /// trigger, the dispatcher, a landing check), with `reason`; `None` lifts the refusal.
+    pub fn refuse_starts(&self, project_id: &str, reason: Option<String>) {
+        let mut refusals = self
+            .start_refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match reason {
+            Some(reason) => {
+                refusals.insert(project_id.to_string(), reason);
+            }
+            None => {
+                refusals.remove(project_id);
             }
         }
     }
@@ -1520,6 +1541,19 @@ impl WorkflowEngine {
         let task_dirs = self.dirs_at(subject_task, request.definition_commit.clone(), cx)?;
         if let Some(repo) = &task_dirs.repo {
             self.refuse_held(repo)?;
+            let reason = self
+                .start_refusals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&repo.location().id)
+                .cloned();
+            if let Some(reason) = reason {
+                return Err(Refusal::new(
+                    RefusalKind::Held,
+                    reason,
+                    "Change the setting named above, then try again.",
+                ));
+            }
         }
         // A start that states no choice (a hand start) records the project's, whoever started it.
         if request.unattended.is_none() {
