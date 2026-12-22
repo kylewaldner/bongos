@@ -273,6 +273,7 @@ fn relocate(
                 return Err(format!("{slug} is already under {}", parent.slug()));
             }
             rules::check_add_child(parent, tree)?;
+            rules::check_group_branch_moved(&place, &file, parent)?;
             if let Some(project) = place.project {
                 let stays = parent
                     .project

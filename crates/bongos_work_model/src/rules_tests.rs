@@ -564,6 +564,23 @@ fn a_group_branch_under_a_branch_group_is_refused() {
 }
 
 #[test]
+fn moving_a_group_or_a_declaration_under_a_branch_group_is_refused() {
+    let t = tree(vec![
+        declared(group("g", vec![leaf("c", Status::Open)])),
+        group("h", vec![leaf("d", Status::Open)]),
+        declared(leaf("e", Status::Open)),
+    ]);
+    assert_eq!(
+        refusal(move_task(&t, &ctx(), &id_of(&t, "h"), &id_of(&t, "g"))),
+        "branch-owning groups do not nest: h is a group under g"
+    );
+    assert_eq!(
+        refusal(move_task(&t, &ctx(), &id_of(&t, "e"), &id_of(&t, "g"))),
+        "branch-owning groups do not nest: e is a group under g"
+    );
+}
+
+#[test]
 fn a_branch_group_has_no_todos() {
     let t = tree(vec![declared(group("g", vec![leaf("c", Status::Open)]))]);
     assert_eq!(

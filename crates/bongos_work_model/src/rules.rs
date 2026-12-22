@@ -377,12 +377,34 @@ pub fn check_group_branch(
     file: &TaskFile,
     gains_child: bool,
 ) -> Result<(), Refusal> {
-    let task = place.task;
-    let slug = task.slug.as_str();
     let above = place
         .ancestors
         .iter()
+        .copied()
         .find(|ancestor| groups::is_branch_group(ancestor));
+    check_group_branch_below(place.task, file, gains_child, above)
+}
+
+/// [`check_group_branch`] for the task at `place` as it would be moved under `parent`: its
+/// ancestors become `parent` and the ancestors of `parent`.
+pub fn check_group_branch_moved(
+    place: &Place,
+    file: &TaskFile,
+    parent: &Place,
+) -> Result<(), Refusal> {
+    let above = std::iter::once(parent.task)
+        .chain(parent.ancestors.iter().copied())
+        .find(|ancestor| groups::is_branch_group(ancestor));
+    check_group_branch_below(place.task, file, false, above)
+}
+
+fn check_group_branch_below(
+    task: &Task,
+    file: &TaskFile,
+    gains_child: bool,
+    above: Option<&Task>,
+) -> Result<(), Refusal> {
+    let slug = task.slug.as_str();
     if file.group_branch.is_none() {
         if let (true, Some(above)) = (gains_child || !task.children.is_empty(), above) {
             return Err(group_branch_nested(slug, &above.slug));
