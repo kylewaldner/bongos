@@ -104,7 +104,15 @@ impl StopFacts {
     }
 
     /// Why only a person can act on this stop, or `None` for a plain task failure.
-    pub fn person_must_act(&self) -> Option<&'static str> {
+    ///
+    /// `unattended_approvals` is the hosted setting `approvals.unattended`. While it is on, every
+    /// gate closes by policy, so a question with no default (stop item
+    /// `question-with-no-default`) no longer needs a person and answers `None`. The only gate
+    /// waits still open are explicit `ask` rules or unreadable rules, which fail closed, so gate
+    /// waits stay person-only, as do secrets, purchases, the protected section and hosted
+    /// declarations. With it off every answer is the same as before. A third fix round
+    /// (`fix-rounds`) is never person-only, on or off.
+    pub fn person_must_act(&self, unattended_approvals: bool) -> Option<&'static str> {
         let stop_item = match &self.source {
             StopSource::Deferred { stop_item } => stop_item.as_deref(),
             _ => None,
@@ -115,7 +123,9 @@ impl StopFacts {
             Some("a secret or a purchase")
         } else if is(PROTECTED_REASONS) {
             Some("the protected section or a hosted declaration")
-        } else if stop_item == Some(ITEM_QUESTION_WITH_NO_DEFAULT) || is(GATE_REASONS) {
+        } else if (!unattended_approvals && stop_item == Some(ITEM_QUESTION_WITH_NO_DEFAULT))
+            || is(GATE_REASONS)
+        {
             Some("an approval, a gate or a question with no default")
         } else {
             None

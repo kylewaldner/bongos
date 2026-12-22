@@ -345,10 +345,17 @@ impl HealContext {
         let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
         let mut budgets = BTreeMap::new();
         for project in projects {
-            let settings = bongos_lanes::github_host::last_hosted_settings(&project, cx)
-                .map(|hosted| hosted.self_healing)
-                .unwrap_or_default();
-            if let Some(budget) = bongos_lanes::github_host::heal_budget(&project, &settings, cx) {
+            let hosted = bongos_lanes::github_host::last_hosted_settings(&project, cx);
+            let unattended_approvals = hosted
+                .as_ref()
+                .is_some_and(|hosted| hosted.approvals.unattended);
+            let settings = hosted.map(|hosted| hosted.self_healing).unwrap_or_default();
+            if let Some(budget) = bongos_lanes::github_host::heal_budget(
+                &project,
+                &settings,
+                unattended_approvals,
+                cx,
+            ) {
                 let shared: SharedHealBudget = Arc::new(Mutex::new(budget));
                 budgets.insert(project, (settings, shared));
             }

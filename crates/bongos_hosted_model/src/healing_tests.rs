@@ -60,9 +60,12 @@ fn the_signature_follows_the_four_facts_only() {
 #[test]
 fn only_a_person_can_answer_these_stops() {
     let secret = facts("wf", "t", "missing_secret", "environment");
-    assert_eq!(secret.person_must_act(), Some("a secret or a purchase"));
+    assert_eq!(
+        secret.person_must_act(false),
+        Some("a secret or a purchase")
+    );
     let label = facts("wf", "t", "missing secret", "environment");
-    assert_eq!(label.person_must_act(), Some("a secret or a purchase"));
+    assert_eq!(label.person_must_act(false), Some("a secret or a purchase"));
     let item = |name: &str| StopFacts {
         source: StopSource::Deferred {
             stop_item: Some(name.into()),
@@ -70,37 +73,96 @@ fn only_a_person_can_answer_these_stops() {
         ..plain()
     };
     assert_eq!(
-        item("secret").person_must_act(),
+        item("secret").person_must_act(false),
         Some("a secret or a purchase")
     );
     let protected = "the protected section or a hosted declaration";
     assert_eq!(
-        facts("wf", "t", "protected_path", "task").person_must_act(),
+        facts("wf", "t", "protected_path", "task").person_must_act(false),
         Some(protected)
     );
     assert_eq!(
-        facts("wf", "t", "protected path touched", "task").person_must_act(),
+        facts("wf", "t", "protected path touched", "task").person_must_act(false),
         Some(protected)
     );
     let approval = "an approval, a gate or a question with no default";
     assert_eq!(
-        item("question-with-no-default").person_must_act(),
+        item("question-with-no-default").person_must_act(false),
         Some(approval)
     );
     assert_eq!(
-        facts("wf", "t", "gate_cancelled", "task").person_must_act(),
+        facts("wf", "t", "gate_cancelled", "task").person_must_act(false),
         Some(approval)
     );
-    assert_eq!(item("deletions").person_must_act(), None);
-    assert_eq!(plain().person_must_act(), None);
+    assert_eq!(item("deletions").person_must_act(false), None);
+    assert_eq!(plain().person_must_act(false), None);
     assert_eq!(
         StopFacts {
             source: StopSource::Deferred { stop_item: None },
             ..plain()
         }
-        .person_must_act(),
+        .person_must_act(false),
         None
     );
+}
+
+#[test]
+fn unattended_approvals_free_only_the_question_with_no_default() {
+    let item = |name: &str| StopFacts {
+        source: StopSource::Deferred {
+            stop_item: Some(name.into()),
+        },
+        ..plain()
+    };
+    let secret = "a secret or a purchase";
+    let protected = "the protected section or a hosted declaration";
+    let approval = "an approval, a gate or a question with no default";
+    // On: the question with no default answers itself.
+    assert_eq!(item("question-with-no-default").person_must_act(true), None);
+    // On: everything else a person alone can answer stays person-only.
+    assert_eq!(
+        facts("wf", "t", "missing_secret", "environment").person_must_act(true),
+        Some(secret)
+    );
+    assert_eq!(item("secret").person_must_act(true), Some(secret));
+    assert_eq!(
+        facts("wf", "t", "protected_path", "task").person_must_act(true),
+        Some(protected)
+    );
+    assert_eq!(
+        facts("wf", "t", "gate_cancelled", "task").person_must_act(true),
+        Some(approval)
+    );
+    assert_eq!(
+        facts("wf", "t", "gate wait", "task").person_must_act(true),
+        Some(approval)
+    );
+    // Off: as before.
+    assert_eq!(
+        item("question-with-no-default").person_must_act(false),
+        Some(approval)
+    );
+    assert_eq!(item("secret").person_must_act(false), Some(secret));
+    assert_eq!(
+        facts("wf", "t", "protected_path", "task").person_must_act(false),
+        Some(protected)
+    );
+    assert_eq!(
+        facts("wf", "t", "gate_cancelled", "task").person_must_act(false),
+        Some(approval)
+    );
+}
+
+#[test]
+fn a_third_fix_round_is_never_person_only() {
+    let rounds = StopFacts {
+        source: StopSource::Deferred {
+            stop_item: Some("fix-rounds".into()),
+        },
+        ..plain()
+    };
+    assert_eq!(rounds.person_must_act(false), None);
+    assert_eq!(rounds.person_must_act(true), None);
 }
 
 #[test]
@@ -158,7 +220,7 @@ fn a_sink_files_a_stop() {
                 id: stop.signature(),
                 item: "fixes#1".into(),
                 new: self.0 == 1,
-                person: stop.person_must_act().is_some(),
+                person: stop.person_must_act(false).is_some(),
                 stops: self.0,
             })
         }

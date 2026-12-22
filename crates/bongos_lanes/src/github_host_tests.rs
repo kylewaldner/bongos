@@ -1667,7 +1667,7 @@ mod stop_facts {
             facts.evidence.as_deref(),
             Some(format!("hosted/evidence-{RUN}").as_str())
         );
-        assert_eq!(facts.person_must_act(), None);
+        assert_eq!(facts.person_must_act(false), None);
     }
 
     #[test]
@@ -1680,23 +1680,23 @@ mod stop_facts {
             }
         );
         assert_eq!(facts.reason, "blocked");
-        assert_eq!(facts.person_must_act(), None);
+        assert_eq!(facts.person_must_act(false), None);
         assert!(facts.evidence.is_some());
     }
 
     #[test]
     fn a_missing_secret_is_for_a_person() {
         let facts = stop_facts_of("task-1", &blocked("secret", None)).unwrap();
-        assert_eq!(facts.person_must_act(), Some("a secret or a purchase"));
+        assert_eq!(facts.person_must_act(false), Some("a secret or a purchase"));
         let named = stop_facts_of("task-1", &failed(FailureReason::MissingSecret)).unwrap();
-        assert_eq!(named.person_must_act(), Some("a secret or a purchase"));
+        assert_eq!(named.person_must_act(false), Some("a secret or a purchase"));
     }
 
     #[test]
     fn a_question_with_no_default_is_for_a_person() {
         let facts = stop_facts_of("task-1", &blocked("question-with-no-default", None)).unwrap();
         assert_eq!(
-            facts.person_must_act(),
+            facts.person_must_act(false),
             Some("an approval, a gate or a question with no default")
         );
     }
@@ -1774,7 +1774,7 @@ mod held_by_fix {
                 id: format!("fixes#4.{}", filed.len()),
                 item: "fixes#4".to_string(),
                 new: filed.len() == 1,
-                person: stop.person_must_act().is_some(),
+                person: stop.person_must_act(false).is_some(),
                 stops: filed.len() as u32,
             })
         }
@@ -1955,7 +1955,7 @@ mod held_by_fix {
             fails: false,
         };
         let done = give_back(&remote, FailureReason::MissingSecret, Some(sink), cx);
-        assert!(filed.lock().unwrap()[0].person_must_act().is_some());
+        assert!(filed.lock().unwrap()[0].person_must_act(false).is_some());
         assert!(matches!(
             done.released,
             Some((_, Release::HeldByFix { .. }))
