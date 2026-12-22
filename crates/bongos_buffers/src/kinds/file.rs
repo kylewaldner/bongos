@@ -353,6 +353,56 @@ fn item_added(
     live::adopt_view(id, entity, &pane, item.boxed_clone(), window, cx);
 }
 
+/// Registers `buffer`, which no pane shows, as a hidden file buffer of `workspace`'s project, the
+/// way a session restore brings one back; a new view puts its cursor at `cursor_offset`. A buffer
+/// with unsaved changes gets a hidden held view in `pane`'s window (`pane` does not hold it), so
+/// quitting asks about it. Returns the entry the buffer already has, when it has one.
+pub(crate) fn register_hidden(
+    workspace: &Entity<Workspace>,
+    pane: &Entity<workspace::Pane>,
+    buffer: Entity<Buffer>,
+    cursor_offset: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<BufferId> {
+    let known = cx
+        .try_global::<FileBuffers>()?
+        .ids
+        .get(&buffer.entity_id())
+        .copied();
+    if let Some(id) = known
+        && LiveBuffers::global(cx).is_some_and(|registry| registry.read(cx).kind(id).is_some())
+    {
+        return Some(id);
+    }
+    let project = workspace.read(cx).project().clone();
+    let dirty = buffer.read(cx).is_dirty();
+    let kind = Rc::new(FileBuffer {
+        project: project.downgrade(),
+        state: Rc::new(RefCell::new(FileState::Parsed {
+            buffer: buffer.clone(),
+            editor: WeakEntity::new_invalid(),
+            restore_cursor: Some(cursor_offset),
+        })),
+    });
+    let weak = Rc::downgrade(&kind);
+    let id = live::register(kind.clone(), Some(project.downgrade()), cx)?;
+    let files = cx.global_mut::<FileBuffers>();
+    files.kinds.retain(|_, kind| kind.strong_count() > 0);
+    files.kinds.insert(id, weak);
+    files.ids.insert(buffer.entity_id(), id);
+    if dirty && let Some(view) = kind.new_view(workspace, window, cx) {
+        live::adopt_view(id, workspace, pane, view, window, cx);
+    }
+    Some(id)
+}
+
+/// The buffer of file buffer `id`, while it is parsed.
+#[cfg(test)]
+pub(crate) fn buffer_of(id: BufferId, cx: &App) -> Option<Entity<Buffer>> {
+    file_kind(id, cx)?.buffer()
+}
+
 fn file_kind(id: BufferId, cx: &App) -> Option<Rc<FileBuffer>> {
     cx.try_global::<FileBuffers>()?.kinds.get(&id)?.upgrade()
 }
