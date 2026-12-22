@@ -1653,6 +1653,41 @@ pub struct GithubLanesSettingsContent {
     ///
     /// Default: true
     pub fan_out: Option<bool>,
+    /// The headless setup of a hosted project.
+    pub setup: Option<GithubLanesSetupSettingsContent>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct GithubLanesSetupSettingsContent {
+    /// Whether the setup runs without a window.
+    ///
+    /// Default: false
+    pub headless: Option<bool>,
+    /// How many times a call to the forge is tried before the setup gives up.
+    ///
+    /// Default: 3
+    pub api_attempts: Option<u32>,
+    /// Seconds one call to the forge may take.
+    ///
+    /// Default: 30
+    pub api_timeout_seconds: Option<u32>,
+    /// Seconds the setup waits for the generated files to appear in the repository.
+    ///
+    /// Default: 600
+    pub files_wait_seconds: Option<u32>,
+    /// Seconds the setup waits for the verification run to finish.
+    ///
+    /// Default: 600
+    pub verify_wait_seconds: Option<u32>,
+    /// Seconds between two polls while the setup waits.
+    ///
+    /// Default: 10
+    pub poll_seconds: Option<u32>,
+    /// Seconds the setup waits for the handoff statement.
+    ///
+    /// Default: 900
+    pub handoff_statement_seconds: Option<u32>,
 }
 
 #[with_fallible_options]
