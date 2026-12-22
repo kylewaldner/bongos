@@ -564,6 +564,16 @@ impl WorkflowEngine {
         }
     }
 
+    /// The master commit project `project_id` has unattended approvals switched on at; `None`
+    /// while they are off.
+    pub fn unattended_approvals(&self, project_id: &str) -> Option<String> {
+        self.unattended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(project_id)
+            .cloned()
+    }
+
     /// What the runner reads from the app (the [`AppRunner`]'s inputs for an engine made by
     /// [`WorkflowEngine::new`]).
     pub fn runner_inputs(&self) -> &RunnerInputs {
