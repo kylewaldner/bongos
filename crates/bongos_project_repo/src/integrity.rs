@@ -398,6 +398,7 @@ impl ProjectRepo {
             squashed_without_amendments: false,
             patch_id_matches: false,
             weaker: None,
+            unattended_setting: None,
         });
         Ok(match state {
             LandingState::PreFeature => ApproverState::PreFeature,

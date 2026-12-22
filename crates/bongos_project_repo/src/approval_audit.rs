@@ -21,6 +21,7 @@ use bongos_approvals_model::{
     SignedApproval, SignedGrant, TrustedApprovers, UnverifiedReason, WeakerReason, claimed,
     classify, covers, from_trailer, has_format_trailer, parse_trailer_text, verify_grant,
 };
+use bongos_project_repo_model::hosted_approvals::{UNATTENDED_LINE, unattended_approvals};
 use bongos_project_repo_model::parse_trailers;
 use chrono::{DateTime, Utc};
 
@@ -73,6 +74,7 @@ pub struct ApprovalAudit {
     pub failing: usize,
     pub weaker: usize,
     pub automatic: usize,
+    pub unattended: usize,
     pub pre_feature: usize,
     /// The walk was cancelled before its last landing: `landings` holds those judged before.
     pub cancelled: bool,
@@ -85,6 +87,7 @@ impl ApprovalAudit {
             LandingState::Ok => {}
             LandingState::Weaker { .. } => self.weaker += 1,
             LandingState::Automatic => self.automatic += 1,
+            LandingState::Unattended => self.unattended += 1,
             LandingState::PreFeature => self.pre_feature += 1,
             LandingState::Failing { .. } => self.failing += 1,
         }
@@ -102,6 +105,7 @@ impl ApprovalAudit {
             (self.failing, "failing"),
             (self.weaker, "weaker"),
             (self.automatic, "automatic"),
+            (self.unattended, "unattended"),
             (self.pre_feature, "pre-feature"),
         ] {
             if count > 0 {
@@ -652,6 +656,12 @@ impl ProjectRepo {
         } else {
             true
         };
+        let unattended_setting = match evidence.as_ref().and_then(|e| e.approval.as_ref()) {
+            Some(LandedApproval::Automatic { line }) if line.starts_with(UNATTENDED_LINE) => {
+                Some(self.unattended_on_at_parent(&landing.commit).await)
+            }
+            _ => None,
+        };
         let state = classify(&AuditInput {
             evidence: evidence.clone(),
             landed_at,
@@ -663,8 +673,29 @@ impl ProjectRepo {
             squashed_without_amendments,
             patch_id_matches,
             weaker: judged.weaker,
+            unattended_setting,
         });
         entry(state, judged.approvers)
+    }
+
+    /// Whether unattended approvals were on in the settings file at the first parent of `commit`
+    /// (the master the landing started from). A commit with no parent, a file that is missing or
+    /// a git read that fails leaves it off.
+    async fn unattended_on_at_parent(&self, commit: &str) -> bool {
+        let repository = &self.location.repository;
+        let Ok(parents) = self.git.parents_of(repository, commit).await else {
+            return false;
+        };
+        let Some(parent) = parents.first() else {
+            return false;
+        };
+        let object = format!("{parent}:definitions/github/github.toml");
+        let text = match self.git.cat_file_batch(repository, &[object]).await {
+            Ok(mut contents) => contents.pop().flatten(),
+            Err(_) => return false,
+        };
+        let text = text.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        unattended_approvals(text.as_deref()).on
     }
 
     /// Judges the approval `evidence` records for `landing` at its landing time.

@@ -111,6 +111,18 @@ pub fn render_with_caveat(audit: &ApprovalAudit, caveat: Option<&str>) -> String
             }
         }
     }
+    if audit.unattended > 0 {
+        let _ = writeln!(text, "\nUnattended approvals ({})", audit.unattended);
+        for landing in &audit.landings {
+            if landing.state == LandingState::Unattended {
+                let _ = writeln!(
+                    text,
+                    "{}",
+                    plain_line(landing, "approved by the unattended approvals setting")
+                );
+            }
+        }
+    }
     if audit.pre_feature > 0 {
         let _ = writeln!(text, "\n{PRE_FEATURE_HEADING} ({})", audit.pre_feature);
         for landing in &audit.landings {
@@ -248,6 +260,7 @@ pub fn dump_text(audit: &ApprovalAudit, now: DateTime<Utc>) -> String {
                 LandingState::Ok => ("ok", "", ""),
                 LandingState::Weaker { reason } => ("weaker", "", reason.as_str()),
                 LandingState::Automatic => ("automatic", "", ""),
+                LandingState::Unattended => ("unattended", "", ""),
                 LandingState::PreFeature => ("pre-feature", "", ""),
                 LandingState::Failing { claimed, reason } => {
                     ("failing", claimed.as_str(), reason.as_str())
@@ -313,6 +326,7 @@ mod tests {
             audit.checked += 1;
             match &state {
                 LandingState::Ok | LandingState::Automatic => {}
+                LandingState::Unattended => audit.unattended += 1,
                 LandingState::Weaker { .. } => audit.weaker += 1,
                 LandingState::PreFeature => audit.pre_feature += 1,
                 LandingState::Failing { .. } => audit.failing += 1,
