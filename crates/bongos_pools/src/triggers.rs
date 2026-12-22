@@ -51,6 +51,7 @@ use bongos_engine_host::{
     DrainChoice, EngineAccess, EngineAccesses, EngineHostProcess, HandoverRequest, HostCommand,
     LanesVerb, ProgramSpawner, default_host_log_path, start_handover,
 };
+use bongos_hosted_model::healing::{StopFacts, StopFired, StopSource};
 use bongos_lanes::{
     JobEngine, LanesPayload, LanesSettings, LocationInputs, OFF_MESSAGE as LANES_OFF_MESSAGE,
     PROJECT_UNATTENDED, Problem, WindowLanes,
@@ -2686,4 +2687,98 @@ impl Triggers {
             },
         );
     }
+}
+
+/// The text one source of a halt or alert trigger gives for `stop`: `literal:<text>` is the text
+/// and `run.<fact>` the fact of the stop (`Ok(None)` when the stop does not know it). Any other
+/// source is refused.
+pub fn stop_source_text(
+    trigger: &str,
+    name: &str,
+    source: &str,
+    stop: &StopFacts,
+) -> Result<Option<String>, String> {
+    if let Some(text) = source.strip_prefix("literal:") {
+        return Ok(Some(text.to_string()));
+    }
+    Ok(match source {
+        "run.id" => stop.run.clone(),
+        "run.workflow" => stop.workflow.clone(),
+        "run.task" => stop.task.clone(),
+        "run.failure" => Some(stop.reason.clone()),
+        "run.class" => Some(stop.class.clone()),
+        "run.signature" => Some(stop.signature()),
+        "run.evidence" => stop.evidence.clone(),
+        _ => {
+            return Err(format!(
+                "trigger {trigger}: `{name}` reads \"{source}\"; a halt or alert trigger sets only \
+                 literal:<text> and run.<fact>"
+            ));
+        }
+    })
+}
+
+/// Whether the trigger `on` fires for `stop`: a halt trigger for a lane stop (a halt or a
+/// deferral), an alert trigger for a watcher's alert (and, with a `watcher`, only for that one).
+fn fires_for(on: &On, stop: &StopFacts) -> bool {
+    match (on, &stop.source) {
+        (On::Halt, StopSource::Halt | StopSource::Deferred { .. }) => true,
+        (On::Alert { watcher }, StopSource::Watcher(name)) => {
+            watcher.as_ref().is_none_or(|wanted| wanted == name)
+        }
+        _ => false,
+    }
+}
+
+/// Fires the halt and alert triggers of `decls` that match `stop`: each reads its `fields`,
+/// `before` and `after` sources against the stop and pushes one item, through the de-duplicating
+/// push, onto the queue its push names, so a second stop with the same signature folds into the
+/// live item. Files only to those queues; with no matching trigger it does nothing. A trigger
+/// whose push is refused ends the call with its error; the ones before it have fired.
+pub async fn fire_stop(
+    decls: &[TriggerDecl],
+    queues: &crate::queues::Queues,
+    stop: &StopFacts,
+) -> Result<Vec<StopFired>, String> {
+    let mut fired = Vec::new();
+    for decl in decls.iter().filter(|decl| fires_for(&decl.on, stop)) {
+        let Action::Push {
+            queue,
+            fields,
+            before,
+            after,
+        } = &decl.action
+        else {
+            continue;
+        };
+        let mut pushed_fields = BTreeMap::new();
+        for (name, source) in fields {
+            if let Some(text) = stop_source_text(&decl.name, name, source, stop)? {
+                pushed_fields.insert(name.clone(), text);
+            }
+        }
+        let links = |sources: &[String]| -> Result<Vec<String>, String> {
+            let mut out = Vec::new();
+            for source in sources {
+                out.extend(stop_source_text(&decl.name, "link", source, stop)?);
+            }
+            Ok(out)
+        };
+        let links = crate::queue_links::Links {
+            before: links(before)?,
+            after: links(after)?,
+            stopped: false,
+        };
+        let by = format!("trigger {}", decl.name);
+        let pushed = queues
+            .push_shared_folding(queue, pushed_fields, None, links, &by)
+            .await
+            .map_err(|refused| format!("trigger {}: {refused}", decl.name))?;
+        fired.push(StopFired {
+            trigger: decl.name.clone(),
+            item: format!("{}#{}", pushed.item.queue, pushed.item.seq),
+            folded: pushed.folded,
+        });
+    }
+    Ok(fired)
 }

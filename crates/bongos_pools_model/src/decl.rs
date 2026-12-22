@@ -51,8 +51,8 @@ pub const RUN_SOURCES: &[&str] = &[
     "run.evidence",
 ];
 
-/// Whether halt and alert triggers are accepted outside tests. Step 21 makes them fire and flips it.
-const STOP_TRIGGERS_AVAILABLE: bool = false;
+/// Whether halt and alert triggers are accepted outside tests: they fire now.
+const STOP_TRIGGERS_AVAILABLE: bool = true;
 
 /// What parsing a declaration file yields: the declarations and the problems found on the way.
 #[derive(Debug, Clone, PartialEq)]
