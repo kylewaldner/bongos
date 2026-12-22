@@ -486,10 +486,6 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `RunView` | `g` | `workflow::ToggleGraph` |
 | `RunView` | `l` | `workflow::OpenLogs` |
 | `RunView` | `v` | `workflow::Revise` |
-| `RunsPanel` | `a` | `workflow::Approve` |
-| `RunsPanel` | `enter` | `workflow::OpenLogs` |
-| `RunsPanel` | `l` | `workflow::OpenLogs` |
-| `RunsPanel` | `v` | `workflow::Revise` |
 | `ScratchList` | `d` | `scratch::Delete` |
 | `ScratchList` | `down` | `menu::SelectNext` |
 | `ScratchList` | `end` | `menu::SelectLast` |
@@ -513,8 +509,6 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `TaskDetailView` | `r` | `task::RunCheck` |
 | `TaskDetailView` | `s` | `task_detail::ToggleSources` |
 | `TaskDetailView` | `x` | `task::RunChecks` |
-| `WorkPanel` | `^` | `work::Up` |
-| `WorkPanel` | `tab` | `work::ToggleRow` |
 
 - **Your `keymap.json`.** It loads last, so a binding of yours wins over every profile at the same context depth.
 - **Linux exceptions.** Under VS Code the Linux and macOS keymaps bind the same commands, with `ctrl` read as `cmd`; these are the differences, because Linux terminals and window managers reserve some chords:

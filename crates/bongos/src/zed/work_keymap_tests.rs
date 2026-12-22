@@ -338,7 +338,7 @@ async fn work_panel_keys(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for (default, emacs) in [LINUX, MACOS] {
         let (keymap, _) = load(&[default, emacs], cx);
-        let panel = ["Workspace", "Dock", "WorkPanel"];
+        let panel = ["Workspace", "major_mode=work-mode"];
         let (names, pending) = resolve(&keymap, "tab", &panel);
         assert_eq!(names.first(), Some(&"work::ToggleRow"), "{emacs}");
         assert!(!pending);
@@ -539,4 +539,63 @@ async fn task_detail_view_keys(cx: &mut TestAppContext) {
             Some(&"task::RunChecks")
         );
     }
+}
+
+fn keymap_assets() -> Vec<std::path::PathBuf> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("read the keymaps directory") {
+            let path = entry.expect("directory entry").path();
+            if path.is_dir() {
+                walk(&path, out);
+            } else if path.extension().is_some_and(|ext| ext == "json") {
+                out.push(path);
+            }
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps");
+    let mut out = Vec::new();
+    walk(&root, &mut out);
+    out
+}
+
+#[test]
+fn no_keymap_names_the_work_or_runs_panel_context() {
+    let files = keymap_assets();
+    assert!(!files.is_empty());
+    for path in files {
+        let text = std::fs::read_to_string(&path).expect("read keymap");
+        for name in ["WorkPanel", "RunsPanel"] {
+            assert!(
+                !text.contains(name),
+                "{} still names the {name} context",
+                path.display()
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn moved_work_and_runs_rows_resolve_in_their_buffers(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for (default, emacs) in [LINUX, MACOS] {
+        let (keymap, _) = load(&[default, emacs], cx);
+        for (input, context, action) in [
+            ("tab", "major_mode=work-mode", "work::ToggleRow"),
+            ("^", "major_mode=work-mode", "work::Up"),
+            ("a", "major_mode=runs-mode", "workflow::Approve"),
+            ("enter", "major_mode=runs-mode", "workflow::OpenLogs"),
+            ("l", "major_mode=runs-mode", "workflow::OpenLogs"),
+            ("v", "major_mode=runs-mode", "workflow::Revise"),
+        ] {
+            let (names, _) = resolve(&keymap, input, &["Workspace", "Pane", context]);
+            assert_eq!(names.first(), Some(&action), "{emacs}: {context} {input}");
+        }
+    }
+}
+
+#[test]
+fn the_keybindings_page_names_no_panel_contexts() {
+    let page = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/keybindings.md");
+    let text = std::fs::read_to_string(page).expect("read docs/keybindings.md");
+    assert!(!text.contains("WorkPanel") && !text.contains("RunsPanel"));
 }

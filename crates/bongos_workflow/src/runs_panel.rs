@@ -535,7 +535,15 @@ impl Render for RunsPanel {
         };
         v_flex()
             .id("runs-panel")
-            .key_context("RunsPanel")
+            .key_context({
+                let mut context = gpui::KeyContext::new_with_defaults();
+                bongos_buffers_core::modes::apply(
+                    &mut context,
+                    &bongos_buffers_model::ModeName::new(crate::surface::RUNS_MODE),
+                    &[],
+                );
+                context
+            })
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| this.select_offset(1, cx)))
             .on_action(

@@ -616,7 +616,15 @@ impl Render for WorkPanel {
         };
         v_flex()
             .id("work-panel")
-            .key_context("WorkPanel")
+            .key_context({
+                let mut context = gpui::KeyContext::new_with_defaults();
+                bongos_buffers_core::modes::apply(
+                    &mut context,
+                    &bongos_buffers_model::ModeName::new(crate::surface::WORK_MODE),
+                    &[],
+                );
+                context
+            })
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(Self::select_next))
             .on_action(cx.listener(Self::select_previous))
