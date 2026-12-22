@@ -271,6 +271,50 @@ fn a_task_started_while_the_change_waits_is_refused() {
 }
 
 #[test]
+fn a_nested_group_branch_is_refused_and_a_project_without_one_lands_unchanged() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let author = copy_author();
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&copy, "gamma", "c1");
+    let LandingResult::Checked { results, .. } = check_only(&repo, &copy) else {
+        panic!("expected check results");
+    };
+    assert!(
+        results
+            .iter()
+            .any(|result| result.check == "group-branches" && result.outcome == CheckOutcome::Pass),
+        "{results:?}"
+    );
+
+    // A branch on the top group and on a task below it.
+    let branch = "\n[group_branch]\nname = \"feature\"\n";
+    write_definition(
+        &copy,
+        "task.toml",
+        &format!(
+            "{}{branch}",
+            crate::test_support::definition_toml("g1", "Invoicing", "other", &[])
+        ),
+    );
+    write_definition(
+        &copy,
+        "tasks/report/task.toml",
+        &format!(
+            "{}{branch}",
+            crate::test_support::definition_toml("l2", "Report", "other", &[])
+        ),
+    );
+    let reasons = refusals(land(&repo, &copy, &author));
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.starts_with("group-branches:")),
+        "{reasons:?}"
+    );
+}
+
+#[test]
 fn a_secret_pattern_in_changed_text_is_refused_without_quoting_it() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);

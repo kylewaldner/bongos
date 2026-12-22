@@ -138,7 +138,7 @@ fn a_landing_is_one_squashed_commit_with_subject_body_and_trailers() {
         trailer(&message, "Bongos-Checks").as_deref(),
         Some(
             "schema=pass, no-state=pass, no-cycle=pass, references=pass, \
-             started-unchanged=pass, size-and-kind=pass, secrets=pass, \
+             started-unchanged=pass, group-branches=pass, size-and-kind=pass, secrets=pass, \
              protected-changes=pass, hosted-protected=pass, release-pin=pass, declarations-valid=pass, approval=pass"
         )
     );
