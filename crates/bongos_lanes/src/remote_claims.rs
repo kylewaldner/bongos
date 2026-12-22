@@ -1814,9 +1814,9 @@ pub async fn release(
     if class.is_some() {
         ClaimNotes::clear_class(engine, task);
     }
-    if held_by.is_some() {
-        ClaimNotes::clear_held_by(engine, task);
-    }
+    // A hold set for this release is forgotten with it, read or not: one shadowed by a note or a
+    // class set after it never reaches a later release.
+    ClaimNotes::clear_held_by(engine, task);
     Ok(matches!(outcome, SwapOutcome::Written(_)))
 }
 

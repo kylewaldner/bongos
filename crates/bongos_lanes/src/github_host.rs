@@ -304,9 +304,39 @@ pub type PassWatchFactory =
 
 /// The queues whose records the dispatcher pass reads for the links of their fixes, given the
 /// lane table and the hosted kinds: the queues those kinds pull while `queues.links` is on, none
-/// while it is off (then the pass reads no queue record and plans as it did without links).
-pub type PassQueuesFactory =
-    Rc<dyn Fn(&bongos_lanes_model::LaneTable, &[String], &mut App) -> Vec<String>>;
+/// while it is off (then the pass reads no queue record and plans as it did without links); and,
+/// given the `[self_healing]` table, the fix queue while self-healing is on, for the health step
+/// to release the records its ended items hold.
+pub type PassQueuesFactory = Rc<
+    dyn Fn(
+        &bongos_lanes_model::LaneTable,
+        &[String],
+        &bongos_hosted_model::SelfHealing,
+        &mut App,
+    ) -> PassQueueNames,
+>;
+
+/// The queues the dispatcher pass reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PassQueueNames {
+    /// The queues whose fixes' links the plan follows; empty while `queues.links` is off.
+    pub links: Vec<String>,
+    /// The fix queue, read for the health step while self-healing is on; `None` while it is off.
+    pub fix: Option<String>,
+}
+
+impl PassQueueNames {
+    /// Every queue the pass reads, each once.
+    pub fn read(&self) -> Vec<String> {
+        let mut names = self.links.clone();
+        if let Some(fix) = &self.fix
+            && !names.contains(fix)
+        {
+            names.push(fix.clone());
+        }
+        names
+    }
+}
 
 /// Builds the sink a stopped hosted run is filed through, for the project with id `project`
 /// under its `[self_healing]` table (the pools crate, which sits above this one, owns the queues
@@ -2339,6 +2369,40 @@ struct HostHealth {
     /// The sink the step's stops are filed through; `None` while self-healing is off or no sink
     /// can be made, and then no stop is filed.
     sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    /// How a release of a held record retries a lost swap, and the executor it waits on.
+    retry: RetryPolicy,
+    executor: gpui::BackgroundExecutor,
+}
+
+/// The items of a fix queue's record `body` that ended (`Done` or `Closed`), each named
+/// `<queue>#<seq>` with the evidence records its stops name, less any that an item of the queue
+/// that has not ended also names (that evidence is still in use, so it is never deleted).
+pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
+    use bongos_pools_model::ItemState;
+    let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
+    let evidence_of = |item: &bongos_pools_model::Item| -> Vec<String> {
+        item.healing
+            .iter()
+            .flat_map(|healing| &healing.stops)
+            .filter_map(|stop| stop.evidence.clone())
+            .collect()
+    };
+    let (ended, open): (Vec<_>, Vec<_>) = view
+        .items
+        .into_iter()
+        .map(|entry| entry.item)
+        .partition(|item| matches!(item.state, ItemState::Done | ItemState::Closed));
+    let in_use: BTreeSet<String> = open.iter().flat_map(evidence_of).collect();
+    Ok(ended
+        .iter()
+        .map(|item| bongos_hosted::health::EndedItem {
+            name: bongos_pools_model::links::item_name(item),
+            evidence: evidence_of(item)
+                .into_iter()
+                .filter(|path| !in_use.contains(path))
+                .collect(),
+        })
+        .collect())
 }
 
 /// Reads `keys` from the remote itself, blocking the calling thread.
@@ -2453,6 +2517,26 @@ impl HealthSeams for HostHealth {
             Some(sink) => sink.file(facts),
             None => Err("no stop sink".to_string()),
         }
+    }
+
+    fn ended_items(
+        &mut self,
+        _queue: &str,
+        body: &str,
+    ) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
+        ended_items_of(body)
+    }
+
+    fn release_held(&mut self, task: &str, item: &str) -> Result<bool, String> {
+        let waiter = crate::remote_claims::ExecutorWaiter::new(self.executor.clone());
+        smol::block_on(crate::remote_claims::release_held(
+            &*self.state,
+            &bongos_lanes_model::TaskId::new(task.to_string()),
+            item,
+            self.retry,
+            &waiter,
+        ))
+        .map_err(|error| error.to_string())
     }
 
     fn expired_locks(
@@ -3081,6 +3165,8 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 targets,
                 project: project.clone(),
                 sink: health_sink,
+                retry: remote.retry,
+                executor: cx.background_executor().clone(),
             },
             merged: HostMerged {
                 enabled: merged_enabled,
@@ -3091,11 +3177,21 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let view_settings = loaded.hosted.clone();
         let view_kinds = kinds.clone();
         // The queues whose fixes' links the plan follows: none while `queues.links` is off.
-        let queue_names = cx.update(|cx| {
-            let factory = cx.try_global::<HostedHooks>()?.pass_queues.clone()?;
-            Some(factory(&lanes.table, &kinds, cx))
-        });
-        let queues = HostedQueues::new(queue_names.unwrap_or_default(), &lanes.table, &kinds);
+        // The fix queue is read too while self-healing is on, for the health step's releases; the
+        // plan follows the links of the link queues alone.
+        let queue_names = cx
+            .update(|cx| {
+                let factory = cx.try_global::<HostedHooks>()?.pass_queues.clone()?;
+                Some(factory(
+                    &lanes.table,
+                    &kinds,
+                    &loaded.hosted.self_healing,
+                    cx,
+                ))
+            })
+            .unwrap_or_default();
+        let read_queues = queue_names.read();
+        let queues = HostedQueues::new(queue_names.links, &lanes.table, &kinds);
         let fix_lines = queues.lines.clone();
         let explain = hosted_explain(
             lanes,
@@ -3118,7 +3214,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             repo: slug,
             git_ref: String::new(),
             call,
-            queues: queues.names,
+            queues: read_queues,
         };
         let state = PassState {
             state: remote.state.clone(),

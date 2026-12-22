@@ -2736,6 +2736,29 @@ async fn a_release_writes_the_seams_note_in_one_swap_and_a_success_clears_it(
 }
 
 #[gpui::test]
+async fn a_hold_shadowed_by_a_note_set_after_it_is_forgotten_with_the_release(
+    _cx: &mut TestAppContext,
+) {
+    let _notes = ClaimNotes::scoped();
+    let remote = Arc::new(FakeRemote::default());
+    claim_on(&remote, &hosted(1, &["t1"], "r1")).await;
+    ClaimNotes::set_held_by(&runner_engine(), &task("t1"), "fixes#9".to_string());
+    let note = hosted_note(1, "tree-a");
+    ClaimNotes::set(&runner_engine(), &task("t1"), note.clone());
+
+    assert_eq!(
+        release_from(&remote, &runner_engine(), 1, "t1", None).await,
+        Ok(true)
+    );
+    assert_eq!(task_claim(&remote, "t1").unwrap().note, Some(note));
+    assert_eq!(
+        ClaimNotes::held_by(&runner_engine(), &task("t1")),
+        None,
+        "the shadowed hold does not reach a later release"
+    );
+}
+
+#[gpui::test]
 async fn a_release_that_writes_no_task_ref_forgets_the_note(_cx: &mut TestAppContext) {
     let _notes = ClaimNotes::scoped();
     let remote = Arc::new(FakeRemote::default());
