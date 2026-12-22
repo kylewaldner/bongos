@@ -1078,6 +1078,34 @@ mod stop_triggers {
         );
     }
 
+    #[gpui::test]
+    async fn a_halt_trigger_with_a_before_link_resolves_it_into_the_item(_cx: &mut TestAppContext) {
+        let bench = bench();
+        let book = book("p", QUEUES);
+        let queues = queues("p", &bench.writer, &book).with_links(true);
+        let first = stop(StopSource::Halt, "seed", "run-0");
+        let seed = decls(&HALT.replace(", after = [\"literal:fixes#1\"]", ""));
+        fire_stop(&seed, &queues, &first).await.unwrap();
+        let halt = stop(StopSource::Halt, "node_output_invalid", "run-1");
+        let before = HALT.replace(
+            "after = [\"literal:fixes#1\"]",
+            "before = [\"literal:fixes#1\"]",
+        );
+        let fired = fire_stop(&decls(&before), &queues, &halt).await.unwrap();
+        assert_eq!(fired.len(), 1);
+        let mut all = items_of(&bench, "fixes");
+        let item = all.pop().unwrap();
+        let first_id = all.pop().unwrap().id;
+        assert_eq!(
+            item.before
+                .iter()
+                .map(|link| link.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![first_id.as_str()]
+        );
+        assert!(item.after.is_empty());
+    }
+
     fn items_of(bench: &LaneBench, queue: &str) -> Vec<bongos_pools_model::Item> {
         if queue == "fixes" {
             return items(&bench.writer);
