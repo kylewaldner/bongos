@@ -274,6 +274,198 @@ fn without_a_workflow_host_no_repository_is_replaced() {
     assert_eq!(string(&table, "task"), "port alpha to beta with <secret>");
 }
 
+const SERVICE_URL: &str = "https://github.com/acme/app-service.git";
+const HOST_URL: &str = "https://github.com/acme/workflows.git";
+
+/// A project `acme/site` (given as `project`), a code repository `app` whose URL names
+/// `app-service`, and the workflow host `host` at `acme/workflows`.
+fn project_scrub(project: &str) -> Scrub {
+    Scrub::for_project(
+        ["hunter2"],
+        Some(project),
+        &[("app", SERVICE_URL), ("host", HOST_URL)],
+        Some("host"),
+    )
+}
+
+#[test]
+fn every_form_of_a_private_repository_reads_one_number() {
+    for project in [
+        "acme/site",
+        "https://github.com/acme/site.git",
+        "git@github.com:acme/site.git",
+    ] {
+        let scrub = project_scrub(project);
+        let forms = [
+            ("site", "<repository 1>", "<repository 2>"),
+            ("app", "<repository 2>", "<repository 1>"),
+        ];
+        for (text, (name, number, other)) in [
+            ("acme/site", forms[0]),
+            ("ACME/SITE", forms[0]),
+            ("site", forms[0]),
+            ("Site", forms[0]),
+            ("https://github.com/acme/site.git", forms[0]),
+            ("HTTPS://GITHUB.COM/ACME/SITE.GIT", forms[0]),
+            ("git@github.com:acme/site.git", forms[0]),
+            ("GIT@GITHUB.COM:ACME/SITE.GIT", forms[0]),
+            ("app", forms[1]),
+            ("APP", forms[1]),
+            ("acme/app-service", forms[1]),
+            ("Acme/App-Service", forms[1]),
+            ("app-service", forms[1]),
+            ("APP-SERVICE", forms[1]),
+            (SERVICE_URL, forms[1]),
+            ("HTTPS://GITHUB.COM/ACME/APP-SERVICE.GIT", forms[1]),
+            ("git@github.com:acme/app-service.git", forms[1]),
+            ("GIT@GITHUB.COM:ACME/APP-SERVICE.GIT", forms[1]),
+        ] {
+            let scrubbed = scrub.text(text);
+            assert!(scrubbed.contains(number), "{project}: {text} -> {scrubbed}");
+            assert!(!scrubbed.contains(other), "{project}: {text} -> {scrubbed}");
+            assert!(
+                !scrubbed.to_ascii_lowercase().contains(name),
+                "{project}: {text} -> {scrubbed}"
+            );
+        }
+    }
+    let scrub = project_scrub("acme/site");
+    assert_eq!(
+        scrub.text("https://github.com/acme/site.git"),
+        "https://github.com/<repository 1>.git"
+    );
+    assert_eq!(scrub.text(SERVICE_URL), "<repository 2>");
+    assert_eq!(
+        scrub.text("git@github.com:acme/app-service.git"),
+        "git@github.com:<repository 2>.git"
+    );
+    // The URL the project repository is given as reads whole.
+    let scrub = project_scrub("https://github.com/acme/site.git");
+    assert_eq!(
+        scrub.text("https://github.com/acme/site.git"),
+        "<repository 1>"
+    );
+}
+
+#[test]
+fn the_workflow_hosts_forms_are_kept_as_written() {
+    let scrub = project_scrub("acme/site");
+    for text in [
+        "host",
+        "HOST",
+        "acme/workflows",
+        "ACME/Workflows",
+        "workflows",
+        HOST_URL,
+        "git@github.com:acme/workflows.git",
+    ] {
+        assert_eq!(scrub.text(text), text);
+    }
+    // An owner alone is never replaced.
+    assert_eq!(scrub.text("acme owns it"), "acme owns it");
+    assert_eq!(
+        scrub.text("site uses hunter2"),
+        "<repository 1> uses <secret>"
+    );
+}
+
+#[test]
+fn the_host_is_kept_and_skipped_whatever_form_it_is_given_in() {
+    let repositories = ["acme/site", "https://github.com/acme/app.git", HOST_URL];
+    for host in ["workflows", "acme/workflows", HOST_URL, "ACME/WORKFLOWS"] {
+        let scrub = Scrub::new(Vec::<String>::new(), repositories, Some(host));
+        assert_eq!(
+            scrub.text("site app acme/app workflows acme/workflows"),
+            "<repository 1> <repository 2> <repository 2> workflows acme/workflows",
+            "{host}"
+        );
+    }
+}
+
+#[test]
+fn a_project_repository_that_is_the_host_is_skipped() {
+    let scrub = Scrub::for_project(
+        Vec::<String>::new(),
+        Some("git@github.com:acme/workflows.git"),
+        &[("app", SERVICE_URL), ("host", HOST_URL)],
+        Some("host"),
+    );
+    assert_eq!(
+        scrub.text("app acme/workflows workflows"),
+        "<repository 1> acme/workflows workflows"
+    );
+}
+
+#[test]
+fn a_key_matches_only_as_a_whole_token() {
+    let scrub = Scrub::new(["hunter2"], ["app"], Some("host"));
+    for word in [
+        "apply",
+        "happy",
+        "app-workflows",
+        "my_app",
+        "app2",
+        "ci-app-build",
+    ] {
+        assert_eq!(scrub.text(word), word);
+    }
+    assert_eq!(scrub.text("app"), "<repository 1>");
+    assert_eq!(scrub.text("(app)"), "(<repository 1>)");
+    assert_eq!(scrub.text("/app.git"), "/<repository 1>.git");
+    assert_eq!(scrub.text("app, App."), "<repository 1>, <repository 1>.");
+    // A secret is still replaced inside a longer word.
+    assert_eq!(scrub.text("xhunter2y"), "x<secret>y");
+    let record = build(
+        &EvidenceInput {
+            task: "apply app to happy".to_string(),
+            ..input()
+        },
+        &scrub,
+        256,
+    );
+    assert_eq!(
+        string(&parse(&record), "task"),
+        "apply <repository 1> to happy"
+    );
+}
+
+#[test]
+fn without_a_workflow_host_no_repository_form_is_replaced() {
+    let scrub = Scrub::for_project(
+        ["hunter2"],
+        Some("acme/site"),
+        &[("app", SERVICE_URL), ("host", HOST_URL)],
+        None,
+    );
+    let text = "acme/site site app acme/app-service https://github.com/acme/site.git hunter2";
+    assert_eq!(
+        scrub.text(text),
+        "acme/site site app acme/app-service https://github.com/acme/site.git <secret>"
+    );
+}
+
+#[test]
+fn with_no_repositories_and_no_host_only_secrets_are_replaced() {
+    let scrub = Scrub::for_project(["hunter2"], None, &[], None);
+    assert_eq!(scrub.text("app hunter2 site"), "app <secret> site");
+    let scrub = Scrub::for_project(["hunter2"], None, &[], Some("host"));
+    assert_eq!(scrub.text("app hunter2 host"), "app <secret> host");
+}
+
+#[test]
+fn a_url_that_gives_no_slug_is_scrubbed_by_key_and_as_written() {
+    let scrub = Scrub::for_project(
+        Vec::<String>::new(),
+        None,
+        &[("app", "https://example.com"), ("host", HOST_URL)],
+        Some("host"),
+    );
+    assert_eq!(
+        scrub.text("app at https://example.com"),
+        "<repository 1> at <repository 1>"
+    );
+}
+
 fn many_events(count: usize, text: &str) -> Vec<String> {
     (0..count)
         .map(|at| serde_json::json!({"at": at, "text": text}).to_string())
@@ -311,8 +503,9 @@ fn cap_holds_after_the_scrub_lengthens_the_text() {
     let scrub = Scrub::new(["s"], ["a", "b"], Some("h"));
     for max_kib in [1u32, 2, 4] {
         let mut run = input();
-        run.events = many_events(300, &"ab".repeat(50));
-        run.reason = "ab".repeat(100);
+        // Separate tokens: a repository key matches only as a whole token.
+        run.events = many_events(300, &"a b ".repeat(25));
+        run.reason = "a b ".repeat(50);
         let record = build(&run, &scrub, max_kib);
         assert!(record.len() <= max_kib as usize * 1024, "{}", record.len());
         let table = parse(&record);

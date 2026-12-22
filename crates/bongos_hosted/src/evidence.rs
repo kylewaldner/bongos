@@ -12,8 +12,10 @@
 //!   boundaries, in a fixed order) and `truncated` names the fields that were cut.
 //! - [`Scrub`] runs last, over every string of the rendered record: each secret value the job
 //!   holds reads `<secret>`, also in its TOML-escaped and JSON-escaped forms, and, when the
-//!   hosted settings name a `workflow_host`, every other code repository name reads
-//!   `<repository N>`.
+//!   hosted settings name a `workflow_host`, every private repository (the project repository
+//!   and every code repository other than the host) reads `<repository N>` by its key, its
+//!   `owner/name` slug, its bare name and its URL, matched ASCII case-insensitively; a key or
+//!   bare name only as a whole token, so a short key never garbles a longer word.
 //! - [`EvidenceWriter`] decides when to write: only with a live or just-ended run, only when the
 //!   record changed since the last successful write, at most every `evidence_every_minutes`
 //!   (unless forced, at give-back), and never two writes at once.
@@ -105,36 +107,104 @@ impl EvidenceInput {
     }
 }
 
-/// One text the scrub replaces.
+/// One repository form the scrub looks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Pattern {
     text: String,
-    replacement: String,
+    /// What the form reads; `None` for a form of the workflow host, which keeps the text as it
+    /// stands.
+    replacement: Option<String>,
+    /// Whether the form matches only on token boundaries (a key or a bare name); a slug or URL
+    /// form, which holds a `/` or a `:`, matches anywhere.
+    bounded: bool,
+}
+
+/// One repository as the scrub knows it: the forms it may stand in, and what identifies it.
+#[derive(Clone, Debug)]
+struct Repository {
+    forms: Vec<String>,
+    /// Its `owner/name` slug, lowercased, when known.
+    slug: Option<String>,
+    /// Its key or bare name, lowercased.
+    name: String,
+}
+
+impl Repository {
+    /// The repository `item` names: a key, an `owner/name` slug or a URL. A slug also stands as
+    /// its bare name; a URL as its slug and bare name (when it gives one) and as written.
+    fn of(item: &str) -> Self {
+        let mut forms = vec![item.to_string()];
+        let slug = if item.contains(':') {
+            crate::requirements::repo_ref_of_url(item).map(|slug| slug.to_string())
+        } else if item.contains('/') {
+            Some(item.to_string())
+        } else {
+            None
+        };
+        let name = match &slug {
+            Some(slug) => {
+                let name = slug.rsplit('/').next().unwrap_or(slug).to_string();
+                forms.push(slug.clone());
+                forms.push(name.clone());
+                name
+            }
+            None => item.to_string(),
+        };
+        forms.retain(|form| !form.is_empty());
+        Self {
+            forms,
+            slug: slug.map(|slug| slug.to_ascii_lowercase()),
+            name: name.to_ascii_lowercase(),
+        }
+    }
+
+    /// The code repository declared under `key` with the clone URL `url`.
+    fn of_code(key: &str, url: &str) -> Self {
+        let mut repository = Self::of(url);
+        if !key.is_empty() {
+            repository.forms.push(key.to_string());
+        }
+        repository.name = key.to_ascii_lowercase();
+        repository
+    }
+
+    /// Whether `self` and `other` are the same repository: by slug when both have one, else by
+    /// key or bare name.
+    fn same(&self, other: &Self) -> bool {
+        match (&self.slug, &other.slug) {
+            (Some(a), Some(b)) => a == b,
+            _ => self.name == other.name,
+        }
+    }
 }
 
 /// The values the record must not show, and what each reads instead.
 ///
 /// Secrets are found first: every place where any form of any secret starts is marked, and
 /// marks that overlap or touch merge into one span that reads `<secret>`, so no secret is hidden
-/// by an earlier match. Repository names are matched only in the text outside those spans, as
-/// plain substrings, longest first at each place, left to right, and a replacement is never
-/// matched again. A repository name is replaced wherever it appears, also inside a longer word;
-/// the workflow host's name is kept whole even when another repository's name is part of it,
-/// but never shields a secret.
+/// by an earlier match. Repository forms (key, `owner/name` slug, bare name, URL) are matched
+/// only in the text outside those spans, ASCII case-insensitively, longest first at each place,
+/// left to right, and a replacement is never matched again. A slug or URL form matches
+/// anywhere; a key or bare name only on token boundaries (the characters before and after the
+/// match are not ASCII letters, digits, `-` or `_`), so the key `app` never touches "apply" or
+/// "my_app". An owner alone is never replaced. The workflow host's forms are kept whole, as
+/// written, even when another repository's name is part of them, but never shield a secret.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Scrub {
     /// Every form of every secret.
     secrets: Vec<String>,
-    /// The repository names and the workflow host (which reads as itself), longest first.
+    /// The repository forms and the workflow host's (kept as written), longest first.
     names: Vec<Pattern>,
 }
 
 impl Scrub {
     /// A scrub of `secrets` (every secret value the job holds; empty ones are ignored) and, when
-    /// `workflow_host` is set, of every name in `repositories` (the code repositories of
-    /// `project.toml`, in their declared order) other than the host. The n-th distinct such
-    /// name, counting from 1 and skipping the host, reads `<repository n>`. Without a workflow
-    /// host no repository name is replaced.
+    /// `workflow_host` is set, of every repository in `repositories` other than the host. Each
+    /// item names one repository by its key, its `owner/name` slug or a URL (a URL that gives no
+    /// slug is scrubbed as written). `workflow_host` may be given in any of those forms, and is
+    /// skipped among `repositories` whatever form it stands in there. The n-th distinct such
+    /// repository, counting from 1 and skipping the host, reads `<repository n>` in every form.
+    /// Without a workflow host no repository is replaced.
     pub fn new<S, R>(
         secrets: impl IntoIterator<Item = S>,
         repositories: impl IntoIterator<Item = R>,
@@ -144,6 +214,71 @@ impl Scrub {
         S: AsRef<str>,
         R: AsRef<str>,
     {
+        let Some(host) = workflow_host.filter(|host| !host.is_empty()) else {
+            return Self::of(secrets, None, Vec::new());
+        };
+        let host = Repository::of(host);
+        let private = repositories
+            .into_iter()
+            .filter(|item| !item.as_ref().is_empty())
+            .map(|item| Repository::of(item.as_ref()))
+            .filter(|repository| !repository.same(&host))
+            .collect();
+        Self::of(secrets, Some(host), private)
+    }
+
+    /// A scrub of `secrets` and of the project's private repositories: `project_repository` (its
+    /// slug or URL) and `code_repositories` (each `(key, url)`, in their declared order).
+    /// `workflow_host` is the key of the code repository that hosts the workflows; with one
+    /// named, the project repository and every code repository other than the host are private
+    /// and read `<repository N>` in every form (key, slug, bare name, URL), N counting the
+    /// project repository first, then the code repositories; the host's forms are kept. A
+    /// project repository whose slug is the host's is skipped. Without a workflow host no
+    /// repository is replaced.
+    ///
+    /// The caller passes the project repository as the checkout's `origin` remote gives it.
+    /// With no `origin` (`None`), it passes the project repository URL the hosted settings hold
+    /// (the value of `tokens.project_repository`) when the job has it; with neither, the project
+    /// repository goes unscrubbed.
+    pub fn for_project<S: AsRef<str>>(
+        secrets: impl IntoIterator<Item = S>,
+        project_repository: Option<&str>,
+        code_repositories: &[(&str, &str)],
+        workflow_host: Option<&str>,
+    ) -> Self {
+        let Some(host_key) = workflow_host.filter(|host| !host.is_empty()) else {
+            return Self::of(secrets, None, Vec::new());
+        };
+        let host = code_repositories
+            .iter()
+            .find(|(key, _)| *key == host_key)
+            .map_or_else(
+                || Repository::of(host_key),
+                |(key, url)| Repository::of_code(key, url),
+            );
+        let mut private = Vec::new();
+        if let Some(project) = project_repository.filter(|project| !project.is_empty()) {
+            let project = Repository::of(project);
+            if project.slug.is_none() || project.slug != host.slug {
+                private.push(project);
+            }
+        }
+        private.extend(
+            code_repositories
+                .iter()
+                .filter(|(key, _)| *key != host_key)
+                .map(|(key, url)| Repository::of_code(key, url)),
+        );
+        Self::of(secrets, Some(host), private)
+    }
+
+    /// The scrub of `secrets`, keeping the forms of `host` and numbering the distinct
+    /// repositories of `private` in order.
+    fn of<S: AsRef<str>>(
+        secrets: impl IntoIterator<Item = S>,
+        host: Option<Repository>,
+        private: Vec<Repository>,
+    ) -> Self {
         let mut secret_forms: Vec<String> = Vec::new();
         for secret in secrets {
             let secret = secret.as_ref();
@@ -155,26 +290,28 @@ impl Scrub {
         secret_forms.sort();
         secret_forms.dedup();
         // (pattern, kind, replacement); kind orders ties: the host wins over other names.
-        let mut all: Vec<(String, u8, String)> = Vec::new();
-        if let Some(host) = workflow_host {
-            if !host.is_empty() {
-                for form in forms(host) {
-                    all.push((form.clone(), 0, form));
-                }
-            }
-            let mut named: Vec<String> = Vec::new();
-            for name in repositories {
-                let name = name.as_ref();
-                if name.is_empty() || name == host || named.iter().any(|seen| seen == name) {
-                    continue;
-                }
-                named.push(name.to_string());
-                let replacement = format!("<repository {}>", named.len());
-                for form in forms(name) {
-                    all.push((form, 1, replacement.clone()));
-                }
+        let mut all: Vec<(String, u8, Option<String>)> = Vec::new();
+        if let Some(host) = host {
+            for form in &host.forms {
+                all.extend(forms(form).into_iter().map(|text| (text, 0, None)));
             }
         }
+        let mut named: Vec<Repository> = Vec::new();
+        for repository in private {
+            if named.iter().any(|seen| seen.same(&repository)) {
+                continue;
+            }
+            let replacement = format!("<repository {}>", named.len() + 1);
+            for form in &repository.forms {
+                all.extend(
+                    forms(form)
+                        .into_iter()
+                        .map(|text| (text, 1, Some(replacement.clone()))),
+                );
+            }
+            named.push(repository);
+        }
+        all.retain(|(text, _, _)| !text.is_empty());
         all.sort_by(|a, b| {
             b.0.len()
                 .cmp(&a.0.len())
@@ -183,8 +320,16 @@ impl Scrub {
         });
         let mut names: Vec<Pattern> = Vec::new();
         for (text, _, replacement) in all {
-            if !names.iter().any(|pattern| pattern.text == text) {
-                names.push(Pattern { text, replacement });
+            if !names
+                .iter()
+                .any(|pattern| pattern.text.eq_ignore_ascii_case(&text))
+            {
+                let bounded = !text.contains(['/', ':']);
+                names.push(Pattern {
+                    text,
+                    replacement,
+                    bounded,
+                });
             }
         }
         Self {
@@ -220,53 +365,70 @@ impl Scrub {
         merged
     }
 
-    /// The places of `value[from..to]` where a repository name or the host stands, matched
+    /// Whether `pattern` stands at `at` in `value[..to]`: its text, ASCII case-insensitively,
+    /// and for a bounded form with no letter, digit, `-` or `_` of `value` on either side.
+    fn stands_at(pattern: &Pattern, value: &str, at: usize, to: usize) -> bool {
+        let end = at + pattern.text.len();
+        if end > to
+            || !value.as_bytes()[at..end].eq_ignore_ascii_case(pattern.text.as_bytes())
+            || !value.is_char_boundary(end)
+        {
+            return false;
+        }
+        let word = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        !pattern.bounded
+            || (!value[..at].chars().next_back().is_some_and(word)
+                && !value[end..].chars().next().is_some_and(word))
+    }
+
+    /// The places of `value[from..to]` where a repository form or the host's stands, matched
     /// longest first, left to right.
     fn name_matches<'a>(
         &'a self,
         value: &str,
         from: usize,
         to: usize,
-        found: &mut Vec<(usize, usize, &'a str)>,
+        found: &mut Vec<(usize, usize, Option<&'a str>)>,
     ) {
         let mut at = from;
         while at < to {
-            let rest = &value[at..to];
             match self
                 .names
                 .iter()
-                .find(|pattern| rest.starts_with(&pattern.text))
+                .find(|pattern| Self::stands_at(pattern, value, at, to))
             {
                 Some(pattern) => {
-                    found.push((at, at + pattern.text.len(), pattern.replacement.as_str()));
-                    at += pattern.text.len();
+                    let end = at + pattern.text.len();
+                    found.push((at, end, pattern.replacement.as_deref()));
+                    at = end;
                 }
-                None => at += rest.chars().next().map_or(1, char::len_utf8),
+                None => at += value[at..to].chars().next().map_or(1, char::len_utf8),
             }
         }
     }
 
-    /// The places of `value` the scrub replaces: `(start, end, replacement)`, in order and
-    /// never overlapping. Secret spans come first; names are matched only between them.
-    fn matches<'a>(&'a self, value: &str) -> Vec<(usize, usize, &'a str)> {
+    /// The places of `value` the scrub matches: `(start, end, replacement)`, in order and never
+    /// overlapping; a `None` replacement (the workflow host) keeps the text as it stands. Secret
+    /// spans come first; names are matched only between them.
+    fn matches<'a>(&'a self, value: &str) -> Vec<(usize, usize, Option<&'a str>)> {
         let mut found = Vec::new();
         let mut copied = 0;
         for (start, end) in self.secret_spans(value) {
             self.name_matches(value, copied, start, &mut found);
-            found.push((start, end, SECRET));
+            found.push((start, end, Some(SECRET)));
             copied = end;
         }
         self.name_matches(value, copied, value.len(), &mut found);
         found
     }
 
-    /// `value` with every secret and repository name replaced.
+    /// `value` with every secret and private repository form replaced.
     pub fn text(&self, value: &str) -> String {
         let mut out = String::with_capacity(value.len());
         let mut copied = 0;
         for (start, end, replacement) in self.matches(value) {
             out.push_str(&value[copied..start]);
-            out.push_str(replacement);
+            out.push_str(replacement.unwrap_or(&value[start..end]));
             copied = end;
         }
         out.push_str(&value[copied..]);

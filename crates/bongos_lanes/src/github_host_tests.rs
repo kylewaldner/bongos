@@ -2341,8 +2341,18 @@ mod evidence_writes {
         );
         let scrub_source = EvidenceScrubSource {
             secret_names: ["PROJECT_TOKEN".to_string(), "UNSET".to_string()].into(),
-            repositories: vec!["app-code".to_string(), "workflows".to_string()],
+            repositories: vec![
+                (
+                    "app-code".to_string(),
+                    "https://example.invalid/o/app-code".to_string(),
+                ),
+                (
+                    "workflows".to_string(),
+                    "https://example.invalid/o/workflows".to_string(),
+                ),
+            ],
             workflow_host: Some("workflows".to_string()),
+            ..EvidenceScrubSource::default()
         };
         let scrub = scrub_source
             .scrub(|name| (name == "PROJECT_TOKEN").then(|| "tok-123-secret".to_string()));
@@ -2528,6 +2538,92 @@ mod evidence_writes {
         assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
     }
 
+    /// Whether `text` holds `word` as a whole token (no ASCII letter, digit, `-` or `_` beside
+    /// it), ASCII case-insensitively.
+    fn holds_token(text: &str, word: &str) -> bool {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .any(|token| token.eq_ignore_ascii_case(word))
+    }
+
+    /// The give-back of a run whose events name every repository of a private project with a
+    /// workflow host, in every form, scrubbed as `github prepare` sets it up.
+    fn private_give_back(
+        project_repository: Option<&str>,
+        environment: &[(&str, &str)],
+        cx: &TestAppContext,
+    ) -> String {
+        let fixture = bongos_hosted_model::plan::fixtures::private_with_host();
+        let plan = fixture.build().unwrap();
+        let origin = project_repository.map(|slug| bongos_forge::RepoRef::parse(slug).unwrap());
+        let scrub_source = EvidenceScrubSource::of(&fixture.hosted, &plan, origin.as_ref());
+        let scrub = scrub_source.scrub(|name| {
+            environment
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| value.to_string())
+        });
+        let dir = TempDir::new().unwrap();
+        let line = serde_json::json!({
+            "event": "push",
+            "keys": ["app", "APP", "(app)"],
+            "slugs": ["owner/app", "Owner/Project-Repo"],
+            "names": ["project-repo", "PROJECT-REPO"],
+            "urls": [
+                "https://example.com/owner/app.git",
+                "git@example.com:owner/app.git",
+                "https://github.com/owner/project-repo.git",
+                "git@github.com:owner/project-repo.git",
+            ],
+            "host": "actions-host at https://example.com/owner/actions-host.git",
+            "words": "apply happy my_app",
+        })
+        .to_string();
+        let source = source(&dir, &[&line]);
+        let remote = holding();
+        let writer = Arc::<SharedEvidence>::default();
+        let mut evidence = at_give_back(&writer, source, T0);
+        evidence.scrub = Ok(scrub);
+        let done = give_back(&remote, Some(evidence), cx);
+        assert!(done.evidence_written, "{}", done.text());
+        remote.body(&key()).unwrap()
+    }
+
+    #[gpui::test]
+    fn evidence_a_give_back_holds_no_private_repository_name(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let body = private_give_back(Some("owner/project-repo"), &[], cx);
+        for slug in ["owner/app", "owner/project-repo"] {
+            assert!(!body.to_ascii_lowercase().contains(slug), "{slug}: {body}");
+        }
+        for name in ["app", "project-repo"] {
+            assert!(!holds_token(&body, name), "{name}: {body}");
+        }
+        assert!(body.contains("<repository 1>"), "{body}");
+        assert!(body.contains("<repository 2>"), "{body}");
+        assert!(!body.contains("<repository 3>"), "{body}");
+        // The workflow host is kept whole, and so are words a key is part of.
+        assert!(body.contains("owner/actions-host"), "{body}");
+        assert!(body.contains("apply happy my_app"), "{body}");
+    }
+
+    #[gpui::test]
+    fn evidence_without_an_origin_the_project_repository_url_of_the_settings_is_scrubbed(
+        cx: &mut TestAppContext,
+    ) {
+        let _notes = ClaimNotes::scoped();
+        let url = "https://github.com/owner/project-repo.git";
+        let body = private_give_back(None, &[("PROJECT_REPOSITORY", url)], cx);
+        assert!(
+            !body.to_ascii_lowercase().contains("project-repo"),
+            "{body}"
+        );
+        assert!(!holds_token(&body, "app"), "{body}");
+        // With neither an origin nor the variable, only the code repositories are scrubbed.
+        let body = private_give_back(None, &[], cx);
+        assert!(!holds_token(&body, "app"), "{body}");
+        assert!(holds_token(&body, "project-repo"), "{body}");
+    }
+
     #[test]
     fn evidence_the_scrub_is_refused_without_a_source() {
         assert_eq!(
@@ -2656,7 +2752,7 @@ mod evidence_writes {
             ],
             ..HostedPlan::default()
         };
-        let source = EvidenceScrubSource::of(&hosted, &plan);
+        let source = EvidenceScrubSource::of(&hosted, &plan, None);
         assert_eq!(
             source.secret_names,
             names(&[
@@ -2672,20 +2768,30 @@ mod evidence_writes {
                 "WF_TOKEN",
             ])
         );
-        assert_eq!(source.repositories, ["app-code", "workflows"]);
+        let keys: Vec<&str> = source
+            .repositories
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert_eq!(keys, ["app-code", "workflows"]);
         assert_eq!(source.workflow_host.as_deref(), Some("workflows"));
+        assert_eq!(
+            source.project_repository_variable.as_deref(),
+            Some("PROJECT_REPO_TOKEN")
+        );
 
         // The Actions credential as the job's own token is scrubbed as that token, not as a name.
         hosted.tokens.actions = Some(JOB_TOKEN.to_string());
         hosted.tokens.agent = Some(String::new());
-        let source = EvidenceScrubSource::of(&hosted, &plan);
+        let source = EvidenceScrubSource::of(&hosted, &plan, None);
         assert!(!source.secret_names.contains(JOB_TOKEN));
         assert!(!source.secret_names.contains(""));
         assert!(source.secret_names.contains("GITHUB_TOKEN"));
         assert!(!source.secret_names.contains("ACTIONS_SECRET"));
 
         // With no tokens set, the job's token and the Actions variable are still scrubbed.
-        let source = EvidenceScrubSource::of(&HostedSettings::default(), &HostedPlan::default());
+        let source =
+            EvidenceScrubSource::of(&HostedSettings::default(), &HostedPlan::default(), None);
         assert_eq!(
             source.secret_names,
             names(&["GITHUB_TOKEN", "ACTIONS_API_TOKEN"])
