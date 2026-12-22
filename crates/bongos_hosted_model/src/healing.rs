@@ -1,5 +1,6 @@
 //! The contracts of self-healing: the facts of a stop, how a stop is told from another, which
-//! stops only a person can answer, how a stop ended, and where a stop is filed.
+//! stops only a person can answer, how a stop ended, where a stop is filed, and the bound on the
+//! heals of a stop kept with its fix-queue item.
 //!
 //! Everything here is pure. Failure reasons and stop items are matched by their words; the
 //! reason in [`StopFacts`] may be written as the wire word (`missing_secret`, `job-time-limit`)
@@ -174,4 +175,48 @@ pub struct Filed {
 /// Where stops are filed.
 pub trait StopSink {
     fn file(&mut self, stop: &StopFacts) -> Result<Filed, String>;
+}
+
+/// What beginning a heal of a stop answered. `item` is the fix-queue item (`queue#seq`) the
+/// stop is filed as, and `heals` the heals counted on it now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HealBegin {
+    /// The heal is counted (`heals` includes it) and the item is claimed for this engine: the
+    /// heal may start, and its end settles or releases the item.
+    Allowed { item: String, heals: u32 },
+    /// The item's heals are spent: no heal starts, and the fix workflow takes the item.
+    Spent { item: String, heals: u32 },
+    /// Another heal or the fix workflow holds the item (or it ended, or waits on a person):
+    /// nothing was counted, and no heal starts here.
+    Held { item: String, heals: u32 },
+}
+
+impl HealBegin {
+    /// The item the stop is filed as.
+    pub fn item(&self) -> &str {
+        match self {
+            HealBegin::Allowed { item, .. }
+            | HealBegin::Spent { item, .. }
+            | HealBegin::Held { item, .. } => item,
+        }
+    }
+}
+
+/// The bound on the heals of one stop, kept with its fix-queue item so every engine counts the
+/// same heals.
+///
+/// [`HealBudget::begin_heal`] files the stop the way a [`StopSink`] does and, in the same write,
+/// counts the heal on the item and claims the item for this engine: [`HealBegin::Allowed`] while
+/// the count stays within `max_heals`, [`HealBegin::Spent`] once it would pass it. Because the
+/// count and the claim are one write, two engines never both get the last heal, and a heal that
+/// crashes after it began has cost one heal and never adds one. An `Err` filed nothing.
+///
+/// A heal that began ends with [`HealBudget::settle`] when it healed (the item is done) or
+/// [`HealBudget::release`] when it failed or never started (the item stays open, unclaimed, for
+/// the fix workflow).
+pub trait HealBudget {
+    fn begin_heal(&mut self, stop: &StopFacts) -> Result<HealBegin, String>;
+    fn settle(&mut self, item: &str) -> Result<(), String>;
+    fn release(&mut self, item: &str) -> Result<(), String>;
 }
