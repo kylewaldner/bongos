@@ -643,13 +643,6 @@ impl HostedSettings {
             if let Some(item) = table.get("enabled") {
                 if let Some(value) = reader.boolean("self_healing.enabled", "enabled", item) {
                     healing.enabled = value;
-                    if value {
-                        let line = index.of(item.span());
-                        reader.report(
-                            line,
-                            "self-healing is not yet available in this release".to_string(),
-                        );
-                    }
                 }
             }
             if let Some(item) = table.get("queue") {
@@ -1223,16 +1216,14 @@ max_attempts = 3
     }
 
     #[test]
-    fn hosted_self_healing_enabled_is_refused_on_its_line() {
+    fn hosted_self_healing_enabled_parses_with_a_queue_and_is_refused_without() {
         let text = "schema = 1\n[self_healing]\nqueue = \"heals\"\nenabled = true\n";
-        let found = errors(text);
-        assert_eq!(
-            found,
-            vec![Diagnostic {
-                line: 4,
-                message: "self-healing is not yet available in this release".to_string(),
-            }]
-        );
+        let parsed = HostedSettings::parse(text).unwrap();
+        assert!(parsed.self_healing.enabled);
+        assert_eq!(parsed.self_healing.queue.as_deref(), Some("heals"));
+        let found = errors("schema = 1\n[self_healing]\nenabled = true\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("queue is required"), "{found:?}");
         assert!(HostedSettings::parse("schema = 1\n[self_healing]\nenabled = false\n").is_ok());
     }
 
