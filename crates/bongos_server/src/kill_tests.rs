@@ -44,6 +44,14 @@ async fn init_test(cx: &mut TestAppContext) -> (Arc<AppState>, Harness, Echoes) 
         .insert_file(path!("/root/c.txt"), b"gamma\n".to_vec())
         .await;
     set_server_enabled(true, cx);
+    // These tests cover the window-based kill; the buffers-on dispatch has its own test below.
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
     (app_state, harness, echoes)
 }
 
