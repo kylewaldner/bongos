@@ -98,7 +98,8 @@ pub trait RecordRoute: Send + Sync + 'static {
 /// Lane and task records are claims, which lanes read fresh from the remote and never from the
 /// cache: the `lanes.toml` exporter keeps this machine's own owner and lane records, which a
 /// claim cannot stand for, so neither is cached (a handoff to the local authority adopts the
-/// claims). The meta, handoff and lock records are the engine's own, and a ledger is a chain
+/// claims). A group run record is read fresh by its store, like a claim, so it is not cached
+/// either. The meta, handoff and lock records are the engine's own, and a ledger is a chain
 /// read with [`RemoteStore::read_ledger`], so none of those is cached either.
 pub struct KindRoute;
 
@@ -123,6 +124,7 @@ impl RecordRoute for KindRoute {
             RecordKey::Inbox(name) => ("inbox", format!("inbox/{name}.toml")),
             RecordKey::Meta
             | RecordKey::Task(_)
+            | RecordKey::Group(_)
             | RecordKey::Lane { .. }
             | RecordKey::Ledger(_)
             | RecordKey::Handoff(_)
