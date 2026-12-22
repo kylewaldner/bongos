@@ -408,8 +408,26 @@ pub type HealBudgetFactory = Rc<
 /// coordinators). Asked only while self-healing is on.
 pub type HealingProbe = Rc<dyn Fn(&str, &[String], &mut App) -> bool>;
 
+/// Builds the triggers fired for a stop of `project` (the pools crate, which sits above this one,
+/// knows the project's halt and alert triggers). Made whether or not self-healing is on.
+pub type StopTriggersFactory =
+    Rc<dyn Fn(&str, &mut App) -> Box<dyn bongos_hosted_model::healing::StopTriggers + Send>>;
+
+/// The hook that builds a project's stop triggers: never absent, it fires nothing until the pools
+/// crate sets the real one.
+struct StopTriggersHook(StopTriggersFactory);
+
+impl Default for StopTriggersHook {
+    fn default() -> Self {
+        StopTriggersHook(Rc::new(|_, _| {
+            Box::new(bongos_hosted_model::healing::NoStopTriggers)
+        }))
+    }
+}
+
 #[derive(Default)]
 struct HostedHooks {
+    stop_triggers: StopTriggersHook,
     observers: Vec<HostedSettingsObserver>,
     preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
@@ -475,6 +493,21 @@ pub fn stop_sink(
 ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>> {
     let factory = cx.default_global::<HostedHooks>().stop_sink.clone()?;
     factory(project, settings, cx)
+}
+
+/// Sets what builds the triggers fired for a stop (the pools crate, which sits above this one,
+/// fires the project's halt and alert triggers).
+pub fn set_stop_triggers(factory: StopTriggersFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().stop_triggers = StopTriggersHook(factory);
+}
+
+/// The triggers to fire for a stop of `project`, on or off; fires nothing when none are set.
+pub fn stop_triggers(
+    project: &str,
+    cx: &mut App,
+) -> Box<dyn bongos_hosted_model::healing::StopTriggers + Send> {
+    let factory = cx.default_global::<HostedHooks>().stop_triggers.0.clone();
+    factory(project, cx)
 }
 
 /// Sets what builds the bound on the heals of a stop (the pools crate, which sits above this one,
@@ -1029,12 +1062,21 @@ struct HostGiveBack {
     /// The sink a halted or deferred job's stop is filed through; `None` while self-healing is
     /// off or no sink can be made, and then no stop is filed.
     sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    /// The project's halt and alert triggers, fired for a stop whether or not self-healing is on.
+    triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
     /// What the final evidence is written with; `None` while self-healing is off, and then no
     /// evidence is written.
     evidence: Option<GiveBackEvidence>,
 }
 
 impl GiveBackSeams for HostGiveBack {
+    fn fire_stop_triggers(
+        &mut self,
+        facts: &bongos_hosted_model::healing::StopFacts,
+    ) -> Result<Vec<bongos_hosted_model::healing::StopFired>, String> {
+        self.triggers.fire(facts)
+    }
+
     fn push_evidence(&mut self, task: &str) -> Result<bool, String> {
         let Some(evidence) = self.evidence.as_ref() else {
             return Ok(false);
@@ -1260,6 +1302,7 @@ pub(crate) fn give_back_over(
     kept: BTreeMap<String, crate::remote_claims::KeptState>,
     last_runs: BTreeMap<String, LastRunRead>,
     sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
     evidence: Option<GiveBackEvidence>,
     waiter: crate::remote_claims::ExecutorWaiter,
     request: &GiveBackRequest,
@@ -1281,6 +1324,7 @@ pub(crate) fn give_back_over(
         run_id: None,
         last_runs,
         sink,
+        triggers,
         evidence,
     };
     bongos_hosted::finish::give_back(&mut seams, request)
@@ -1411,6 +1455,8 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         } else {
             None
         };
+        // The project's own halt and alert triggers fire on or off.
+        let triggers = cx.update(|cx| stop_triggers(&project, cx));
         // The final evidence is written only with self-healing on; off, no run is even read.
         let evidence = if settings.self_healing.enabled {
             let sources = cx.update(|cx| {
@@ -1453,6 +1499,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             wants_dispatch: false,
             run_id: run.as_ref().map(|run| run.run_id.clone()),
             sink,
+            triggers,
         };
         let request = ask.caller.map(|caller| GiveBackRequest {
             caller,

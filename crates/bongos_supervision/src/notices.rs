@@ -26,7 +26,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use bongos_hosted_model::healing::{Filed, StopFacts, StopSource};
+use bongos_hosted_model::healing::{Filed, StopFacts, StopFired, StopSource};
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::router::{
     AlertKey, AlertRow, AlertState, RoutedTo, WakeMode, fix_queue_filed, fix_queue_person,
@@ -215,6 +215,30 @@ pub fn alert_stop(run: Option<&str>, key: &str, watcher: &str) -> StopFacts {
         source: StopSource::Watcher(watcher.to_string()),
         evidence: None,
     }
+}
+
+/// Fires the project's halt and alert triggers for the alert `row`, whether or not self-healing is
+/// on and before the row's route is applied; what they pushed. An end that heals by itself is never
+/// a stop, so it fires nothing. A failure is logged and never fails the pass.
+pub fn fire_alert_triggers(
+    filer: &dyn FixQueueFiler,
+    project: &str,
+    row: &AlertRow,
+) -> Vec<StopFired> {
+    let stop = watcher_stop(row);
+    // A job's end notice is not a watcher's alert.
+    if row.line.watcher == bongos_supervision_model::router::JOBS_WATCHER
+        || StopFacts::is_automatic(&stop.reason)
+    {
+        return Vec::new();
+    }
+    filer.fire_triggers(project, &stop).unwrap_or_else(|error| {
+        log::warn!(
+            "supervision: the alert triggers of {project} for {}: {error}",
+            row.line.key
+        );
+        Vec::new()
+    })
 }
 
 /// What filing a fix-queue row gave.

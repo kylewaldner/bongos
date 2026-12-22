@@ -177,6 +177,37 @@ pub trait StopSink {
     fn file(&mut self, stop: &StopFacts) -> Result<Filed, String>;
 }
 
+/// One item a halt or alert trigger pushed for a stop.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopFired {
+    /// The trigger's name.
+    pub trigger: String,
+    /// The item pushed (`queue#seq`).
+    pub item: String,
+    /// Whether the push folded into the live item of the same signature.
+    pub folded: bool,
+}
+
+/// Fires the project's own halt and alert triggers for a stop. Callers check
+/// [`StopFacts::is_automatic`] first (an automatic end is never a stop), and fire it whether or
+/// not self-healing is on.
+pub trait StopTriggers {
+    /// Fires every halt or alert trigger that matches `stop`; what each pushed. Blocks until the
+    /// pushes are written, so it is never called on the UI thread.
+    fn fire(&mut self, stop: &StopFacts) -> Result<Vec<StopFired>, String>;
+}
+
+/// The stop triggers of a project that declares none (or while the queues are not ready): fires
+/// nothing.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoStopTriggers;
+
+impl StopTriggers for NoStopTriggers {
+    fn fire(&mut self, _stop: &StopFacts) -> Result<Vec<StopFired>, String> {
+        Ok(Vec::new())
+    }
+}
+
 /// What beginning a heal of a stop answered. `item` is the fix-queue item (`queue#seq`) the
 /// stop is filed as, and `heals` the heals counted on it now.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

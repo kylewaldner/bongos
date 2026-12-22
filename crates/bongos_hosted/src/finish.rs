@@ -34,7 +34,7 @@
 //! the release retries a lost swap within the authority's retry policy); a failure that remains
 //! leaves the claim for the dispatcher's health pass or the slot's next job.
 
-use bongos_hosted_model::healing::{Filed, StopFacts};
+use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_hosted_model::note::{EndClass, HostedRun, RunEnd};
 
 /// Who runs the give-back.
@@ -176,6 +176,12 @@ pub trait GiveBackSeams {
     fn stop_facts(&mut self, _task: &str) -> Option<StopFacts> {
         None
     }
+    /// Fires the project's halt and alert triggers for the stop `facts`, whether or not
+    /// self-healing is on; what they pushed. Never called for an automatic end. By default no
+    /// trigger is known.
+    fn fire_stop_triggers(&mut self, _facts: &StopFacts) -> Result<Vec<StopFired>, String> {
+        Ok(Vec::new())
+    }
     /// Whether stops are filed in the fix queue (`[self_healing] enabled` with a sink to file
     /// through). By default they are not, and no stop is ever filed.
     fn files_stops(&self) -> bool {
@@ -301,12 +307,28 @@ fn release_of(
 /// kept halted when self-healing is off, the stop is not known (or heals by itself) or the
 /// filing failed.
 fn held_by_fix(task: &str, seams: &mut dyn GiveBackSeams, notes: &mut Vec<String>) -> Release {
-    if !seams.files_stops() {
-        return Release::KeepHalted;
-    }
     let Some(facts) = seams.stop_facts(task) else {
         return Release::KeepHalted;
     };
+    // The project's own triggers fire for this stop once, on or off.
+    match seams.fire_stop_triggers(&facts) {
+        Ok(fired) => notes.extend(fired.iter().map(|fired| {
+            format!(
+                "trigger {} {} {}",
+                fired.trigger,
+                if fired.folded {
+                    "folded into"
+                } else {
+                    "pushed"
+                },
+                fired.item
+            )
+        })),
+        Err(error) => notes.push(format!("a halt trigger did not fire: {error}")),
+    }
+    if !seams.files_stops() {
+        return Release::KeepHalted;
+    }
     match seams.file_stop(&facts) {
         Ok(filed) => Release::HeldByFix { item: filed.item },
         Err(error) => {

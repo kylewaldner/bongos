@@ -1,7 +1,7 @@
 //! What the alert router calls out to. Each is a seam: the application installs the real one, a
 //! test a fake. All of them may be called from a background thread.
 
-use bongos_hosted_model::healing::{Filed, StopFacts};
+use bongos_hosted_model::healing::{Filed, StopFacts, StopFired};
 use bongos_supervision_model::router::AlertRow;
 use bongos_supervision_model::snapshot::Timestamp;
 
@@ -86,6 +86,12 @@ pub trait FixQueueFiler: Send + Sync {
     /// the UI thread and with its lock released ([`crate::alert_router::run_pass`]): the UI
     /// thread takes the router's lock and must never wait on a filing.
     fn file(&self, project: &str, stop: &StopFacts) -> Result<Filed, String>;
+    /// Fires the project's halt and alert triggers for the alert `stop` of `project`, whether or
+    /// not self-healing is on; what they pushed. Blocks like [`Self::file`]. By default the
+    /// project declares none.
+    fn fire_triggers(&self, _project: &str, _stop: &StopFacts) -> Result<Vec<StopFired>, String> {
+        Ok(Vec::new())
+    }
 }
 
 /// Self-healing is off: there is no fix queue and nothing is filed.
