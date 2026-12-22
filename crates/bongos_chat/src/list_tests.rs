@@ -52,14 +52,10 @@ async fn wait_indexed(h: &Harness, ids: &[&str], cx: &mut TestAppContext) {
 }
 
 /// The Chats list surface of `workspace`.
-fn panel(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<ChatListView> {
+fn list(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<ChatListView> {
     workspace.read_with(cx, |workspace, cx| {
         workspace::buffers::surface::<ChatListView>(workspace, cx).expect("the Chats list")
     })
-}
-
-fn list_of(list: &Entity<ChatListView>, _: &mut VisualTestContext) -> Entity<ChatListView> {
-    list.clone()
 }
 
 fn listing(list: &Entity<ChatListView>, cx: &mut VisualTestContext) -> Listing {
@@ -146,9 +142,9 @@ async fn test_rows_are_sorted_by_last_active_and_show_every_field(cx: &mut TestA
     );
     wait_indexed(&h, &[&old.id, &newest.id, &fork.id], cx).await;
     let (workspace, cx) = command_window(&h, cx).await;
-    let panel = panel(&workspace, cx);
+    let list = list(&workspace, cx);
 
-    let listing = listing(&panel, cx);
+    let listing = listing(&list, cx);
     assert_eq!(
         titles(&listing.open),
         ["Newest chat", "Forked chat", "Old chat", "broken.toml"]
@@ -172,7 +168,7 @@ async fn test_rows_are_sorted_by_last_active_and_show_every_field(cx: &mut TestA
     assert!(broken.lines.join("\n").contains("labels: error: "));
 
     // The text of the view is the rows, the first one selected.
-    let text = view_text(&panel, cx);
+    let text = view_text(&list, cx);
     assert!(text.contains("Open (4)"), "{text}");
     assert!(text.contains("> Newest chat"), "{text}");
     assert!(
@@ -214,12 +210,12 @@ async fn test_archived_chats_are_collapsed_until_opened(cx: &mut TestAppContext)
     );
     wait_indexed(&h, &[&open.id, &a1.id, &a2.id], cx).await;
     let (workspace, cx) = command_window(&h, cx).await;
-    let panel = panel(&workspace, cx);
+    let list = list(&workspace, cx);
 
-    let listing = listing(&panel, cx);
+    let listing = listing(&list, cx);
     assert_eq!(titles(&listing.open), ["Still open"]);
     assert_eq!(titles(&listing.archived), ["Old plan", "Old audit"]);
-    let text = view_text(&panel, cx);
+    let text = view_text(&list, cx);
     assert!(text.contains("Archived (2) collapsed"), "{text}");
     assert!(
         !text.contains("Old audit") && !text.contains("Old plan"),
@@ -228,7 +224,7 @@ async fn test_archived_chats_are_collapsed_until_opened(cx: &mut TestAppContext)
 
     // `chat: show archive` opens the list with Archived expanded.
     dispatch(cx, "chat::ShowArchive");
-    let text = view_text(&panel, cx);
+    let text = view_text(&list, cx);
     assert!(text.contains("Archived (2)\n"), "{text}");
     assert!(!text.contains("collapsed"), "{text}");
     assert!(text.find("Old plan") < text.find("Old audit"), "{text}");
@@ -236,9 +232,8 @@ async fn test_archived_chats_are_collapsed_until_opened(cx: &mut TestAppContext)
     saved(view_state::ARCHIVED_EXPANDED_KEY, Some("true"), cx).await;
 
     // Collapsing it again hides the rows.
-    let list = list_of(&panel, cx);
     list.update(cx, |list, cx| list.set_archived_expanded(false, cx));
-    assert!(view_text(&panel, cx).contains("Archived (2) collapsed"));
+    assert!(view_text(&list, cx).contains("Archived (2) collapsed"));
 }
 
 #[gpui::test]
@@ -269,26 +264,25 @@ async fn test_the_filter_keeps_the_chats_whose_name_matches(cx: &mut TestAppCont
     );
     wait_indexed(&h, &[&audit.id, &other.id, &old.id], cx).await;
     let (workspace, cx) = command_window(&h, cx).await;
-    let panel = panel(&workspace, cx);
-    assert_eq!(listing(&panel, cx).open.len(), 2);
+    let list = list(&workspace, cx);
+    assert_eq!(listing(&list, cx).open.len(), 2);
 
     // `/` asks for the text, and the list follows it.
     focus_list(&workspace, cx);
     dispatch(cx, "chat::Filter");
     answer(&workspace, "audit", cx).await;
     assert!(!has_modal(&workspace, cx));
-    let filtered = listing(&panel, cx);
+    let filtered = listing(&list, cx);
     assert_eq!(titles(&filtered.open), ["Usage Audit"]);
     assert_eq!(titles(&filtered.archived), ["Audit of old things"]);
-    let text = view_text(&panel, cx);
+    let text = view_text(&list, cx);
     assert!(text.contains("Filter: audit"), "{text}");
     assert!(!text.contains("Login redirect"), "{text}");
     saved(FILTER_KEY, Some("audit"), cx).await;
 
     // An empty filter lists everything again.
-    let list = list_of(&panel, cx);
     list.update(cx, |list, cx| list.set_filter("  ".to_string(), cx));
-    assert_eq!(listing(&panel, cx).open.len(), 2);
+    assert_eq!(listing(&list, cx).open.len(), 2);
     saved(FILTER_KEY, None, cx).await;
 }
 
@@ -323,17 +317,17 @@ async fn test_all_tasks_toggles_between_the_focused_task_and_every_task(cx: &mut
     })
     .await;
     let (workspace, cx) = command_window(&h, cx).await;
-    let panel = panel(&workspace, cx);
+    let list = list(&workspace, cx);
 
-    let scoped = listing(&panel, cx);
+    let scoped = listing(&list, cx);
     assert_eq!(scoped.scope, "Backfill usage events");
     assert_eq!(titles(&scoped.open), ["On the focused task"]);
-    assert!(view_text(&panel, cx).contains("Scope: Backfill usage events"));
+    assert!(view_text(&list, cx).contains("Scope: Backfill usage events"));
 
     // `t`.
     focus_list(&workspace, cx);
     dispatch(cx, "chat::ToggleAllTasks");
-    let all = listing(&panel, cx);
+    let all = listing(&list, cx);
     assert_eq!(all.scope, ALL_TASKS);
     assert_eq!(
         titles(&all.open),
@@ -347,7 +341,7 @@ async fn test_all_tasks_toggles_between_the_focused_task_and_every_task(cx: &mut
     saved(ALL_TASKS_KEY, Some("true"), cx).await;
 
     dispatch(cx, "chat::ToggleAllTasks");
-    assert_eq!(titles(&listing(&panel, cx).open), ["On the focused task"]);
+    assert_eq!(titles(&listing(&list, cx).open), ["On the focused task"]);
     saved(ALL_TASKS_KEY, None, cx).await;
 }
 
@@ -376,10 +370,10 @@ async fn test_the_header_says_a_missing_cli_is_missing_and_how_to_fix_it(cx: &mu
     })
     .await;
     let (workspace, cx) = command_window(&h, cx).await;
-    let panel = panel(&workspace, cx);
+    let list = list(&workspace, cx);
 
     let fix = fix_not_found(Agent::Claude, missing);
-    let listing = listing(&panel, cx);
+    let listing = listing(&list, cx);
     assert!(
         listing
             .health
@@ -397,7 +391,7 @@ async fn test_the_header_says_a_missing_cli_is_missing_and_how_to_fix_it(cx: &mu
         "{:?}",
         listing.health
     );
-    let text = view_text(&panel, cx);
+    let text = view_text(&list, cx);
     assert!(
         text.contains(&format!("claude: not found - {fix}")),
         "{text}"
@@ -423,9 +417,8 @@ async fn test_the_keys_act_on_the_selected_row(cx: &mut TestAppContext) {
     );
     wait_indexed(&h, &[&first.id, &second.id], cx).await;
     let (workspace, cx) = command_window(&h, cx).await;
-    let panel = panel(&workspace, cx);
+    let list = list(&workspace, cx);
     focus_list(&workspace, cx);
-    let list = list_of(&panel, cx);
     let selected =
         |cx: &mut VisualTestContext| list.read_with(cx, |list, cx| list.selected_chat(cx));
     assert_eq!(selected(cx), Some(first.id.clone()));
@@ -454,7 +447,7 @@ async fn test_the_keys_act_on_the_selected_row(cx: &mut TestAppContext) {
     })
     .await;
     wait_for(cx, "the index to see it", STARTUP, |cx| {
-        panel.read_with(cx, |list, cx| list.listing(cx).archived.len() == 1)
+        list.read_with(cx, |list, cx| list.listing(cx).archived.len() == 1)
     })
     .await;
     assert!(!on_disk(&h.scope, &first.id).archived);
@@ -489,7 +482,7 @@ async fn test_the_list_state_survives_a_new_list(cx: &mut TestAppContext) {
     let id = h.start(Agent::Claude, cx).await;
     wait_indexed(&h, &[&id], cx).await;
     let (workspace, cx) = command_window(&h, cx).await;
-    let first = panel(&workspace, cx);
+    let first = list(&workspace, cx);
     first.update(cx, |list, cx| {
         list.set_filter("chat".to_string(), cx);
         list.toggle_all_tasks(cx);
@@ -582,19 +575,19 @@ async fn test_a_running_chat_with_a_stale_list_says_so_and_no_row_names_a_hidden
     let id = h.start(Agent::Claude, cx).await;
     wait_indexed(&h, &[&id], cx).await;
     let (workspace, cx) = command_window(&h, cx).await;
-    let panel = panel(&workspace, cx);
+    let list = list(&workspace, cx);
     cx.run_until_parked();
-    assert!(!view_text(&panel, cx).contains(ROW_NOTE));
-    no_human_only(&view_text(&panel, cx));
+    assert!(!view_text(&list, cx).contains(ROW_NOTE));
+    no_human_only(&view_text(&list, cx));
 
     // The extra artifact is hidden after the chat started: the row says the list updates on the
     // next resume, and nothing on the row names the artifact or its description.
     write_manifest(&h, false, EXTRA_DESCRIPTION);
     wait_for(cx, "the row note", STARTUP, |cx| {
-        panel.read_with(cx, |list, cx| list.view_text(cx).contains(ROW_NOTE))
+        list.read_with(cx, |list, cx| list.view_text(cx).contains(ROW_NOTE))
     })
     .await;
-    let text = view_text(&panel, cx);
+    let text = view_text(&list, cx);
     assert!(text.contains(ROW_NOTE), "{text}");
     for hidden in [EXTRA_PATH, "extra.md", EXTRA_DESCRIPTION] {
         assert!(!text.contains(hidden), "{hidden} shows in:\n{text}");
@@ -617,8 +610,8 @@ async fn test_a_missing_skill_and_a_fallback_are_labels_of_a_running_chat(cx: &m
     let id = h.start(Agent::Claude, cx).await;
     wait_indexed(&h, &[&id], cx).await;
     let (workspace, cx) = command_window(&h, cx).await;
-    let panel = panel(&workspace, cx);
-    let listing = listing(&panel, cx);
+    let list = list(&workspace, cx);
+    let listing = listing(&list, cx);
     let lines = listing.open[0].lines.join("\n");
     assert!(lines.contains("missing skill: no-such-skill"), "{lines}");
 }
@@ -644,8 +637,8 @@ async fn test_dump_view_is_a_debug_action_and_the_text_has_every_part(cx: &mut T
         assert_eq!(command_palette_name("chat::DumpView"), "chat: dump view");
         assert!(crate::action_types().contains(&action.type_id()));
     });
-    let panel = panel(&workspace, cx);
-    let text = view_text(&panel, cx);
+    let list = list(&workspace, cx);
+    let text = view_text(&list, cx);
     assert!(text.starts_with("Chats\n"), "{text}");
     assert!(text.contains("  claude: ready"), "{text}");
     assert!(text.contains("Scope: all tasks"), "{text}");
@@ -677,8 +670,8 @@ async fn test_a_row_tags_an_estimated_state(cx: &mut TestAppContext) {
     let id = h.start(Agent::Claude, cx).await;
     wait_indexed(&h, &[&id], cx).await;
     let (workspace, cx) = command_window(&h, cx).await;
-    let panel = panel(&workspace, cx);
-    let listing = listing(&panel, cx);
+    let list = list(&workspace, cx);
+    let listing = listing(&list, cx);
     let row = &listing.open[0];
     assert!(row.lines[0].contains("state: "), "{:?}", row.lines);
     assert!(row.lines[0].ends_with(" (estimated)"), "{:?}", row.lines);

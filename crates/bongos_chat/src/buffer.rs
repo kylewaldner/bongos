@@ -77,12 +77,6 @@ pub(crate) fn register_mode(cx: &mut App) {
     }
 }
 
-/// Whether chats open as buffers: `buffers.enabled` is on and the live buffer registry is
-/// installed.
-pub(crate) fn buffers_enabled(cx: &App) -> bool {
-    live::enabled(cx) && LiveBuffers::global(cx).is_some()
-}
-
 /// The model side of a chat buffer: only the chat id. Everything else is read from the runtime and
 /// the store.
 pub struct ChatBuffer {
@@ -371,9 +365,9 @@ fn chat_of_prompts_item(item: &dyn ItemHandle, cx: &App) -> Option<String> {
     crate::send::chat_for_prompts_file(&path, cx)
 }
 
-/// The chat the active item is the chat buffer or the prompts buffer of, while buffers are on.
+/// The chat the active item is the chat buffer or the prompts buffer of.
 pub(crate) fn active_chat_or_prompts(workspace: &Workspace, cx: &App) -> Option<String> {
-    if !buffers_enabled(cx) || !ChatsSettings::get_global(cx).enabled {
+    if !ChatsSettings::get_global(cx).enabled {
         return None;
     }
     let item = workspace.active_item(cx)?;
@@ -402,7 +396,6 @@ pub fn shown_chat(workspace: &Workspace, cx: &App) -> Option<String> {
 /// buffer of a chat.
 pub fn focused_prompts(
     workspace: &Workspace,
-    _window: &Window,
     cx: &App,
 ) -> Option<(Entity<editor::Editor>, String)> {
     active_prompts(workspace, cx)

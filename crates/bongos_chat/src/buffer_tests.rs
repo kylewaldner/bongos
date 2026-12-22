@@ -490,9 +490,7 @@ async fn ctrl_x_3_moves_the_chat_and_ctrl_x_0_keeps_its_session(cx: &mut TestApp
 
     assert!(world.reveal(&record.id));
     let pane = world.active_pane();
-    let shown = world
-        .active_chat_view(&pane)
-        .expect("the chat is shown again");
+    let shown = world.chat_view_in(&pane).expect("the chat is shown again");
     let content = shown.read_with(&world.cx, |view, cx| {
         let terminal = view.terminal_view().unwrap().read(cx).terminal().clone();
         assert_eq!(terminal, chat.terminal, "the same terminal");
@@ -825,7 +823,7 @@ impl World {
     fn focused_prompts(&mut self) -> Option<(Entity<editor::Editor>, String)> {
         let workspace = self.workspace.clone();
         self.cx
-            .update(|window, cx| crate::focused_prompts(workspace.read(cx), window, cx))
+            .update(|_, cx| crate::focused_prompts(workspace.read(cx), cx))
     }
 
     fn prompts_chat(&mut self, editor: &Entity<editor::Editor>) -> Option<String> {
@@ -966,6 +964,84 @@ async fn chat_focus_prompts_selects_the_prompts_window_of_a_chat_buffer(cx: &mut
         .focused_prompts()
         .expect("the prompts window has focus");
     assert_eq!(chat_id, record.id);
+}
+
+#[gpui::test]
+async fn chat_focus_terminal_shows_the_chat_buffer_of_the_shown_chat(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let record = world.record("Terminal chat").await;
+    world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    let chat_pane = world.active_pane();
+    // The new window shows another buffer; the shown chat is still the one of the other window.
+    let other = world
+        .workspace
+        .update_in(&mut world.cx, |workspace, window, cx| {
+            workspace.split_pane(
+                chat_pane.clone(),
+                workspace::SplitDirection::Right,
+                window,
+                cx,
+            )
+        });
+    world.cx.run_until_parked();
+    assert_eq!(world.active_pane(), other);
+    assert!(world.chat_view_in(&other).is_none());
+    world.dispatch("chat::FocusTerminal");
+    let pane = world.active_pane();
+    let shown = world
+        .chat_view_in(&pane)
+        .expect("the chat buffer is shown in the active window");
+    assert_eq!(
+        shown.read_with(&world.cx, |view, _| view.chat_id().to_string()),
+        record.id
+    );
+    assert_eq!(world.chat_rows(), 1, "no second chat buffer");
+}
+
+#[gpui::test]
+async fn chat_focus_terminal_without_a_shown_chat_toasts(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    assert!(!crate::commands_tests::toast_shown(
+        &world.workspace,
+        &mut world.cx
+    ));
+    world.dispatch("chat::FocusTerminal");
+    assert!(crate::commands_tests::toast_shown(
+        &world.workspace,
+        &mut world.cx
+    ));
+}
+
+#[gpui::test]
+async fn chat_focus_prompts_without_a_focused_task_toasts(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    assert!(!crate::commands_tests::toast_shown(
+        &world.workspace,
+        &mut world.cx
+    ));
+    world.dispatch("chat::FocusPrompts");
+    assert!(crate::commands_tests::toast_shown(
+        &world.workspace,
+        &mut world.cx
+    ));
+}
+
+#[gpui::test]
+async fn a_dual_chat_shows_chat_only_while_the_prompt_pane_is_off(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    world.cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.chats.get_or_insert_default().prompt_pane = Some(false);
+            });
+        });
+    });
+    let record = world.record_in_layout("Forced chat", Layout::Dual).await;
+    world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    assert_eq!(world.center_panes().len(), 1, "one window");
+    assert_eq!(world.prompts_rows(), 0, "no prompts buffer is opened");
 }
 
 #[path = "list_surface_tests.rs"]

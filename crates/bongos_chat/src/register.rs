@@ -31,7 +31,7 @@ pub fn init_surface(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
 
 fn sync_surface(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let enabled = ChatsSettings::get_global(cx).enabled && ChatRuntime::global(cx).is_some();
-    if enabled && crate::buffer::buffers_enabled(cx) {
+    if enabled {
         let this = cx.entity();
         window.defer(cx, move |window, cx| {
             surface::create_hidden(&this, window, cx)

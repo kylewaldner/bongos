@@ -80,10 +80,7 @@ pub use send::{
     BRACKETED_WAIT, CONFIRM_WAIT, ChatRef, ChatToast, SendError, SendOptions, Sent,
     chat_for_prompts_file, chats_for_prompts_file, send, set_auto_submit, set_prompts_file,
 };
-pub use session_view::{
-    ChatViews, PromptPaneProvider, SHOWN_ELSEWHERE, SessionView, SessionViewEvent,
-    set_prompt_pane_provider,
-};
+pub use session_view::{PromptPaneProvider, set_prompt_pane_provider};
 pub use settings::{AgentCommand, ChatsSettings};
 pub use store::{ChatStats, ChatStore, ChatStoreEvent, ChatWriteError, IndexedChat};
 pub use types_cmd::type_files;
