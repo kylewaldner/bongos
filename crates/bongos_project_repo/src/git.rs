@@ -1364,12 +1364,7 @@ impl Git {
         timeout: impl std::future::Future<Output = ()>,
     ) -> Result<(), PushFailure> {
         let reference = format!("refs/heads/{branch}");
-        let valid_branch = !branch.is_empty()
-            && !branch.starts_with('-')
-            && !branch.contains(':')
-            && !branch.contains("..")
-            && !branch.chars().any(char::is_whitespace);
-        if !valid_branch {
+        if !is_valid_branch_name(branch) {
             return Err(PushFailure::Other(format!("not a branch name: {branch:?}")));
         }
         for oid in std::iter::once(new).chain(expected) {
@@ -1550,6 +1545,34 @@ fn validate_swap_reference(reference: &str) -> Result<(), PushFailure> {
             "not a reference under refs/bongos/: {reference:?}"
         )))
     }
+}
+
+/// Whether `branch` is a branch name `git check-ref-format --branch` would accept, judged here
+/// without running git, and one git could never read as an option, a refspec, a range, a
+/// revision expression or a full reference: not empty, no leading `-` or `.`, no `:`, `..`,
+/// `//`, `@{`, white space or control byte, none of `~ ^ ? * [ \`, no component that starts with
+/// `.` or ends in `.lock`, no trailing `/` or `.`, and neither `HEAD`, `@` nor a name under
+/// `refs/`.
+pub fn is_valid_branch_name(branch: &str) -> bool {
+    const FORBIDDEN: &[char] = &['~', '^', '?', '*', '[', '\\', ':'];
+    !branch.is_empty()
+        && branch != "HEAD"
+        && branch != "@"
+        && !branch.starts_with('-')
+        && !branch.starts_with('/')
+        && !branch.starts_with("refs/")
+        && !branch.ends_with('/')
+        && !branch.ends_with('.')
+        && !branch.contains("..")
+        && !branch.contains("//")
+        && !branch.contains("@{")
+        && !branch
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+        && !branch.contains(FORBIDDEN)
+        && branch
+            .split('/')
+            .all(|component| !component.starts_with('.') && !component.ends_with(".lock"))
 }
 
 /// Whether `oid` is a full lowercase object id (SHA-1 or SHA-256), which git never resolves

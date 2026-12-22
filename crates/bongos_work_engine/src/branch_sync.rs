@@ -13,7 +13,10 @@
 //!   branch the start continues `origin/<branch>` when it exists, else it cuts from the fetched
 //!   base. A fetch that fails refuses the start with an environment reason
 //!   ([`FailureReason::RepositoryUnavailable`], or [`FailureReason::HostingRateLimit`] when git
-//!   says the host's rate limit refused it).
+//!   says the host's rate limit refused it). A task of a branch-owning group starts from the
+//!   group's branch on `origin` alone ([`BaseSource::RemoteOnly`]): a remote without it refuses
+//!   the start with [`FailureReason::GroupBranchMissing`], a failed fetch with
+//!   [`FailureReason::RemoteUnreachable`], and a local branch of that name is never read.
 //! - When a lane's job ends, [`push`] pushes the task branch to `origin`, never forced: a remote
 //!   tip that moved refuses it with [`FailureReason::PushRejected`] and the branch stays as it
 //!   is. A push that fails otherwise is tried once more before it is reported.
@@ -67,7 +70,7 @@ pub struct SyncError {
 }
 
 impl SyncError {
-    fn new(reason: FailureReason, message: impl Into<String>) -> Self {
+    pub(crate) fn new(reason: FailureReason, message: impl Into<String>) -> Self {
         Self {
             reason,
             message: message.into(),
@@ -262,14 +265,30 @@ pub enum Cut {
     Fresh { sha: Option<String> },
 }
 
+/// Where [`prepare_start`] may read the base a fresh branch is cut from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BaseSource {
+    /// The fetched `origin/<base>`, else the local base when the remote has none: as a start
+    /// always did.
+    Any,
+    /// The fetched `origin/<base>` alone, for a task of a branch-owning group, whose base (the
+    /// `parent`) is the group's branch. A remote without it refuses the start with
+    /// [`FailureReason::GroupBranchMissing`]; a fetch that fails refuses it with
+    /// [`FailureReason::RemoteUnreachable`]. The local branch of that name is never read, so a
+    /// stale one is ignored.
+    RemoteOnly,
+}
+
 /// Fetches `default_branch`, `branch` and `parent` from `origin` and decides where the start
 /// cuts `branch` from (see the module documentation). The base is `parent` when the task is
-/// stacked, else `default_branch`.
+/// stacked or in a branch-owning group, else `default_branch`; `source` says whether a base only
+/// here may be used.
 pub async fn prepare_start(
     target: &SyncTarget,
     branch: &str,
     default_branch: &str,
     parent: Option<&str>,
+    source: BaseSource,
 ) -> Result<Cut, SyncError> {
     let git = target.git()?;
     let base = parent.unwrap_or(default_branch);
@@ -277,8 +296,31 @@ pub async fn prepare_start(
     wanted.extend(parent);
     wanted.sort_unstable();
     wanted.dedup();
-    let on_remote = remote_heads(target, &git, &wanted).await?;
-    fetch(target, &git, &on_remote).await?;
+    let unreachable = |error: SyncError| match source {
+        BaseSource::Any => error,
+        BaseSource::RemoteOnly => SyncError::new(
+            FailureReason::RemoteUnreachable,
+            format!(
+                "the group branch {base} of {} could not be fetched from {ORIGIN}, so nothing \
+                 was started: {}",
+                target.repository, error.message
+            ),
+        ),
+    };
+    let on_remote = remote_heads(target, &git, &wanted)
+        .await
+        .map_err(unreachable)?;
+    fetch(target, &git, &on_remote).await.map_err(unreachable)?;
+    if source == BaseSource::RemoteOnly && !on_remote.iter().any(|name| name == base) {
+        return Err(SyncError::new(
+            FailureReason::GroupBranchMissing,
+            format!(
+                "{ORIGIN} of {} has no group branch {base}, which the task starts from; nothing \
+                 was started and no local branch {base} was used",
+                target.repository
+            ),
+        ));
+    }
     let local = resolve(&git, &head_ref(branch)).await?;
     let remote = remote_tip(&git, &on_remote, branch).await?;
     match (local, remote) {
@@ -313,9 +355,11 @@ pub async fn prepare_start(
         (Some(_), None) => Ok(Cut::Local),
         (None, Some(sha)) => Ok(Cut::Remote { sha }),
         (None, None) => {
-            let sha = match remote_tip(&git, &on_remote, base).await? {
-                Some(sha) => Some(sha),
-                None => resolve(&git, &head_ref(base)).await?,
+            let sha = match (remote_tip(&git, &on_remote, base).await?, source) {
+                (Some(sha), _) => Some(sha),
+                (None, BaseSource::Any) => resolve(&git, &head_ref(base)).await?,
+                // Checked above: the remote has the base.
+                (None, BaseSource::RemoteOnly) => None,
             };
             Ok(Cut::Fresh { sha })
         }
@@ -657,7 +701,7 @@ pub async fn run_start(
     task_id: &str,
     branch: &str,
 ) -> Result<Option<RunStart>, SyncError> {
-    let cut = prepare_start(target, branch, branch, None).await?;
+    let cut = prepare_start(target, branch, branch, None, BaseSource::Any).await?;
     let git = target.git()?;
     let task_tip = match cut {
         Cut::Local => resolve(&git, &head_ref(branch)).await?,
