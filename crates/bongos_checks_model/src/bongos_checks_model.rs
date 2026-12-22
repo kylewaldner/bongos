@@ -5,6 +5,7 @@
 pub mod decl;
 pub mod effective;
 pub mod evidence;
+pub mod flaky;
 pub mod section;
 pub mod verdict;
 
@@ -32,6 +33,8 @@ mod decl_tests;
 mod effective_tests;
 #[cfg(test)]
 mod evidence_tests;
+#[cfg(test)]
+mod flaky_tests;
 #[cfg(test)]
 mod loosening_tests;
 #[cfg(test)]

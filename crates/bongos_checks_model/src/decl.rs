@@ -356,7 +356,7 @@ fn failed(file: &str, line: Option<usize>, message: String) -> ChecksTable {
     }
 }
 
-fn line_of(text: &str, offset: usize) -> usize {
+pub(crate) fn line_of(text: &str, offset: usize) -> usize {
     let end = offset.min(text.len());
     text.as_bytes()[..end]
         .iter()
