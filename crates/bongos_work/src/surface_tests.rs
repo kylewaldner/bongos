@@ -1,6 +1,6 @@
 //! The Work view as a buffer: `work: show` opens it in a window on the left, it moves with
 //! `C-x 2`, a killed one comes back with the same tree, `C-x b` finds it, filter commands reach it
-//! while hidden, and with buffers off the panel is still added.
+//! while hidden, and the default settings make the view.
 
 use bongos_buffers_core::live;
 use bongos_buffers_core::surface::SurfaceItem;
@@ -20,7 +20,7 @@ use zed_actions::minibuffer;
 
 use crate::command_tests::{dispatch, seed, wait_until};
 use crate::commands::{init_palette, register};
-use crate::panel::{WorkPanel, init_panel};
+use crate::panel::{WorkPanel, init_surface};
 use crate::store_tests::{canonical, set_enabled};
 use crate::{GlobalWorkStore, WorkDirs, WorkSettings, WorkStore};
 
@@ -86,7 +86,7 @@ async fn harness_with(
         let multi_workspace = MultiWorkspace::test_new(project.clone(), window, cx);
         multi_workspace.workspace().update(cx, |workspace, cx| {
             register(workspace);
-            init_panel(workspace, window, cx);
+            init_surface(workspace, window, cx);
         });
         multi_workspace
     });
@@ -178,13 +178,6 @@ async fn show_opens_the_work_view_in_a_window_on_the_left(cx: &mut TestAppContex
     assert!(side.read_with(cx, |pane, _| pane.is_dedicated()));
     assert!(shown_in(&side, cx));
     assert!(!shown_in(&main, cx));
-    assert!(
-        harness
-            .workspace
-            .read_with(cx, |workspace, cx| workspace.panel::<WorkPanel>(cx))
-            .is_none(),
-        "no panel while buffers are on"
-    );
 }
 
 #[gpui::test]
@@ -274,31 +267,9 @@ async fn a_filter_command_reaches_the_hidden_work_view(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-async fn with_buffers_off_the_panel_is_added(cx: &mut TestAppContext) {
-    let (harness, cx) = harness(false, cx).await;
-
-    assert!(
-        harness
-            .workspace
-            .read_with(cx, |workspace, cx| workspace.panel::<WorkPanel>(cx))
-            .is_some(),
-        "the panel is added"
-    );
-    assert!(work_of(&harness, cx).is_some(), "found through the panel");
-    assert_eq!(surface_rows(cx), 0, "no surface buffer");
-    assert_eq!(center_panes(&harness, cx).len(), 1);
-}
-
-#[gpui::test]
-async fn with_the_default_settings_the_panel_is_not_added(cx: &mut TestAppContext) {
+async fn with_the_default_settings_the_view_is_made(cx: &mut TestAppContext) {
     let (harness, cx) = harness_with(None, cx).await;
 
-    cx.update(|_, cx| assert!(crate::panel::buffers_enabled(cx), "on by default"));
-    assert!(
-        harness
-            .workspace
-            .read_with(cx, |workspace, cx| workspace.panel::<WorkPanel>(cx))
-            .is_none(),
-        "no panel in any dock"
-    );
+    assert!(work_of(&harness, cx).is_some(), "made hidden");
+    assert_eq!(work_panes(&harness, cx), 0, "hidden");
 }

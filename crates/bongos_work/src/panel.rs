@@ -1,30 +1,28 @@
-//! The Work panel (D23): one level of the task tree in the left dock, with a breadcrumb above it.
+//! The Work view (D23): one level of the task tree in a surface buffer on the left, with a
+//! breadcrumb above it.
 //! RET on a group drills in, RET on a leaf focuses it (like `task: focus`), `work: up` goes back,
-//! and `work: toggle row` (`tab`) expands a row inline. The panel exists only while `work.enabled`
-//! is true (D18): [`init_panel`] adds and removes it as the setting changes.
+//! and `work: toggle row` (`tab`) expands a row inline. The view is made only while `work.enabled`
+//! is true (D18): [`init_surface`] makes it as the setting changes.
 //!
 //! The list is rebuilt from the snapshot whenever the store reports a change, so it shows what a
 //! `Changed`, `NeedsYouChanged`, `LiveModesChanged` or `ChangedFilesChanged` event announced. What
 //! each row says is decided in [`crate::view`].
 
 use std::collections::HashSet;
-use std::sync::Arc;
 
 use chrono::TimeDelta;
-use fs::Fs;
 use gpui::{
-    Action, AnyElement, App, ClickEvent, Context, ElementId, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, ScrollStrategy,
+    AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy,
     StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
-    WeakEntity, Window, div, px, uniform_list,
+    WeakEntity, Window, div, uniform_list,
 };
 use settings::{Settings as _, SettingsStore};
 use ui::{
-    Button, Clickable as _, Color, IconName, Label, LabelCommon as _, LabelSize, ListItem,
+    Button, Clickable as _, Color, Label, LabelCommon as _, LabelSize, ListItem,
     ListItemSpacing, Tooltip, h_flex, prelude::*, v_flex,
 };
 use workspace::Workspace;
-use workspace::dock::{DockPosition, Panel, PanelEvent};
 
 use crate::actions::work;
 use crate::commands::{ready, show_toast};
@@ -41,13 +39,9 @@ fn days(days: f64) -> TimeDelta {
     TimeDelta::try_milliseconds((days * 86_400_000.0) as i64).unwrap_or(TimeDelta::MAX)
 }
 
-/// The key under which the dock remembers the panel.
-const PANEL_KEY: &str = "WorkPanel";
-
 /// The panel. One per workspace; every one shows the same global store.
 pub struct WorkPanel {
     workspace: WeakEntity<Workspace>,
-    fs: Arc<dyn Fs>,
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
     /// The groups drilled into, from the top level down.
@@ -66,8 +60,6 @@ pub struct WorkPanel {
     _subscriptions: Vec<Subscription>,
 }
 
-impl EventEmitter<PanelEvent> for WorkPanel {}
-
 impl WorkPanel {
     /// The id of the selected row when it is a task.
     pub(crate) fn task_at_selection(&self) -> Option<&str> {
@@ -79,7 +71,6 @@ impl WorkPanel {
 
     pub fn new(
         workspace: WeakEntity<Workspace>,
-        fs: Arc<dyn Fs>,
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -92,7 +83,6 @@ impl WorkPanel {
         let saved = Saved::read(cx);
         let mut this = Self {
             workspace,
-            fs,
             focus_handle,
             scroll_handle: UniformListScrollHandle::new(),
             path: saved.path.clone(),
@@ -110,7 +100,7 @@ impl WorkPanel {
         this
     }
 
-    /// What the view does when it is shown, as a panel opened in the dock or as a surface.
+    /// What the view does when it is shown.
     pub(crate) fn shown(&mut self, cx: &mut Context<Self>) {
         self.rebuild(cx);
         self.refresh_changes(cx);
@@ -650,56 +640,6 @@ impl Focusable for WorkPanel {
     }
 }
 
-impl Panel for WorkPanel {
-    fn persistent_name() -> &'static str {
-        "Work Panel"
-    }
-
-    fn panel_key() -> &'static str {
-        PANEL_KEY
-    }
-
-    fn position(&self, _: &Window, cx: &App) -> DockPosition {
-        WorkSettings::get_global(cx).dock.into()
-    }
-
-    fn position_is_valid(&self, _: DockPosition) -> bool {
-        true
-    }
-
-    fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
-        settings::update_settings_file(self.fs.clone(), cx, move |settings, _| {
-            settings.work.get_or_insert_default().dock = Some(position.into());
-        });
-    }
-
-    fn default_size(&self, _: &Window, cx: &App) -> Pixels {
-        px(WorkSettings::get_global(cx).default_width)
-    }
-
-    fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
-        Some(IconName::ListTodo)
-    }
-
-    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
-        Some("Work Panel")
-    }
-
-    fn toggle_action(&self) -> Box<dyn Action> {
-        Box::new(work::TogglePanel)
-    }
-
-    fn set_active(&mut self, active: bool, _: &mut Window, cx: &mut Context<Self>) {
-        if active {
-            self.shown(cx);
-        }
-    }
-
-    fn activation_priority(&self) -> u32 {
-        7
-    }
-}
-
 /// The task id a command acts on without asking: the task of the details tab while it has
 /// focus, else the selected row of the Work panel while the panel has focus and the row is a
 /// task, else the focused task when it names a task in the tree.
@@ -721,45 +661,29 @@ pub fn task_at_point(workspace: &Workspace, window: &Window, cx: &App) -> Option
         .filter(|id| tree.task_by_id(id).is_some())
 }
 
-/// Adds the Work panel to `workspace` while `work.enabled` is true and removes it while false,
+/// Makes the Work view a surface buffer (hidden) in `workspace` while `work.enabled` is true,
 /// now and whenever the settings change (D18).
-pub fn init_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    sync_panel(workspace, window, cx);
+pub fn init_surface(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    sync_surface(workspace, window, cx);
     cx.observe_global_in::<SettingsStore>(window, |workspace, window, cx| {
-        sync_panel(workspace, window, cx)
+        sync_surface(workspace, window, cx)
     })
     .detach();
 }
 
-fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let enabled = WorkSettings::get_global(cx).enabled;
-    // While buffers are on the Work view is a surface buffer, made hidden here, and there is no
-    // panel.
-    let buffers = buffers_enabled(cx);
-    if buffers {
-        crate::surface::register_work_surface(cx);
-        if enabled {
-            let this = cx.entity();
-            window.defer(cx, move |window, cx| {
-                bongos_buffers_core::surface::create_hidden(&this, window, cx)
-            });
-        }
-    }
-    match (enabled && !buffers, workspace.panel::<WorkPanel>(cx)) {
-        (true, None) => {
-            let weak = cx.entity().downgrade();
-            let fs = workspace.app_state().fs.clone();
-            let panel = cx.new(|cx| WorkPanel::new(weak, fs, window, cx));
-            workspace.add_panel(panel, window, cx);
-        }
-        (false, Some(panel)) => workspace.remove_panel(&panel, window, cx),
-        _ => {}
+fn sync_surface(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    // Registered again when the width setting changed.
+    crate::surface::register_work_surface(cx);
+    if WorkSettings::get_global(cx).enabled {
+        let this = cx.entity();
+        window.defer(cx, move |window, cx| {
+            bongos_buffers_core::surface::create_hidden(&this, window, cx)
+        });
     }
 }
 
 pub fn register(workspace: &mut Workspace) {
     workspace
-        .register_action(|w, _: &work::TogglePanel, window, cx| toggle_panel(w, window, cx))
         .register_action(|w, _: &work::Show, window, cx| show_work(w, window, cx))
         .register_action(|w, _: &work::Up, _, cx| with_panel(w, cx, |panel, cx| panel.up(cx)))
         .register_action(|w, _: &work::ToggleRow, _, cx| {
@@ -769,46 +693,19 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|w, _: &work::DumpView, _, cx| dump_view(w, cx));
 }
 
-/// Whether the Work view is a buffer: `buffers.enabled` is on and the live buffer registry is
-/// installed.
-pub(crate) fn buffers_enabled(cx: &App) -> bool {
-    bongos_buffers_core::live::enabled(cx)
-        && bongos_buffers_core::live::LiveBuffers::global(cx).is_some()
-}
-
-/// The Work view of `workspace`: the surface while buffers are on (shown or hidden), else the
-/// panel.
+/// The Work view of `workspace`: its surface, shown or hidden.
 pub(crate) fn work_view(workspace: &Workspace, cx: &App) -> Option<gpui::Entity<WorkPanel>> {
     workspace::buffers::surface::<WorkPanel>(workspace, cx)
 }
 
-/// `work: show`: shows the Work view in a window on the left while buffers are on; with buffers
-/// off it is `work: toggle panel`.
+/// `work: show`: shows the Work view in a window on the left.
 fn show_work(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    if !buffers_enabled(cx) {
-        // Dispatched once this update of the workspace is over.
-        window.defer(cx, |window, cx| {
-            window.dispatch_action(Box::new(work::TogglePanel), cx)
-        });
-        return;
-    }
     let enabled = WorkStore::global(cx).is_some_and(|store| store.read(cx).is_enabled());
     if !enabled {
         show_toast(workspace, WriteError::Off.to_string(), cx);
         return;
     }
     workspace::buffers::show_surface::<WorkPanel>(workspace, true, window, cx);
-}
-
-/// `work: toggle panel`. The panel opens while the tree is still loading, so this only needs the
-/// store to be on.
-fn toggle_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let enabled = WorkStore::global(cx).is_some_and(|store| store.read(cx).is_enabled());
-    if !enabled {
-        show_toast(workspace, WriteError::Off.to_string(), cx);
-        return;
-    }
-    workspace.toggle_panel_focus::<WorkPanel>(window, cx);
 }
 
 /// Runs `then` on the panel once the store is on and loaded; otherwise a toast says why.
@@ -822,7 +719,7 @@ pub(crate) fn with_panel(
     }
     match work_view(workspace, cx) {
         Some(panel) => panel.update(cx, then),
-        None => show_toast(workspace, "The Work panel is not open".to_string(), cx),
+        None => show_toast(workspace, "The Work view is not open".to_string(), cx),
     }
 }
 
@@ -848,7 +745,7 @@ fn dump_view(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
         return;
     }
     let Some(panel) = work_view(workspace, cx) else {
-        show_toast(workspace, "The Work panel is not open".to_string(), cx);
+        show_toast(workspace, "The Work view is not open".to_string(), cx);
         return;
     };
     let text = panel.read(cx).view_text();

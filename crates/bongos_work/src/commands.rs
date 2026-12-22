@@ -119,7 +119,6 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<artifact::HideAll>(),
         TypeId::of::<artifact::ShareAll>(),
         TypeId::of::<artifact::Link>(),
-        TypeId::of::<work::TogglePanel>(),
         TypeId::of::<work::Show>(),
         TypeId::of::<work::Up>(),
         TypeId::of::<work::ToggleRow>(),

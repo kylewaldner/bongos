@@ -93,7 +93,6 @@ const EXCEPTIONS: &[(&str, &str)] = &[];
 /// `(type, step that removes it)`: the panels that are still docked panels. Each is removed when
 /// its surface replaces it, in steps 47 and 48.
 const FORMER_PANELS: &[(&str, u32)] = &[
-    ("WorkPanel", 47),
     ("RunsPanel", 47),
     ("ProjectPanel", 47),
     ("DebugPanel", 47),
@@ -110,7 +109,6 @@ const MIGRATED_PANELS: &[(&str, &str)] = &[
     ("ProjectPanel", "project_panel/src/project_panel.rs"),
     ("OutlinePanel", "outline_panel/src/outline_panel.rs"),
     ("DebugPanel", "debugger_ui/src/debugger_panel.rs"),
-    ("WorkPanel", "bongos_work/src/panel.rs"),
     ("RunsPanel", "bongos_workflow/src/runs_panel.rs"),
     ("TerminalPanel", "terminal_view/src/terminal_panel.rs"),
 ];

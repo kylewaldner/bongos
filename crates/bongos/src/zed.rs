@@ -1065,10 +1065,10 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             },
         );
 
-        // The Work panel follows `work.enabled`: it is added while on and removed when off.
+        // The Work view follows `work.enabled`: it is made (hidden) while on.
         workspace_handle
             .update_in(&mut cx.clone(), |workspace, window, cx| {
-                bongos_work::init_panel(workspace, window, cx)
+                bongos_work::init_surface(workspace, window, cx)
             })
             .log_err();
         // The Runs panel follows `workflows.enabled` the same way.

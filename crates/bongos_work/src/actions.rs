@@ -278,10 +278,7 @@ pub mod work {
             /// Picks a folder, asks for a name and a setup command, and adds the repository to
             /// `work.repositories` in the user settings.
             AddRepository,
-            /// Opens the Work panel, or closes it when it already has focus.
-            TogglePanel,
-            /// Shows the Work view in a window on the left; with buffers off, opens the Work
-            /// panel or closes it when it already has focus.
+            /// Shows the Work view in a window on the left.
             Show,
             /// In the Work panel, goes up one level (to the group the shown tasks are in).
             Up,
