@@ -19,8 +19,8 @@ use gpui::{
 };
 use settings::{Settings as _, SettingsStore};
 use ui::{
-    Button, Clickable as _, Color, Label, LabelCommon as _, LabelSize, ListItem,
-    ListItemSpacing, Tooltip, h_flex, prelude::*, v_flex,
+    Button, Clickable as _, Color, Label, LabelCommon as _, LabelSize, ListItem, ListItemSpacing,
+    Tooltip, h_flex, prelude::*, v_flex,
 };
 use workspace::Workspace;
 
@@ -69,11 +69,7 @@ impl WorkPanel {
         }
     }
 
-    pub fn new(
-        workspace: WeakEntity<Workspace>,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(workspace: WeakEntity<Workspace>, _: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         let focus_handle = cx.focus_handle();
         if let Some(store) = WorkStore::global(cx) {
