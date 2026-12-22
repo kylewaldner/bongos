@@ -14,6 +14,23 @@ fn the_halted_reason_says_it_needs_you() {
 }
 
 #[test]
+fn an_ending_reads_in_its_own_words() {
+    use bongos_hosted_model::healing::Ending;
+
+    let texts: Vec<String> = [
+        Ending::Retried { attempt: 2 },
+        Ending::Healing,
+        Ending::FixQueued {
+            item: "fixes#3".to_string(),
+        },
+    ]
+    .into_iter()
+    .map(|ending| HostedWait::Ended(ending).text())
+    .collect();
+    assert_eq!(texts, ["retried", "healing", "fix queued: fixes#3"]);
+}
+
+#[test]
 fn the_finished_reason_says_it_waits_to_merge() {
     assert_eq!(
         HostedWait::FinishedWaitingToMerge.text(),
