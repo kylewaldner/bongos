@@ -939,7 +939,12 @@ async fn the_commands_are_served_under_the_singular_namespaces(cx: &mut TestAppC
     assert_eq!(items.len(), 1, "a refused push writes nothing");
 }
 
-fn healing_of(count: u32, depth: u32, subject: Option<&str>, person: Option<&str>) -> bongos_pools_model::Healing {
+fn healing_of(
+    count: u32,
+    depth: u32,
+    subject: Option<&str>,
+    person: Option<&str>,
+) -> bongos_pools_model::Healing {
     use bongos_pools_model::{Healing, StopEntry};
     Healing {
         stops: (0..count)
@@ -979,7 +984,13 @@ async fn a_list_shows_the_healing_of_an_item(_cx: &mut TestAppContext) {
     assert_eq!(shown[1]["healing"]["heals"], 1);
     assert_eq!(shown[1]["text"], "run run-2, tests red, 3 stops");
     assert_eq!(shown[2]["healing"]["subject"], "fixes#2");
-    assert_eq!(shown[2]["text"], "run run-0, tests red, 1 stop; repair of fixes#2");
+    assert_eq!(
+        shown[2]["text"],
+        "run run-0, tests red, 1 stop; repair of fixes#2"
+    );
     assert_eq!(shown[3]["healing"]["person"], "the branch is protected");
-    assert_eq!(shown[3]["text"], "a person must act: the branch is protected");
+    assert_eq!(
+        shown[3]["text"],
+        "a person must act: the branch is protected"
+    );
 }

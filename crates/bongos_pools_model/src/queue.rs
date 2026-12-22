@@ -170,7 +170,10 @@ impl Healing {
             if let Some(last) = self.stops.last() {
                 head.push_str(&format!("run {}", last.run));
                 if let Some(evidence) = last.evidence.as_deref().filter(|text| !text.is_empty()) {
-                    head.push_str(&format!(", {}", evidence.lines().next().unwrap_or_default()));
+                    head.push_str(&format!(
+                        ", {}",
+                        evidence.lines().next().unwrap_or_default()
+                    ));
                 }
                 head.push_str(", ");
             }
