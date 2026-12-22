@@ -407,7 +407,7 @@ fn the_group_record_and_the_task_record_never_touch() {
     // A take-over, then a release of the fix hold, rewrites the task record only.
     let group_before = remote.get(&group).unwrap();
     remote.put(task.clone(), "state = \"started\"\nengine = \"e2\"\n");
-    remote.put(task.clone(), "state = \"open\"\n");
+    remote.put(task, "state = \"open\"\n");
     assert_eq!(remote.get(&group), Some(group_before));
     let record = smol::block_on(store.read(GROUP)).unwrap();
     assert_eq!(
