@@ -28,7 +28,8 @@ use gpui::{AppContext as _, Context, SharedString};
 use settings::Settings as _;
 use util::ResultExt as _;
 
-use crate::branch_sync::{self, Cut, SyncError, SyncTarget};
+use crate::branch_sync::{self, BaseSource, Cut, SyncError, SyncTarget};
+use crate::group_settings::TaskGroupsSettings;
 use crate::repositories_engine::{RepositorySource, resolve_repository};
 use crate::root_resolvers::WorktreeRootResolvers;
 use crate::settings::Repository;
@@ -99,6 +100,11 @@ pub struct Request {
     /// The remote the new branch is synced with before it is cut (see [`branch_sync`]); `None`
     /// cuts it from the local repository alone.
     sync: Option<SyncTarget>,
+    /// The branch of the branch-owning group the task is a leaf of, when group branches are on:
+    /// the new branch is cut from that branch on the remote alone
+    /// ([`branch_sync::BaseSource::RemoteOnly`]) and records it as its base. `None` cuts it as
+    /// before.
+    group_branch: Option<String>,
 }
 
 /// Where the worktrees of `task: start` go besides the repository's own settings: the default
@@ -174,6 +180,20 @@ impl Request {
     pub fn with_sync(mut self, target: SyncTarget) -> Self {
         self.sync = Some(target);
         self
+    }
+
+    /// The request of a leaf of the branch-owning group whose branch is `group_branch`: its new
+    /// branch is cut from the fetched `origin/<group_branch>` alone.
+    #[doc(hidden)]
+    pub fn with_group_branch(mut self, group_branch: Option<String>) -> Self {
+        self.group_branch = group_branch;
+        self
+    }
+
+    /// The base a new branch of this request records: the group's branch for a group leaf, else
+    /// `base` (its stacked parent's, or `None` for the default branch).
+    fn new_base(&self, base: &Option<String>) -> Option<String> {
+        self.group_branch.clone().or_else(|| base.clone())
     }
 
     /// What the start hooks are told of this request once it made `branch` from `base`
@@ -395,6 +415,7 @@ pub fn plan_with(
         repositories: repositories.to_vec(),
         layout: layout.clone(),
         sync: None,
+        group_branch: None,
     };
     if file.kind == Kind::Review {
         let url = pull_request_urls(file).into_iter().next().ok_or_else(|| {
@@ -901,7 +922,15 @@ pub fn start_planned<T: 'static>(
         Some(sync) => Some(sync),
         None => branch_sync::start_target(&request.repository, project.as_ref(), cx),
     };
-    let request = Request { sync, ..request };
+    let group_branch = request.group_branch.clone().or_else(|| {
+        let tree = store.read(cx).snapshot()?;
+        group_branch_when_on(&tree, &request.id, &request.repository.name, cx)
+    });
+    let request = Request {
+        sync,
+        group_branch,
+        ..request
+    };
     // Work starting in an old-format project holds it until the start is recorded, so a
     // conversion cannot run in the middle of it.
     let claim = match request.old_dir.as_deref().map(claim_old_project_start) {
@@ -1106,18 +1135,13 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
             Branch::New { base, .. } => {
                 let base = resolve_base(
                     repository.as_ref(),
-                    base.clone(),
+                    request.new_base(base),
                     request.repository.default_branch.as_deref(),
                 )
                 .await;
-                let base_sha = cut_point(
-                    repository.as_ref(),
-                    git_binary.as_deref(),
-                    repository_path,
-                    &base,
-                    &branch_ref,
-                )
-                .await;
+                let tip = base_tip(repository.as_ref(), request, &base).await;
+                let base_sha =
+                    cut_point(git_binary.as_deref(), repository_path, tip, &branch_ref).await;
                 (Some(base), base_sha)
             }
             Branch::PullRequest { .. } => (None, None),
@@ -1158,7 +1182,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
         Branch::New { base, .. } => {
             let base = resolve_base(
                 repository.as_ref(),
-                base.clone(),
+                request.new_base(base),
                 request.repository.default_branch.as_deref(),
             )
             .await;
@@ -1190,7 +1214,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
                     Some(sha),
                 ),
                 Some(Cut::Fresh { sha: None }) | None => {
-                    let base_sha = resolve_sha(repository.as_ref(), &base)
+                    let base_sha = base_tip(repository.as_ref(), request, &base)
                         .await
                         .ok_or_else(no_base)?;
                     (
@@ -1208,14 +1232,8 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
             let base_sha = match base_sha {
                 Some(base_sha) => Some(base_sha),
                 None => {
-                    cut_point(
-                        repository.as_ref(),
-                        git_binary.as_deref(),
-                        repository_path,
-                        &base,
-                        &branch_ref,
-                    )
-                    .await
+                    let tip = base_tip(repository.as_ref(), request, &base).await;
+                    cut_point(git_binary.as_deref(), repository_path, tip, &branch_ref).await
                 }
             };
             Ok(StartedWorktree {
@@ -1383,9 +1401,37 @@ pub fn plan_branch_start(tree: &WorkTree, id: &str, cx: &gpui::App) -> Result<Br
     let mut start = branch_start(plan_with(tree, id, &repositories, &layout, &|_, _| None))?;
     let project = project_of(tree, id, cx);
     start.request.sync = branch_sync::start_target(&start.request.repository, project.as_ref(), cx);
+    start.request.group_branch = group_branch_when_on(tree, id, &start.request.repository.name, cx);
     Ok(start
         .with_project(project)
         .with_hooks(TaskStartHooks::registered(cx)))
+}
+
+/// [`group_branch_of`] while `task_groups.branches` is on; `None` while it is off or its
+/// settings are not registered, so every start cuts as before.
+fn group_branch_when_on(
+    tree: &WorkTree,
+    id: &str,
+    repository: &str,
+    cx: &gpui::App,
+) -> Option<String> {
+    TaskGroupsSettings::try_get(cx)
+        .is_some_and(|groups| groups.branches)
+        .then(|| group_branch_of(tree, id, repository))
+        .flatten()
+}
+
+/// The branch of the nearest branch-owning group above the task `id`, when that group's branch
+/// is in `repository` (it names that repository, or none).
+fn group_branch_of(tree: &WorkTree, id: &str, repository: &str) -> Option<String> {
+    let task = tree.task_by_id(id)?;
+    let group = bongos_work_model::groups::branch_group_of(task, tree)?;
+    let declared = group.file.as_ref()?.group_branch.as_ref()?;
+    declared
+        .repository
+        .as_deref()
+        .is_none_or(|named| named == repository)
+        .then(|| declared.name.clone())
 }
 
 /// The branch-only form of a `task: start` plan: no worktree.
@@ -1442,7 +1488,7 @@ pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::
     }
     let base = resolve_base(
         repository.as_ref(),
-        base.clone(),
+        request.new_base(base),
         request.repository.default_branch.as_deref(),
     )
     .await;
@@ -1457,7 +1503,7 @@ pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::
         Some(Cut::Remote { sha }) => (Some(sha), None),
         Some(Cut::Fresh { sha: Some(sha) }) => (Some(sha.clone()), Some(sha)),
         Some(Cut::Fresh { sha: None }) | None => {
-            let base_sha = resolve_sha(repository.as_ref(), &base)
+            let base_sha = base_tip(repository.as_ref(), request, &base)
                 .await
                 .ok_or_else(no_base)?;
             (Some(base_sha.clone()), Some(base_sha))
@@ -1476,14 +1522,13 @@ pub async fn make_branch(fs: Arc<dyn Fs>, start: &BranchStart) -> Result<model::
     let base_sha = match base_sha {
         Some(base_sha) => base_sha,
         None => {
-            let tip = resolve_sha(repository.as_ref(), &base)
+            let tip = base_tip(repository.as_ref(), request, &base)
                 .await
                 .ok_or_else(no_base)?;
             cut_point(
-                repository.as_ref(),
                 Some(&git_binary),
                 repository_path,
-                &base,
+                Some(tip.clone()),
                 &branch_ref,
             )
             .await
@@ -1575,8 +1620,19 @@ async fn synced_cut(
     request: &Request,
     branch: &str,
 ) -> Result<Option<Cut>> {
-    let (Some(target), Branch::New { base, .. }) = (&request.sync, &request.branch) else {
+    let (sync, Branch::New { base, .. }) = (&request.sync, &request.branch) else {
         return Ok(None);
+    };
+    let (target, parent, source) = match (sync, &request.group_branch) {
+        (None, None) => return Ok(None),
+        (None, Some(group)) => bail!(
+            "{} is a leaf of a group whose branch {group} is shared through the remote, and \
+             {} is not synced with one; nothing was created",
+            request.id,
+            request.repository.name
+        ),
+        (Some(target), None) => (target, base.as_deref(), BaseSource::Any),
+        (Some(target), Some(group)) => (target, Some(group.as_str()), BaseSource::RemoteOnly),
     };
     let default = resolve_base(
         repository,
@@ -1584,7 +1640,7 @@ async fn synced_cut(
         request.repository.default_branch.as_deref(),
     )
     .await;
-    let cut = branch_sync::prepare_start(target, branch, &default, base.as_deref()).await?;
+    let cut = branch_sync::prepare_start(target, branch, &default, parent, source).await?;
     // A branch made here from `origin/<branch>` starts at the task's pushed snapshot when it
     // descends from that tip: the work an earlier job left there is continued.
     if let Cut::Remote { sha } = &cut
@@ -1599,15 +1655,15 @@ async fn synced_cut(
     Ok(Some(cut))
 }
 
-/// Where `branch_ref` meets the tip of `base`: the commit it was cut from.
+/// Where `branch_ref` meets `tip`, the tip of its base ([`base_tip`]): the commit it was cut
+/// from.
 async fn cut_point(
-    repository: &dyn GitRepository,
     git_binary: Option<&Path>,
     repository_path: &Path,
-    base: &str,
+    tip: Option<String>,
     branch_ref: &str,
 ) -> Option<String> {
-    let tip = resolve_sha(repository, base).await?;
+    let tip = tip?;
     let git_binary = git_binary?;
     run_git(
         git_binary,
@@ -1627,6 +1683,23 @@ pub fn default_or_fallback(found: Result<Option<SharedString>>) -> String {
         Err(error) => {
             log::warn!("finding the default branch: {error:#}");
             FALLBACK_BASE.to_string()
+        }
+    }
+}
+
+/// The tip of `base`, the base of a new branch of `request`: for a group leaf the fetched
+/// `origin/<base>` alone (a local branch of the group's name may be stale), else
+/// [`resolve_sha`].
+async fn base_tip(repository: &dyn GitRepository, request: &Request, base: &str) -> Option<String> {
+    if request.group_branch.is_none() {
+        return resolve_sha(repository, base).await;
+    }
+    let tracking = format!("refs/remotes/{}/{base}", branch_sync::ORIGIN);
+    match repository.revparse_batch(vec![tracking]).await {
+        Ok(shas) => shas.into_iter().flatten().next(),
+        Err(error) => {
+            log::warn!("resolving {base}: {error:#}");
+            None
         }
     }
 }
