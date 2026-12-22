@@ -212,7 +212,10 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         let for_apply = proposal.clone();
         let text = cx
             .background_spawn(async move {
-                crate::set_up::report_text(&crate::set_up::apply_confirmed(&for_apply))
+                crate::set_up::report_text(
+                    &crate::set_up::apply_confirmed(&for_apply),
+                    &crate::set_up::scrub_for(&for_apply),
+                )
             })
             .await;
         workspace
@@ -319,7 +322,7 @@ fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         let text = cx
             .background_spawn(async move {
                 let report = crate::regenerate::apply_chosen(&proposal, &plan, &choices);
-                crate::regenerate::report_text(&plan, &report)
+                crate::regenerate::report_text(&plan, &report, &crate::set_up::scrub_for(&proposal))
             })
             .await;
         open(crate::regenerate::REGENERATE_TITLE.to_string(), text, cx);

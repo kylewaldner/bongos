@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use bongos_forge::{CallOptions, Forge, GhForge, RepoRef};
 use bongos_hosted::dispatch::VERIFY_RECORD;
 use bongos_hosted::job::JobClock;
+use bongos_hosted::scrub::{Scrub, for_plan};
 use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, apply, propose};
 use bongos_hosted::verify_job::{
     FilesWait, VerifyWait, files_on_host, start_verify, wait_for_files, wait_for_verify, wait_lines,
@@ -91,11 +92,20 @@ pub fn confirmation_detail(proposal: &Proposal) -> String {
     proposal.lines().join("\n")
 }
 
-/// The report buffer's text.
-pub fn report_text(report: &Report) -> String {
-    let mut text = report.lines().join("\n");
+/// The report buffer's text, each line through `scrub`.
+pub fn report_text(report: &Report, scrub: &Scrub) -> String {
+    let lines: Vec<String> = report.lines().iter().map(|line| scrub.text(line)).collect();
+    let mut text = lines.join("\n");
     text.push('\n');
     text
+}
+
+/// The scrub of the lines printed for `proposal`: its plan, its project repository and this
+/// process's environment.
+pub fn scrub_for(proposal: &Proposal) -> Scrub {
+    for_plan(&proposal.plan, proposal.project.as_ref(), |name| {
+        std::env::var(name).ok()
+    })
 }
 
 /// The text of a refusal.
