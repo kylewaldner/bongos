@@ -73,6 +73,12 @@ struct FakeHost {
     evidence_calls: u32,
     /// The host's evidence writer and its store, while self-healing is on.
     evidence: Option<FakeEvidence>,
+    /// The answers of the healing probe, in order; the last one repeats; none answers no.
+    healing: VecDeque<Result<bool, String>>,
+    /// How many times the driver asked whether a heal is in flight.
+    healing_calls: u32,
+    /// `self_healing.heal_wait_minutes` of the hosted status; its default when `None`.
+    heal_wait_minutes: Option<u64>,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -148,11 +154,15 @@ impl JobHost for FakeHost {
         self.answer("github status")?;
         let (idle, stop) = self.timing.unwrap_or((120, 210));
         let job = self.job_minutes.unwrap_or(330);
-        Ok(json!({ "timing": {
+        let mut doc = json!({ "timing": {
             "idle_exit_seconds": idle,
             "stop_new_work_minutes": stop,
             "job_minutes": job,
-        } }))
+        } });
+        if let Some(wait) = self.heal_wait_minutes {
+            doc["self_healing"] = json!({ "enabled": true, "heal_wait_minutes": wait });
+        }
+        Ok(doc)
     }
 
     fn give_back(
@@ -218,6 +228,17 @@ impl JobHost for FakeHost {
             // The real host answers with the command's stdout, a trailing newline included.
             None => Ok(format!("{}\n", crate::evidence::OFF_TEXT)),
         }
+    }
+
+    fn healing(&mut self, kind: &str) -> Result<bool, String> {
+        assert_eq!(kind, "build");
+        self.healing_calls += 1;
+        let next = if self.healing.len() > 1 {
+            self.healing.pop_front()
+        } else {
+            self.healing.front().cloned()
+        };
+        next.unwrap_or(Ok(false))
     }
 
     fn cancel_requested(&mut self) -> Result<bool, String> {

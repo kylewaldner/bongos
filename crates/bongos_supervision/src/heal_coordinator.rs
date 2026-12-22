@@ -856,6 +856,13 @@ impl Coordinator {
         Ok(State::load(self.store.as_ref())?.active.remove(workflow))
     }
 
+    /// Whether a heal of any of `runs` is in progress; `false` while the rows cannot be read or
+    /// the project has none.
+    pub fn heal_in_flight(&self, runs: &[String]) -> bool {
+        State::load(self.store.as_ref())
+            .is_ok_and(|state| state.active.values().any(|heal| runs.contains(&heal.run)))
+    }
+
     /// The fix of heal `heal_id` landed. The streak of the heal's job counts it, and a
     /// `heal: now` heal is counted now (its count and the ledger's with it).
     pub fn fix_landed(&self, heal_id: &str) -> Result<(), String> {

@@ -286,6 +286,10 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 "stop_new_work_minutes": hosted.timing.stop_new_work_minutes,
                 "idle_exit_seconds": hosted.timing.idle_exit_seconds,
             },
+            "self_healing": {
+                "enabled": hosted.self_healing.enabled,
+                "heal_wait_minutes": hosted.self_healing.heal_wait_minutes,
+            },
         });
         if hosted.caps.fan_out > 0 {
             doc["caps"]["fan_out"] = hosted.caps.fan_out.into();
