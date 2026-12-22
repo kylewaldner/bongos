@@ -1904,7 +1904,11 @@ fn halted_without_holder(claim: &TaskClaim) -> bool {
     let halted = claim
         .kept()
         .is_some_and(|kept| kept.state == OwnerState::Halted);
-    halted && claim.note.as_ref().is_none_or(|note| note.held_by.is_none())
+    halted
+        && claim
+            .note
+            .as_ref()
+            .is_none_or(|note| note.held_by.is_none())
 }
 
 /// Holds `task`, already released kept halted, by the fix item `item` its stop was filed as: one

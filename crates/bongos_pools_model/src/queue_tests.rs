@@ -458,8 +458,7 @@ fn the_healing_text_of_an_item_leads_with_the_class_and_reason_of_its_stop() {
     let mut held = healing_person_item();
     let plain = held.healing.as_ref().unwrap().text().unwrap();
     assert_eq!(held.healing_text(), Some(plain.clone()));
-    held.fields
-        .insert("class".to_string(), "task".to_string());
+    held.fields.insert("class".to_string(), "task".to_string());
     held.fields
         .insert("reason".to_string(), "tests_failed".to_string());
     assert_eq!(

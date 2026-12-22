@@ -35,7 +35,9 @@ use crate::remote_claims::{
     claim, decide, give_back_earlier, held_claims, lane_holding, lane_key, recover, release,
     release_held, task_ended, task_key, write_progress,
 };
-use crate::remote_claims::{ClaimResult, halted_unheld, hold_halted, publish_result, result_changes};
+use crate::remote_claims::{
+    ClaimResult, halted_unheld, hold_halted, publish_result, result_changes,
+};
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
 use crate::test_support::InstantWaiter;

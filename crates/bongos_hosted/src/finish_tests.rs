@@ -284,7 +284,10 @@ impl GiveBackSeams for Fake {
         Ok(self.record.as_ref().is_some_and(|record| {
             record.owner.is_none()
                 && record.halted
-                && record.note.as_ref().is_none_or(|note| note.held_by.is_none())
+                && record
+                    .note
+                    .as_ref()
+                    .is_none_or(|note| note.held_by.is_none())
         }))
     }
 
