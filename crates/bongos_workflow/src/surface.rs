@@ -1,5 +1,4 @@
-//! The Runs view as a buffer: while the buffer model is on, the Runs view is a surface buffer in
-//! `runs-mode`, shown in a window at the bottom and made hidden when a workspace is set up.
+//! The Runs view as a buffer: the Runs view is a surface buffer in `runs-mode`, shown in a window at the bottom and made hidden when a workspace is set up.
 //! Showing it in a second window makes a second view. A run view is in `run-mode`.
 
 use std::rc::Rc;

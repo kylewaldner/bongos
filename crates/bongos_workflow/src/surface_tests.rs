@@ -1,6 +1,5 @@
 //! The Runs view as a buffer: `workflow: show runs` opens it in a window at the bottom, a second
-//! one selects it, it shows in two windows at once, a run view is in `run-mode`, and with buffers
-//! off the panel is still added. A child of the lifecycle tests, for the run view's world.
+//! one selects it, it shows in two windows at once, and a run view is in `run-mode`. A child of the lifecycle tests, for the run view's world.
 
 use bongos_buffers_core::live;
 use bongos_buffers_core::surface::SurfaceItem;
@@ -14,13 +13,13 @@ use workspace::{AppState, Member, MinibufferRouting, MultiWorkspace, Pane, Works
 
 use super::run_view_tests::{engine_of, world};
 use crate::run_view::RunView;
-use crate::runs_panel::{RunsPanel, init_panel};
+use crate::runs_panel::{RunsPanel, init_surface};
 
 struct Harness {
     workspace: Entity<Workspace>,
 }
 
-async fn harness(buffers: bool, cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+async fn harness(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
     cx.executor().allow_parking();
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
@@ -38,7 +37,6 @@ async fn harness(buffers: bool, cx: &mut TestAppContext) -> (Harness, &mut Visua
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(buffers);
                 content.workflows.get_or_insert_default().enabled = Some(true);
             });
         });
@@ -48,7 +46,7 @@ async fn harness(buffers: bool, cx: &mut TestAppContext) -> (Harness, &mut Visua
         let multi_workspace = MultiWorkspace::test_new(project.clone(), window, cx);
         multi_workspace.workspace().update(cx, |workspace, cx| {
             crate::actions::register(workspace);
-            init_panel(workspace, window, cx);
+            init_surface(workspace, window, cx);
         });
         multi_workspace
     });
@@ -106,7 +104,7 @@ fn surface_rows(cx: &mut VisualTestContext) -> usize {
 
 #[gpui::test]
 async fn show_runs_opens_the_runs_view_in_a_window_at_the_bottom(cx: &mut TestAppContext) {
-    let (harness, cx) = harness(true, cx).await;
+    let (harness, cx) = harness(cx).await;
     assert!(runs_of(&harness, cx).is_some(), "made hidden");
     let main = center_panes(&harness, cx)[0].clone();
 
@@ -135,18 +133,11 @@ async fn show_runs_opens_the_runs_view_in_a_window_at_the_bottom(cx: &mut TestAp
     assert!(side.read_with(cx, |pane, _| pane.is_dedicated()));
     assert!(shown_in(&side, cx));
     assert!(!shown_in(&main, cx));
-    assert!(
-        harness
-            .workspace
-            .read_with(cx, |workspace, cx| workspace.panel::<RunsPanel>(cx))
-            .is_none(),
-        "no panel while buffers are on"
-    );
 }
 
 #[gpui::test]
 async fn a_second_show_runs_selects_the_open_runs_view(cx: &mut TestAppContext) {
-    let (harness, cx) = harness(true, cx).await;
+    let (harness, cx) = harness(cx).await;
     dispatch(cx, "workflow::ShowRuns");
     let view = runs_of(&harness, cx).expect("the view");
     let main = center_panes(&harness, cx)
@@ -170,7 +161,7 @@ async fn a_second_show_runs_selects_the_open_runs_view(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn the_runs_view_shows_in_two_windows_at_once(cx: &mut TestAppContext) {
-    let (harness, cx) = harness(true, cx).await;
+    let (harness, cx) = harness(cx).await;
     let id = cx.update(|_, cx| {
         live::list(cx)
             .into_iter()
@@ -219,17 +210,11 @@ fn a_run_view_is_in_run_mode(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn with_buffers_off_the_runs_panel_is_added(cx: &mut TestAppContext) {
-    let (harness, cx) = harness(false, cx).await;
+async fn the_runs_view_is_made_hidden_and_in_no_window(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx).await;
 
-    assert!(
-        harness
-            .workspace
-            .read_with(cx, |workspace, cx| workspace.panel::<RunsPanel>(cx))
-            .is_some(),
-        "the panel is added"
-    );
-    assert!(runs_of(&harness, cx).is_some(), "found through the panel");
-    assert_eq!(surface_rows(cx), 0, "no surface buffer");
+    assert!(runs_of(&harness, cx).is_some(), "made hidden");
+    assert_eq!(surface_rows(cx), 1, "one surface buffer");
+    assert_eq!(runs_panes(&harness, cx), 0, "in no window");
     assert_eq!(center_panes(&harness, cx).len(), 1);
 }
