@@ -748,9 +748,13 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
         });
         let loaded = load(&repo, true).await?;
         cx.update(|cx| install_fan_seam(&repo, &loaded, cx));
-        // What the evidence of this job's runs is scrubbed of: the job's secrets and the code
-        // repositories' names.
-        set_process_scrub_source(EvidenceScrubSource::of(&loaded.hosted, &loaded.plan));
+        // What the evidence of this job's runs is scrubbed of: the job's secrets and the
+        // private repositories' names.
+        set_process_scrub_source(EvidenceScrubSource::of(
+            &loaded.hosted,
+            &loaded.plan,
+            loaded.options.project_repository.as_ref(),
+        ));
         let headless = std::env::current_exe().context("finding this executable")?;
         let repositories: Vec<Repository> = loaded
             .plan
@@ -1749,23 +1753,33 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
 }
 
 /// What the scrub of an evidence record is fed: the names of the variables that hold the job's
-/// secrets, the declared code repositories and the workflow host. `github prepare` sets it from
-/// the hosted plan it loads (the same settings it gives the engine-only secrets from), so a tick
-/// never loads the plan.
+/// secrets, the project repository, the declared code repositories and the workflow host.
+/// `github prepare` sets it from the hosted plan it loads (the same settings it gives the
+/// engine-only secrets from), so a tick never loads the plan.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct EvidenceScrubSource {
     /// The variables whose values are secrets, in no order.
     pub secret_names: BTreeSet<String>,
-    /// The code repositories of `project.toml`, in their declared order.
-    pub repositories: Vec<String>,
+    /// The project repository's slug, from the checkout's `origin`; `None` without one.
+    pub project_repository: Option<String>,
+    /// The variable of the hosted settings whose value is the project repository's URL
+    /// (`tokens.project_repository`), read when there is no `origin`.
+    pub project_repository_variable: Option<String>,
+    /// The code repositories of `project.toml` as `(key, url)`, in their declared order.
+    pub repositories: Vec<(String, String)>,
     pub workflow_host: Option<String>,
 }
 
 impl EvidenceScrubSource {
     /// The source of `loaded`: every token of the hosted settings (the job's own token when the
     /// Actions credential is it), each code repository's tokens, and the variables the Actions
-    /// API is called with.
-    pub(crate) fn of(hosted: &HostedSettings, plan: &HostedPlan) -> Self {
+    /// API is called with; the project repository (`project_repository`, from `origin`) and the
+    /// code repositories of `plan`.
+    pub(crate) fn of(
+        hosted: &HostedSettings,
+        plan: &HostedPlan,
+        project_repository: Option<&RepoRef>,
+    ) -> Self {
         let tokens = &hosted.tokens;
         let mut secret_names: BTreeSet<String> =
             [GITHUB_TOKEN_ENV.to_string(), ACTIONS_API_ENV.to_string()].into();
@@ -1787,23 +1801,46 @@ impl EvidenceScrubSource {
         secret_names.retain(|name| !name.is_empty());
         Self {
             secret_names,
+            project_repository: project_repository.map(RepoRef::to_string),
+            project_repository_variable: tokens
+                .project_repository
+                .clone()
+                .filter(|name| !name.is_empty()),
             repositories: plan
                 .repositories
                 .iter()
-                .map(|repository| repository.name.clone())
+                .map(|repository| (repository.name.clone(), repository.url.clone()))
                 .collect(),
             workflow_host: hosted.workflow_host.clone(),
         }
     }
 
-    /// The scrub of the secret values `value` gives for the names (the job's environment).
+    /// The scrub of the secret values `value` gives for the names (the job's environment). The
+    /// project repository is the `origin` slug, else the URL `value` gives for the project
+    /// repository variable, else it goes unscrubbed.
     pub(crate) fn scrub(&self, value: impl Fn(&str) -> Option<String>) -> Scrub {
         let secrets: Vec<String> = self
             .secret_names
             .iter()
             .filter_map(|name| value(name))
             .collect();
-        Scrub::new(secrets, &self.repositories, self.workflow_host.as_deref())
+        let project = self.project_repository.clone().or_else(|| {
+            self.project_repository_variable
+                .as_deref()
+                .and_then(&value)
+                .filter(|url| !url.trim().is_empty())
+        });
+        let repositories: Vec<(&str, &str)> = self
+            .repositories
+            .iter()
+            .map(|(key, url)| (key.as_str(), url.as_str()))
+            .collect();
+        Scrub::for_project(
+            secrets,
+            project.as_deref().map(str::trim),
+            &repositories,
+            self.workflow_host.as_deref(),
+        )
     }
 }
 
