@@ -2615,20 +2615,20 @@ fn write_error(error: bongos_project_repo::StateError) -> WriteError {
 
 /// The health step's seams over the remote authority: the shared state, its locks, and the code
 /// remote of each task (read by git alone). Each call blocks the pass's own thread.
-struct HostHealth {
-    state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
-    locks: Option<std::sync::Arc<dyn bongos_project_repo::SharedLocks>>,
+pub(crate) struct HostHealth {
+    pub(crate) state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+    pub(crate) locks: Option<std::sync::Arc<dyn bongos_project_repo::SharedLocks>>,
     /// Where each task's branch syncs, by task id.
-    targets: BTreeMap<String, (bongos_work_engine::branch_sync::SyncTarget, String)>,
-    project: String,
+    pub(crate) targets: BTreeMap<String, (bongos_work_engine::branch_sync::SyncTarget, String)>,
+    pub(crate) project: String,
     /// The hosted setting `approvals.unattended`, which decides which stops only a person can answer.
-    unattended_approvals: bool,
+    pub(crate) unattended_approvals: bool,
     /// The sink the step's stops are filed through; `None` while self-healing is off or no sink
     /// can be made, and then no stop is filed.
-    sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    pub(crate) sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
     /// How a release of a held record retries a lost swap, and the executor it waits on.
-    retry: RetryPolicy,
-    executor: gpui::BackgroundExecutor,
+    pub(crate) retry: RetryPolicy,
+    pub(crate) executor: gpui::BackgroundExecutor,
 }
 
 /// The items of a fix queue's record `body` that ended (`Done` or `Closed`), each named
