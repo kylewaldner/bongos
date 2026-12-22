@@ -239,7 +239,7 @@ pub fn design_ended(record: &GroupRecord, run: &GroupRunId, end: PhaseEnd) -> Tr
 }
 
 /// Starts the finish run `run` and clears `finish_requested`. Refused unless the finish has not
-/// run.
+/// run. It does not check the design phase: the caller decides when a finish is due.
 pub fn finish_started(record: &GroupRecord, run: GroupRunId) -> Transition {
     let mut next = started(record, GroupJob::Finish, run)?;
     next.finish_requested = false;

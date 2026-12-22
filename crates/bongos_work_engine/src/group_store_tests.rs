@@ -404,7 +404,9 @@ fn the_group_record_and_the_task_record_never_touch() {
         "the store touched another record"
     );
 
-    // A take-over, then a release of the fix hold, rewrites the task record only.
+    // Against the fake remote, writes to the task record leave the group record alone (the fake
+    // keeps one body per key); the handoff's own handling of group records is tested in the
+    // authority crate.
     let group_before = remote.get(&group).unwrap();
     remote.put(task.clone(), "state = \"started\"\nengine = \"e2\"\n");
     remote.put(task, "state = \"open\"\n");
