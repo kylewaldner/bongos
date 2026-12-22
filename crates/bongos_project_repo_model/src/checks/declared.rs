@@ -13,6 +13,8 @@ pub const NO_STATE_CHECK: &str = "no-state";
 pub const NO_CYCLE_CHECK: &str = "no-cycle";
 pub const REFERENCES_CHECK: &str = "references";
 pub const STARTED_UNCHANGED_CHECK: &str = "started-unchanged";
+/// The check that keeps the rules of branch-owning groups; it runs before the queue.
+pub const GROUP_BRANCHES_CHECK: &str = "group-branches";
 pub const SIZE_AND_KIND_CHECK: &str = "size-and-kind";
 pub const SECRETS_CHECK: &str = "secrets";
 pub const PROTECTED_CHANGES_CHECK: &str = "protected-changes";

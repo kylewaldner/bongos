@@ -58,6 +58,11 @@ pub trait LiveSource: Send + Sync + 'static {
     fn held(&self, _task_id: &str) -> Option<HoldReason> {
         None
     }
+    /// Whether the finish of the branch-owning group `group_id` has started (its finish record
+    /// shows it running or done).
+    fn group_finish_started(&self, _group_id: &str) -> bool {
+        false
+    }
 }
 
 /// The live facts a landing check reads: the task state rows and the registered sources.
@@ -108,6 +113,14 @@ impl LiveFacts {
     /// The first hold a source reports on the task.
     pub fn held(&self, task_id: &str) -> Option<HoldReason> {
         self.sources.iter().find_map(|source| source.held(task_id))
+    }
+
+    /// Whether any source says the finish of the branch-owning group `group_id` has started;
+    /// false with no source registered.
+    pub fn group_finish_started(&self, group_id: &str) -> bool {
+        self.sources
+            .iter()
+            .any(|source| source.group_finish_started(group_id))
     }
 
     /// The started tasks among `ids`; the landing's queue step compares this set with the one a

@@ -138,7 +138,7 @@ fn a_landing_is_one_squashed_commit_with_subject_body_and_trailers() {
         trailer(&message, "Bongos-Checks").as_deref(),
         Some(
             "schema=pass, no-state=pass, no-cycle=pass, references=pass, \
-             started-unchanged=pass, size-and-kind=pass, secrets=pass, \
+             started-unchanged=pass, group-branches=pass, size-and-kind=pass, secrets=pass, \
              protected-changes=pass, hosted-protected=pass, release-pin=pass, declarations-valid=pass, approval=pass"
         )
     );
@@ -372,7 +372,7 @@ fn two_simultaneous_landings_serialize_and_the_second_lands_rebased() {
     let results = repo
         .check_results_on(&second.change_id, &landed_tree)
         .unwrap();
-    assert_eq!(results.len(), 12, "{results:?}");
+    assert_eq!(results.len(), 13, "{results:?}");
     assert!(
         results
             .iter()
@@ -731,9 +731,9 @@ fn check_only_runs_the_checks_without_queueing_or_landing() {
     let LandingResult::Checked { checks, .. } = result else {
         panic!("expected check results, got {result:?}");
     };
-    assert_eq!(checks.len(), 12);
+    assert_eq!(checks.len(), 13);
     assert_eq!(checks[0].check, "schema");
-    assert_eq!(checks[11].check, "approval");
+    assert_eq!(checks[12].check, "approval");
     assert!(
         matches!(&checks[0].outcome, crate::CheckOutcome::Fail { message, .. } if message.contains("junk.txt"))
     );
@@ -745,7 +745,7 @@ fn check_only_runs_the_checks_without_queueing_or_landing() {
     );
     // A check is no approval: nobody approved the change yet.
     assert!(matches!(
-        &checks[11].outcome,
+        &checks[12].outcome,
         crate::CheckOutcome::NoVerdict { reason, .. } if reason.starts_with("waiting for approval")
     ));
     assert_eq!(main_commit(&repo), before);
