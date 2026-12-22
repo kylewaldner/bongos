@@ -507,6 +507,47 @@ async fn the_checked_in_page_matches_the_keymaps(cx: &mut TestAppContext) {
     );
 }
 
+/// The actions the project tree, outline and git panels had as docked panels: they are gone.
+const REMOVED_PANEL_ACTIONS: [&str; 3] = [
+    "project_panel::ToggleFocus",
+    "outline_panel::ToggleFocus",
+    "git_panel::ToggleFocus",
+];
+
+/// No keymap a profile loads binds an action of the removed panel docks.
+#[test]
+fn no_keymap_binds_a_removed_panel_action() {
+    for file in [
+        "keymaps/default-linux.json",
+        "keymaps/default-macos.json",
+        "keymaps/default-windows.json",
+        "keymaps/vim.json",
+        "keymaps/linux/emacs.json",
+        "keymaps/macos/emacs.json",
+    ] {
+        let text = asset_text(file);
+        for action in REMOVED_PANEL_ACTIONS {
+            assert!(
+                !text.contains(&format!("\"{action}\"")),
+                "{file} still binds {action}"
+            );
+        }
+    }
+}
+
+/// The checked-in binding page is the rendering of the current keymaps and names no removed action.
+#[gpui::test]
+async fn the_binding_page_is_current_and_names_no_removed_panel_action(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let rendered = render_current(cx);
+    assert!(rendered.problems.is_empty(), "{:#?}", rendered.problems);
+    let checked_in = std::fs::read_to_string(page_path()).unwrap_or_default();
+    assert_eq!(checked_in, rendered.page, "docs/keybindings.md is stale");
+    for action in REMOVED_PANEL_ACTIONS {
+        assert!(!checked_in.contains(action), "the page names {action}");
+    }
+}
+
 #[gpui::test]
 async fn every_command_resolves_under_all_three_profiles(cx: &mut TestAppContext) {
     init_keymap_test(cx);

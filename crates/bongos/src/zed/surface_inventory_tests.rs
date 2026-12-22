@@ -91,13 +91,8 @@ const SURFACES: &[(&str, &str, &str)] = &[
 const EXCEPTIONS: &[(&str, &str)] = &[];
 
 /// `(type, step that removes it)`: the panels that are still docked panels. Each is removed when
-/// its surface replaces it, in steps 47 and 48.
-const FORMER_PANELS: &[(&str, u32)] = &[
-    ("ProjectPanel", 47),
-    ("DebugPanel", 47),
-    ("OutlinePanel", 47),
-    ("GitPanel", 48),
-];
+/// its surface replaces it.
+const FORMER_PANELS: &[(&str, u32)] = &[("DebugPanel", 47)];
 
 /// `(panel type, file that defines it)`: the types whose by-type dock lookup is gone outside the
 /// file of the panel itself. Callers go through `workspace::buffers::surface`.
@@ -496,7 +491,7 @@ fn new_panel_impl_fails() {
         ),
         (
             "crates/demo/src/old.rs".to_string(),
-            "impl workspace::dock::Panel for GitPanel {\n}\n".to_string(),
+            "impl workspace::dock::Panel for DebugPanel {\n}\n".to_string(),
         ),
     ];
     let violations = scan(&sources);
@@ -507,7 +502,7 @@ fn new_panel_impl_fails() {
         "{violations:#?}"
     );
     for (name, step) in FORMER_PANELS {
-        assert!(matches!(step, 47 | 48), "{name} has no removal step");
+        assert!(matches!(step, 47), "{name} has no removal step");
     }
 }
 

@@ -50,7 +50,6 @@ use language_model::{
 use menu;
 use multi_buffer::ExcerptBoundaryInfo;
 use notifications::status_toast::StatusToast;
-use panel::PanelHeader;
 use project::git_store::GitAccess;
 use project::{
     Fs, Project, ProjectPath,
@@ -86,7 +85,7 @@ use util::{ResultExt, TryFutureExt, markdown::MarkdownInlineCode, maybe, rel_pat
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
     Item, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::PanelEvent,
     notifications::{DetachAndPromptErr, NotificationId, NotifyTaskExt},
 };
 use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize};
@@ -99,9 +98,6 @@ actions!(
         /// Toggles the git panel. While buffers are enabled it only shows the git surface,
         /// focused, in its side window.
         Toggle,
-        /// Toggles focus on the git panel. While buffers are enabled it only shows the git
-        /// surface, focused, in its side window.
-        ToggleFocus,
         /// Opens the git panel menu.
         OpenMenu,
         /// Focuses on the commit message editor.
@@ -328,21 +324,8 @@ const UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 const TREE_INDENT: f32 = 16.0;
 
 pub fn register(workspace: &mut Workspace) {
-    // A workspace whose docks hold no git panel shows the panel as a surface while buffers are
-    // enabled, and loads the panel into its dock on first use while they are off.
-    workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
-        if workspace.panel::<GitPanel>(cx).is_some() {
-            workspace.toggle_panel_focus::<GitPanel>(window, cx);
-        } else {
-            workspace::buffers::focus_or_load_panel(workspace, GitPanel::load, window, cx);
-        }
-    });
     workspace.register_action(|workspace, _: &Toggle, window, cx| {
-        if workspace.panel::<GitPanel>(cx).is_none() {
-            workspace::buffers::focus_or_load_panel(workspace, GitPanel::load, window, cx);
-        } else if !workspace.toggle_panel_focus::<GitPanel>(window, cx) {
-            workspace.close_panel::<GitPanel>(window, cx);
-        }
+        workspace::buffers::show_surface::<GitPanel>(workspace, true, window, cx);
     });
     workspace.register_action(|workspace, _: &ExpandCommitEditor, window, cx| {
         CommitModal::toggle(workspace, None, window, cx)
@@ -7078,70 +7061,6 @@ impl editor::Addon for GitPanelAddon {
     }
 }
 
-impl Panel for GitPanel {
-    fn persistent_name() -> &'static str {
-        "GitPanel"
-    }
-
-    fn panel_key() -> &'static str {
-        GIT_PANEL_KEY
-    }
-
-    fn position(&self, _: &Window, cx: &App) -> DockPosition {
-        GitPanelSettings::get_global(cx).dock
-    }
-
-    fn position_is_valid(&self, position: DockPosition) -> bool {
-        matches!(position, DockPosition::Left | DockPosition::Right)
-    }
-
-    fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
-        settings::update_settings_file(self.fs.clone(), cx, move |settings, _| {
-            settings.git_panel.get_or_insert_default().dock = Some(position.into())
-        });
-    }
-
-    fn default_size(&self, _: &Window, cx: &App) -> Pixels {
-        GitPanelSettings::get_global(cx).default_width
-    }
-
-    fn icon(&self, _: &Window, cx: &App) -> Option<ui::IconName> {
-        Some(ui::IconName::GitBranch).filter(|_| GitPanelSettings::get_global(cx).button)
-    }
-
-    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Git Panel")
-    }
-
-    fn icon_label(&self, _: &Window, cx: &App) -> Option<String> {
-        if !GitPanelSettings::get_global(cx).show_count_badge {
-            return None;
-        }
-        let total = self.changes_count;
-        (total > 0).then(|| total.to_string())
-    }
-
-    fn toggle_action(&self) -> Box<dyn Action> {
-        Box::new(ToggleFocus)
-    }
-
-    fn starts_open(&self, _: &Window, cx: &App) -> bool {
-        GitPanelSettings::get_global(cx).starts_open
-    }
-
-    fn activation_priority(&self) -> u32 {
-        3
-    }
-
-    fn hide_button_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
-        Some(workspace::HideStatusItem::new(|settings| {
-            settings.git_panel.get_or_insert_default().button = Some(false);
-        }))
-    }
-}
-
-impl PanelHeader for GitPanel {}
-
 pub fn panel_editor_container(_window: &mut Window, cx: &mut App) -> Div {
     v_flex()
         .size_full()
@@ -9831,5 +9750,57 @@ mod tests {
                 EditorMode::AutoHeight { .. }
             ));
         });
+    }
+}
+
+/// A dock stand-in for the tests: their windows render the panel only while a dock holds it. The
+/// app never docks the git panel; it is a surface buffer.
+#[cfg(test)]
+mod test_dock {
+    use super::*;
+    use workspace::dock::{DockPosition, Panel};
+
+    impl Panel for GitPanel {
+        fn persistent_name() -> &'static str {
+            "GitPanel"
+        }
+
+        fn panel_key() -> &'static str {
+            GIT_PANEL_KEY
+        }
+
+        fn position(&self, _: &Window, _: &App) -> DockPosition {
+            DockPosition::Right
+        }
+
+        fn position_is_valid(&self, position: DockPosition) -> bool {
+            matches!(position, DockPosition::Left | DockPosition::Right)
+        }
+
+        fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
+
+        fn default_size(&self, _: &Window, _: &App) -> Pixels {
+            px(360.)
+        }
+
+        fn icon(&self, _: &Window, _: &App) -> Option<ui::IconName> {
+            None
+        }
+
+        fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+            None
+        }
+
+        fn toggle_action(&self) -> Box<dyn Action> {
+            Box::new(Toggle)
+        }
+
+        fn starts_open(&self, _: &Window, cx: &App) -> bool {
+            GitPanelSettings::get_global(cx).starts_open
+        }
+
+        fn activation_priority(&self) -> u32 {
+            3
+        }
     }
 }

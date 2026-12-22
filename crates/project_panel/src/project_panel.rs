@@ -20,9 +20,9 @@ use git::status::GitSummary;
 use git_ui;
 use git_ui::file_diff_view::FileDiffView;
 use gpui::{
-    Action, AnyElement, App, AsyncWindowContext, Bounds, ClipboardEntry as GpuiClipboardEntry,
-    ClipboardItem, Context, CursorStyle, DismissEvent, Div, DragMoveEvent, Entity, EventEmitter,
-    ExternalPaths, FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, KeyContext,
+    Action, AnyElement, App, Bounds, ClipboardEntry as GpuiClipboardEntry, ClipboardItem, Context,
+    CursorStyle, DismissEvent, Div, DragMoveEvent, Entity, EventEmitter, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, Hsla, InteractiveElement, KeyContext,
     ListHorizontalSizingBehavior, ListSizingBehavior, Modifiers, ModifiersChangedEvent,
     MouseButton, MouseDownEvent, ParentElement, PathPromptOptions, Pixels, Point, PromptLevel,
     Render, ScrollStrategy, Stateful, Styled, Subscription, Task, UniformListScrollHandle,
@@ -43,7 +43,7 @@ use rayon::slice::ParallelSliceMut;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{
-    DockSide, ProjectPanelEntrySpacing, Settings, SettingsStore, ShowDiagnostics, ShowIndentGuides,
+    ProjectPanelEntrySpacing, Settings, SettingsStore, ShowDiagnostics, ShowIndentGuides,
     update_settings_file,
 };
 use smallvec::SmallVec;
@@ -75,21 +75,17 @@ use util::{
 use workspace::{
     DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
     SelectedEntry, SplitDirection, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    dock::PanelEvent,
     notifications::{DetachAndPromptErr, NotifyResultExt, NotifyTaskExt},
 };
 use worktree::CreatedEntry;
-use zed_actions::{
-    project_panel::{Toggle, ToggleFocus},
-    workspace::OpenWithSystem,
-};
+use zed_actions::{project_panel::Toggle, workspace::OpenWithSystem};
 
 use crate::{
     project_panel_settings::ProjectPanelScrollbarProxy,
     undo::{Change, UndoManager},
 };
 
-const PROJECT_PANEL_KEY: &str = "ProjectPanel";
 const NEW_ENTRY_ID: ProjectEntryId = ProjectEntryId::MAX;
 
 struct VisibleEntriesForWorktree {
@@ -456,21 +452,8 @@ impl FoldedAncestors {
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
-        // A workspace whose docks hold no project panel shows the panel as a surface while buffers
-        // are enabled, and loads the panel into its dock on first use while they are off.
-        workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
-            if workspace.panel::<ProjectPanel>(cx).is_some() {
-                workspace.toggle_panel_focus::<ProjectPanel>(window, cx);
-            } else {
-                workspace::buffers::focus_or_load_panel(workspace, ProjectPanel::load, window, cx);
-            }
-        });
         workspace.register_action(|workspace, _: &Toggle, window, cx| {
-            if workspace.panel::<ProjectPanel>(cx).is_none() {
-                workspace::buffers::focus_or_load_panel(workspace, ProjectPanel::load, window, cx);
-            } else if !workspace.toggle_panel_focus::<ProjectPanel>(window, cx) {
-                workspace.close_panel::<ProjectPanel>(window, cx);
-            }
+            workspace::buffers::show_surface::<ProjectPanel>(workspace, true, window, cx);
         });
 
         workspace.register_action(|workspace, _: &ToggleHideGitIgnore, _, cx| {
@@ -639,6 +622,7 @@ fn get_item_color(is_sticky: bool, cx: &App) -> ItemColors {
 }
 
 impl ProjectPanel {
+    #[cfg(test)]
     fn new(
         workspace: &mut Workspace,
         window: &mut Window,
@@ -1037,15 +1021,6 @@ impl ProjectPanel {
 
             _ => {}
         }
-    }
-
-    pub async fn load(
-        workspace: WeakEntity<Workspace>,
-        mut cx: AsyncWindowContext,
-    ) -> Result<Entity<Self>> {
-        workspace.update_in(&mut cx, |workspace, window, cx| {
-            ProjectPanel::new(workspace, window, cx)
-        })
     }
 
     fn update_diagnostics(&mut self, cx: &mut Context<Self>) {
@@ -7385,78 +7360,6 @@ impl EventEmitter<Event> for ProjectPanel {}
 
 impl EventEmitter<PanelEvent> for ProjectPanel {}
 
-impl Panel for ProjectPanel {
-    fn position(&self, _: &Window, cx: &App) -> DockPosition {
-        match ProjectPanelSettings::get_global(cx).dock {
-            DockSide::Left => DockPosition::Left,
-            DockSide::Right => DockPosition::Right,
-        }
-    }
-
-    fn position_is_valid(&self, position: DockPosition) -> bool {
-        matches!(position, DockPosition::Left | DockPosition::Right)
-    }
-
-    fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
-        settings::update_settings_file(self.fs.clone(), cx, move |settings, _| {
-            let dock = match position {
-                DockPosition::Left | DockPosition::Bottom => DockSide::Left,
-                DockPosition::Right => DockSide::Right,
-            };
-            settings.project_panel.get_or_insert_default().dock = Some(dock);
-        });
-    }
-
-    fn default_size(&self, _: &Window, cx: &App) -> Pixels {
-        ProjectPanelSettings::get_global(cx).default_width
-    }
-
-    fn icon(&self, _: &Window, cx: &App) -> Option<IconName> {
-        ProjectPanelSettings::get_global(cx)
-            .button
-            .then_some(IconName::FileTree)
-    }
-
-    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Project Panel")
-    }
-
-    fn toggle_action(&self) -> Box<dyn Action> {
-        Box::new(ToggleFocus)
-    }
-
-    fn persistent_name() -> &'static str {
-        "Project Panel"
-    }
-
-    fn panel_key() -> &'static str {
-        PROJECT_PANEL_KEY
-    }
-
-    fn starts_open(&self, _: &Window, cx: &App) -> bool {
-        if !ProjectPanelSettings::get_global(cx).starts_open {
-            return false;
-        }
-
-        let project = &self.project.read(cx);
-        project.visible_worktrees(cx).any(|tree| {
-            tree.read(cx)
-                .root_entry()
-                .is_some_and(|entry| entry.is_dir())
-        })
-    }
-
-    fn activation_priority(&self) -> u32 {
-        1
-    }
-
-    fn hide_button_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
-        Some(workspace::HideStatusItem::new(|settings| {
-            settings.project_panel.get_or_insert_default().button = Some(false);
-        }))
-    }
-}
-
 impl ProjectPanel {
     /// The directories expanded in each worktree.
     pub fn expanded_dir_ids(&self) -> HashMap<WorktreeId, Vec<ProjectEntryId>> {
@@ -7579,3 +7482,63 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
 #[cfg(test)]
 mod project_panel_tests;
 mod tests;
+
+/// A dock stand-in for the tests: their windows render the panel only while a dock holds it. The
+/// app never docks the project panel; it is a surface buffer.
+#[cfg(test)]
+mod test_dock {
+    use super::*;
+    use workspace::dock::{DockPosition, Panel};
+
+    impl Panel for ProjectPanel {
+        fn persistent_name() -> &'static str {
+            "Project Panel"
+        }
+
+        fn panel_key() -> &'static str {
+            "ProjectPanel"
+        }
+
+        fn position(&self, _: &Window, _: &App) -> DockPosition {
+            DockPosition::Right
+        }
+
+        fn position_is_valid(&self, position: DockPosition) -> bool {
+            matches!(position, DockPosition::Left | DockPosition::Right)
+        }
+
+        fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
+
+        fn default_size(&self, _: &Window, _: &App) -> Pixels {
+            px(240.)
+        }
+
+        fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
+            None
+        }
+
+        fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
+            None
+        }
+
+        fn toggle_action(&self) -> Box<dyn Action> {
+            Box::new(Toggle)
+        }
+
+        fn starts_open(&self, _: &Window, cx: &App) -> bool {
+            if !ProjectPanelSettings::get_global(cx).starts_open {
+                return false;
+            }
+            let project = &self.project.read(cx);
+            project.visible_worktrees(cx).any(|tree| {
+                tree.read(cx)
+                    .root_entry()
+                    .is_some_and(|entry| entry.is_dir())
+            })
+        }
+
+        fn activation_priority(&self) -> u32 {
+            1
+        }
+    }
+}

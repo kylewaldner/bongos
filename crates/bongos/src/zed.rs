@@ -163,13 +163,11 @@ use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use migrate::{MigrationBanner, MigrationEvent, MigrationNotification, MigrationType};
 use migrator::migrate_keymap;
 pub use open_listener::*;
-use outline_panel::OutlinePanel;
 use paths::{
     local_debug_file_relative_path, local_settings_file_relative_path,
     local_tasks_file_relative_path,
 };
 use project::{DirectoryLister, ProjectItem};
-use project_panel::ProjectPanel;
 use quick_action_bar::QuickActionBar;
 use recent_projects::open_remote_project;
 use release_channel::{AppCommitSha, ReleaseChannel};
@@ -999,9 +997,8 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
                 bongos_buffers_core::surface::create_hidden(&workspace, window, cx)
             })?;
         }
-        let project_panel = ProjectPanel::load(workspace_handle.clone(), cx.clone());
-        let outline_panel = OutlinePanel::load(workspace_handle.clone(), cx.clone());
-        let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
+        let git_panel =
+            buffers_enabled.then(|| GitPanel::load(workspace_handle.clone(), cx.clone()));
         let debug_panel = (!buffers_enabled).then(|| DebugPanel::load(workspace_handle.clone(), cx));
 
         async fn add_panel_when_ready(
@@ -1019,27 +1016,13 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             }
         }
 
-        let tree_and_outline = {
-            let workspace_handle = workspace_handle.clone();
-            let cx = cx.clone();
-            async move {
-                if !buffers_enabled {
-                    futures::join!(
-                        add_panel_when_ready(project_panel, workspace_handle.clone(), cx.clone()),
-                        add_panel_when_ready(outline_panel, workspace_handle, cx),
-                    );
-                }
-            }
-        };
-
         let git = {
             let workspace_handle = workspace_handle.clone();
             let mut cx = cx.clone();
             async move {
-                if !buffers_enabled {
-                    add_panel_when_ready(git_panel, workspace_handle, cx).await;
+                let Some(git_panel) = git_panel else {
                     return;
-                }
+                };
                 let loaded = git_panel.await.context("failed to load panel").log_err();
                 if let Some(workspace) = workspace_handle.upgrade() {
                     cx.update(|window, cx| {
@@ -1051,7 +1034,6 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         };
 
         futures::join!(
-            tree_and_outline,
             git,
             async {
                 if let Some(debug_panel) = debug_panel {
@@ -3153,6 +3135,7 @@ mod tests {
     use super::*;
     use assets::Assets;
     use collections::HashSet;
+    use project_panel::ProjectPanel;
 
     use editor::{
         DisplayPoint, Editor, MultiBufferOffset, SelectionEffects, display_map::DisplayRow,
