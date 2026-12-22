@@ -25,9 +25,11 @@ use crate::retry::{Clock, RetryingForge};
 /// How often and how long one API call is tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApiLimits {
-    /// `github_lanes.setup.api_attempts`.
+    /// How many times one call is tried. The settings are not wired in yet, so callers use the
+    /// default (3 attempts).
     pub attempts: u32,
-    /// `github_lanes.setup.api_timeout_seconds`.
+    /// How long one call may take. The settings are not wired in yet, so callers use the default
+    /// (30 seconds).
     pub timeout_seconds: u32,
 }
 
@@ -51,14 +53,9 @@ pub const BILLING_REASON: &str = "the billing endpoints need an owner-level toke
 /// at organization level (see [`crate::requirements`]).
 const ORGANIZATION_LEVEL: &str = "not among the secrets of";
 
-/// The rule types that stop a push to the branch.
-const PUSH_BLOCKING_RULES: [&str; 5] = [
-    "creation",
-    "update",
-    "deletion",
-    "non_fast_forward",
-    "required_signatures",
-];
+/// The rule types that stop a push to an existing branch. `creation` and `deletion` do not: the
+/// lanes push to branches that exist and never delete the default branch.
+const PUSH_BLOCKING_RULES: [&str; 3] = ["update", "non_fast_forward", "required_signatures"];
 
 /// What one read says about one item.
 enum Outcome {
@@ -251,9 +248,11 @@ impl Api<'_> {
             if blocking.is_empty() {
                 Outcome::Ok(format!("{slug}: no rule blocks a push to {branch}"))
             } else {
-                Outcome::Missing(format!(
-                    "{slug}: rules on {branch} block pushes ({}); let the bot bypass them in \
-                     Settings, Rules",
+                // The rules the token reads carry no bypass actors, so whether the bot may
+                // bypass them cannot be told.
+                Outcome::ByHand(format!(
+                    "{slug}: rules on {branch} block pushes ({}); the token cannot see whether \
+                     the bot may bypass them; check Settings, Rules of {slug}",
                     blocking.join(", ")
                 ))
             }
@@ -471,57 +470,82 @@ impl Api<'_> {
             conclude(&mut list[item], outcomes);
             return;
         };
-        let names = match self.forge.repo_organization_secret_names(self.call, host) {
-            Ok(names) => names,
-            // A repository of a personal account has no organization.
-            Err(ForgeError::NotFound) => Vec::new(),
-            Err(error) => {
-                let outcome = failure(
-                    &error,
-                    &format!("the organization secrets of {host}"),
-                    "Settings, Secrets of the owner organization",
-                );
-                conclude(&mut list[item], vec![outcome]);
-                return;
-            }
-        };
-        let mut found = Vec::new();
-        let mut absent = Vec::new();
-        for requirement in list.iter_mut() {
-            let maybe_organization = matches!(
-                &requirement.presence,
-                Presence::Unknown { reason } if reason.starts_with(ORGANIZATION_LEVEL)
-            );
-            if !maybe_organization {
+        // GitHub decides which organization secrets a repository sees per repository, so each
+        // secret is read against the repository it lives in; the host is always read.
+        let mut groups: BTreeMap<String, (RepoRef, Vec<usize>)> = BTreeMap::new();
+        groups.insert(host.to_string(), (host.clone(), Vec::new()));
+        for (index, requirement) in list.iter().enumerate() {
+            let Presence::Unknown { reason } = &requirement.presence else {
                 continue;
-            }
-            if names.contains(&requirement.name) {
-                requirement.presence = Presence::Present;
-                requirement
-                    .notes
-                    .push("set at organization level".to_string());
-                found.push(requirement.name.clone());
-            } else {
-                requirement.presence = Presence::Missing;
-                absent.push(requirement.name.clone());
-            }
+            };
+            let Some(rest) = reason.strip_prefix(ORGANIZATION_LEVEL) else {
+                continue;
+            };
+            let slug_text = rest.trim_start().split(';').next().unwrap_or_default();
+            let Some(slug) = RepoRef::parse(slug_text) else {
+                continue;
+            };
+            groups
+                .entry(slug.to_string())
+                .or_insert_with(|| (slug, Vec::new()))
+                .1
+                .push(index);
         }
-        let outcomes = if absent.is_empty() {
-            vec![Outcome::Ok(format!(
-                "{} organization secrets are visible; the plan's secrets set there: {}",
-                names.len(),
-                if found.is_empty() {
-                    "none".to_string()
-                } else {
-                    found.join(", ")
+        let mut outcomes = Vec::new();
+        for (slug, indexes) in groups.into_values() {
+            let names = match self.forge.repo_organization_secret_names(self.call, &slug) {
+                Ok(names) => names,
+                // A repository of a personal account has no organization.
+                Err(ForgeError::NotFound) => Vec::new(),
+                Err(error) => {
+                    let outcome = failure(
+                        &error,
+                        &format!("the organization secrets of {slug}"),
+                        "Settings, Secrets of the owner organization",
+                    );
+                    if let Outcome::ByHand(reason) = &outcome {
+                        for index in &indexes {
+                            list[*index].presence = Presence::NotVisible;
+                            list[*index].notes.push(reason.clone());
+                        }
+                    }
+                    outcomes.push(outcome);
+                    continue;
                 }
-            ))]
-        } else {
-            vec![Outcome::Missing(format!(
-                "not set at the repository or the organization: {}",
-                absent.join(", ")
-            ))]
-        };
+            };
+            let mut found = Vec::new();
+            let mut absent = Vec::new();
+            for index in indexes {
+                let requirement = &mut list[index];
+                if names.contains(&requirement.name) {
+                    requirement.presence = Presence::Present;
+                    requirement
+                        .notes
+                        .push("set at organization level".to_string());
+                    found.push(requirement.name.clone());
+                } else {
+                    requirement.presence = Presence::Missing;
+                    absent.push(requirement.name.clone());
+                }
+            }
+            outcomes.push(if absent.is_empty() {
+                Outcome::Ok(format!(
+                    "{} organization secrets are visible to {slug}; the plan's secrets set \
+                     there: {}",
+                    names.len(),
+                    if found.is_empty() {
+                        "none".to_string()
+                    } else {
+                        found.join(", ")
+                    }
+                ))
+            } else {
+                Outcome::Missing(format!(
+                    "not set at {slug} or its organization: {}",
+                    absent.join(", ")
+                ))
+            });
+        }
         conclude(&mut list[item], outcomes);
     }
 }

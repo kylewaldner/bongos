@@ -217,7 +217,7 @@ fn a_forbidden_read_leaves_the_item_not_visible_with_the_reason() {
 #[test]
 fn a_requirement_the_api_finds_unmet_is_missing() {
     type Break = fn(&FakeForge);
-    let cases: [(&str, Break); 8] = [
+    let cases: [(&str, Break); 7] = [
         ("bongos-timer", |f| {
             f.set_environment_view(EnvironmentInfo {
                 exists: false,
@@ -232,12 +232,6 @@ fn a_requirement_the_api_finds_unmet_is_missing() {
         }),
         ("required status checks", |f| {
             f.set_branch_required_checks(Vec::new())
-        }),
-        ("rulesets", |f| {
-            f.set_branch_rules(vec![BranchRule {
-                kind: "update".into(),
-                ruleset_id: Some(7),
-            }])
         }),
         (WORKFLOWS_ENABLED, |f| {
             f.set_actions_permissions(ActionsPermissions {
@@ -269,6 +263,117 @@ fn a_requirement_the_api_finds_unmet_is_missing() {
         assert_eq!(row(&list, name).presence, Presence::Missing, "{name}");
         assert_eq!(exit_class(&api_rows(&list)), ExitClass::Fail, "{name}");
     }
+}
+
+fn rule(kind: &str) -> BranchRule {
+    BranchRule {
+        kind: kind.into(),
+        ruleset_id: Some(7),
+    }
+}
+
+#[test]
+fn a_push_blocking_rule_is_by_hand_because_the_bypass_is_not_visible() {
+    for kind in ["update", "non_fast_forward", "required_signatures"] {
+        let forge = healthy();
+        forge.set_branch_rules(vec![rule(kind)]);
+        let list = list_of(&forge);
+        let rulesets = row(&list, "rulesets");
+        assert_eq!(rulesets.presence, Presence::NotVisible, "{kind}");
+        assert!(
+            rulesets
+                .notes
+                .iter()
+                .any(|n| n.contains("cannot see whether the bot may bypass")
+                    && n.contains("Settings, Rules of owner/app")),
+            "{kind}: {:?}",
+            rulesets.notes
+        );
+        assert_eq!(exit_class(&api_rows(&list)), ExitClass::Pass, "{kind}");
+    }
+    // Creating or deleting a branch does not stop a push to an existing one.
+    let forge = healthy();
+    forge.set_branch_rules(vec![rule("creation"), rule("deletion")]);
+    let list = list_of(&forge);
+    assert_eq!(row(&list, "rulesets").presence, Presence::Present);
+}
+
+#[test]
+fn organization_secrets_are_read_per_repository_of_the_secret() {
+    let all = || {
+        ALL_SECRETS
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
+    };
+    // The calls go in slug order: the host (owner/actions-host), then owner/project.
+    // A secret shared only with the host does not count for the project repository.
+    let forge = healthy();
+    forge.default_secret_names(Ok(Vec::new()));
+    forge.push_organization_secret_names(Ok(all()));
+    forge.push_organization_secret_names(Ok(Vec::new()));
+    let list = list_of(&forge);
+    assert_eq!(row(&list, "ACTIONS_TOKEN").presence, Presence::Present);
+    assert_eq!(row(&list, "WAKE_TOKEN").presence, Presence::Missing);
+    assert_eq!(
+        row(&list, "organization secrets").presence,
+        Presence::Missing
+    );
+    // And a secret shared only with the project repository does not count for the host.
+    let forge = healthy();
+    forge.default_secret_names(Ok(Vec::new()));
+    forge.push_organization_secret_names(Ok(vec!["ACTIONS_TOKEN".into()]));
+    forge.push_organization_secret_names(Ok(vec!["WAKE_TOKEN".into(), "HOST_TOKEN".into()]));
+    let list = list_of(&forge);
+    assert_eq!(row(&list, "ACTIONS_TOKEN").presence, Presence::Present);
+    assert_eq!(row(&list, "WAKE_TOKEN").presence, Presence::Present);
+    assert_eq!(row(&list, "HOST_TOKEN").presence, Presence::Missing);
+}
+
+#[test]
+fn a_forbidden_organization_read_leaves_the_unset_secrets_not_visible() {
+    let forge = healthy();
+    forge.default_secret_names(Ok(vec!["PROJECT_TOKEN".into()]));
+    forge.default_organization_secret_names(Err(ForgeError::Forbidden));
+    let list = list_of(&forge);
+    for name in ["ACTIONS_TOKEN", "WAKE_TOKEN"] {
+        let secret = row(&list, name);
+        assert_eq!(secret.presence, Presence::NotVisible, "{name}");
+        assert!(
+            secret.notes.iter().any(|n| n
+                .starts_with("the token cannot read the organization secrets of owner/")
+                && n.contains("(HTTP 403); check Settings, Secrets of the owner organization")),
+            "{name}: {:?}",
+            secret.notes
+        );
+    }
+    assert_eq!(
+        row(&list, "organization secrets").presence,
+        Presence::NotVisible
+    );
+}
+
+#[test]
+fn a_forbidden_visibility_or_selected_actions_read_is_not_visible() {
+    let forge = healthy();
+    forge.default_repo_view(Err(ForgeError::Forbidden));
+    let list = list_of(&forge);
+    let timer = row(&list, "actions-host wait timer");
+    assert_eq!(timer.presence, Presence::NotVisible);
+    assert!(timer.notes.iter().any(|n| n
+        == "the token cannot read the visibility of owner/actions-host (HTTP 403); check Settings of owner/actions-host"));
+
+    let forge = healthy();
+    forge.set_actions_permissions(ActionsPermissions {
+        enabled: true,
+        allowed_actions: Some("selected".into()),
+    });
+    forge.default_selected_actions(Err(ForgeError::Forbidden));
+    let list = list_of(&forge);
+    let policy = row(&list, "allowed-actions policy");
+    assert_eq!(policy.presence, Presence::NotVisible);
+    assert!(policy.notes.iter().any(|n| n
+        == "the token cannot read the allowed actions (HTTP 403); check Settings, Actions, General of owner/actions-host"));
 }
 
 #[test]
