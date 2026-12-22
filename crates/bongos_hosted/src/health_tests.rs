@@ -160,7 +160,7 @@ impl FakeQueue {
             id: format!("fixes#{seq}.{}", self.stops[seq - 1]),
             item: format!("fixes#{seq}"),
             new,
-            person: self.person || facts.person_must_act().is_some(),
+            person: self.person || facts.person_must_act(false).is_some(),
             stops: self.stops[seq - 1],
         })
     }
@@ -341,7 +341,8 @@ impl HealthSeams for Fake {
     }
 
     fn person_must_act(&self, facts: &StopFacts) -> bool {
-        self.queue.as_ref().is_some_and(|queue| queue.person) || facts.person_must_act().is_some()
+        self.queue.as_ref().is_some_and(|queue| queue.person)
+            || facts.person_must_act(false).is_some()
     }
 
     /// The fake queue record is one line per item: `<name> <state> [<evidence path>...]`.

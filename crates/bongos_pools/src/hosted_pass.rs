@@ -769,8 +769,8 @@ pub fn install(cx: &mut App) {
         cx,
     );
     bongos_lanes::github_host::set_stop_sink(
-        std::rc::Rc::new(|project, settings, cx| {
-            crate::self_healing::stop_sink_for(settings, || {
+        std::rc::Rc::new(|project, settings, unattended_approvals, cx| {
+            crate::self_healing::stop_sink_for(settings, unattended_approvals, || {
                 crate::host_commands::queues_of(project, cx)
             })
         }),
@@ -789,10 +789,13 @@ pub fn install(cx: &mut App) {
         cx,
     );
     bongos_lanes::github_host::set_heal_budget(
-        std::rc::Rc::new(|project, settings, cx| {
+        std::rc::Rc::new(|project, settings, unattended_approvals, cx| {
             // The task graph is only needed to file a stop, which only a budget that is on does.
             let source = crate::host_commands::queues_source(project, settings.enabled, cx)?;
-            Some(crate::self_healing::heal_budget_for(settings, source))
+            Some(Box::new(
+                crate::self_healing::PoolsHealBudget::new(source, settings.clone())
+                    .with_unattended_approvals(unattended_approvals),
+            ))
         }),
         cx,
     );
