@@ -174,3 +174,246 @@ fn branch_group_of_finds_the_nearest_declaring_ancestor() {
     assert!(is_branch_group(find(&t, "inner")));
     assert!(!is_branch_group(find(&t, "plain")));
 }
+
+mod record {
+    use crate::Timestamp;
+    use crate::groups::*;
+
+    fn at(offset_minutes: u32) -> Timestamp {
+        format!("2026-11-08T10:{offset_minutes:02}:00Z").parse().unwrap()
+    }
+
+    fn run(id: &str) -> GroupRunId {
+        GroupRunId(id.to_string())
+    }
+
+    fn failed(job: GroupJob, fix: Option<&str>) -> GroupRecord {
+        let mut record = GroupRecord::default();
+        let phase = Phase::Failed {
+            reason: "it broke".to_string(),
+            fix: fix.map(str::to_string),
+        };
+        match job {
+            GroupJob::Design => record.design = phase,
+            GroupJob::Finish => record.finish = phase,
+        }
+        record
+    }
+
+    #[test]
+    fn no_record_reads_as_every_phase_not_run() {
+        let record = GroupRecord::default();
+        assert_eq!(record.design, Phase::NotRun);
+        assert_eq!(record.finish, Phase::NotRun);
+        assert_eq!(record.update, None);
+        assert!(!record.finish_requested);
+        assert_eq!(record.last_update_at, None);
+        let empty: GroupRecord = toml::from_str("").unwrap();
+        assert_eq!(empty, record);
+    }
+
+    #[test]
+    fn a_record_round_trips_through_toml() {
+        let record = GroupRecord {
+            finish_requested: true,
+            last_update_at: Some(at(1)),
+            design: Phase::Done { created: 3 },
+            finish: Phase::Failed {
+                reason: "conflict".to_string(),
+                fix: Some("fix-1".to_string()),
+            },
+            update: Some(UpdateRequest { at: at(2) }),
+        };
+        let text = toml::to_string(&record).unwrap();
+        assert_eq!(toml::from_str::<GroupRecord>(&text).unwrap(), record);
+        let running = GroupRecord {
+            design: Phase::Running { run: run("r1") },
+            ..GroupRecord::default()
+        };
+        let text = toml::to_string(&running).unwrap();
+        assert_eq!(toml::from_str::<GroupRecord>(&text).unwrap(), running);
+    }
+
+    #[test]
+    fn design_runs_once() {
+        let started = design_started(&GroupRecord::default(), run("r1")).unwrap();
+        assert_eq!(started.design, Phase::Running { run: run("r1") });
+        assert_eq!(
+            design_started(&started, run("r2")),
+            Err(GroupRefusal::AlreadyRunning {
+                job: GroupJob::Design,
+                run: run("r1")
+            })
+        );
+        assert_eq!(
+            design_ended(&started, &run("r2"), PhaseEnd::Done { created: 2 }),
+            Err(GroupRefusal::OtherRun {
+                job: GroupJob::Design,
+                running: run("r1"),
+                ended: run("r2")
+            })
+        );
+        let done = design_ended(&started, &run("r1"), PhaseEnd::Done { created: 2 }).unwrap();
+        assert_eq!(done.design, Phase::Done { created: 2 });
+        assert_eq!(
+            design_started(&done, run("r3")),
+            Err(GroupRefusal::AlreadyDone {
+                job: GroupJob::Design
+            })
+        );
+        assert_eq!(
+            design_ended(&done, &run("r1"), PhaseEnd::Done { created: 2 }),
+            Err(GroupRefusal::NotRunning {
+                job: GroupJob::Design
+            })
+        );
+    }
+
+    #[test]
+    fn a_failed_design_is_not_started_again() {
+        let started = design_started(&GroupRecord::default(), run("r1")).unwrap();
+        let failed = design_ended(
+            &started,
+            &run("r1"),
+            PhaseEnd::Failed {
+                reason: "no plan".to_string(),
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            failed.design,
+            Phase::Failed {
+                reason: "no plan".to_string(),
+                fix: None
+            }
+        );
+        assert_eq!(
+            design_started(&failed, run("r2")),
+            Err(GroupRefusal::StillFailed {
+                job: GroupJob::Design
+            })
+        );
+    }
+
+    #[test]
+    fn finish_start_clears_the_request_and_done_refuses_another() {
+        let requested = GroupRecord {
+            finish_requested: true,
+            ..GroupRecord::default()
+        };
+        let started = finish_started(&requested, run("f1")).unwrap();
+        assert!(!started.finish_requested);
+        assert_eq!(started.finish, Phase::Running { run: run("f1") });
+        let done = finish_ended(&started, &run("f1"), PhaseEnd::Done { created: 0 }).unwrap();
+        assert_eq!(done.finish, Phase::Done { created: 0 });
+        assert_eq!(
+            finish_started(&done, run("f2")),
+            Err(GroupRefusal::AlreadyDone {
+                job: GroupJob::Finish
+            })
+        );
+        let refused = GroupRecord {
+            finish_requested: true,
+            ..done.clone()
+        };
+        assert!(finish_started(&refused, run("f2")).is_err());
+    }
+
+    #[test]
+    fn update_request_clears_at_start_and_success_marks_the_time() {
+        let requested = update_requested(&GroupRecord::default(), UpdateRequest { at: at(1) })
+            .unwrap();
+        let again = update_requested(&requested, UpdateRequest { at: at(2) }).unwrap();
+        assert_eq!(again.update, Some(UpdateRequest { at: at(1) }));
+        let started = update_started(&again).unwrap();
+        assert_eq!(started.update, None);
+        for outcome in [UpdateOutcome::UpToDate, UpdateOutcome::Merged] {
+            let ended = update_ended(&started, &outcome, at(5)).unwrap();
+            assert_eq!(ended.last_update_at, Some(at(5)), "{outcome:?}");
+        }
+        for outcome in [
+            UpdateOutcome::Conflicted,
+            UpdateOutcome::Failed {
+                reason: "offline".to_string(),
+            },
+        ] {
+            let ended = update_ended(&started, &outcome, at(5)).unwrap();
+            assert_eq!(ended.last_update_at, None, "{outcome:?}");
+        }
+    }
+
+    #[test]
+    fn failed_held_sets_the_fix_of_that_job_only() {
+        let record = failed(GroupJob::Finish, None);
+        let held = failed_held(&record, GroupJob::Finish, "fix-1").unwrap();
+        assert_eq!(
+            held.finish,
+            Phase::Failed {
+                reason: "it broke".to_string(),
+                fix: Some("fix-1".to_string())
+            }
+        );
+        assert_eq!(held.design, Phase::NotRun);
+        assert_eq!(failed_held(&held, GroupJob::Finish, "fix-1"), Ok(held.clone()));
+        assert_eq!(
+            failed_held(&held, GroupJob::Finish, "fix-2"),
+            Err(GroupRefusal::HeldByOther {
+                job: GroupJob::Finish,
+                held: "fix-1".to_string()
+            })
+        );
+        assert_eq!(
+            failed_held(&record, GroupJob::Design, "fix-1"),
+            Err(GroupRefusal::NotFailed {
+                job: GroupJob::Design
+            })
+        );
+    }
+
+    #[test]
+    fn failed_released_moves_only_a_failure_held_by_that_item() {
+        let held = failed(GroupJob::Design, Some("fix-1"));
+        let released = failed_released(&held, GroupJob::Design, "fix-1").unwrap();
+        assert_eq!(released.design, Phase::NotRun);
+        let not_held_by = |item: &str| GroupRefusal::NotHeldBy {
+            job: GroupJob::Design,
+            item: item.to_string(),
+        };
+        assert_eq!(
+            failed_released(&held, GroupJob::Design, "fix-2"),
+            Err(not_held_by("fix-2"))
+        );
+        let unheld = failed(GroupJob::Design, None);
+        assert_eq!(
+            failed_released(&unheld, GroupJob::Design, "fix-1"),
+            Err(not_held_by("fix-1"))
+        );
+        assert_eq!(
+            failed_released(&GroupRecord::default(), GroupJob::Design, "fix-1"),
+            Err(not_held_by("fix-1"))
+        );
+        assert!(failed_released(&held, GroupJob::Finish, "fix-1").is_err());
+    }
+
+    #[test]
+    fn retake_moves_any_failure_back_and_requests_the_finish() {
+        for fix in [None, Some("fix-1")] {
+            let design = retake(&failed(GroupJob::Design, fix), GroupJob::Design).unwrap();
+            assert_eq!(design.design, Phase::NotRun);
+            assert!(!design.finish_requested);
+            let finish = retake(&failed(GroupJob::Finish, fix), GroupJob::Finish).unwrap();
+            assert_eq!(finish.finish, Phase::NotRun);
+            assert!(finish.finish_requested);
+        }
+        let done = GroupRecord {
+            finish: Phase::Done { created: 0 },
+            ..GroupRecord::default()
+        };
+        assert_eq!(
+            retake(&done, GroupJob::Finish),
+            Err(GroupRefusal::NotFailed {
+                job: GroupJob::Finish
+            })
+        );
+    }
+}
