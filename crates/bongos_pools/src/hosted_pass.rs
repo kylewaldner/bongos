@@ -777,9 +777,12 @@ pub fn install(cx: &mut App) {
         cx,
     );
     bongos_lanes::github_host::set_pass_queues(
-        std::rc::Rc::new(|table, kinds, cx| {
+        std::rc::Rc::new(|table, kinds, healing, cx| {
             let links = crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
-            pass_queues(links, table, kinds)
+            bongos_lanes::github_host::PassQueueNames {
+                links: pass_queues(links, table, kinds),
+                fix: fix_pass_queue(healing),
+            }
         }),
         cx,
     );
@@ -802,4 +805,17 @@ pub fn pass_queues(
         .filter(|name| crate::remote_queues::queue_key(name).is_ok())
         .collect();
     names.into_iter().collect()
+}
+
+/// The fix queue the hosted dispatcher pass also reads while self-healing is on (`[self_healing]
+/// queue`), for its health step to release the records the queue's ended items hold; none while
+/// self-healing is off, or when the name cannot be a record.
+pub fn fix_pass_queue(healing: &bongos_hosted_model::SelfHealing) -> Option<String> {
+    if !healing.enabled {
+        return None;
+    }
+    healing
+        .queue
+        .clone()
+        .filter(|name| crate::remote_queues::queue_key(name).is_ok())
 }

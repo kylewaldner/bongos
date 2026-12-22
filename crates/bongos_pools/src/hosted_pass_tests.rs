@@ -14,7 +14,7 @@ use chrono::{DateTime, Utc};
 
 use crate::hosted_pass::{
     CONDITION_FALSE, CONDITION_TRUE, PassEffects, PassSweep, PushChecks, TipAsk,
-    declared_repository_in, pass_queues, push_remote_for,
+    declared_repository_in, fix_pass_queue, pass_queues, push_remote_for,
 };
 use crate::remote_queues::RemoteQueueStore;
 use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
@@ -778,4 +778,46 @@ fn the_pass_reads_the_pulled_queues_only_while_links_is_on() {
     assert!(pass_queues(false, &table, &hosted).is_empty());
     assert_eq!(pass_queues(true, &table, &hosted), ["chores", "fixes"]);
     assert!(pass_queues(true, &table, &[]).is_empty());
+}
+
+// While self-healing is on the pass also reads the fix queue (`[self_healing] queue`), for the
+// health step's releases, links on or off; off, it reads no queue it did not read before.
+#[test]
+fn the_pass_reads_the_fix_queue_only_while_self_healing_is_on() {
+    use bongos_hosted_model::SelfHealing;
+    use bongos_lanes::github_host::PassQueueNames;
+    let table = bongos_lanes_model::parse(
+        "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n\
+         pulls = { queue = \"fixes\", workflow = \"fix\" }\n",
+    )
+    .unwrap();
+    let hosted = ["build".to_string()];
+    let names = |links: bool, healing: &SelfHealing| PassQueueNames {
+        links: pass_queues(links, &table, &hosted),
+        fix: fix_pass_queue(healing),
+    };
+
+    let off = SelfHealing {
+        queue: Some("fixes".to_string()),
+        ..SelfHealing::default()
+    };
+    assert!(!off.enabled);
+    assert_eq!(fix_pass_queue(&off), None);
+    assert!(names(false, &off).read().is_empty(), "off reads no queue");
+    assert_eq!(names(true, &off).read(), ["fixes"], "as before: the links");
+
+    let on = SelfHealing::on_for_tests("heals");
+    assert_eq!(fix_pass_queue(&on), Some("heals".to_string()));
+    assert_eq!(names(false, &on).read(), ["heals"]);
+    assert_eq!(
+        names(false, &on).links,
+        Vec::<String>::new(),
+        "the plan follows no links"
+    );
+    assert_eq!(
+        names(true, &SelfHealing::on_for_tests("fixes")).read(),
+        ["fixes"],
+        "read once"
+    );
+    assert_eq!(fix_pass_queue(&SelfHealing::on_for_tests("bad/name")), None);
 }

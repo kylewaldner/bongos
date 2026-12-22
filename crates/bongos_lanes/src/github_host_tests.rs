@@ -611,6 +611,55 @@ fn fixes_records(items: &[(Option<&str>, bongos_pools_model::Item)]) -> Records 
     records
 }
 
+// The health step's read of the fix queue: only its `Done` and `Closed` items ended, each named
+// as a held record's `held_by` names it, with the evidence its stops name.
+#[test]
+fn the_fix_queues_ended_items_are_its_done_and_closed_items_with_their_evidence() {
+    use bongos_pools_model::{Healing, ItemState, StopEntry};
+    let with = |seq: u64, state: ItemState, evidence: &[Option<&str>]| {
+        let mut item = fix(seq, &[], &[]);
+        item.state = state;
+        item.healing = (!evidence.is_empty()).then(|| Healing {
+            stops: evidence
+                .iter()
+                .map(|path| StopEntry {
+                    run: "r".to_string(),
+                    task: "t1".to_string(),
+                    at: "2026-12-21T00:00:00Z".to_string(),
+                    evidence: path.map(str::to_string),
+                })
+                .collect(),
+            ..Healing::default()
+        });
+        (None, item)
+    };
+    let records = fixes_records(&[
+        with(1, ItemState::Done, &[Some("hosted/evidence-r1"), None]),
+        with(2, ItemState::Open, &[Some("hosted/evidence-r2")]),
+        with(3, ItemState::Claimed, &[]),
+        with(4, ItemState::Closed, &[]),
+        with(5, ItemState::Exhausted, &[]),
+    ]);
+    let body = &records[&RecordKey::Queue("fixes".into())].body;
+
+    let ended = crate::github_host::ended_items_of(body).unwrap();
+
+    assert_eq!(
+        ended,
+        vec![
+            bongos_hosted::health::EndedItem {
+                name: "fixes#1".to_string(),
+                evidence: vec!["hosted/evidence-r1".to_string()],
+            },
+            bongos_hosted::health::EndedItem {
+                name: "fixes#4".to_string(),
+                evidence: Vec::new(),
+            },
+        ]
+    );
+    assert!(crate::github_host::ended_items_of("items = 3").is_err());
+}
+
 /// The `explain` of a pass over `project` with the links of the queues `names` followed, and
 /// where it keeps its fix lines.
 fn links_explain(
