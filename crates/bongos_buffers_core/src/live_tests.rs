@@ -72,6 +72,8 @@ struct TestKind {
     can_show: Cell<bool>,
     views_made: Cell<usize>,
     modified: Cell<bool>,
+    /// Called as each view is made, before it exists.
+    on_new_view: RefCell<Option<Box<dyn Fn(&App)>>>,
 }
 
 impl TestKind {
@@ -82,6 +84,7 @@ impl TestKind {
             can_show: Cell::new(true),
             views_made: Cell::new(0),
             modified: Cell::new(false),
+            on_new_view: RefCell::new(None),
         })
     }
 }
@@ -111,6 +114,9 @@ impl BufferKind for TestKind {
     ) -> Option<Box<dyn ItemHandle>> {
         if !self.can_show.get() {
             return None;
+        }
+        if let Some(on_new_view) = self.on_new_view.borrow().as_ref() {
+            on_new_view(cx);
         }
         self.views_made.set(self.views_made.get() + 1);
         let view = cx.new(|cx| TestView {
@@ -768,4 +774,248 @@ async fn empty_window_fallback_waits_for_buffers_enabled(cx: &mut TestAppContext
     show(id, &workspace, &second, window, cx);
     hide(item.as_ref(), window, cx);
     assert_eq!(*fallbacks.borrow(), vec![workspace.entity_id()]);
+}
+
+fn cross_window_moves(cx: &mut TestAppContext) -> usize {
+    cx.update(|cx| {
+        LiveBuffers::global(cx)
+            .expect("registry installed")
+            .read(cx)
+            .cross_window_moves()
+    })
+}
+
+fn held_windows(id: BufferId, cx: &mut TestAppContext) -> Vec<AnyWindowHandle> {
+    cx.update(|cx| {
+        LiveBuffers::global(cx)
+            .expect("registry installed")
+            .read(cx)
+            .held_views(id)
+            .iter()
+            .map(|view| view.window)
+            .collect()
+    })
+}
+
+fn active_item(pane: &Entity<Pane>, cx: &mut TestAppContext) -> Option<EntityId> {
+    pane.read_with(cx, |pane, _| pane.active_item().map(|item| item.item_id()))
+}
+
+#[gpui::test]
+async fn a_moves_buffer_requested_in_another_os_window_leaves_the_first_before_its_new_view(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    set_enabled(cx, true);
+    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_b, workspace_b) = open_window(cx).await;
+    let pane_a = active_pane(&workspace_a, cx);
+    let pane_b = active_pane(&workspace_b, cx);
+    let fallbacks = count_fallbacks(cx);
+    let other = register(&TestKind::new("other", ShowRule::Twice), cx);
+    let kind = TestKind::new("term", ShowRule::Moves);
+    let id = register(&kind, cx);
+    show(other, &workspace_a, &pane_a, window_a, cx);
+    let other_view = held_items(other, cx).remove(0).item_id();
+    show(id, &workspace_a, &pane_a, window_a, cx);
+    let old_view = test_view(held_items(id, cx).remove(0).as_ref()).downgrade();
+    assert_eq!(items(&pane_a, cx).len(), 2);
+
+    // What the window and the old view look like at the moment the new view is made.
+    let seen = Rc::new(Cell::new(None));
+    *kind.on_new_view.borrow_mut() = Some(Box::new({
+        let seen = seen.clone();
+        let pane_a = pane_a.clone();
+        let old_view = old_view.clone();
+        move |cx: &App| {
+            seen.set(Some((
+                pane_a.read(cx).items_len(),
+                old_view.upgrade().is_some(),
+            )))
+        }
+    }));
+    show(id, &workspace_b, &pane_b, window_b, cx);
+
+    assert_eq!(
+        seen.get(),
+        Some((1, false)),
+        "the old view left its pane and was dropped before the new one was made"
+    );
+    assert_eq!(kind.views_made.get(), 2, "a new view from the model");
+    assert_eq!(items(&pane_b, cx).len(), 1);
+    assert_eq!(items(&pane_a, cx), vec![other_view]);
+    assert_eq!(
+        active_item(&pane_a, cx),
+        Some(other_view),
+        "the first window shows its most recent other buffer"
+    );
+    assert_eq!(held_windows(id, cx), vec![window_b], "a view belongs to one window");
+    assert_eq!(
+        names_and_shown(cx),
+        vec![("term".into(), 1), ("other".into(), 1)]
+    );
+    assert_eq!(cross_window_moves(cx), 1);
+    assert!(fallbacks.borrow().is_empty());
+}
+
+#[gpui::test]
+async fn a_window_the_move_empties_shows_its_most_recent_other_buffer(cx: &mut TestAppContext) {
+    init_test(cx);
+    set_enabled(cx, true);
+    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_b, workspace_b) = open_window(cx).await;
+    let pane_a = active_pane(&workspace_a, cx);
+    let pane_b = active_pane(&workspace_b, cx);
+    let fallbacks = count_fallbacks(cx);
+    let _older = register(&TestKind::new("older", ShowRule::Twice), cx);
+    let recent = register(&TestKind::new("recent", ShowRule::Twice), cx);
+    let id = register(&TestKind::new("term", ShowRule::Moves), cx);
+    show(id, &workspace_a, &pane_a, window_a, cx);
+
+    show(id, &workspace_b, &pane_b, window_b, cx);
+
+    let shown_a = cx.update(|cx| {
+        let item = pane_a.read(cx).active_item()?;
+        live::id_for_item(item.as_ref(), cx)
+    });
+    assert_eq!(shown_a, Some(recent));
+    assert_eq!(items(&pane_a, cx).len(), 1);
+    assert!(fallbacks.borrow().is_empty());
+
+}
+
+#[gpui::test]
+async fn a_window_the_move_empties_with_no_other_buffer_gets_the_fallback(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    set_enabled(cx, true);
+    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_b, workspace_b) = open_window(cx).await;
+    let pane_a = active_pane(&workspace_a, cx);
+    let pane_b = active_pane(&workspace_b, cx);
+    let fallbacks = count_fallbacks(cx);
+    let id = register(&TestKind::new("term", ShowRule::Moves), cx);
+    show(id, &workspace_a, &pane_a, window_a, cx);
+
+    show(id, &workspace_b, &pane_b, window_b, cx);
+
+    assert!(items(&pane_a, cx).is_empty());
+    assert_eq!(*fallbacks.borrow(), vec![workspace_a.entity_id()], "called once");
+}
+
+#[gpui::test]
+async fn a_twice_buffer_gets_a_view_in_each_os_window(cx: &mut TestAppContext) {
+    init_test(cx);
+    set_enabled(cx, true);
+    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_b, workspace_b) = open_window(cx).await;
+    let pane_a = active_pane(&workspace_a, cx);
+    let pane_b = active_pane(&workspace_b, cx);
+    let kind = TestKind::new("file", ShowRule::Twice);
+    let id = register(&kind, cx);
+
+    show(id, &workspace_a, &pane_a, window_a, cx);
+    show(id, &workspace_b, &pane_b, window_b, cx);
+
+    assert_eq!(kind.views_made.get(), 2);
+    let in_a = items(&pane_a, cx);
+    let in_b = items(&pane_b, cx);
+    assert_eq!(in_a.len(), 1);
+    assert_eq!(in_b.len(), 1);
+    assert_ne!(in_a, in_b, "each window has its own view");
+    assert_eq!(held_windows(id, cx), vec![window_a, window_b]);
+    let shown_in = cx.update(|cx| live::list(cx)[0].shown_in.clone());
+    assert_eq!(shown_in, vec![window_a, window_b]);
+    assert_eq!(cross_window_moves(cx), 0);
+}
+
+#[gpui::test]
+async fn both_os_windows_asking_for_one_moves_buffer_in_one_turn_the_later_wins(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    set_enabled(cx, true);
+    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_b, workspace_b) = open_window(cx).await;
+    let pane_a = active_pane(&workspace_a, cx);
+    let pane_b = active_pane(&workspace_b, cx);
+    let in_a = register(&TestKind::new("in a", ShowRule::Twice), cx);
+    let in_b = register(&TestKind::new("in b", ShowRule::Twice), cx);
+    show(in_a, &workspace_a, &pane_a, window_a, cx);
+    show(in_b, &workspace_b, &pane_b, window_b, cx);
+    let view_a = held_items(in_a, cx).remove(0).item_id();
+    let kind = TestKind::new("term", ShowRule::Moves);
+    let id = register(&kind, cx);
+
+    cx.update(|cx| {
+        window_a
+            .update(cx, |_, window, cx| {
+                live::show(id, &workspace_a, &pane_a, window, cx)
+            })
+            .expect("the window is open");
+        window_b
+            .update(cx, |_, window, cx| {
+                live::show(id, &workspace_b, &pane_b, window, cx)
+            })
+            .expect("the window is open");
+    });
+    cx.run_until_parked();
+
+    let held = held_items(id, cx);
+    assert_eq!(held.len(), 1, "exactly one view");
+    assert_eq!(held_windows(id, cx), vec![window_b], "the later request wins");
+    assert_eq!(active_item(&pane_b, cx), Some(held[0].item_id()));
+    assert_eq!(items(&pane_a, cx), vec![view_a]);
+    assert_eq!(
+        active_item(&pane_a, cx),
+        Some(view_a),
+        "the other window shows its most recent other buffer"
+    );
+    assert_eq!(names_and_shown(cx)[0], ("term".into(), 1));
+}
+
+#[gpui::test]
+async fn with_one_os_window_no_cross_window_path_runs(cx: &mut TestAppContext) {
+    init_test(cx);
+    set_enabled(cx, true);
+    let (window, workspace) = open_window(cx).await;
+    let first = active_pane(&workspace, cx);
+    let second = split(&workspace, window, cx);
+    let kind = TestKind::new("term", ShowRule::Moves);
+    let id = register(&kind, cx);
+
+    show(id, &workspace, &first, window, cx);
+    let item = held_items(id, cx).remove(0).item_id();
+    show(id, &workspace, &second, window, cx);
+    show(id, &workspace, &first, window, cx);
+
+    assert_eq!(cross_window_moves(cx), 0);
+    assert_eq!(kind.views_made.get(), 1, "the one view moves between panes");
+    assert_eq!(items(&first, cx), vec![item]);
+    assert_eq!(held_windows(id, cx), vec![window]);
+}
+
+#[gpui::test]
+async fn a_buffer_hidden_in_one_os_window_shows_in_the_other(cx: &mut TestAppContext) {
+    init_test(cx);
+    set_enabled(cx, true);
+    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_b, workspace_b) = open_window(cx).await;
+    let pane_a = active_pane(&workspace_a, cx);
+    let pane_b = active_pane(&workspace_b, cx);
+    let kind = TestKind::new("term", ShowRule::Moves);
+    let id = register(&kind, cx);
+    show(id, &workspace_a, &pane_a, window_a, cx);
+    let item = held_items(id, cx).remove(0);
+    hide(item.as_ref(), window_a, cx);
+    drop(item);
+    assert_eq!(names_and_shown(cx), vec![("term".into(), 0)]);
+
+    show(id, &workspace_b, &pane_b, window_b, cx);
+
+    assert_eq!(items(&pane_b, cx).len(), 1);
+    assert!(items(&pane_a, cx).is_empty());
+    assert_eq!(held_windows(id, cx), vec![window_b], "the hidden view in A is dropped");
+    assert_eq!(cross_window_moves(cx), 1);
 }

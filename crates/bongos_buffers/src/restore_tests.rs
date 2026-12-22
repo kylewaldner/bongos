@@ -933,3 +933,115 @@ async fn a_buffer_that_does_not_register_keeps_its_recovery_file(cx: &mut TestAp
     world.flush().await;
     assert_eq!(world.stored(), vec![a], "the row is kept with its key");
 }
+
+/// Terminal buffers with display-only shells, which keep the directory each was asked to start in.
+fn use_terminals(world: &mut World) {
+    world.cx.update(|_, cx| {
+        terminal_view::init(cx);
+        terminal_view::terminals::use_display_only_terminals(cx);
+    });
+}
+
+fn terminal_row(cwd: &str) -> StoredRow {
+    row(
+        "terminal",
+        &RestoreRecord::Terminal {
+            cwd: Some(cwd.to_string()),
+        },
+    )
+}
+
+impl World {
+    /// Shows buffer `id` in the active pane and returns what its terminal view shows.
+    fn shown_terminal_text(&mut self, id: bongos_buffers_model::BufferId) -> String {
+        let workspace = self.workspace.clone();
+        let pane = workspace.read_with(&self.cx, |workspace, _| workspace.active_pane().clone());
+        self.cx
+            .update(|window, cx| live::show(id, &workspace, &pane, window, cx));
+        self.cx.run_until_parked();
+        pane.read_with(&self.cx, |pane, cx| {
+            let view = pane
+                .active_item()
+                .and_then(|item| item.downcast::<terminal_view::TerminalView>())
+                .expect("the pane shows a terminal view");
+            view.read(cx).entity().read(cx).get_content()
+        })
+    }
+
+    fn shell_directories(&mut self) -> Vec<Option<std::path::PathBuf>> {
+        self.cx
+            .update(|_, cx| terminal_view::terminals::display_only_shell_directories(cx))
+    }
+}
+
+#[gpui::test]
+async fn a_hidden_terminal_returns_as_a_new_shell_in_its_directory_with_the_note(
+    cx: &mut TestAppContext,
+) {
+    let mut world = world_with(
+        cx,
+        json!({ "term-dir": { "file.txt": "" } }),
+        vec![terminal_row("/root/term-dir")],
+        true,
+    )
+    .await;
+    use_terminals(&mut world);
+    let report = world.restore().await;
+    assert_eq!(report.restored.len(), 1, "{report:?}");
+    assert!(report.kept.is_empty() && report.skipped.is_empty(), "{report:?}");
+    let rows = world.rows();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].kind, "terminal");
+    assert!(rows[0].shown_in.is_empty(), "the terminal stays hidden");
+    assert!(rows[0].live, "a new shell runs in it");
+    assert_eq!(world.pane_items(), 0);
+    assert_eq!(
+        world.shell_directories(),
+        vec![Some(std::path::PathBuf::from("/root/term-dir"))]
+    );
+    let text = world.shown_terminal_text(rows[0].id);
+    assert!(
+        text.contains(terminal_view::buffer::PREVIOUS_PROCESS_ENDED),
+        "{text:?}"
+    );
+    assert!(!text.contains("is gone"), "{text:?}");
+}
+
+#[gpui::test]
+async fn a_terminal_whose_directory_is_gone_starts_in_the_project_root_naming_the_old_path(
+    cx: &mut TestAppContext,
+) {
+    let mut world = world_with(
+        cx,
+        json!({ "a.txt": "" }),
+        vec![terminal_row("/root/removed-dir")],
+        true,
+    )
+    .await;
+    use_terminals(&mut world);
+    let report = world.restore().await;
+    assert_eq!(report.restored.len(), 1, "{report:?}");
+    assert_eq!(
+        world.shell_directories(),
+        vec![Some(std::path::PathBuf::from("/root"))]
+    );
+    let id = world.rows()[0].id;
+    let text = world.shown_terminal_text(id);
+    assert!(
+        text.contains(terminal_view::buffer::PREVIOUS_PROCESS_ENDED),
+        "{text:?}"
+    );
+    assert!(
+        text.contains(&terminal_view::buffer::directory_gone_note("/root/removed-dir")),
+        "{text:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_terminal_row_with_no_restorer_is_kept_for_the_next_start(cx: &mut TestAppContext) {
+    let mut world = world(cx, vec![terminal_row("/root")]).await;
+    let report = world.restore().await;
+    assert!(report.restored.is_empty());
+    assert_eq!(report.kept.len(), 1, "{report:?}");
+    assert!(world.rows().is_empty());
+}

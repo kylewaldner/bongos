@@ -113,6 +113,7 @@ pub fn init(cx: &mut App) {
     terminal_panel::init(cx);
     terminals::init(cx);
     buffer::register_mode(cx);
+    buffer::register_restorer(cx);
 
     register_serializable_item::<TerminalView>(cx);
 

@@ -1029,3 +1029,66 @@ async fn chat_focus_prompts_selects_the_prompts_window_of_a_chat_buffer(cx: &mut
 
 #[path = "list_surface_tests.rs"]
 mod list_surface;
+
+#[gpui::test]
+async fn a_hidden_chat_returns_hidden_and_ended_and_resumes(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    world.cx.update(|_, cx| crate::buffer::register_restorer(cx));
+    let record = world.record("Restored chat").await;
+    // The last run left the chat's buffer hidden and saved it; the chat ended with that run.
+    let project = world
+        .workspace
+        .read_with(&world.cx, |workspace, _| workspace.project().downgrade());
+    let chat_id = record.id.clone();
+    let (old_id, saved) = world.cx.update(|_, cx| {
+        let old_id = crate::buffer::chat_buffer(&chat_id, Some(project), cx).unwrap();
+        (old_id, bongos_buffers::restore::hidden_rows(cx))
+    });
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].kind, "chat");
+    assert!(world.cx.update(|_, cx| live::remove(old_id, cx)));
+    let db = world
+        .cx
+        .update(|_, cx| bongos_buffers::restore::BuffersDb::global(cx));
+    db.replace(saved).await.unwrap();
+
+    let workspace = world.workspace.clone();
+    let report = world
+        .cx
+        .update(|window, cx| bongos_buffers::restore::restore(&workspace, window, cx))
+        .await;
+    world.cx.run_until_parked();
+    assert_eq!(report.restored.len(), 1, "{report:?}");
+    let id = world.buffer_of(&record.id).expect("the chat buffer is back");
+    assert_eq!(report.restored, vec![id]);
+    assert_eq!(world.chat_rows(), 1);
+    let shown = world.cx.update(|_, cx| {
+        live::list(cx)
+            .into_iter()
+            .find(|row| row.id == id)
+            .map(|row| (row.shown_in.len(), row.live))
+    });
+    assert_eq!(shown, Some((0, false)), "hidden, with no process");
+    assert!(!world.is_live(&record.id));
+    assert_eq!(world.state(&record.id), ChatState::Closed, "ended");
+    // The saved record of the restored buffer names the chat again.
+    let resaved = world
+        .cx
+        .update(|_, cx| bongos_buffers::restore::hidden_rows(cx));
+    assert_eq!(resaved.len(), 1);
+    assert_eq!(resaved[0].kind, "chat");
+
+    // A resume launches the record again and shows it in the restored buffer.
+    let resumed = world.run(&record, false);
+    assert!(world.reveal(&record.id));
+    assert_eq!(world.chat_rows(), 1, "no second chat buffer");
+    assert_eq!(world.buffer_of(&record.id), Some(id));
+    let pane = world.active_pane();
+    let view = world
+        .active_chat_view(&pane)
+        .expect("the resumed chat is shown");
+    let terminal = view.read_with(&world.cx, |view, cx| {
+        view.terminal_view().unwrap().read(cx).terminal().clone()
+    });
+    assert_eq!(terminal, resumed.terminal);
+}

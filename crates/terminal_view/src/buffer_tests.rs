@@ -338,3 +338,149 @@ async fn killing_a_terminal_buffer_ends_a_terminal_a_stray_view_holds(cx: &mut T
     assert!(stray.read_with(&world.cx, |view, cx| view.has_exited(cx)));
     assert_eq!(world.row_count(), 0);
 }
+
+/// A second OS window, on a project of its own, beside the world's.
+struct SecondWindow {
+    window: gpui::AnyWindowHandle,
+    workspace: Entity<Workspace>,
+    pane: Entity<Pane>,
+}
+
+async fn second_window(world: &World, cx: &mut TestAppContext) -> SecondWindow {
+    let fs = world.project.read_with(cx, |project, _| project.fs().clone());
+    let project = Project::test(fs, [], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window holds a workspace");
+    cx.run_until_parked();
+    let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    SecondWindow {
+        window: window.into(),
+        workspace,
+        pane,
+    }
+}
+
+impl SecondWindow {
+    fn show(&self, id: BufferId, cx: &mut TestAppContext) {
+        cx.update_window(self.window, |_, window, cx| {
+            live::show(id, &self.workspace, &self.pane, window, cx)
+        })
+        .expect("the window is open");
+        cx.run_until_parked();
+    }
+
+    fn terminal_views(&self, cx: &mut TestAppContext) -> Vec<Entity<TerminalView>> {
+        self.pane.read_with(cx, |pane, _| {
+            pane.items()
+                .filter_map(|item| item.downcast::<TerminalView>())
+                .collect()
+        })
+    }
+}
+
+fn held_windows(id: BufferId, cx: &mut TestAppContext) -> Vec<gpui::AnyWindowHandle> {
+    cx.update(|cx| {
+        LiveBuffers::global(cx)
+            .expect("registry installed")
+            .read(cx)
+            .held_views(id)
+            .iter()
+            .map(|view| view.window)
+            .collect()
+    })
+}
+
+#[gpui::test]
+async fn a_terminal_shown_in_one_os_window_requested_in_another_leaves_the_first(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup(true, cx).await;
+    let b = second_window(&world, cx).await;
+    let pane_a = world.active_pane();
+    let (id, _kind, terminal) = world.register();
+    let view_a = world.show(id);
+
+    b.show(id, cx);
+
+    let in_b = b.terminal_views(cx);
+    assert_eq!(in_b.len(), 1, "the second window shows the terminal");
+    assert_ne!(in_b[0].entity_id(), view_a.entity_id(), "with a new view");
+    assert!(in_b[0].read_with(cx, |view, _| view.entity() == &terminal));
+    let left_a = pane_a.read_with(cx, |pane, _| {
+        pane.items()
+            .all(|item| item.item_id() != view_a.entity_id())
+    });
+    assert!(left_a, "the first window no longer shows it");
+    assert_eq!(held_windows(id, cx), vec![b.window]);
+    let rows = cx.update(|cx| live::list(cx));
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].shown_in, vec![b.window]);
+}
+
+#[gpui::test]
+async fn closing_an_os_window_keeps_its_terminal_running(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let b = second_window(&world, cx).await;
+    let (id, _kind, terminal) = world.register();
+    terminal.update(&mut world.cx, |terminal, _| {
+        terminal.simulate_running_process()
+    });
+    let weak = terminal.downgrade();
+    drop(terminal);
+    let view_a = world.show(id);
+    drop(view_a);
+
+    let window_a = world.cx.update(|window, _| window.window_handle());
+    cx.update_window(window_a, |_, window, _| window.remove_window())
+        .expect("the window is open");
+    cx.run_until_parked();
+
+    let terminal = weak.upgrade().expect("the registry keeps the terminal");
+    assert!(
+        terminal.read_with(cx, |terminal, _| terminal.has_running_process()),
+        "its process still runs"
+    );
+    assert_eq!(terminal.read_with(cx, |terminal, _| terminal.shutdown_count()), 0);
+    let rows = cx.update(|cx| live::list(cx));
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].live);
+    assert!(rows[0].shown_in.is_empty());
+
+    b.show(id, cx);
+    let in_b = b.terminal_views(cx);
+    assert_eq!(in_b.len(), 1);
+    assert!(in_b[0].read_with(cx, |view, _| view.entity() == &terminal));
+}
+
+#[gpui::test]
+async fn output_arriving_during_a_move_between_os_windows_is_kept(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let b = second_window(&world, cx).await;
+    let (id, _kind, terminal) = world.register();
+    world.show(id);
+    world.write(&terminal, b"before the move\n");
+
+    // The move and output in one turn: output written as the old view goes and the new one comes.
+    cx.update_window(b.window, |_, window, cx| {
+        terminal.update(cx, |terminal, cx| terminal.write_output(b"as it leaves\n", cx));
+        live::show(id, &b.workspace, &b.pane, window, cx);
+        terminal.update(cx, |terminal, cx| terminal.write_output(b"as it arrives\n", cx));
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    world.write(&terminal, b"after the move\n");
+
+    let in_b = b.terminal_views(cx);
+    assert_eq!(in_b.len(), 1);
+    let content = in_b[0].read_with(cx, |view, cx| view.entity().read(cx).get_content());
+    for line in [
+        "before the move",
+        "as it leaves",
+        "as it arrives",
+        "after the move",
+    ] {
+        assert!(content.contains(line), "{line:?} is kept: {content:?}");
+    }
+}
