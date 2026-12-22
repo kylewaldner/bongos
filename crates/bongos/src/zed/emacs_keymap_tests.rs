@@ -659,7 +659,7 @@ async fn ctrl_c_y_leaves_the_chat_and_work_keys_alone(cx: &mut gpui::TestAppCont
         for (input, action) in [
             ("ctrl-c y", "emacs::DuplicateLine"),
             ("ctrl-c c n", "chat::New"),
-            ("ctrl-c w w", "work::TogglePanel"),
+            ("ctrl-c w w", "work::Show"),
         ] {
             let (names, pending) = resolve(&keymap, input, &EDITOR);
             assert_eq!(names.first(), Some(&action), "{}: {input}", platform.emacs);
