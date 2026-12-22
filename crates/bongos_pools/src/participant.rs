@@ -48,7 +48,8 @@ use crate::queue_links::{
 };
 use crate::queues::{
     QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY, RemoteQueues,
-    clear_refused, clear_refused_of_queues, pulled_queues, system_clock, take_exhausted_notices,
+    RepairRule, clear_refused, clear_refused_of_queues, pulled_queues, system_clock,
+    take_exhausted_notices, take_owed_needs_you,
 };
 use crate::trigger_scheduler::{TriggerBook, Zone};
 use crate::triggers::{
@@ -688,6 +689,8 @@ pub struct CommitTexts {
     pub queues: String,
     /// `triggers/triggers.toml`; empty when the commit has none.
     pub triggers: String,
+    /// `github/github.toml`; `None` when the commit has none.
+    pub hosted: Option<String>,
     /// The commit's pinned `definitions/` folder, which its guard scripts run in; `None` when it
     /// was not kept.
     pub definitions: Option<CommitPin>,
@@ -749,6 +752,10 @@ pub(crate) fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> 
                             .unwrap_or_default(),
                         triggers: std::fs::read_to_string(definitions.join(TRIGGERS_FILE))
                             .unwrap_or_default(),
+                        hosted: std::fs::read_to_string(
+                            definitions.join(crate::references::HOSTED_FILE),
+                        )
+                        .ok(),
                         definitions: Some(pinned),
                     }
                 })
@@ -845,6 +852,22 @@ impl QueueWatch {
             });
             (self.notices)(&self.project, &notice.text(), cx);
         }
+        // Each needs-you item owed is delivered once, then cleared; the swaps that failed on the
+        // remote are settled again first, so the remote decides them.
+        if let Some(pulls) = &self.pulls {
+            pulls.resettle_unsettled(&self.project, writer);
+        }
+        match take_owed_needs_you(writer) {
+            Ok(owed) => {
+                for (_, text) in owed {
+                    (self.notices)(&self.project, &text, cx);
+                }
+            }
+            Err(error) => log::error!(
+                "queues: taking the needs-you items of {}: {error:#}",
+                self.project
+            ),
+        }
     }
 
     /// Whether an import left the store's claims to reconcile.
@@ -859,8 +882,15 @@ impl QueueWatch {
     /// could take an item of those queues), reads the claims again, clears every refused start
     /// when the commit is a new one (not the commit a writer start found), then wakes the idle
     /// lanes.
-    pub(crate) fn commit(&self, queues: &str, new_commit: bool, cx: &mut App) {
+    pub(crate) fn commit(
+        &self,
+        queues: &str,
+        hosted: Option<&str>,
+        new_commit: bool,
+        cx: &mut App,
+    ) {
         self.book.set_text(&self.project, queues);
+        self.follow_repair(hosted, cx);
         if !self.booked.replace(true) {
             self.reconcile(cx);
         }
@@ -883,6 +913,30 @@ impl QueueWatch {
         }
         drop(writer);
         (self.wake)(&self.project, cx);
+    }
+
+    /// Sets the repair rule of the commit's `[self_healing]` settings (none while self-healing is
+    /// off, or the settings are missing or do not parse) on both the pulls and the project's
+    /// remote queues, the same rule for each: a remote exhaustion below the repair depth files its
+    /// repair there as the local one does. The book already holds the commit's queues, so the rule
+    /// de-duplicates on the field the fix queue declares.
+    pub(crate) fn follow_repair(&self, hosted: Option<&str>, cx: &App) {
+        let rule = hosted
+            .and_then(|text| bongos_hosted_model::HostedSettings::parse(text).ok())
+            .and_then(|settings| RepairRule::from_settings(&settings.self_healing))
+            .map(|rule| {
+                let decl = self.book.queue(&self.project, &rule.queue);
+                rule.declared_by(decl.as_ref())
+            });
+        if let Some(pulls) = &self.pulls {
+            pulls.set_repair(rule.clone());
+        }
+        if let Some(remote) = cx
+            .try_global::<RemoteQueues>()
+            .and_then(|remotes| remotes.get(&self.project))
+        {
+            remote.set_repair(rule, &self.project);
+        }
     }
 
     /// With `queues.links` on, reconciles the links of the project's queues with the pick graph
@@ -1086,7 +1140,7 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
             let read_first = match repo.verified_commit() {
                 Ok(Some(verified)) => match read(verified.0).await {
                     Ok(texts) => {
-                        cx.update(|cx| queues.commit(&texts.queues, false, cx));
+                        cx.update(|cx| queues.commit(&texts.queues, texts.hosted.as_deref(), false, cx));
                         true
                     }
                     Err(error) => {
@@ -1116,7 +1170,7 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
                     Ok(texts) => {
                         // Then the items' links follow the new commit's task graph.
                         _reconciling = Some(cx.update(|cx| {
-                            queues.commit(&texts.queues, true, cx);
+                            queues.commit(&texts.queues, texts.hosted.as_deref(), true, cx);
                             queues.reconcile_links(&repo, &commit, cx)
                         }));
                     }

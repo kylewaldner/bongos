@@ -1075,6 +1075,29 @@ pub fn owed_needs_you(writer: &StateWriter) -> Result<Vec<(String, String)>> {
     })
 }
 
+/// Takes the needs-you items owed in the store `writer` writes, in one transaction, and returns
+/// them as `(item id, text)`: each is delivered once, then its key is gone. A store with none is
+/// not written.
+pub fn take_owed_needs_you(writer: &StateWriter) -> Result<Vec<(String, String)>> {
+    if owed_needs_you(writer)?.is_empty() {
+        return Ok(Vec::new());
+    }
+    writer.transact(|tx| {
+        let owed = tx.as_read().kv(QUEUES_NAMESPACE).scan(NEEDS_YOU_PREFIX)?;
+        let mut taken = Vec::new();
+        for (key, value) in owed {
+            let text = value
+                .get("text")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            tx.kv(QUEUES_NAMESPACE).delete(&key)?;
+            taken.push((key.trim_start_matches(NEEDS_YOU_PREFIX).to_string(), text));
+        }
+        Ok(taken)
+    })
+}
+
 /// Opens `item` again with no attempt, as `queue: requeue` does an exhausted or closed one.
 pub(crate) fn reopen(item: &mut Item) {
     item.state = ItemState::Open;
@@ -2341,6 +2364,10 @@ pub struct QueuePulls {
     waits: Mutex<BTreeMap<String, Vec<String>>>,
     /// Self-healing's repair rule while it is on ([`QueuePulls::set_repair`]); none by default.
     repair: Mutex<Option<RepairRule>>,
+    /// The exhausted items whose swap on the remote failed after the local write, by project and
+    /// item id: the next pass settles them on the remote again, so the repair decision is made
+    /// there ([`QueuePulls::resettle_unsettled`]).
+    unsettled: Mutex<BTreeMap<String, BTreeMap<String, Item>>>,
     /// While set, every read of the items for the links fails (a test's broken store).
     #[cfg(test)]
     pub(crate) fail_link_reads: AtomicBool,
@@ -2378,6 +2405,7 @@ impl QueuePulls {
             views: RemoteViews::default(),
             waits: Mutex::new(BTreeMap::new()),
             repair: Mutex::new(None),
+            unsettled: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             fail_link_reads: AtomicBool::new(false),
         }
@@ -3375,12 +3403,70 @@ impl QueuePulls {
         let Some(store) = project.and_then(|project| self.remotes.get(project)) else {
             return;
         };
-        if let Err(error) = futures::executor::block_on(store.settle(item)) {
-            log::error!(
-                "queues: settling item {} of {} on the remote: {error:#}",
-                item.seq,
-                item.queue
-            );
+        let project = project.unwrap_or_default();
+        match futures::executor::block_on(store.settle(item)) {
+            Ok(_) => self.forget_unsettled(project, &item.id),
+            Err(error) => {
+                log::error!(
+                    "queues: settling item {} of {} on the remote: {error:#}",
+                    item.seq,
+                    item.queue
+                );
+                if item.state == ItemState::Exhausted {
+                    self.unsettled
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .entry(project.to_string())
+                        .or_default()
+                        .insert(item.id.clone(), item.clone());
+                }
+            }
+        }
+    }
+
+    fn forget_unsettled(&self, project: &str, id: &str) {
+        let mut unsettled = self
+            .unsettled
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(items) = unsettled.get_mut(project) {
+            items.remove(id);
+            if items.is_empty() {
+                unsettled.remove(project);
+            }
+        }
+    }
+
+    /// Settles again on the remote each exhausted item of `project` whose swap failed after the
+    /// local write and that is still exhausted in the store `writer` writes, so the remote
+    /// decides its repair (or its needs-you item) as the first swap would have. An item that
+    /// changed meanwhile is forgotten.
+    pub fn resettle_unsettled(&self, project: &str, writer: &StateWriter) {
+        let owed: Vec<Item> = self
+            .unsettled
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(project)
+            .map(|items| items.values().cloned().collect())
+            .unwrap_or_default();
+        if owed.is_empty() {
+            return;
+        }
+        let current = match writer.read(|read| read_all_items(&read.kv(QUEUES_NAMESPACE))) {
+            Ok(items) => items,
+            Err(error) => {
+                log::error!("queues: reading the items of {project} to settle again: {error:#}");
+                return;
+            }
+        };
+        for item in owed {
+            match current
+                .iter()
+                .find(|now| now.id == item.id && now.state == ItemState::Exhausted)
+            {
+                Some(now) => self.settle_remote(Some(project), now),
+                None => self.forget_unsettled(project, &item.id),
+            }
         }
     }
 }

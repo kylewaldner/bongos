@@ -1953,6 +1953,30 @@ async fn a_depth_2_repair_exhausted_owes_one_notice_and_one_needs_you_item_namin
     );
 }
 
+// The needs-you item a depth-2 repair owes is delivered as a notice once, and its key is gone.
+#[gpui::test]
+async fn an_owed_needs_you_item_is_delivered_once_and_cleared(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let pulls = repair_pulls(Some(repair_rule()));
+    put_exhausted_fix(&bench.writer, 1, 1);
+    put_failing_fix(&bench, 2, "0190last", 2, Some("item-1"));
+    reconcile(&pulls, "p", &bench, cx);
+    let owed = crate::queues::owed_needs_you(&bench.writer).unwrap();
+    assert_eq!(owed.len(), 1);
+
+    let book = QueueBook::default();
+    let claims = QueueClaims::default();
+    let (watch, told) = queue_watch("p", &bench, &book, &claims, &Arc::new(pulls), None);
+    cx.update(|cx| watch.send_notices(&bench.writer, cx));
+    let texts: Vec<String> = told.notices().into_iter().map(|(_, text)| text).collect();
+    assert!(texts.contains(&owed[0].1), "{texts:?}");
+    assert_eq!(crate::queues::owed_needs_you(&bench.writer).unwrap(), []);
+
+    let before = told.notices().len();
+    cx.update(|cx| watch.send_notices(&bench.writer, cx));
+    assert_eq!(told.notices().len(), before, "delivered once");
+}
+
 // A repair whose run succeeds requeues its exhausted subject: open, with no attempt.
 #[gpui::test]
 async fn a_depth_2_repair_done_requeues_its_depth_1_subject(cx: &mut TestAppContext) {
