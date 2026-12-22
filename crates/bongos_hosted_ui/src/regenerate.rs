@@ -7,6 +7,7 @@
 //! The choices are in `bongos_hosted::set_up`.
 
 use bongos_forge::{GhForge, RepoRef};
+use bongos_hosted::scrub::Scrub;
 use bongos_hosted::set_up::{
     Choices, FileChange, PlannedFile, Proposal, RegeneratePlan, Report, apply_regenerate,
     plan_regenerate,
@@ -120,12 +121,12 @@ pub fn line_diff(old: &str, new: &str) -> String {
     out
 }
 
-/// The report buffer's text.
-pub fn report_text(plan: &RegeneratePlan, report: &Report) -> String {
+/// The report buffer's text, each line through `scrub`.
+pub fn report_text(plan: &RegeneratePlan, report: &Report, scrub: &Scrub) -> String {
     if !plan.has_changes() {
         return NOTHING_CHANGED.to_string();
     }
-    crate::set_up::report_text(report)
+    crate::set_up::report_text(report, scrub)
 }
 
 /// The bongos workflow files `repo` holds now (paths), by `gh api`. Blocks. A repository with no
