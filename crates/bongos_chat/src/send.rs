@@ -713,7 +713,7 @@ fn send_region(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         show_toast(workspace, SendError::Off.to_string(), cx);
         return;
     }
-    let in_panel = crate::buffer::focused_prompts(workspace, window, cx);
+    let in_panel = crate::buffer::focused_prompts(workspace, cx);
     let Some(editor) = in_panel
         .as_ref()
         .map(|(editor, _)| editor.clone())

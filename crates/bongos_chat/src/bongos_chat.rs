@@ -24,7 +24,7 @@ mod layout;
 mod lifecycle;
 mod list_view;
 mod live_modes;
-mod panel;
+mod register;
 mod runtime;
 mod scope;
 mod send;
@@ -68,7 +68,7 @@ pub use launch::{
 };
 pub use layout::PROMPT_PANE_OFF;
 pub use live_modes::{SOURCE_NAME, start_current_todo};
-pub use panel::{ChatPanel, focus_prompts, init_panel, open_prompts_in_center};
+pub use register::{focus_prompts, init_surface, open_prompts_in_center};
 pub use runtime::{
     ACTIVE_DEBOUNCE, CAPTURE_INTERVAL, CAPTURE_WINDOW, ChannelStatus, ChatRuntime,
     ChatRuntimeEvent, ChatState, EARLY_EXIT, LiveChat, MID_TURN, REPORTS_OFF, RuntimeStats, Source,
@@ -80,10 +80,7 @@ pub use send::{
     BRACKETED_WAIT, CONFIRM_WAIT, ChatRef, ChatToast, SendError, SendOptions, Sent,
     chat_for_prompts_file, chats_for_prompts_file, send, set_auto_submit, set_prompts_file,
 };
-pub use session_view::{
-    ChatViews, PromptPaneProvider, SHOWN_ELSEWHERE, SessionView, SessionViewEvent,
-    set_prompt_pane_provider,
-};
+pub use session_view::{PromptPaneProvider, set_prompt_pane_provider};
 pub use settings::{AgentCommand, ChatsSettings};
 pub use store::{ChatStats, ChatStore, ChatStoreEvent, ChatWriteError, IndexedChat};
 pub use types_cmd::type_files;
@@ -135,7 +132,7 @@ impl ChannelConfig {
 /// Registers the actions of the `chat` namespace that have handlers on `workspace`.
 pub fn register(workspace: &mut workspace::Workspace) {
     send::register(workspace);
-    panel::register(workspace);
+    register::register(workspace);
     commands::register(workspace);
     artifacts_view::register(workspace);
     types_cmd::register(workspace);
@@ -279,9 +276,6 @@ mod lifecycle_tests;
 
 #[cfg(test)]
 mod list_tests;
-
-#[cfg(test)]
-mod panel_tests;
 
 #[cfg(test)]
 mod quit_tests;

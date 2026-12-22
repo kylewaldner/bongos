@@ -437,7 +437,7 @@ async fn actions_are_hidden_while_disabled(cx: &mut TestAppContext) {
             let filter = CommandPaletteFilter::try_global(cx).unwrap();
             [
                 filter.is_hidden(&chat::New),
-                filter.is_hidden(&chat::TogglePanel),
+                filter.is_hidden(&chat::ShowList),
                 filter.is_hidden(&chat::SendRegion),
                 filter.is_hidden(&chat::ToggleAllTasks),
             ]
@@ -464,7 +464,7 @@ async fn chats_are_enabled_by_default(cx: &mut TestAppContext) {
         assert!(ChatsSettings::get_global(cx).enabled);
         let filter = CommandPaletteFilter::try_global(cx).unwrap();
         assert!(!filter.is_hidden(&chat::New));
-        assert!(!filter.is_hidden(&chat::TogglePanel));
+        assert!(!filter.is_hidden(&chat::ShowList));
     });
     set_chats_enabled(cx, false);
     cx.update(|cx| {

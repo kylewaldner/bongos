@@ -3145,11 +3145,7 @@ pub struct ChatsSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
-    /// Where the chat panel docks.
-    ///
-    /// Default: right
-    pub dock: Option<DockPosition>,
-    /// Default width of the chat panel, in pixels.
+    /// Default width of the Chats list window, in pixels.
     ///
     /// Default: 720
     pub default_width: Option<f32>,

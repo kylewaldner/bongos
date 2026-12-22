@@ -186,6 +186,9 @@ async fn harness(
         // Saved panel state (the key value store) belongs to this test alone.
         cx.set_global(db::AppDatabase::test_new());
         editor::init(cx);
+        // Chats show as buffers: the live buffer registry and the terminal view must be there.
+        bongos_buffers_core::init(cx);
+        terminal_view::init(cx);
         bongos_prompts::PromptsSettings::register(cx);
         app_state
     });
@@ -237,7 +240,7 @@ async fn harness(
             bongos_work::register(workspace);
             bongos_chat::register(workspace);
             crate::register(workspace);
-            bongos_chat::init_panel(workspace, window, cx);
+            bongos_chat::init_surface(workspace, window, cx);
         });
         multi_workspace
     });

@@ -1,6 +1,5 @@
 //! The Chats list as a buffer: `chat: show list` shows it in a window on the right, each OS window
-//! has its own list, a chosen chat opens in the main window, a killed list comes back, and with
-//! buffers off the panel is still there.
+//! has its own list, a chosen chat opens in the main window, and a killed list comes back.
 
 use bongos_buffers_core::surface::SurfaceItem;
 use gpui::{Axis, Entity, TestAppContext, VisualTestContext};
@@ -66,7 +65,7 @@ fn viewport_width(cx: &mut VisualTestContext) -> f32 {
 
 #[gpui::test]
 async fn show_list_opens_the_list_in_a_right_side_window_at_the_set_width(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let original = world.active_pane();
     assert!(
         list_of(&world.workspace, &world.cx).is_some(),
@@ -90,18 +89,11 @@ async fn show_list_opens_the_list_in_a_right_side_window_at_the_set_width(cx: &m
     assert!(list_item(&original, &world.cx).is_none());
     let share = LIST_WIDTH / width;
     assert_flexes(&flexes, &[(1. - share) * 2., share * 2.]);
-    assert!(
-        world
-            .workspace
-            .read_with(&world.cx, |workspace, cx| workspace.panel::<ChatPanel>(cx))
-            .is_none(),
-        "no panel while buffers are on"
-    );
 }
 
 #[gpui::test]
 async fn a_second_window_gets_its_own_list_view(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     world.dispatch("chat::ShowList");
     let first = list_of(&world.workspace, &world.cx).expect("the first list");
 
@@ -111,7 +103,7 @@ async fn a_second_window_gets_its_own_list_view(cx: &mut TestAppContext) {
         let multi_workspace = MultiWorkspace::test_new(project, window, cx);
         multi_workspace.workspace().update(cx, |workspace, cx| {
             crate::register(workspace);
-            init_panel(workspace, window, cx);
+            init_surface(workspace, window, cx);
         });
         multi_workspace
     });
@@ -150,7 +142,7 @@ async fn a_second_window_gets_its_own_list_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn selecting_a_chat_shows_the_chat_buffer_in_the_main_window(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let record = world.record("Listed chat").await;
     world.run(&record, false);
     let main = world.active_pane();
@@ -179,7 +171,7 @@ async fn selecting_a_chat_shows_the_chat_buffer_in_the_main_window(cx: &mut Test
 
 #[gpui::test]
 async fn ctrl_x_k_kills_the_list_and_show_list_makes_it_again(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     world.dispatch("chat::ShowList");
     let first = list_of(&world.workspace, &world.cx).expect("the list");
 
@@ -212,26 +204,4 @@ async fn ctrl_x_k_kills_the_list_and_show_list_makes_it_again(cx: &mut TestAppCo
         list_item(&side, &world.cx).is_some(),
         "shown in a side window"
     );
-}
-
-#[gpui::test]
-async fn with_buffers_off_the_panel_is_added_and_show_list_toggles_it(cx: &mut TestAppContext) {
-    let mut world = setup(false, cx).await;
-    let _panel = world.panel();
-    assert!(
-        list_of(&world.workspace, &world.cx).is_none(),
-        "no list surface"
-    );
-    assert_eq!(world.cx.update(|_, cx| live::list(cx).len()), 0);
-    let open = |world: &mut World| {
-        world.workspace.read_with(&world.cx, |workspace, cx| {
-            workspace.right_dock().read(cx).is_open()
-        })
-    };
-    assert!(!open(&mut world));
-
-    world.dispatch("chat::ShowList");
-
-    assert!(open(&mut world), "chat::TogglePanel opened the dock");
-    assert_eq!(world.center_panes().len(), 1, "no side window");
 }
