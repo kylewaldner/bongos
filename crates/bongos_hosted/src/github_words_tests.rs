@@ -401,6 +401,16 @@ fn without_a_fan_cap_nothing_about_fans_is_counted_or_shown() {
 }
 
 #[test]
+fn the_status_document_carries_the_heal_wait_the_job_reads() {
+    let mut loaded = loaded();
+    loaded.hosted.self_healing.heal_wait_minutes = 12;
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert_eq!(doc["self_healing"]["heal_wait_minutes"], 12);
+    let timing = crate::job::JobTiming::from_status(&doc);
+    assert_eq!(timing.heal_wait, std::time::Duration::from_secs(12 * 60));
+}
+
+#[test]
 fn a_status_without_a_read_shows_no_live_count() {
     let text = status_text(&loaded(), false);
     assert!(!text.contains("live:"), "{text}");

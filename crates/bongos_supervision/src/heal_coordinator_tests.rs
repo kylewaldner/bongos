@@ -867,6 +867,21 @@ fn a_heal_that_ends_while_paused_starts_nothing_and_resume_releases_the_queue() 
 }
 
 #[test]
+fn a_heal_is_in_flight_for_its_run_until_it_ends() {
+    let fixture = Fixture::new();
+    let runs = ["r1".to_string()];
+    // First use: no rows, no heal.
+    assert!(!fixture.coordinator.heal_in_flight(&runs));
+    fixture.run("r1", facts("build", "job1"));
+    let heal_id = fixture.started(fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer)));
+    assert!(fixture.coordinator.heal_in_flight(&runs));
+    assert!(!fixture.coordinator.heal_in_flight(&["r2".to_string()]));
+    assert!(!fixture.coordinator.heal_in_flight(&[]));
+    fixture.coordinator.heal_ended(&heal_id).unwrap();
+    assert!(!fixture.coordinator.heal_in_flight(&runs));
+}
+
+#[test]
 fn a_stall_key_without_a_node_is_ignored_and_stops_nothing() {
     let fixture = Fixture::new();
     fixture.run("r1", facts("build", "job1"));

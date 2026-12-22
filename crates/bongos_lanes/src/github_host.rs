@@ -155,7 +155,44 @@ fn local_in_project_file(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{local_in_project_file, push_branches, validate_hosted_folder};
+    use super::{
+        heal_answer_found, heal_in_flight, healing_answer, local_in_project_file, push_branches,
+        set_healing_probe, validate_hosted_folder,
+    };
+
+    #[gpui::test]
+    fn the_healing_probe_answers_no_until_one_is_set(cx: &mut gpui::TestAppContext) {
+        let runs = vec!["run-1".to_string()];
+        cx.update(|cx| {
+            assert!(!heal_in_flight("p1", &runs, cx));
+            set_healing_probe(
+                std::rc::Rc::new(|project, runs, _| {
+                    project == "p1" && runs.iter().any(|run| run == "run-1")
+                }),
+                cx,
+            );
+            assert!(heal_in_flight("p1", &runs, cx));
+            assert!(!heal_in_flight("p2", &runs, cx));
+            assert!(!heal_in_flight("p1", &["run-2".to_string()], cx));
+        });
+        // The driver reads the answer under the shared key.
+        let answer = healing_answer(false);
+        let message: serde_json::Value =
+            serde_json::from_str(answer["message"].as_str().unwrap()).unwrap();
+        assert_eq!(message[bongos_hosted::job::HEALING_KEY], false);
+    }
+
+    #[gpui::test]
+    fn the_healing_answer_is_no_while_self_healing_is_off_even_with_a_probe_saying_yes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runs = vec!["run-1".to_string()];
+        cx.update(|cx| {
+            set_healing_probe(std::rc::Rc::new(|_, _, _| true), cx);
+            assert!(heal_answer_found(true, "p1", &runs, cx));
+            assert!(!heal_answer_found(false, "p1", &runs, cx));
+        });
+    }
 
     #[test]
     fn the_hosted_settings_file_is_validated_with_its_lines() {
@@ -351,6 +388,11 @@ pub type StopSinkFactory = Rc<
     ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
 >;
 
+/// Answers whether a heal is in flight for any of `runs` (the runs of one lane) of the project
+/// with id `project` (the supervision crate, which sits above this one, holds the heal
+/// coordinators). Asked only while self-healing is on.
+pub type HealingProbe = Rc<dyn Fn(&str, &[String], &mut App) -> bool>;
+
 #[derive(Default)]
 struct HostedHooks {
     observers: Vec<HostedSettingsObserver>,
@@ -360,6 +402,7 @@ struct HostedHooks {
     pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
     stop_sink: Option<StopSinkFactory>,
+    healing_probe: Option<HealingProbe>,
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
     /// The projects whose hosted settings are re-read on every repository event.
@@ -416,6 +459,26 @@ pub fn stop_sink(
 ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>> {
     let factory = cx.default_global::<HostedHooks>().stop_sink.clone()?;
     factory(project, settings, cx)
+}
+
+/// Sets what `github healing` asks whether a heal is in flight (the supervision crate, which sits
+/// above this one, answers from its heal coordinators).
+pub fn set_healing_probe(probe: HealingProbe, cx: &mut App) {
+    cx.default_global::<HostedHooks>().healing_probe = Some(probe);
+}
+
+/// Whether a heal is in flight for any of `runs` of `project`; `false` when no probe is set.
+pub fn heal_in_flight(project: &str, runs: &[String], cx: &mut App) -> bool {
+    let Some(probe) = cx.default_global::<HostedHooks>().healing_probe.clone() else {
+        return false;
+    };
+    probe(project, runs, cx)
+}
+
+/// The answer of `github healing` for a lane with `runs`: no while self-healing is off, whatever
+/// the probe says.
+fn heal_answer_found(enabled: bool, project: &str, runs: &[String], cx: &mut App) -> bool {
+    enabled && !runs.is_empty() && heal_in_flight(project, runs, cx)
 }
 
 /// The hosted settings of `project` as last told to the observers; `None` when they were never
@@ -2042,6 +2105,69 @@ fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Resul
         })
         .detach();
         Ok(json!({ "message": "evidence write started" }))
+    })
+}
+
+/// The answer of `github healing`: its message is `{"healing": <bool>}`.
+fn healing_answer(found: bool) -> Value {
+    json!({ "message": json!({ bongos_hosted::job::HEALING_KEY: found }).to_string() })
+}
+
+/// The runs of `lane` in `state`: its job's run and the newest run of the task it holds (a halted
+/// lane may keep the task but no job).
+fn runs_of_lane(
+    state: &bongos_lanes_model::LanesState,
+    lane: &bongos_lanes_model::LaneId,
+    cx: &App,
+) -> Vec<String> {
+    let mut runs: Vec<String> = state
+        .lanes
+        .get(lane)
+        .and_then(|record| record.job.as_ref())
+        .map(|job| job.run_id.clone())
+        .into_iter()
+        .collect();
+    if let Some(task) = state.task_of(lane) {
+        let task = task.to_string();
+        for last in last_runs_of(std::slice::from_ref(&task), cx).into_values() {
+            if !runs.contains(&last.run) {
+                runs.push(last.run);
+            }
+        }
+    }
+    runs
+}
+
+/// `github healing`: whether a heal for the run of the payload's `kind`'s lane is in flight, as
+/// the healing probe ([`set_healing_probe`]) says. While self-healing is off, with no probe set or
+/// with no run on the lane, the answer is no.
+fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let kind = payload["kind"].as_str().map(str::to_string);
+    cx.spawn(async move |cx| {
+        let enabled = hosted_settings_shown(&repo)
+            .await
+            .unwrap_or_default()
+            .self_healing
+            .enabled;
+        if !enabled {
+            return Ok(healing_answer(false));
+        }
+        let kind = kind.context("github healing names no kind")?;
+        let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
+            .with_context(|| format!("{kind} is not a lane kind"))?;
+        let read = match repo
+            .state()
+            .map(|state| state.read(crate::read_modes::read_pick_state))
+        {
+            Some(read) => read?,
+            None => return Ok(healing_answer(false)),
+        };
+        let project = repo.location().id.clone();
+        let found = cx.update(|cx| {
+            let runs = runs_of_lane(&read.state, &lane, cx);
+            heal_answer_found(enabled, &project, &runs, cx)
+        });
+        Ok(healing_answer(found))
     })
 }
 
@@ -3832,6 +3958,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "progress" => return progress(repo, payload, cx),
         "evidence-write" => return evidence_write(repo, payload, cx),
         "evidence" => return evidence_read(repo, payload, cx),
+        "healing" => return healing(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
         "branch" => return crate::github_branch::branch(repo, payload, cx),
