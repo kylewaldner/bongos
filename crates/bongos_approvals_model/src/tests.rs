@@ -859,6 +859,7 @@ fn audit_input(evidence: Option<LandedEvidence>, landed_at: DateTime<Utc>) -> Au
         squashed_without_amendments: false,
         patch_id_matches: true,
         weaker: None,
+        unattended_setting: None,
     }
 }
 
@@ -995,6 +996,28 @@ fn classify_judges_evidence_after_since() {
             after
         )),
         LandingState::Automatic
+    );
+    let unattended = |setting| AuditInput {
+        unattended_setting: setting,
+        ..audit_input(
+            Some(evidence(Some(LandedApproval::Automatic {
+                line: "approved automatically: unattended approvals (x)".into(),
+            }))),
+            after,
+        )
+    };
+    assert_eq!(classify(&unattended(Some(true))), LandingState::Unattended);
+    assert_eq!(
+        classify(&unattended(Some(false))),
+        failing(UNATTENDED_WITHOUT_SETTING, "automatic")
+    );
+    assert_eq!(classify(&unattended(None)), LandingState::Automatic);
+    assert_eq!(
+        classify(&AuditInput {
+            trailer_matches_record: false,
+            ..unattended(Some(true))
+        }),
+        failing(EVIDENCE_DIFFERS, "automatic")
     );
     assert_eq!(
         classify(&audit_input(

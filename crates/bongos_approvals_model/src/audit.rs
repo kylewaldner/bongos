@@ -25,6 +25,9 @@ pub struct AuditInput {
     /// Why a verified approval is weaker than one signed on the keyring (confirmed by pairing,
     /// or signed from the debug build's test key store); `None` when it is not.
     pub weaker: Option<WeakerReason>,
+    /// For an automatic approval whose line is the unattended-approvals line: whether the
+    /// landing's master (its first parent) had the setting on. `None` for any other approval.
+    pub unattended_setting: Option<bool>,
 }
 
 /// What an audit says about one landed commit.
@@ -35,6 +38,8 @@ pub enum LandingState {
         reason: String,
     },
     Automatic,
+    /// An automatic approval by the unattended-approvals setting, which was on at the landing.
+    Unattended,
     /// Landed before approvals were recorded.
     PreFeature,
     Failing {
@@ -47,6 +52,7 @@ pub const OUTSIDE_VERIFIED_PATH: &str = "approval recorded outside the verified 
 pub const EVIDENCE_DIFFERS: &str = "evidence differs from the commit's record";
 pub const GRANT_NOT_COVERING: &str = "grant expired, revoked or out of scope at landing";
 pub const DIFFERENT_VERSION: &str = "approved a different version";
+pub const UNATTENDED_WITHOUT_SETTING: &str = "unattended approval without the setting";
 
 /// Who the evidence says approved, for a failing state's words.
 pub fn claimed(evidence: Option<&LandedEvidence>) -> String {
@@ -105,7 +111,11 @@ pub fn classify(input: &AuditInput) -> LandingState {
         return failing(DIFFERENT_VERSION);
     }
     if let Some(LandedApproval::Automatic { .. }) = &evidence.approval {
-        return LandingState::Automatic;
+        return match input.unattended_setting {
+            None => LandingState::Automatic,
+            Some(true) => LandingState::Unattended,
+            Some(false) => failing(UNATTENDED_WITHOUT_SETTING),
+        };
     }
     if let Some(reason) = input.weaker {
         return LandingState::Weaker {

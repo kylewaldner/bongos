@@ -19,7 +19,7 @@ mod words;
 
 pub use audit::{
     AuditInput, DIFFERENT_VERSION, EVIDENCE_DIFFERS, GRANT_NOT_COVERING, LandingState,
-    OUTSIDE_VERIFIED_PATH, claimed, classify,
+    OUTSIDE_VERIFIED_PATH, UNATTENDED_WITHOUT_SETTING, claimed, classify,
 };
 pub use chain::{
     ApproverEntry, Chain, ChainedKey, RootPin, fingerprint_entries, sign_entry, verify_chain,
