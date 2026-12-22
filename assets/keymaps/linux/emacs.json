@@ -306,6 +306,7 @@
     "bindings": {
       "alt-x": "command_palette::Toggle", // execute-extended-command
       "ctrl-h e": "minibuffer::ShowMessages", // view-echo-area-messages (ctrl-h is a pending prefix)
+      "ctrl-h m": "help::DescribeMode", // describe-mode
       "ctrl-x b": "navigation::SwitchBuffer", // switch-to-buffer
       "alt-?": "navigation::FindInFiles", // project-find-regexp (references stay on alt-shift-f12)
       "ctrl-x ctrl-b": ["tab_switcher::Toggle", { "confirm_on_release": false }], // list-buffers
@@ -316,7 +317,7 @@
       "ctrl-x 5 o": "window::Other", // other-frame
       "ctrl-x 5 l": "window::List", // list the windows
       "ctrl-x o": "window::SwitchWindow", // other-window
-      "ctrl-x k": "buffer::Kill", // kill-buffer
+      "ctrl-x k": "buffer::KillBuffer", // kill-buffer
       "ctrl-x 1": "window::ToggleDeleteOtherWindows", // delete-other-windows
       "ctrl-x 2": "window::SplitWindowBelow", // split-window-below
       "ctrl-x 3": "window::SplitWindowRight", // split-window-right
