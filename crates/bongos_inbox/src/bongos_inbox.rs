@@ -25,7 +25,6 @@ mod badge;
 mod dump;
 mod inbox_settings;
 mod item;
-mod modal;
 pub mod rows;
 pub mod targets;
 mod view;
@@ -62,7 +61,6 @@ pub use actions::{ActionHandler, ActionOutcome, InboxActions, ItemRef};
 pub use badge::{InboxBadge, badge_label};
 pub use inbox_settings::InboxSettings;
 pub use item::{ActionCap, Block, ItemDetail, LineKind, Paragraph};
-pub use modal::ItemModal;
 pub use targets::{Located, TargetResolvers, TargetState};
 pub use view::{Clock, InboxView, now, set_clock};
 
@@ -91,7 +89,7 @@ actions!(
         /// Scans the inbox directory again.
         Refresh,
         /// Marks the item under the inbox cursor read and shows it: in the item pane, which takes
-        /// the focus, or in the modal.
+        /// the focus.
         OpenItem,
         /// Same as `inbox: open item`.
         FocusItem,
