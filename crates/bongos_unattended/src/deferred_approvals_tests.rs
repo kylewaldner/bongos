@@ -29,7 +29,7 @@ use crate::deferred_approvals::{
 };
 
 /// The local system, except for whether approvals are given here.
-struct FakeSystem {
+pub(crate) struct FakeSystem {
     local: LocalAuthority,
     approvals_here: bool,
 }
@@ -46,12 +46,12 @@ impl FakeSystem {
     }
 
     /// A project switched to github: approvals are given in a verified window elsewhere.
-    fn github() -> Self {
+    pub(crate) fn github() -> Self {
         Self::new(false)
     }
 
     /// A project whose approvals are given on this engine.
-    fn approvals_given_here() -> Self {
+    pub(crate) fn approvals_given_here() -> Self {
         Self::new(true)
     }
 }
@@ -105,9 +105,9 @@ impl AuthoritySystem for FakeSystem {
 /// An engine that records which runs it halted and resumed; with `crash` set, a halt fails as a
 /// process dying after the log's write would.
 #[derive(Default)]
-struct FakeHalts {
-    halted: BTreeSet<String>,
-    halts: Vec<String>,
+pub(crate) struct FakeHalts {
+    pub(crate) halted: BTreeSet<String>,
+    pub(crate) halts: Vec<String>,
     resumes: Vec<String>,
     crash: bool,
 }
@@ -162,13 +162,12 @@ fn count(log: &DeferredLog, wanted: impl Fn(&LogEntry) -> bool) -> usize {
         .count()
 }
 
-fn at() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-12-01T09:00:00Z")
-        .unwrap()
-        .with_timezone(&Utc)
+pub(crate) fn at() -> DateTime<Utc> {
+    // An instant counted from the epoch: no calendar date, no wall clock.
+    DateTime::<Utc>::UNIX_EPOCH + chrono::Duration::hours(9)
 }
 
-fn blocked_state() -> RunState {
+pub(crate) fn blocked_state() -> RunState {
     let mut state = RunState::default();
     state.blocked.insert(
         NodeKey::new("work", 1),
@@ -190,7 +189,7 @@ fn pending_decision(run: &str) -> Decision {
         run: run.to_string(),
         node: "work#1".to_string(),
         task: "t2".to_string(),
-        at: "2026-12-01T08:00:00Z".to_string(),
+        at: (at() - chrono::Duration::hours(1)).to_rfc3339(),
         status: DecisionStatus::Pending,
         ..Decision::default()
     }
