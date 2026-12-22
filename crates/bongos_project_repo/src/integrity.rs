@@ -197,6 +197,12 @@ impl ProjectRepo {
         local.or_else(ApprovalVerifiers::get)
     }
 
+    /// The root key id of the trusted approvers this project pinned with its first landing that
+    /// recorded verified approval evidence. `None` before that landing.
+    pub fn pinned_approval_root(&self) -> anyhow::Result<Option<String>> {
+        self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))
+    }
+
     /// Makes this project's approvals use `signer` instead of the process's (`None`: no signer).
     pub fn set_approval_signer(&self, signer: Option<Arc<dyn ApprovalSigner>>) {
         self.engine.integrity.lock().signer = Some(signer);
@@ -511,5 +517,38 @@ impl ProjectRepo {
             }
             _ => Ok(false),
         })
+    }
+}
+
+#[cfg(test)]
+mod pinned_root_tests {
+    use bongos_approvals_model::{key_id, public_key};
+    use bongos_project_repo_model::Author;
+    use futures::executor::block_on;
+    use tempfile::TempDir;
+
+    use crate::approval_tests::{commit, engine_request};
+    use crate::test_support::{
+        add_task, bare_fixture_project, keyboard, landed, new_copy, start, test_key,
+    };
+
+    #[test]
+    fn the_pinned_approval_root_is_the_first_evidence_landings_root() {
+        let root = TempDir::new().unwrap();
+        let repo = bare_fixture_project(&root);
+        assert_eq!(repo.pinned_approval_root().unwrap(), None);
+
+        let agent = Author::agent("chat 1");
+        let copy = new_copy(&repo, "amber-otter-0001", &agent);
+        add_task(&copy, "alpha", "alpha-1");
+        commit(&repo, &copy, "add alpha");
+        block_on(repo.approve(&copy.change_id, keyboard(), start())).unwrap();
+        landed(
+            block_on(repo.land_now(&copy.change_id, engine_request("land it", &agent), start()))
+                .unwrap(),
+        );
+
+        let test_root = key_id(&public_key(test_key()).unwrap());
+        assert_eq!(repo.pinned_approval_root().unwrap(), Some(test_root));
     }
 }
