@@ -306,6 +306,7 @@
     "bindings": {
       "alt-x": "command_palette::Toggle", // execute-extended-command
       "ctrl-h e": "minibuffer::ShowMessages", // view-echo-area-messages (ctrl-h is a pending prefix)
+      "ctrl-h m": "help::DescribeMode", // describe-mode
       "ctrl-x b": "navigation::SwitchBuffer", // switch-to-buffer
       "alt-?": "navigation::FindInFiles", // project-find-regexp (references stay on alt-shift-f12)
       "ctrl-x ctrl-b": ["tab_switcher::Toggle", { "confirm_on_release": false }], // list-buffers
@@ -316,7 +317,7 @@
       "ctrl-x 5 o": "window::Other", // other-frame
       "ctrl-x 5 l": "window::List", // list the windows
       "ctrl-x o": "window::SwitchWindow", // other-window
-      "ctrl-x k": "buffer::Kill", // kill-buffer
+      "ctrl-x k": "buffer::KillBuffer", // kill-buffer
       "ctrl-x 1": "window::ToggleDeleteOtherWindows", // delete-other-windows
       "ctrl-x 2": "window::SplitWindowBelow", // split-window-below
       "ctrl-x 3": "window::SplitWindowRight", // split-window-right
@@ -336,7 +337,7 @@
       "ctrl-c x h": "emacs::XrefHistoryList", // xref-history-list
       // Work panel (C-c w): tasks, todos, projects and artifacts. The unbound commands are in
       // the command palette.
-      "ctrl-c w w": "work::TogglePanel",
+      "ctrl-c w w": "work::Show",
       "ctrl-c w G": "work::Graph",
       "ctrl-c w g e": "project::Edit",
       "ctrl-c w g w": "project::OpenWorkingCopy",
@@ -417,7 +418,7 @@
       "ctrl-c w L s": "task::ShowLinearSuggestions",
       // Chats (C-c c): chat sessions. The unbound commands are in the command palette.
       "ctrl-c c n": "chat::New",
-      "ctrl-c c P": "chat::TogglePanel",
+      "ctrl-c c P": "chat::ShowList",
       "ctrl-c c o": "chat::Open",
       "ctrl-c c ]": "chat::Next",
       "ctrl-c c [": "chat::Previous",
@@ -797,7 +798,7 @@
     "context": "ChatPanel > Terminal",
     "bindings": {
       "ctrl-c c n": "chat::New",
-      "ctrl-c c P": "chat::TogglePanel",
+      "ctrl-c c P": "chat::ShowList",
       "ctrl-c c o": "chat::Open",
       "ctrl-c c ]": "chat::Next",
       "ctrl-c c [": "chat::Previous",
@@ -824,7 +825,7 @@
     "context": "ChatBuffer > Terminal",
     "bindings": {
       "ctrl-c c n": "chat::New",
-      "ctrl-c c P": "chat::TogglePanel",
+      "ctrl-c c P": "chat::ShowList",
       "ctrl-c c o": "chat::Open",
       "ctrl-c c ]": "chat::Next",
       "ctrl-c c [": "chat::Previous",

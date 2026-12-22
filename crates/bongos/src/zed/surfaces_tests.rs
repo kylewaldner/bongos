@@ -19,6 +19,7 @@ use project::{Project, ProjectPath, WorktreeId};
 use project_panel::ProjectPanel;
 use serde_json::json;
 use settings::{DockPosition, DockSide, SettingsStore};
+use settings_ui::SettingsWindow;
 use task::SharedTaskContext;
 use util::rel_path::rel_path;
 use workspace::{AppState, Member, ModeName, MultiWorkspace, Pane, Workspace};
@@ -599,6 +600,162 @@ async fn off_the_debugger_is_docked(cx: &mut TestAppContext) {
     let focused =
         cx.update(|window, cx| panel.read(cx).focus_handle(cx).contains_focused(window, cx));
     assert!(focused, "off, the show command focuses the docked panel");
+    assert_eq!(
+        workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
+        1
+    );
+}
+
+fn settings_view(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<Entity<SettingsWindow>> {
+    workspace.read_with(cx, |workspace, cx| {
+        workspace::buffers::surface::<SettingsWindow>(workspace, cx)
+    })
+}
+
+/// The panes of the workspace that show the settings buffer, one per held view.
+fn settings_shown_in(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Vec<Option<Entity<Pane>>> {
+    let id = cx
+        .update(|_, cx| surface_buffer::<SettingsWindow>(workspace, cx))
+        .expect("the settings buffer");
+    cx.update(|_, cx| {
+        LiveBuffers::global(cx)
+            .expect("the registry")
+            .read(cx)
+            .held_views(id)
+            .iter()
+            .map(|view| view.pane.as_ref().and_then(|pane| pane.upgrade()))
+            .collect()
+    })
+}
+
+fn settings_windows(cx: &mut VisualTestContext) -> usize {
+    cx.update(|_, cx| {
+        cx.windows()
+            .into_iter()
+            .filter(|window| window.downcast::<SettingsWindow>().is_some())
+            .count()
+    })
+}
+
+#[gpui::test]
+async fn opening_settings_shows_a_settings_mode_buffer(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    cx.update(|cx| settings_ui::init(cx));
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    assert_eq!(
+        settings_view(&workspace, cx),
+        None,
+        "none is made before the command"
+    );
+
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+
+    let view = settings_view(&workspace, cx).expect("the settings are shown as a buffer");
+    assert_eq!(settings_windows(cx), 0, "no window of their own opens");
+    let id = cx
+        .update(|_, cx| surface_buffer::<SettingsWindow>(&workspace, cx))
+        .expect("the settings buffer");
+    let row = cx
+        .update(|_, cx| live::list(cx))
+        .into_iter()
+        .find(|row| row.id == id)
+        .expect("the settings are in the buffer list");
+    assert_eq!(row.mode, ModeName::new("settings-mode"));
+    assert_eq!(row.kind, "surface");
+    let shown = settings_shown_in(&workspace, cx);
+    assert_eq!(shown.len(), 1);
+    let side = shown[0].clone().expect("a pane shows the settings");
+    assert!(side.read_with(cx, |pane, _| pane.is_dedicated()));
+    let focused =
+        cx.update(|window, cx| view.read(cx).focus_handle(cx).contains_focused(window, cx));
+    assert!(focused || side == workspace.read_with(cx, |w, _| w.active_pane().clone()));
+
+    // A second command selects the one buffer.
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+    assert_eq!(settings_view(&workspace, cx), Some(view));
+    assert_eq!(settings_shown_in(&workspace, cx).len(), 1);
+}
+
+#[gpui::test]
+async fn splitting_right_moves_the_settings(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    cx.update(|cx| {
+        settings_ui::init(cx);
+        bongos_window::init(cx);
+    });
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+    let before = settings_shown_in(&workspace, cx);
+    assert_eq!(before.len(), 1);
+
+    // `C-x 3` with the settings focused.
+    dispatch(bongos_window::actions::SplitWindowRight, cx);
+
+    let after = settings_shown_in(&workspace, cx);
+    assert_eq!(after.len(), 1, "the one view moves, none is added");
+    assert_ne!(after, before, "the settings are in the new window");
+    assert!(after[0].is_some());
+}
+
+#[gpui::test]
+async fn killing_the_settings_and_opening_them_again_works(cx: &mut TestAppContext) {
+    let app_state = init(true, cx);
+    cx.update(|cx| settings_ui::init(cx));
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+    let first = settings_view(&workspace, cx).expect("the settings are shown");
+
+    // `C-x k` with the settings focused.
+    dispatch(bongos_buffers::actions::KillBuffer, cx);
+    assert_eq!(
+        settings_view(&workspace, cx),
+        None,
+        "the settings are killed"
+    );
+    drop(first);
+    cx.run_until_parked();
+
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+    assert!(
+        settings_view(&workspace, cx).is_some(),
+        "opening makes them again"
+    );
+    assert_eq!(settings_shown_in(&workspace, cx).len(), 1);
+    assert_eq!(settings_windows(cx), 0);
+}
+
+#[gpui::test]
+async fn off_the_settings_open_in_a_window(cx: &mut TestAppContext) {
+    let app_state = init(false, cx);
+    cx.update(|cx| settings_ui::init(cx));
+    let (window, workspace, _) = open_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(zed_actions::OpenSettings, cx);
+
+    assert_eq!(
+        settings_windows(cx),
+        1,
+        "the settings open in a window of their own"
+    );
+    assert!(
+        cx.update(|_, cx| surface_buffer::<SettingsWindow>(&workspace, cx))
+            .is_none()
+    );
     assert_eq!(
         workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
         1

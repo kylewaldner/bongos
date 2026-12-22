@@ -35,11 +35,9 @@ mod workspace_settings;
 pub use bongos_buffers_model::{ModeName, ShowRule};
 pub use dock::Panel;
 pub use multi_workspace::{
-    CloseWindowGuard, CloseWorkspaceSidebar, DraggedSidebar, FocusWorkspaceSidebar,
-    MoveProjectToNewWindow, MultiWorkspace, MultiWorkspaceEvent, NewThread, NextProject,
-    NextThread, PreviousProject, PreviousThread, ProjectGroup, ProjectGroupKey,
-    SerializedProjectGroupState, Sidebar, SidebarEvent, SidebarHandle, SidebarRenderState,
-    SidebarSide, ToggleWorkspaceSidebar, sidebar_side_context_menu,
+    CloseWindowGuard, MoveProjectToNewWindow, MultiWorkspace, MultiWorkspaceEvent, NewThread,
+    NextProject, NextThread, PreviousProject, PreviousThread, ProjectGroup, ProjectGroupKey,
+    SerializedProjectGroupState,
 };
 pub use path_list::{PathList, SerializedPathList};
 pub use remote::{
@@ -1571,7 +1569,6 @@ pub struct Workspace {
     open_in_dev_container: bool,
     _dev_container_task: Option<Task<Result<()>>>,
     _panels_task: Option<Task<Result<()>>>,
-    sidebar_focus_handle: Option<FocusHandle>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
     /// Shared with the parent `MultiWorkspace` and any sibling workspaces: holds
     /// the id of the single workspace currently presented in this OS window.
@@ -1880,8 +1877,7 @@ impl Workspace {
             .flatten()
             .map(|mw| mw.downgrade());
         let status_bar = cx.new(|cx| {
-            let mut status_bar =
-                StatusBar::new(&center_pane.clone(), multi_workspace.clone(), window, cx);
+            let mut status_bar = StatusBar::new(&center_pane.clone(), window, cx);
             status_bar.add_left_item(left_dock_buttons, window, cx);
             status_bar.add_right_item(right_dock_buttons, window, cx);
             status_bar.add_right_item(bottom_dock_buttons, window, cx);
@@ -1997,7 +1993,6 @@ impl Workspace {
             last_open_dock_positions: Vec::new(),
             removing: false,
             kept_hidden_buffers: false,
-            sidebar_focus_handle: None,
             multi_workspace,
             active_workspace_id: None,
             active_worktree_creation: ActiveWorktreeCreation::default(),
@@ -2838,10 +2833,6 @@ impl Workspace {
         &self.status_bar
     }
 
-    pub fn set_sidebar_focus_handle(&mut self, handle: Option<FocusHandle>) {
-        self.sidebar_focus_handle = handle;
-    }
-
     pub fn status_bar_visible(&self, cx: &App) -> bool {
         StatusBarSettings::get_global(cx).show
     }
@@ -2854,11 +2845,8 @@ impl Workspace {
         &mut self,
         multi_workspace: WeakEntity<MultiWorkspace>,
         active_workspace_id: Rc<Cell<EntityId>>,
-        cx: &mut App,
+        _cx: &mut App,
     ) {
-        self.status_bar.update(cx, |status_bar, cx| {
-            status_bar.set_multi_workspace(multi_workspace.clone(), cx);
-        });
         self.multi_workspace = Some(multi_workspace);
         self.active_workspace_id = Some(active_workspace_id);
     }
@@ -3724,14 +3712,18 @@ impl Workspace {
             }
             CloseIntent::ReplaceWindow => None,
         };
+        let is_window_close = close_intent == CloseIntent::CloseWindow;
         cx.spawn_in(window, async move |this, cx| {
             let result = Self::close_steps(this.clone(), close_intent, cx).await;
             // A close or quit that does not go on, cancelled or failed, leaves the workspace
-            // open and forgets what it noted, so the next one asks again.
+            // open and forgets what it noted, so the next one asks again. Only a window close
+            // marks the workspace as being removed.
             if !matches!(result, Ok(true)) {
                 let app: &AsyncApp = cx;
                 app.update(|cx| {
-                    this.update(cx, |this, _| this.cancel_removal()).ok();
+                    if is_window_close {
+                        this.update(cx, |this, _| this.cancel_removal()).ok();
+                    }
                     if let Some(owner) = owner {
                         PendingHiddenDiscards::forget(owner, cx);
                     }
@@ -6268,35 +6260,26 @@ impl Workspace {
     ) {
         use ActivateInDirectionTarget as Target;
         enum Origin {
-            Sidebar,
             LeftDock,
             RightDock,
             BottomDock,
             Center,
         }
 
-        let origin: Origin = if self
-            .sidebar_focus_handle
-            .as_ref()
-            .is_some_and(|h| h.contains_focused(window, cx))
-        {
-            Origin::Sidebar
-        } else {
-            [
-                (&self.left_dock, Origin::LeftDock),
-                (&self.right_dock, Origin::RightDock),
-                (&self.bottom_dock, Origin::BottomDock),
-            ]
-            .into_iter()
-            .find_map(|(dock, origin)| {
-                if dock.focus_handle(cx).contains_focused(window, cx) && dock.read(cx).is_open() {
-                    Some(origin)
-                } else {
-                    None
-                }
-            })
-            .unwrap_or(Origin::Center)
-        };
+        let origin: Origin = [
+            (&self.left_dock, Origin::LeftDock),
+            (&self.right_dock, Origin::RightDock),
+            (&self.bottom_dock, Origin::BottomDock),
+        ]
+        .into_iter()
+        .find_map(|(dock, origin)| {
+            if dock.focus_handle(cx).contains_focused(window, cx) && dock.read(cx).is_open() {
+                Some(origin)
+            } else {
+                None
+            }
+        })
+        .unwrap_or(Origin::Center);
 
         let get_last_active_pane = || {
             let pane = self
@@ -6315,39 +6298,7 @@ impl Workspace {
         let try_dock =
             |dock: &Entity<Dock>| dock.read(cx).is_open().then(|| Target::Dock(dock.clone()));
 
-        let sidebar_target = self
-            .sidebar_focus_handle
-            .as_ref()
-            .map(|h| Target::Sidebar(h.clone()));
-
-        let sidebar_on_right = self
-            .multi_workspace
-            .as_ref()
-            .and_then(|mw| mw.upgrade())
-            .map_or(false, |mw| {
-                mw.read(cx).sidebar_side(cx) == SidebarSide::Right
-            });
-
-        let away_from_sidebar = if sidebar_on_right {
-            SplitDirection::Left
-        } else {
-            SplitDirection::Right
-        };
-
-        let (near_dock, far_dock) = if sidebar_on_right {
-            (&self.right_dock, &self.left_dock)
-        } else {
-            (&self.left_dock, &self.right_dock)
-        };
-
         let target = match (origin, direction) {
-            (Origin::Sidebar, dir) if dir == away_from_sidebar => try_dock(near_dock)
-                .or_else(|| get_last_active_pane().map(Target::Pane))
-                .or_else(|| try_dock(&self.bottom_dock))
-                .or_else(|| try_dock(far_dock)),
-
-            (Origin::Sidebar, _) => None,
-
             // We're in the center, so we first try to go to a different pane,
             // otherwise try to go to a dock.
             (Origin::Center, direction) => {
@@ -6357,22 +6308,8 @@ impl Workspace {
                     match direction {
                         SplitDirection::Up => None,
                         SplitDirection::Down => try_dock(&self.bottom_dock),
-                        SplitDirection::Left => {
-                            let dock_target = try_dock(&self.left_dock);
-                            if sidebar_on_right {
-                                dock_target
-                            } else {
-                                dock_target.or(sidebar_target)
-                            }
-                        }
-                        SplitDirection::Right => {
-                            let dock_target = try_dock(&self.right_dock);
-                            if sidebar_on_right {
-                                dock_target.or(sidebar_target)
-                            } else {
-                                dock_target
-                            }
-                        }
+                        SplitDirection::Left => try_dock(&self.left_dock),
+                        SplitDirection::Right => try_dock(&self.right_dock),
                     }
                 }
             }
@@ -6385,48 +6322,18 @@ impl Workspace {
                 }
             }
 
-            (Origin::LeftDock, SplitDirection::Left) => {
-                if sidebar_on_right {
-                    None
-                } else {
-                    sidebar_target
-                }
-            }
-
             (Origin::LeftDock, SplitDirection::Down)
             | (Origin::RightDock, SplitDirection::Down) => try_dock(&self.bottom_dock),
 
             (Origin::BottomDock, SplitDirection::Up) => get_last_active_pane().map(Target::Pane),
-            (Origin::BottomDock, SplitDirection::Left) => {
-                let dock_target = try_dock(&self.left_dock);
-                if sidebar_on_right {
-                    dock_target
-                } else {
-                    dock_target.or(sidebar_target)
-                }
-            }
-            (Origin::BottomDock, SplitDirection::Right) => {
-                let dock_target = try_dock(&self.right_dock);
-                if sidebar_on_right {
-                    dock_target.or(sidebar_target)
-                } else {
-                    dock_target
-                }
-            }
+            (Origin::BottomDock, SplitDirection::Left) => try_dock(&self.left_dock),
+            (Origin::BottomDock, SplitDirection::Right) => try_dock(&self.right_dock),
 
             (Origin::RightDock, SplitDirection::Left) => {
                 if let Some(last_active_pane) = get_last_active_pane() {
                     Some(Target::Pane(last_active_pane))
                 } else {
                     try_dock(&self.bottom_dock).or_else(|| try_dock(&self.left_dock))
-                }
-            }
-
-            (Origin::RightDock, SplitDirection::Right) => {
-                if sidebar_on_right {
-                    sidebar_target
-                } else {
-                    None
                 }
             }
 
@@ -6454,9 +6361,6 @@ impl Workspace {
                         log::error!("Could not find a focus target when in switching focus in {direction} direction for a {:?} dock", dock.position());
                     }
                 })
-            }
-            Some(ActivateInDirectionTarget::Sidebar(focus_handle)) => {
-                focus_handle.focus(window, cx);
             }
             None => {}
         }
@@ -6598,7 +6502,7 @@ impl Workspace {
         // If this pane is in a dock, preserve that dock when dismissing zoomed items.
         // This prevents the dock from closing when focus events fire during window activation.
         // We also preserve any dock whose active panel itself has focus — this covers
-        // panels like AgentPanel that don't implement `pane()` but can still be zoomed.
+        // panels that do not implement `pane()` but can still be zoomed.
         let dock_to_preserve = self.all_docks().iter().find_map(|dock| {
             let dock_read = dock.read(cx);
             if let Some(panel) = dock_read.active_panel() {
@@ -9567,7 +9471,6 @@ fn open_items(
 enum ActivateInDirectionTarget {
     Pane(Entity<Pane>),
     Dock(Entity<Dock>),
-    Sidebar(FocusHandle),
 }
 
 fn notify_if_database_failed(window: WindowHandle<MultiWorkspace>, cx: &mut AsyncApp) {
@@ -10349,6 +10252,7 @@ pub async fn restore_multiworkspace(
     };
 
     apply_restored_multiworkspace_state(window_handle, &state, app_state.fs.clone(), cx).await;
+    reopen_project_groups(window_handle, app_state, cx).await;
 
     window_handle
         .update(cx, |_, window, _cx| {
@@ -10359,18 +10263,55 @@ pub async fn restore_multiworkspace(
     Ok(window_handle)
 }
 
+/// Opens a workspace in the window for every local project group that has none, behind the
+/// active one, so a restored window reaches all its projects (`NextProject` cycles them).
+async fn reopen_project_groups(
+    window_handle: WindowHandle<MultiWorkspace>,
+    app_state: Arc<AppState>,
+    cx: &mut AsyncApp,
+) {
+    let missing: Vec<Vec<PathBuf>> = window_handle
+        .read_with(cx, |multi_workspace, cx| {
+            multi_workspace
+                .project_group_keys()
+                .into_iter()
+                .filter(|key| key.host().is_none() && !key.path_list().paths().is_empty())
+                .filter(|key| {
+                    multi_workspace
+                        .workspace_for_paths(key.path_list(), None, cx)
+                        .is_none()
+                })
+                .map(|key| key.path_list().paths().to_vec())
+                .collect()
+        })
+        .unwrap_or_default();
+    for paths in missing {
+        let result = cx
+            .update(|cx| {
+                Workspace::new_local(
+                    paths,
+                    app_state.clone(),
+                    Some(window_handle),
+                    None,
+                    None,
+                    OpenMode::Add,
+                    cx,
+                )
+            })
+            .await;
+        if let Err(err) = result {
+            log::error!("Failed to reopen a project group: {err:#}");
+        }
+    }
+}
+
 pub async fn apply_restored_multiworkspace_state(
     window_handle: WindowHandle<MultiWorkspace>,
     state: &MultiWorkspaceState,
     fs: Arc<dyn fs::Fs>,
     cx: &mut AsyncApp,
 ) {
-    let MultiWorkspaceState {
-        sidebar_open,
-        project_groups,
-        sidebar_state,
-        ..
-    } = state;
+    let MultiWorkspaceState { project_groups, .. } = state;
 
     if !project_groups.is_empty() {
         // Resolve linked worktree paths to their main repo paths so
@@ -10405,25 +10346,6 @@ pub async fn apply_restored_multiworkspace_state(
         window_handle
             .update(cx, |multi_workspace, _window, cx| {
                 multi_workspace.restore_project_groups(resolved_groups, cx);
-            })
-            .ok();
-    }
-
-    if *sidebar_open {
-        window_handle
-            .update(cx, |multi_workspace, _, cx| {
-                multi_workspace.restore_open_sidebar(cx);
-            })
-            .ok();
-    }
-
-    if let Some(sidebar_state) = sidebar_state {
-        window_handle
-            .update(cx, |multi_workspace, window, cx| {
-                if let Some(sidebar) = multi_workspace.sidebar() {
-                    sidebar.restore_serialized_state(sidebar_state, window, cx);
-                }
-                multi_workspace.serialize(cx);
             })
             .ok();
     }
@@ -10648,8 +10570,8 @@ pub struct OpenOptions {
     pub visible: Option<OpenVisible>,
     pub focus: Option<bool>,
     pub workspace_matching: WorkspaceMatching,
-    /// Whether to add unmatched directories to the existing window's sidebar
-    /// rather than opening a new window. Defaults to true, matching the default
+    /// Whether to add unmatched directories to the existing window as another
+    /// workspace rather than opening a new window. Defaults to true, matching the default
     /// `cli_default_open_behavior` setting.
     pub add_dirs_to_sidebar: bool,
     pub wait: bool,
@@ -10862,7 +10784,7 @@ pub fn open_paths(
         // or open a new window.
         // Skip when requesting_window is already set: the caller (e.g.
         // open_workspace_for_paths reusing an empty window) already chose the
-        // target window, so we must not open the sidebar as a side-effect.
+        // target window, so we must not pick another one as a side-effect.
         if open_options.should_reuse_existing_window()
             && existing.is_none()
             && open_options.requesting_window.is_none()
@@ -10889,11 +10811,6 @@ pub fn open_paths(
 
                 if let Some(window) = target_window {
                     open_options.requesting_window = Some(window);
-                    window
-                        .update(cx, |multi_workspace, _, cx| {
-                            multi_workspace.open_sidebar(cx);
-                        })
-                        .log_err();
                 }
             }
         }
@@ -11369,9 +11286,8 @@ fn parse_pixel_size_env_var(value: &str) -> Option<Size<Pixels>> {
 ///
 /// The `border_radius_tiling` parameter allows overriding which corners get
 /// rounded, independently of the actual window tiling state. This is used
-/// specifically for the workspace switcher sidebar: when the sidebar is open,
-/// we want square corners on the left (so the sidebar appears flush with the
-/// window edge) but we still need the shadow padding for proper visual
+/// for a panel that sits flush with a window edge: it wants square corners on
+/// that side but still needs the shadow padding for proper visual
 /// appearance. Unlike actual window tiling, this only affects border radius -
 /// not padding or shadows.
 pub fn client_side_decorations(
@@ -12206,7 +12122,7 @@ mod tests {
 
         multi_workspace_handle
             .update(cx, |mw, _window, cx| {
-                mw.open_sidebar(cx);
+                mw.retain_active_workspace(cx);
             })
             .unwrap();
 
@@ -12292,7 +12208,7 @@ mod tests {
         cx.run_until_parked();
 
         multi_workspace_handle
-            .update(cx, |mw, _window, cx| mw.open_sidebar(cx))
+            .update(cx, |mw, _window, cx| mw.retain_active_workspace(cx))
             .unwrap();
 
         let workspace_a = multi_workspace_handle
@@ -17216,7 +17132,7 @@ mod tests {
 
         multi_workspace_handle
             .update(cx, |mw, _window, cx| {
-                mw.open_sidebar(cx);
+                mw.retain_active_workspace(cx);
             })
             .unwrap();
 

@@ -898,6 +898,17 @@ impl ContextMenu {
         self.selected_index
     }
 
+    /// Labels of the action and plain entries in the menu, in order.
+    pub fn entry_labels(&self) -> Vec<SharedString> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                ContextMenuItem::Entry(entry) => Some(entry.label.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn confirm(&mut self, _: &menu::Confirm, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.selected_index else {
             return;

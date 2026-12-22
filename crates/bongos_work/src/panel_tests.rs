@@ -428,6 +428,23 @@ async fn the_panel_actions_dispatch_by_name(cx: &mut TestAppContext) {
     assert!(!harness.has_toast(cx));
 }
 
+#[gpui::test]
+async fn with_buffers_off_show_dispatches_the_panel_toggle(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let panel = open_panel(&harness, cx).await;
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        window.focus(&workspace.focus_handle(cx), cx)
+    });
+    cx.update(|_, cx| assert!(!crate::panel::buffers_enabled(cx)));
+    let focused = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| panel.focus_handle(cx).contains_focused(window, cx))
+    };
+    assert!(!focused(cx));
+    dispatch(cx, "work::Show");
+    cx.run_until_parked();
+    assert!(focused(cx), "show fell back to work::TogglePanel");
+}
+
 #[cfg(debug_assertions)]
 #[gpui::test]
 async fn the_view_dump_writes_the_rows_of_the_level(cx: &mut TestAppContext) {
