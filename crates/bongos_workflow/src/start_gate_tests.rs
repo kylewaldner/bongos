@@ -86,7 +86,8 @@ impl BuiltinNode for FakePost {
     }
 
     fn start_gate_lifted(&self, start: &BuiltinStart<'_>) -> bool {
-        *self.lifted.lock().unwrap() || (start.unattended_approvals && *self.refuses.lock().unwrap())
+        *self.lifted.lock().unwrap()
+            || (start.unattended_approvals && *self.refuses.lock().unwrap())
     }
 
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
