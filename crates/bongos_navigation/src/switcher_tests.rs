@@ -747,4 +747,48 @@ mod live {
         });
         assert_eq!(selected, Some(beta));
     }
+
+    #[gpui::test]
+    async fn the_switcher_in_one_os_window_lists_buffers_hidden_in_another(
+        cx: &mut TestAppContext,
+    ) {
+        let (workspace, mut visual_cx) = live_setup(cx).await;
+        let fs = project::FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let other: WindowHandle<MultiWorkspace> =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let other_workspace = other
+            .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+            .expect("the window holds a workspace");
+        let mut other_cx = VisualTestContext::from_window(other.into(), cx);
+        let other_pane = active_pane(&other_workspace, &mut other_cx);
+        let shell = register(
+            FakeKind::new("shell", "term-mode", ShowRule::Moves),
+            &mut other_cx,
+        );
+        let notes = register(
+            FakeKind::new("notes.txt", "text-mode", ShowRule::Twice),
+            &mut other_cx,
+        );
+        show(shell, &other_workspace, &other_pane, &mut other_cx);
+        show(notes, &other_workspace, &other_pane, &mut other_cx);
+        // Both are hidden in the other window: closed there, kept by the registry.
+        for item in other_pane.read_with(&other_cx, |pane, _| {
+            pane.items()
+                .map(|item| item.boxed_clone())
+                .collect::<Vec<_>>()
+        }) {
+            other_cx.update(|window, cx| live::hide(item.as_ref(), window, cx));
+        }
+        other_cx.run_until_parked();
+        assert!(pane_items(&other_pane, &mut other_cx).is_empty());
+
+        let cx = &mut visual_cx;
+        assert_eq!(shown_in(shell, cx), []);
+        assert_eq!(shown_in(notes, cx), []);
+        let listed = names(&workspace, cx);
+        assert!(listed.contains(&"shell".to_string()), "{listed:?}");
+        assert!(listed.contains(&"notes.txt".to_string()), "{listed:?}");
+        assert_eq!(listed[..2], ["notes.txt", "shell"], "most recent first");
+    }
 }

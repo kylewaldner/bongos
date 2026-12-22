@@ -10,7 +10,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use anyhow::Result;
+use anyhow::{Result, anyhow};
 use bongos_buffers_core::{
     live::{self, BufferKind, LiveBuffers},
     modes::{Mode, ModeKind, ModeRegistry},
@@ -22,7 +22,9 @@ use terminal::Terminal;
 use util::ResultExt as _;
 use workspace::{Toast, Workspace, item::ItemHandle};
 
-use crate::{TerminalView, default_working_directory, terminal_panel, terminals};
+use crate::{
+    TerminalView, default_working_directory, first_project_directory, terminal_panel, terminals,
+};
 
 /// The major mode of every terminal buffer, and the `major_mode` value of a terminal view's key
 /// context while buffers are enabled.
@@ -141,6 +143,68 @@ impl BufferKind for TerminalBuffer {
                 .map(|cwd| cwd.to_string_lossy().into_owned()),
         })
     }
+}
+
+/// The line a restored terminal shows first: its shell is new, the one it recorded ended with the
+/// last run.
+pub const PREVIOUS_PROCESS_ENDED: &str = "[previous process ended]";
+
+/// The line a restored terminal shows when its recorded directory is gone.
+pub fn directory_gone_note(old: &str) -> String {
+    format!("[{old} is gone; the shell starts in the project root]")
+}
+
+/// Registers how terminal buffers come back at the next start: see [`restore_terminal`].
+pub(crate) fn register_restorer(cx: &mut App) {
+    live::register_restorer("terminal", restore_terminal, cx);
+}
+
+/// Brings a terminal buffer back, hidden, as a new shell in its recorded directory, with no
+/// scrollback and the line [`PREVIOUS_PROCESS_ENDED`]. When the directory is gone the shell starts
+/// in the project root and a second line names the old path.
+pub fn restore_terminal(
+    record: RestoreRecord,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Result<Option<BufferId>>> {
+    let RestoreRecord::Terminal { cwd } = record else {
+        return Task::ready(Err(anyhow!("not a terminal record")));
+    };
+    let project = workspace.read(cx).project().clone();
+    if !project.read(cx).is_local() {
+        return Task::ready(Err(anyhow!(
+            "terminals of remote projects are not restored"
+        )));
+    }
+    let root = first_project_directory(workspace.read(cx), cx);
+    let fs = project.read(cx).fs().clone();
+    window.spawn(cx, async move |cx| {
+        let recorded = cwd.map(PathBuf::from);
+        let exists = match &recorded {
+            Some(directory) => fs.is_dir(directory).await,
+            None => false,
+        };
+        let (directory, gone) = match recorded {
+            Some(directory) if exists => (Some(directory), None),
+            Some(directory) => (root, Some(directory)),
+            None => (root, None),
+        };
+        let creating =
+            cx.update(|_, cx| terminals::create_shell_terminal(&project, false, directory, cx))?;
+        let terminal = creating.await?;
+        cx.update(|_, cx| {
+            let mut note = format!("{PREVIOUS_PROCESS_ENDED}\n");
+            if let Some(gone) = gone {
+                note.push_str(&directory_gone_note(&gone.to_string_lossy()));
+                note.push('\n');
+            }
+            terminal.update(cx, |terminal, cx| {
+                terminal.write_output(note.as_bytes(), cx)
+            });
+            register_terminal_buffer(terminal, Some(project.downgrade()), cx)
+        })
+    })
 }
 
 /// Registers `terminal-mode` in the mode registry, once.

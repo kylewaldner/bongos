@@ -631,6 +631,9 @@ pub(crate) fn create_shell_terminal(
 ) -> Task<Result<Entity<Terminal>>> {
     #[cfg(any(test, feature = "test-support"))]
     if cx.has_global::<DisplayOnlyTerminals>() {
+        cx.global_mut::<DisplayOnlyTerminals>()
+            .shell_directories
+            .push(working_directory);
         let terminal = display_only_terminal(cx);
         terminal.update(cx, |terminal, _| terminal.simulate_running_process());
         return Task::ready(Ok(terminal));
@@ -644,9 +647,13 @@ pub(crate) fn create_shell_terminal(
     })
 }
 
-/// Marks that tasks and shells get display-only terminals that simulate their process.
+/// Marks that tasks and shells get display-only terminals that simulate their process, and keeps
+/// the directories the shells were asked to start in.
 #[cfg(any(test, feature = "test-support"))]
-struct DisplayOnlyTerminals;
+#[derive(Default)]
+struct DisplayOnlyTerminals {
+    shell_directories: Vec<Option<PathBuf>>,
+}
 
 #[cfg(any(test, feature = "test-support"))]
 impl Global for DisplayOnlyTerminals {}
@@ -656,7 +663,15 @@ impl Global for DisplayOnlyTerminals {}
 /// [`Terminal::simulate_child_exit`].
 #[cfg(any(test, feature = "test-support"))]
 pub fn use_display_only_terminals(cx: &mut App) {
-    cx.set_global(DisplayOnlyTerminals);
+    cx.set_global(DisplayOnlyTerminals::default());
+}
+
+/// The working directory each display-only shell was asked to start in, oldest first.
+#[cfg(any(test, feature = "test-support"))]
+pub fn display_only_shell_directories(cx: &App) -> Vec<Option<PathBuf>> {
+    cx.try_global::<DisplayOnlyTerminals>()
+        .map(|terminals| terminals.shell_directories.clone())
+        .unwrap_or_default()
 }
 
 #[cfg(any(test, feature = "test-support"))]
