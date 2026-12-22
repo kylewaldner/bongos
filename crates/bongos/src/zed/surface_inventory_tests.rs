@@ -120,11 +120,6 @@ const MIGRATED_PANELS: &[(&str, &str)] = &[
 /// `(file, panel type)`: by-type lookups of a migrated panel that are still in the code and move to
 /// `workspace::buffers::surface` with steps 47 and 48. Temporary: each row goes with its panel.
 const TEMPORARY_LOOKUPS: &[(&str, &str)] = &[
-    ("git_ui/src/git_ui.rs", "GitPanel"),
-    ("git_ui/src/commit_modal.rs", "GitPanel"),
-    ("git_ui/src/project_diff.rs", "GitPanel"),
-    ("git_ui/src/commit_view.rs", "GitPanel"),
-    ("git_ui/src/git_graph.rs", "GitPanel"),
     ("debugger_ui/src/debugger_ui.rs", "DebugPanel"),
     ("bongos_chat/src/commands.rs", "ChatPanel"),
     ("terminal_view/src/terminals.rs", "TerminalPanel"),
