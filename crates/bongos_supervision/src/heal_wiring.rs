@@ -62,8 +62,8 @@ use crate::heal_recovery::{HealRecovery, HealerCopy, NO_WORKING_COPY};
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_rows::change_digest;
 use crate::heal_seams::{
-    HealBoundsSource, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams, OverrunStops,
-    QueuedStallStops, RunFacts, RunFactsSource,
+    HealBoundsSource, HealBudgets, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams,
+    OverrunStops, QueuedStallStops, RunFacts, RunFactsSource, SharedHealBudget,
 };
 use crate::heal_starter::{
     HEAL_WORKFLOW, HealBriefs, HealEngine, HealFailure, HealFailures, HealProject, HealRouting,
@@ -170,6 +170,9 @@ struct Shared {
     window: bool,
     /// The app's background executor, which a ledger's remote rows are sent on.
     executor: Option<gpui::BackgroundExecutor>,
+    /// Each project's bound on the heals of a stop, with the `[self_healing]` table it was built
+    /// under (on or off: the claims of heals begun while it was on end through it).
+    budgets: BTreeMap<String, (bongos_hosted_model::SelfHealing, SharedHealBudget)>,
 }
 
 /// The heal wiring of this process.
@@ -329,6 +332,46 @@ impl HealContext {
         shared.unattended = unattended;
         shared.max_fix_rounds = max_fix_rounds;
         shared.engine = engine;
+        drop(shared);
+        self.refresh_budgets(cx);
+    }
+
+    /// Builds again the heal budget of each project this process holds the writer of, from its
+    /// `[self_healing]` table as last read, on or off: a budget reads its queues (and the remote
+    /// authority) again on every call, and is made anew on each refresh so the writer and the
+    /// settings it was made with are the current ones. A project whose queues cannot be reached
+    /// has none.
+    fn refresh_budgets(&self, cx: &mut App) {
+        let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
+        let mut budgets = BTreeMap::new();
+        for project in projects {
+            let settings = bongos_lanes::github_host::last_hosted_settings(&project, cx)
+                .map(|hosted| hosted.self_healing)
+                .unwrap_or_default();
+            if let Some(budget) = bongos_lanes::github_host::heal_budget(&project, &settings, cx) {
+                let shared: SharedHealBudget = Arc::new(Mutex::new(budget));
+                budgets.insert(project, (settings, shared));
+            }
+        }
+        self.shared().budgets = budgets;
+    }
+
+    /// The heal budget heals of `project` begin through, while self-healing is on and names a
+    /// queue.
+    fn budget(&self, project: &str) -> Option<SharedHealBudget> {
+        self.shared()
+            .budgets
+            .get(project)
+            .filter(|(settings, _)| settings.enabled && settings.queue.is_some())
+            .map(|(_, budget)| budget.clone())
+    }
+
+    /// The heal budget the claims of `project`'s heals end through, self-healing on or off.
+    fn claims(&self, project: &str) -> Option<SharedHealBudget> {
+        self.shared()
+            .budgets
+            .get(project)
+            .map(|(_, budget)| budget.clone())
     }
 
     /// The ledger of `repo` over `writer`: under the remote authority opened for the project, its
@@ -408,6 +451,7 @@ impl HealContext {
             landing: Arc::new(RepoLanding(self.clone())),
             roll: Arc::new(HubRoll(self.clone())),
             rerun: Arc::new(QueuedRerun(self.clone())),
+            budgets: Arc::new(ContextBudgets(self.clone())),
             enabled: Arc::new(move || context.supervision_on()),
         };
         let coordinator = Coordinator::new(
@@ -465,6 +509,31 @@ impl HealContext {
             })
             .detach();
         }
+    }
+
+    /// Sweeps, off the main thread, the fix-queue claims of each started project whose sweep has
+    /// not done its work yet: its fix queue was not ready when it started (the hosted settings or
+    /// the queue book not read yet), or a claim end failed since. A no-op for the others.
+    fn sweep_due_claims(self: &Arc<Self>, cx: &mut App) {
+        if !self.supervision_on() {
+            return;
+        }
+        let projects: Vec<String> = self.shared().recovered.iter().cloned().collect();
+        if projects.is_empty() {
+            return;
+        }
+        let hub = self.hub.clone();
+        cx.background_spawn(async move {
+            for project in projects {
+                let Some(coordinator) = hub.coordinator(&project) else {
+                    continue;
+                };
+                if let Some(Err(error)) = coordinator.sweep_claims_due() {
+                    log::error!("supervision: sweeping the fix-queue claims of {project}: {error}");
+                }
+            }
+        })
+        .detach();
     }
 
     fn hear_landings(self: &Arc<Self>, project: &str, cx: &mut App) {
@@ -581,6 +650,7 @@ impl HealContext {
         if !self.supervision_on() {
             return;
         }
+        self.sweep_due_claims(cx);
         // A project opened since the last look gets its alert toasts in a window.
         if self.shared().window {
             crate::toast_wiring::attach_open_projects(cx);
@@ -913,6 +983,19 @@ fn file_changes(master: &FileSet, change: &FileSet) -> Vec<(String, FileChange)>
             (path.to_string(), kind)
         })
         .collect()
+}
+
+/// The heal budgets the main thread last built.
+struct ContextBudgets(Arc<HealContext>);
+
+impl HealBudgets for ContextBudgets {
+    fn budget(&self, project: &str) -> Option<SharedHealBudget> {
+        self.0.budget(project)
+    }
+
+    fn claims(&self, project: &str) -> Option<SharedHealBudget> {
+        self.0.claims(project)
+    }
 }
 
 /// Run facts read from the engine's records.
@@ -1945,6 +2028,16 @@ pub fn install_with(
         observed.start_projects(cx);
     })
     .detach();
+    // The heal budgets follow the hosted settings too, like the fix queue of the router.
+    let budgets = context.clone();
+    bongos_lanes::github_host::on_hosted_settings(
+        std::rc::Rc::new(move |_, cx| {
+            budgets.refresh_budgets(cx);
+            // A fix queue ready only now gets the sweep the start could not make.
+            budgets.sweep_due_claims(cx);
+        }),
+        cx,
+    );
     let events = context.clone();
     WorkflowEngine::observe(cx, move |event, cx| {
         let WorkflowEvent::Changed { run, state, .. } = event;

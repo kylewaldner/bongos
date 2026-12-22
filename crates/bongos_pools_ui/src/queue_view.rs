@@ -179,6 +179,7 @@ pub fn item_text(
         let by = match &claim.by {
             ClaimBy::Lane(lane) => format!("lane {lane}"),
             ClaimBy::Trigger(trigger) => format!("trigger {trigger}"),
+            ClaimBy::Heal(engine) => format!("heal on {engine}"),
         };
         text.push_str(&format!("  claim {by}, run {}", short_run(&claim.run)));
         if let Some(since) = age_of(&claim.since, now) {

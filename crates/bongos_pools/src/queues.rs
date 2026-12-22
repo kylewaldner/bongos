@@ -668,6 +668,7 @@ fn claim_text(item: &Item) -> String {
     let by = match item.claim.as_ref().map(|claim| &claim.by) {
         Some(ClaimBy::Lane(lane)) => format!("lane {lane}"),
         Some(ClaimBy::Trigger(trigger)) => format!("trigger {trigger}"),
+        Some(ClaimBy::Heal(engine)) => format!("a heal on {engine}"),
         None => "nobody".to_string(),
     };
     format!("queue {} item {} claimed by {by}", item.queue, item.seq)
@@ -1180,6 +1181,8 @@ pub(crate) struct Dedupe<'a> {
     pub kept: usize,
     /// What a new item's healing record starts with besides its first stop.
     pub seed: Option<HealSeed<'a>>,
+    /// The heal a push begins, judged on the item in the write that files the push.
+    pub heal: Option<HealBid<'a>>,
 }
 
 /// What the fix-queue sink gives a new item's healing record: how deep a repair it is and, for a
@@ -1188,6 +1191,102 @@ pub(crate) struct Dedupe<'a> {
 pub struct HealSeed<'a> {
     pub depth: u32,
     pub person: Option<&'a str>,
+}
+
+/// A heal that begins with the push filing its stop: in the same write the item's `heals` count
+/// is bumped and the item is claimed for `engine` with the reserved `run`, while fewer than
+/// `max_heals` heals were counted and nobody holds the item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HealBid<'a> {
+    pub engine: &'a str,
+    pub run: &'a str,
+    pub max_heals: u32,
+}
+
+/// What a [`HealBid`] got on the item it was judged on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealVerdict {
+    /// The heal was counted and the item is claimed for it.
+    Allowed,
+    /// `max_heals` heals were counted already: nothing was counted or claimed.
+    Spent,
+    /// The item is claimed, ended, exhausted or waits on a person: nothing was counted or claimed.
+    Held,
+}
+
+impl HealBid<'_> {
+    /// Judges the bid on `item` (with its stop already added), `held` when another engine holds
+    /// it (a remote item's holder): bumps `heals` and claims it, since `since`, when allowed.
+    pub(crate) fn judge(&self, item: &mut Item, held: bool, since: &str) -> HealVerdict {
+        let healing = item.healing.get_or_insert_with(Default::default);
+        if healing.heals >= self.max_heals {
+            return HealVerdict::Spent;
+        }
+        let free = item.state == ItemState::Open
+            && item.claim.is_none()
+            && healing.person.is_none()
+            && !held;
+        if !free {
+            return HealVerdict::Held;
+        }
+        healing.heals += 1;
+        item.state = ItemState::Claimed;
+        item.claim = Some(Claim {
+            by: ClaimBy::Heal(self.engine.to_string()),
+            run: self.run.to_string(),
+            since: since.to_string(),
+        });
+        HealVerdict::Allowed
+    }
+
+    /// The verdict `item`, as the push wrote it, holds for this bid.
+    pub fn verdict_of(&self, item: &Item) -> HealVerdict {
+        let ours = item.claim.as_ref().is_some_and(|claim| {
+            claim.run == self.run && claim.by == ClaimBy::Heal(self.engine.to_string())
+        });
+        let heals = item.healing.as_ref().map_or(0, |healing| healing.heals);
+        if ours {
+            HealVerdict::Allowed
+        } else if heals >= self.max_heals {
+            HealVerdict::Spent
+        } else {
+            HealVerdict::Held
+        }
+    }
+}
+
+/// Whether `item` is claimed by a heal.
+pub(crate) fn is_heal_claim(item: &Item) -> bool {
+    item.claim
+        .as_ref()
+        .is_some_and(|claim| matches!(claim.by, ClaimBy::Heal(_)))
+}
+
+/// Whether `item` is claimed by a heal on `engine`.
+pub(crate) fn heal_claimed_by(item: &Item, engine: &str) -> bool {
+    item.is_claimed()
+        && item
+            .claim
+            .as_ref()
+            .is_some_and(|claim| matches!(&claim.by, ClaimBy::Heal(by) if by == engine))
+}
+
+/// Whether `item` holds the heal claim a heal on `engine` made under run id `run`: not a later
+/// claim of the same engine on the same item.
+pub(crate) fn holds_heal_claim(item: &Item, engine: &str, run: &str) -> bool {
+    heal_claimed_by(item, engine) && item.claim.as_ref().is_some_and(|claim| claim.run == run)
+}
+
+/// Ends the heal claim on `item`: done with `done` (the end), or open again with no attempt.
+pub(crate) fn end_heal_claim(item: &mut Item, done: Option<Ended>) {
+    item.claim = None;
+    match done {
+        Some(ended) => {
+            item.state = ItemState::Done;
+            item.ended = Some(ended);
+        }
+        None => item.state = ItemState::Open,
+    }
 }
 
 impl Dedupe<'_> {
@@ -1304,6 +1403,9 @@ pub(crate) fn push_folding_in(
             add_links(&mut folded, links, &items, tasks, &item.pushed).map_err(LinkRefusal)?;
         }
         dedupe.add_stop(&mut folded, &item.fields, &item.pushed.at);
+        if let Some(bid) = dedupe.heal {
+            bid.judge(&mut folded, false, &item.pushed.at);
+        }
         put_item(tx, &folded)?;
         return Ok(Pushed {
             item: folded,
@@ -1316,6 +1418,10 @@ pub(crate) fn push_folding_in(
     }
     if let Some(dedupe) = folds {
         dedupe.first_stop(&mut item);
+        if let Some(bid) = dedupe.heal {
+            let since = item.pushed.at.clone();
+            bid.judge(&mut item, false, &since);
+        }
     }
     let seq_value = i64::try_from(seq).context("the sequence of the queue ran out")?;
     tx.kv(QUEUES_NAMESPACE)
@@ -1455,6 +1561,13 @@ impl Queues {
         self
     }
 
+    /// The id of this engine on the remote authority the pushes go to, when there is one.
+    pub fn remote_engine(&self) -> Option<String> {
+        self.remote
+            .as_ref()
+            .map(|remote| remote.engine().as_str().to_string())
+    }
+
     /// Queues that take links (the setting `queues.links`) when `on`; off by default.
     pub fn with_links(mut self, on: bool) -> Queues {
         self.links_on = on;
@@ -1526,8 +1639,26 @@ impl Queues {
         by: &str,
         seed: Option<HealSeed<'_>>,
     ) -> Result<Pushed, PushRefused> {
+        self.push_shared_bidding(queue, fields, unattended, links, by, seed, None)
+            .await
+    }
+
+    /// [`Queues::push_shared_seeded`] that also begins the heal `heal` on the item the push files
+    /// into, in the one write (a local transaction, or a remote swap decided again after a lost
+    /// swap) that adds the stop: [`HealBid::verdict_of`] the item answers what the heal got.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn push_shared_bidding(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+        seed: Option<HealSeed<'_>>,
+        heal: Option<HealBid<'_>>,
+    ) -> Result<Pushed, PushRefused> {
         let Some(remote) = &self.remote else {
-            return self.push_seeded(queue, fields, unattended, links, by, seed);
+            return self.push_bidding(queue, fields, unattended, links, by, seed, heal);
         };
         let decl = self.checked_decl(queue, &fields, &links)?;
         let tasks = self.link_tasks();
@@ -1535,6 +1666,7 @@ impl Queues {
             decl: &decl,
             kept: self.stops_kept,
             seed,
+            heal,
         };
         let pushed = remote
             .enqueue_folding(
@@ -1607,6 +1739,21 @@ impl Queues {
         by: &str,
         seed: Option<HealSeed<'_>>,
     ) -> Result<Pushed, PushRefused> {
+        self.push_bidding(queue, fields, unattended, links, by, seed, None)
+    }
+
+    /// [`Queues::push_seeded`] that also begins the heal `heal` in the push's transaction.
+    #[allow(clippy::too_many_arguments)]
+    fn push_bidding(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+        seed: Option<HealSeed<'_>>,
+        heal: Option<HealBid<'_>>,
+    ) -> Result<Pushed, PushRefused> {
         let parts = &self.parts;
         let decl = self.checked_decl(queue, &fields, &links)?;
         let tasks = if links.is_empty() {
@@ -1619,6 +1766,7 @@ impl Queues {
             decl: &decl,
             kept: self.stops_kept,
             seed,
+            heal,
         };
         let pushed = parts
             .writer
@@ -1788,6 +1936,57 @@ impl Queues {
         // A closed fix no longer holds the tasks it stopped.
         remote.release_held_tasks(&closed).await;
         Ok(closed)
+    }
+
+    /// Ends the heal claim a heal on `engine` made under run id `run` on item `seq` of `queue`,
+    /// in one write: with `healed` the item is done, otherwise it is open again (no attempt
+    /// counted) so the fix workflow takes it. The item as written; `None` when the item no longer
+    /// holds that claim (ended already, or claimed again by a later heal), with nothing written.
+    /// Under a remote authority this is one swap of the queue's record
+    /// ([`RemoteQueueStore::end_heal`]).
+    pub async fn end_heal(
+        &self,
+        queue: &str,
+        seq: u64,
+        engine: &str,
+        run: &str,
+        healed: bool,
+    ) -> Result<Option<Item>> {
+        let done = healed.then(|| Ended {
+            by: format!("a heal on {engine}"),
+            at: (self.parts.now)(),
+            why: "healed".to_string(),
+        });
+        if let Some(remote) = &self.remote {
+            return remote.end_heal(queue, seq, engine, run, done).await;
+        }
+        self.parts.writer.transact(|tx| {
+            let key = bongos_pools_model::item_key(queue, seq);
+            let Some(value) = tx.kv(QUEUES_NAMESPACE).get(&key)? else {
+                return Ok(None);
+            };
+            let mut item = parse_item(&key, value)
+                .with_context(|| format!("item {seq} of {queue} cannot be read"))?;
+            if !holds_heal_claim(&item, engine, run) {
+                return Ok(None);
+            }
+            end_heal_claim(&mut item, done);
+            put_item(tx, &item)?;
+            Ok(Some(item))
+        })
+    }
+
+    /// The items of `queue` a heal on `engine` claims now, oldest first (under a remote
+    /// authority, those this engine holds there).
+    pub async fn heal_claims(&self, queue: &str, engine: &str) -> Result<Vec<Item>> {
+        if let Some(remote) = &self.remote {
+            return remote.heal_claims(queue, engine).await;
+        }
+        Ok(self
+            .items(queue)?
+            .into_iter()
+            .filter(|item| heal_claimed_by(item, engine))
+            .collect())
     }
 
     /// `queue: link`: adds `links` to the item `reference` names (see [`Queues::find_item`]), by
@@ -3227,9 +3426,11 @@ impl QueuePulls {
     ) -> Result<Reconciled> {
         let (claimed, marked) = writer.read(|read| {
             let kv = read.kv(QUEUES_NAMESPACE);
+            // A heal's claim has no run record: the heal's own end settles it.
             let claimed: Vec<Item> = read_all_items(&kv)?
                 .into_iter()
                 .filter(Item::is_claimed)
+                .filter(|item| !is_heal_claim(item))
                 .collect();
             Ok((claimed, kv.get(RECONCILE_KEY)?.is_some()))
         })?;

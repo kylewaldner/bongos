@@ -558,6 +558,7 @@ async fn push_deduped(
         decl,
         kept: bongos_pools_model::STOPS_KEPT,
         seed: None,
+        heal: None,
     };
     store
         .enqueue_folding(
@@ -672,6 +673,7 @@ async fn push_deduped_linked(
         decl,
         kept: bongos_pools_model::STOPS_KEPT,
         seed: None,
+        heal: None,
     };
     let links = crate::queue_links::Links {
         before: before.iter().map(|link| link.to_string()).collect(),

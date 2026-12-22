@@ -776,6 +776,14 @@ pub fn install(cx: &mut App) {
         }),
         cx,
     );
+    bongos_lanes::github_host::set_heal_budget(
+        std::rc::Rc::new(|project, settings, cx| {
+            // The task graph is only needed to file a stop, which only a budget that is on does.
+            let source = crate::host_commands::queues_source(project, settings.enabled, cx)?;
+            Some(crate::self_healing::heal_budget_for(settings, source))
+        }),
+        cx,
+    );
     bongos_lanes::github_host::set_pass_queues(
         std::rc::Rc::new(|table, kinds, healing, cx| {
             let links = crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
