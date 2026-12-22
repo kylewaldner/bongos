@@ -9,7 +9,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bongos_hosted_model::SelfHealing;
-use bongos_hosted_model::healing::{Filed, HealBegin, HealBudget, HealClaim, StopFacts, StopSink};
+use bongos_hosted_model::healing::{
+    Filed, HealBegin, HealBudget, HealClaim, NoStopTriggers, StopFacts, StopFired, StopSink,
+    StopTriggers,
+};
 
 use crate::queue_links::Links;
 use crate::queues::{HealBid, HealSeed, HealVerdict, PushRefused, Pushed, Queues};
@@ -278,4 +281,48 @@ pub const LOCAL_ENGINE: &str = "local";
 /// own can begin and end heals through it.
 pub fn heal_budget_for(settings: &SelfHealing, queues: QueuesSource) -> Box<dyn HealBudget + Send> {
     Box::new(PoolsHealBudget::new(queues, settings.clone()))
+}
+
+/// Fires the halt and alert triggers a project declares ([`crate::triggers::fire_stop`]) over its
+/// queues. Made whether or not self-healing is on: the triggers are the project's own.
+pub struct PoolsStopTriggers {
+    decls: Vec<bongos_pools_model::TriggerDecl>,
+    queues: Queues,
+}
+
+impl PoolsStopTriggers {
+    pub fn new(decls: Vec<bongos_pools_model::TriggerDecl>, queues: Queues) -> PoolsStopTriggers {
+        PoolsStopTriggers { decls, queues }
+    }
+}
+
+/// Blocks until the pushes are written, so a caller must not invoke it on the UI thread.
+impl StopTriggers for PoolsStopTriggers {
+    fn fire(&mut self, stop: &StopFacts) -> Result<Vec<StopFired>, String> {
+        smol::block_on(crate::triggers::fire_stop(&self.decls, &self.queues, stop))
+    }
+}
+
+/// The stop triggers of a project: its halt and alert triggers when it declares any and its queues
+/// are ready, else ones that fire nothing. Never absent, so a caller needs no `None` case.
+pub fn stop_triggers_for(
+    decls: Vec<bongos_pools_model::TriggerDecl>,
+    queues: impl FnOnce() -> Option<Queues>,
+) -> Box<dyn StopTriggers + Send> {
+    let decls: Vec<_> = decls
+        .into_iter()
+        .filter(|decl| {
+            matches!(
+                decl.on,
+                bongos_pools_model::On::Halt | bongos_pools_model::On::Alert { .. }
+            )
+        })
+        .collect();
+    if decls.is_empty() {
+        return Box::new(NoStopTriggers);
+    }
+    match queues() {
+        Some(queues) => Box::new(PoolsStopTriggers::new(decls, queues)),
+        None => Box::new(NoStopTriggers),
+    }
 }

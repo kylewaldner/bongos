@@ -776,6 +776,18 @@ pub fn install(cx: &mut App) {
         }),
         cx,
     );
+    bongos_lanes::github_host::set_stop_triggers(
+        std::rc::Rc::new(|project, cx| {
+            let decls = crate::trigger_book(cx)
+                .and_then(|book| book.get(project))
+                .map(|triggers| triggers.decls().as_ref().clone())
+                .unwrap_or_default();
+            crate::self_healing::stop_triggers_for(decls, || {
+                crate::host_commands::queues_of(project, cx)
+            })
+        }),
+        cx,
+    );
     bongos_lanes::github_host::set_heal_budget(
         std::rc::Rc::new(|project, settings, cx| {
             // The task graph is only needed to file a stop, which only a budget that is on does.

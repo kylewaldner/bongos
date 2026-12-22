@@ -855,7 +855,7 @@ fn healing_off_files_nothing_and_every_path_is_as_before() {
         let done = give_back(&mut fake, &request(Caller::End, outcome)).unwrap();
         assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
         assert_eq!(filings(&fake), 0);
-        assert!(!fake.calls.iter().any(|call| call.starts_with("stop facts")));
+        // The facts are read for the project's triggers; with none declared nothing is said.
         assert!(done.notes.is_empty());
     }
     // With self-healing on, the other ends never file.

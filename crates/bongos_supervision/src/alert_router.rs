@@ -58,7 +58,7 @@ use bongos_supervision_model::router_delivery::{
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::Target;
 
-use crate::notices::{FixQueueOutcome, file_alert, row_after_filing};
+use crate::notices::{FixQueueOutcome, file_alert, fire_alert_triggers, row_after_filing};
 use crate::router_seams::{
     ClientPresence, DesktopNotifier, EnvironmentSink, FixQueueFiler, HealAlertSink, HealingPolicy,
     INBOX_KIND, InboxAlert, InboxSink,
@@ -635,6 +635,11 @@ impl PendingFilings {
     pub fn file(self) -> FiledRows {
         let project = &self.project;
         let mut marks = Vec::new();
+        // Each alert this pass routed fires the project's own triggers once, before its route is
+        // filed; the owed rows of earlier passes fired theirs then.
+        for item in &self.routed {
+            fire_alert_triggers(&*self.filer, project, &item.row);
+        }
         for (key, row) in &self.to_file {
             let outcome = file_alert(&*self.filer, project, row);
             if let FixQueueOutcome::Owed(error) = &outcome {
