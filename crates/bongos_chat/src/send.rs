@@ -19,7 +19,7 @@
 //! never replaced.
 //!
 //! `chat: send region` sends the selection of the active editor, or its whole buffer, to the chat
-//! whose prompts file the editor shows (or, from the prompts pane of the Chats panel, to the chat
+//! whose prompts file the editor shows (or, from the prompts pane of the Chats list, to the chat
 //! the panel shows). Focus stays where it is. To a chat that is not running it asks "Resume
 //! <name> and send?" and, on yes, resumes the chat and sends once it runs.
 
@@ -705,7 +705,7 @@ fn region_text(editor: &mut Editor, cx: &mut Context<Editor>) -> String {
 }
 
 /// `chat: send region`: sends the region of the active editor to the chat whose prompts file it
-/// shows, or, while the prompts pane of the Chats panel has focus, the region of its editor to the
+/// shows, or, while the prompts pane of the Chats list has focus, the region of its editor to the
 /// chat the panel shows. The buffer is only read; a refusal leaves it as it was and says why in a
 /// toast.
 fn send_region(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {

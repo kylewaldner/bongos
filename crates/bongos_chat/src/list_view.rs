@@ -1,4 +1,4 @@
-//! The list view of the Chats panel (design D20): a header with each CLI's health and fix, the
+//! The list view of the Chats list (design D20): a header with each CLI's health and fix, the
 //! scope line, then Open and Archived (collapsed until opened), each chat a row sorted by last
 //! activity, newest first.
 //!
@@ -205,7 +205,7 @@ pub(crate) fn task_name(tree: &WorkTree, id: &str) -> Option<String> {
     Some(tree.task_by_id(id)?.named_goal())
 }
 
-/// The list of the Chats panel.
+/// The list of the Chats list.
 pub struct ChatListView {
     workspace: WeakEntity<Workspace>,
     focus_handle: FocusHandle,

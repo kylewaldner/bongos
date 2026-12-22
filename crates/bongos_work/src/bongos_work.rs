@@ -83,7 +83,7 @@ pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
     old_root_tasks,
 };
-pub use panel::{WorkPanel, init_panel, task_at_point};
+pub use panel::{WorkPanel, init_surface, task_at_point};
 pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, abandon_proposal, approve_and_watch,
     approve_proposal, project_repo_of, register_project_repo, register_project_repo_following,

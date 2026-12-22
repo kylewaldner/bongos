@@ -1,4 +1,4 @@
-//! `task: propose` (D13): on the chat the Chats panel shows (else the task at point, else a task
+//! `task: propose` (D13): on the chat the Chats list shows (else the task at point, else a task
 //! picked by name), writes the next numbered proposal file of that chat's task, pre-filled with
 //! the task's subtree printed as a proposal and `by chat <id>` (or `by kyle` without a chat).
 //! With a chat it pastes a line asking the chat to edit the file, never submitted, so Kyle adds
@@ -114,7 +114,7 @@ pub(crate) async fn write_next(
     )
 }
 
-/// The chat the Chats panel of `workspace` shows and its task, when that chat is on a task.
+/// The chat the Chats list of `workspace` shows and its task, when that chat is on a task.
 fn shown_chat_task(workspace: &Workspace, cx: &App) -> Option<(String, String)> {
     let chat_id = bongos_chat::shown_chat(workspace, cx)?;
     let store = ChatStore::global(cx)?;

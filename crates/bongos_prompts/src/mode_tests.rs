@@ -1,5 +1,5 @@
 //! Tests of the prompts mode in a real window: attach and detach, the rules in place of marker
-//! lines, the current and sent highlights, the mode line in the center and in the Chats panel's
+//! lines, the current and sent highlights, the mode line in the center and in the Chats list's
 //! session header, 5,000 blocks, and the index fed one merged range per row.
 
 use std::ops::Range;

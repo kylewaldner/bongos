@@ -1610,7 +1610,7 @@ impl ChatRuntime {
     }
 
     /// The app is quitting (design D18): ends every running chat's process and writes its
-    /// `last_active`, so the Chats panel lists the chats after the next launch and `chat: open`
+    /// `last_active`, so the Chats list lists the chats after the next launch and `chat: open`
     /// resumes them. The records stay open, and the never-prompted cleanup does not run. The
     /// future resolves once the writes are on disk. It waits on the writer's own reply channels
     /// only, never on a main-thread task: `App::shutdown` blocks the main thread on it, and

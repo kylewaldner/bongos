@@ -1,4 +1,4 @@
-use settings::{DockPosition, RegisterSetting, Settings, SettingsContent, WorkRepositoryContent};
+use settings::{RegisterSetting, Settings, SettingsContent, WorkRepositoryContent};
 
 /// The default of a repository's `branch_template`: the branch is named after the task.
 pub const DEFAULT_BRANCH_TEMPLATE: &str = "{slug}";
@@ -8,9 +8,7 @@ pub const DEFAULT_BRANCH_TEMPLATE: &str = "{slug}";
 pub struct WorkSettings {
     /// While false, nothing under `~/.bongos` is read or watched.
     pub enabled: bool,
-    /// Where the Work panel docks.
-    pub dock: DockPosition,
-    /// Default width of the Work panel, in pixels.
+    /// Default width of the Work window, in pixels.
     pub default_width: f32,
     /// Days without activity after which an open item fades.
     pub fade_after_days: f64,
@@ -66,7 +64,6 @@ impl Settings for WorkSettings {
         let work = content.work.clone().expect("default.json defines `work`");
         Self {
             enabled: work.enabled.expect("default.json defines `work.enabled`"),
-            dock: work.dock.expect("default.json defines `work.dock`"),
             default_width: work
                 .default_width
                 .expect("default.json defines `work.default_width`"),
@@ -92,4 +89,28 @@ impl Settings for WorkSettings {
 fn template(text: Option<&str>) -> Option<String> {
     text.filter(|text| !text.trim().is_empty())
         .map(str::to_string)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+    use settings::SettingsStore;
+
+    #[gpui::test]
+    fn test_a_settings_file_with_the_removed_dock_key_loads_without_error(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut store = SettingsStore::new(cx, &settings::default_settings());
+            let parsed = store.set_user_settings(
+                r#"{ "work": { "dock": "right", "default_width": 500, "fade_after_days": 2.5 } }"#,
+                cx,
+            );
+            parsed.expect("a user file with `work.dock` loads");
+            cx.set_global(store);
+            WorkSettings::register(cx);
+            let settings = WorkSettings::get_global(cx);
+            assert_eq!(settings.default_width, 500.0);
+            assert_eq!(settings.fade_after_days, 2.5);
+        });
+    }
 }

@@ -1579,6 +1579,20 @@ async fn chat_toggle_panel_action_is_not_registered(cx: &mut TestAppContext) {
     });
 }
 
+/// The Work panel is gone: its toggle action no longer exists, so a keymap that names it binds
+/// nothing, while the Work view action stays.
+#[gpui::test]
+async fn work_toggle_panel_action_is_not_registered(cx: &mut TestAppContext) {
+    super::tests::init_test(cx);
+    cx.update(|cx| {
+        assert!(
+            cx.build_action("work::TogglePanel", None).is_err(),
+            "work::TogglePanel is not an action"
+        );
+        assert!(cx.build_action("work::Show", None).is_ok());
+    });
+}
+
 /// C-g in an idle full editor runs no other action: the quit propagates, and with Zed's
 /// `go_to_line::Toggle` binding unbound (as the Emacs keymap does) nothing else is reached.
 #[gpui::test]

@@ -84,6 +84,9 @@ pub(crate) async fn harness(
         let app_state = AppState::test(cx);
         editor::init(cx);
         command_palette_hooks::init(cx);
+        bongos_buffers_core::init(cx);
+        bongos_window::init(cx);
+        bongos_buffers::init(cx);
         WorkSettings::register(cx);
         app_state
     });
@@ -671,7 +674,7 @@ async fn todo_mark_not_a_dependency_writes_the_mark_for_a_mentioned_task(cx: &mu
 
 /// Every action these commands register, but the debug-only `work::DumpSessionContext` and
 /// `work::DumpView` and `work::DumpRepositories`.
-const NAMES: [&str; 80] = [
+const NAMES: [&str; 79] = [
     "task::New",
     "task::NewChild",
     "task::Advance",
@@ -743,7 +746,6 @@ const NAMES: [&str; 80] = [
     "artifact::HideAll",
     "artifact::ShareAll",
     "artifact::Link",
-    "work::TogglePanel",
     "work::Show",
     "work::Up",
     "work::ToggleRow",

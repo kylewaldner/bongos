@@ -147,7 +147,7 @@ fn work_page_with(
     effective: Option<bongos_pools::EffectiveLines>,
     supervision: bongos_supervision_model::settings_rows::SettingsRows,
 ) -> SettingsPage {
-    fn work_section() -> [SettingsPageItem; 5] {
+    fn work_section() -> [SettingsPageItem; 4] {
         [
             SettingsPageItem::SectionHeader("Work"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -165,22 +165,8 @@ fn work_page_with(
                 files: USER,
             }),
             SettingsPageItem::SettingItem(SettingItem {
-                title: "Work Panel Dock",
-                description: "Where to dock the Work panel.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("work.dock"),
-                    pick: |settings_content| settings_content.work.as_ref()?.dock.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.work.get_or_insert_default().dock = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Work Panel Default Width",
-                description: "Default width of the Work panel in pixels.",
+                title: "Work Window Default Width",
+                description: "Default width of the Work window in pixels.",
                 field: Box::new(SettingField {
                     organization_override: None,
                     json_path: Some("work.default_width"),
@@ -13904,8 +13890,7 @@ mod tests {
             })
             .collect();
         for expected in [
-            "Work Panel Dock",
-            "Work Panel Default Width",
+            "Work Window Default Width",
             "Repositories",
             "Add Repository",
         ] {

@@ -1,4 +1,4 @@
-//! The item of the Chats panel's prompts pane (design D22). Installed once at init and kept for
+//! The item of the Chats list's prompts pane (design D22). Installed once at init and kept for
 //! the process; it reads `prompts.enabled` on each call. The editor it builds gets the mode the way
 //! every editor does (it attaches only while the setting is on), so while off the pane holds a
 //! plain editor with no addon, and the header shows no mode line.

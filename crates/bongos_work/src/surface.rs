@@ -1,4 +1,4 @@
-//! The Work view as a buffer: while the buffer model is on, the Work view is a surface buffer in
+//! The Work view as a buffer: the Work view is a surface buffer in
 //! `work-mode`, shown in a window on the left at `work.default_width` and made hidden when a
 //! workspace is set up. Showing it in a second window moves it.
 
@@ -73,9 +73,7 @@ pub(crate) fn register_work_surface(cx: &mut App) {
                 if !WorkSettings::get_global(cx).enabled {
                     return None;
                 }
-                // Not read from the workspace: it is being updated while its surface is made.
-                let fs = <dyn fs::Fs>::global(cx);
-                Some(cx.new(|cx| WorkPanel::new(workspace, fs, window, cx)))
+                Some(cx.new(|cx| WorkPanel::new(workspace, window, cx)))
             }),
             on_active: Some(Rc::new(|panel, active, _, cx| {
                 if active {

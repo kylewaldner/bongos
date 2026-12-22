@@ -82,7 +82,7 @@ pub mod chat {
     actions!(
         chat,
         [
-            /// Debug builds only: writes the text of the view the Chats panel shows to
+            /// Debug builds only: writes the text of the view the Chats list shows to
             /// `chat-view.txt` in the logs directory.
             DumpView,
         ]

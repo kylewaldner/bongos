@@ -275,9 +275,8 @@ async fn buffer_spike_work_view_in_a_left_pane(cx: &mut TestAppContext) {
     let (left, item, panel) = workspace.update_in(cx, |workspace, window, cx| {
         let center = workspace.active_pane().clone();
         let left = workspace.split_pane(center, SplitDirection::Left, window, cx);
-        let fs = workspace.app_state().fs.clone();
         let weak = workspace.weak_handle();
-        let panel = cx.new(|cx| bongos_work::WorkPanel::new(weak, fs, window, cx));
+        let panel = cx.new(|cx| bongos_work::WorkPanel::new(weak, window, cx));
         let item = cx.new(|_| WorkItem {
             panel: panel.clone(),
         });

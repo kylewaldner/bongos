@@ -1642,11 +1642,7 @@ pub struct WorkSettingsContent {
     ///
     /// Default: 3.0
     pub stale_after_days: Option<f64>,
-    /// Where the Work panel docks.
-    ///
-    /// Default: left
-    pub dock: Option<DockPosition>,
-    /// Default width of the Work panel, in pixels.
+    /// Default width of the Work window, in pixels.
     ///
     /// Default: 320
     pub default_width: Option<f32>,
