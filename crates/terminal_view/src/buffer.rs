@@ -150,8 +150,14 @@ impl BufferKind for TerminalBuffer {
 pub const PREVIOUS_PROCESS_ENDED: &str = "[previous process ended]";
 
 /// The line a restored terminal shows when its recorded directory is gone.
-pub fn directory_gone_note(old: &str) -> String {
-    format!("[{old} is gone; the shell starts in the project root]")
+/// `has_root` is whether the project has a directory the shell starts in instead.
+pub fn directory_gone_note(old: &str, has_root: bool) -> String {
+    let start = if has_root {
+        "the project root"
+    } else {
+        "the default directory"
+    };
+    format!("[{old} is gone; the shell starts in {start}]")
 }
 
 /// Registers how terminal buffers come back at the next start: see [`restore_terminal`].
@@ -161,7 +167,7 @@ pub(crate) fn register_restorer(cx: &mut App) {
 
 /// Brings a terminal buffer back, hidden, as a new shell in its recorded directory, with no
 /// scrollback and the line [`PREVIOUS_PROCESS_ENDED`]. When the directory is gone the shell starts
-/// in the project root and a second line names the old path.
+/// in the project root (the default directory when the project has none) and a second line names the old path.
 pub fn restore_terminal(
     record: RestoreRecord,
     workspace: &Entity<Workspace>,
@@ -178,6 +184,7 @@ pub fn restore_terminal(
         )));
     }
     let root = first_project_directory(workspace.read(cx), cx);
+    let has_root = root.is_some();
     let fs = project.read(cx).fs().clone();
     window.spawn(cx, async move |cx| {
         let recorded = cwd.map(PathBuf::from);
@@ -196,7 +203,7 @@ pub fn restore_terminal(
         cx.update(|_, cx| {
             let mut note = format!("{PREVIOUS_PROCESS_ENDED}\n");
             if let Some(gone) = gone {
-                note.push_str(&directory_gone_note(&gone.to_string_lossy()));
+                note.push_str(&directory_gone_note(&gone.to_string_lossy(), has_root));
                 note.push('\n');
             }
             terminal.update(cx, |terminal, cx| {

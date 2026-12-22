@@ -181,7 +181,8 @@ pub(crate) fn register_restorer(cx: &mut App) {
 /// Brings a chat buffer back hidden and ended: its process ended with the last run, so the
 /// runtime has no live chat for it until `chat: open` or the Chats list resumes it, which then
 /// shows this buffer. The chat's record may not be indexed yet this early in the start, so the
-/// buffer is registered by id either way and takes its name from the record once it is.
+/// buffer is registered by id and takes its name from the record once it is. When the store has
+/// indexed and has no record of the id, the chat is gone and nothing is restored.
 pub fn restore_chat(
     record: RestoreRecord,
     workspace: &Entity<Workspace>,
@@ -191,6 +192,13 @@ pub fn restore_chat(
     let RestoreRecord::Chat { chat_id } = record else {
         return gpui::Task::ready(Err(anyhow!("not a chat record")));
     };
+    let gone = ChatRuntime::global(cx).is_some_and(|runtime| {
+        let store = runtime.read(cx).store().read(cx);
+        store.is_indexed() && store.find(&chat_id).is_none()
+    });
+    if gone {
+        return gpui::Task::ready(Ok(None));
+    }
     let project = workspace.read(cx).project().downgrade();
     gpui::Task::ready(Ok(chat_buffer(&chat_id, Some(project), cx)))
 }

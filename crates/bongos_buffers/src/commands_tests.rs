@@ -607,6 +607,14 @@ async fn the_switcher_lists_a_hidden_scratch_buffer_and_confirming_it_reveals_it
     cx: &mut TestAppContext,
 ) {
     let mut world = setup(cx).await;
+    // Closing a tab drops an empty scratch buffer only while the buffer list is off.
+    world.cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
     world.open("notes.txt").await;
     world.run(NewScratch);
     world.answer("*sql*");

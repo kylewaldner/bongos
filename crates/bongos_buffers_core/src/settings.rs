@@ -7,7 +7,7 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]
 pub struct LiveBuffersSettings {
     /// Whether the buffer list is on. While it is on, closing a tab of a listed buffer only hides
-    /// it. False until every kind of buffer is listed.
+    /// it.
     pub enabled: bool,
     /// How many hidden buffers may keep a live process, between 1 and 64.
     pub max_hidden_live_processes: usize,

@@ -40,6 +40,17 @@ fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
     });
 }
 
+/// Turns the buffer list off, so closing a tab closes the buffer as it always did.
+fn set_buffers_off(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+}
+
 /// Opens a window on a new project with no worktrees.
 async fn open_window(
     app_state: &Arc<AppState>,
@@ -272,6 +283,7 @@ async fn revealing_in_a_second_window_adds_a_new_editor_of_the_same_buffer(
 #[gpui::test]
 async fn an_empty_buffer_closed_in_its_last_pane_is_dropped(cx: &mut TestAppContext) {
     let app_state = init(cx);
+    set_buffers_off(cx);
     let (workspace, mut cx) = open_window(&app_state, cx).await;
     create(&workspace, "*notes*", &mut cx);
     let pane = active_pane(&workspace, &mut cx);
@@ -324,6 +336,7 @@ async fn on_killed_drops_a_non_empty_entry(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_buffer_shown_in_two_panes_is_kept_until_both_close(cx: &mut TestAppContext) {
     let app_state = init(cx);
+    set_buffers_off(cx);
     let (workspace, mut cx) = open_window(&app_state, cx).await;
     let held = create(&workspace, "*notes*", &mut cx);
     let left = active_pane(&workspace, &mut cx);

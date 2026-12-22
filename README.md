@@ -2334,7 +2334,28 @@ toast, no sound, no window.
 It is on by default. `"inbox": { "enabled": false }` turns it off: bongos then neither creates,
 reads nor watches `~/.bongos/inbox`.
 
-### Layout
+### Everything is a buffer
+
+With `buffers.enabled` on (the default), the project tree, outline, git view, terminals, Work, chats and
+the like are buffers: each lives in the buffer list whether or not a window shows it, and none of
+them is a panel in a dock.
+
+- The keys that used to toggle a panel now run its show command (`work: show`, `chat: show list`, and
+  the matching commands of the other views), which shows the buffer in a window. While
+  `buffers.enabled` is off, each show command falls back to the old panel toggle, so the same key
+  still opens the panel.
+- Closing a tab hides the buffer instead of killing it. It stays alive, keeps its place and any
+  unsaved text, and is listed in the buffer list (`C-x b`); kill it with `C-x k` or from the switcher.
+  Three settings tune this:
+  - `buffers.enabled` (true): the whole feature. When false, closing a tab closes the buffer and the
+    panels are back.
+  - `buffers.max_hidden_live_processes` (8): how many hidden buffers may keep a running process
+    (a terminal or a chat), kept between 1 and 64.
+  - `buffers.keep_parsed_hidden_files` (32): how many hidden clean file buffers keep their parsed state.
+
+  All three are on the Editor page of the settings window.
+
+## Layout
 
 ```
 ~/.bongos/inbox/
