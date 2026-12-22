@@ -782,6 +782,9 @@ pub fn init_writer(window: bool, cx: &mut App) {
         Rc::new(move |_, cx| observed.refresh_open(cx)),
         cx,
     );
+    // A hosted job keeps a halted lane busy while its run has a heal in flight; `github healing`
+    // asks only while self-healing is on, so off nothing is read here.
+    bongos_lanes::github_host::set_healing_probe(Rc::new(healing_probe), cx);
     let wiring = HealHubGlobal::get(cx).router_wiring(RouterWiring {
         seams: router_seams(window, &context, fix_queue),
         store_for: Rc::new(store_of),
@@ -814,6 +817,14 @@ pub fn init_writer(window: bool, cx: &mut App) {
         // After the engine's publish, like the other observers of run ends.
         cx.defer(move |cx| run_ended(&run, state, cx));
     });
+}
+
+/// Whether the heal coordinator of `project` has a heal of any of `runs` in progress; `false`
+/// when this process holds no coordinator for it.
+pub fn healing_probe(project: &str, runs: &[String], cx: &mut App) -> bool {
+    HealHubGlobal::get(cx)
+        .coordinator(project)
+        .is_some_and(|coordinator| coordinator.heal_in_flight(runs))
 }
 
 /// What the router hears of a run that ended as `state`: a halt alert when it failed, and a job

@@ -73,6 +73,12 @@ struct FakeHost {
     evidence_calls: u32,
     /// The host's evidence writer and its store, while self-healing is on.
     evidence: Option<FakeEvidence>,
+    /// The answers of the healing probe, in order; the last one repeats; none answers no.
+    healing: VecDeque<Result<bool, String>>,
+    /// How many times the driver asked whether a heal is in flight.
+    healing_calls: u32,
+    /// `self_healing.heal_wait_minutes` of the hosted status; its default when `None`.
+    heal_wait_minutes: Option<u64>,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -148,11 +154,15 @@ impl JobHost for FakeHost {
         self.answer("github status")?;
         let (idle, stop) = self.timing.unwrap_or((120, 210));
         let job = self.job_minutes.unwrap_or(330);
-        Ok(json!({ "timing": {
+        let mut doc = json!({ "timing": {
             "idle_exit_seconds": idle,
             "stop_new_work_minutes": stop,
             "job_minutes": job,
-        } }))
+        } });
+        if let Some(wait) = self.heal_wait_minutes {
+            doc["self_healing"] = json!({ "enabled": true, "heal_wait_minutes": wait });
+        }
+        Ok(doc)
     }
 
     fn give_back(
@@ -218,6 +228,17 @@ impl JobHost for FakeHost {
             // The real host answers with the command's stdout, a trailing newline included.
             None => Ok(format!("{}\n", crate::evidence::OFF_TEXT)),
         }
+    }
+
+    fn healing(&mut self, kind: &str) -> Result<bool, String> {
+        assert_eq!(kind, "build");
+        self.healing_calls += 1;
+        let next = if self.healing.len() > 1 {
+            self.healing.pop_front()
+        } else {
+            self.healing.front().cloned()
+        };
+        next.unwrap_or(Ok(false))
     }
 
     fn cancel_requested(&mut self) -> Result<bool, String> {
@@ -573,6 +594,179 @@ fn job_timing_reads_the_status_document_with_defaults() {
     let defaults = JobTiming::from_status(&json!({}));
     assert_eq!(defaults.idle_exit, Duration::from_secs(120));
     assert_eq!(defaults.stop_new_work, Duration::from_secs(210 * 60));
+}
+
+#[test]
+fn job_timing_reads_the_heal_wait_with_its_default() {
+    let timing = JobTiming::from_status(&json!({
+        "self_healing": { "enabled": true, "heal_wait_minutes": 7 }
+    }));
+    assert_eq!(timing.heal_wait, Duration::from_secs(7 * 60));
+    let defaults = JobTiming::from_status(&json!({ "timing": { "job_minutes": 90 } }));
+    assert_eq!(defaults.heal_wait, Duration::from_secs(45 * 60));
+}
+
+/// The lines of `log` that name the lane's state, in order, with repeats folded.
+fn lane_states(log: &[String]) -> Vec<String> {
+    let mut states: Vec<String> = Vec::new();
+    for line in log {
+        if let Some(state) = line.strip_prefix("github job: lane build-1 is ")
+            && states.last().map(String::as_str) != Some(state)
+        {
+            states.push(state.to_string());
+        }
+    }
+    states
+}
+
+#[test]
+fn job_heal_a_healed_lane_goes_back_to_work_and_the_job_ends_at_rest() {
+    let mut statuses = VecDeque::from([Ok(status("running", Some("run-1")))]);
+    for _ in 0..5 {
+        statuses.push_back(Ok(status("halted", None)));
+    }
+    for _ in 0..3 {
+        statuses.push_back(Ok(status("running", Some("run-1"))));
+    }
+    statuses.push_back(Ok(status("idle", None)));
+    let mut host = FakeHost {
+        statuses,
+        stopped_after_stop: Some(status("stopped", None)),
+        timing: Some((30, 210)),
+        healing: VecDeque::from([Ok(true)]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        lane_states(&log),
+        ["working", "healing", "working", "idle", "stopped"],
+        "{log:#?}"
+    );
+    // Asked only while the lane was halted.
+    assert_eq!(host.healing_calls, 5);
+    let stops: Vec<&String> = log
+        .iter()
+        .filter(|line| line.contains("lanes stop sent"))
+        .collect();
+    assert_eq!(stops.len(), 1, "{log:#?}");
+    assert!(stops[0].ends_with("the lane is idle"), "{log:#?}");
+    assert!(
+        host.calls.contains(&"give-back end at rest".to_string()),
+        "{:?}",
+        host.calls
+    );
+    assert!(!host.calls.iter().any(|call| call.contains("halted")));
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_heal_past_the_heal_wait_gives_the_lane_back_halted() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Ok(status("halted", None)),
+        ]),
+        heal_wait_minutes: Some(1),
+        healing: VecDeque::from([Ok(true)]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    assert_eq!(
+        lane_states(&log),
+        ["working", "healing", "halted"],
+        "{log:#?}"
+    );
+    // Halted from 2 s on; the wait of a minute passed at 62 s.
+    assert!(clock.now() >= Duration::from_secs(62), "{:?}", clock.now());
+    assert!(clock.now() <= Duration::from_secs(66), "{:?}", clock.now());
+    assert!(
+        host.calls.contains(&"give-back end halted".to_string()),
+        "{:?}",
+        host.calls
+    );
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_heal_the_deadline_wins_over_a_heal_in_flight() {
+    // job_minutes 21: the deadline is one minute in, long before the heal wait.
+    let mut host = FakeHost {
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Ok(status("halted", None)),
+        ]),
+        timing: Some((30, 15)),
+        job_minutes: Some(21),
+        healing: VecDeque::from([Ok(true)]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    assert_eq!(
+        lane_states(&log),
+        ["working", "healing", "halted"],
+        "{log:#?}"
+    );
+    assert!(clock.now() >= Duration::from_secs(60), "{:?}", clock.now());
+    assert!(clock.now() <= Duration::from_secs(64), "{:?}", clock.now());
+    assert!(
+        host.calls
+            .contains(&"give-back end job-time-limit".to_string()),
+        "{:?}",
+        host.calls
+    );
+    assert!(host.calls.contains(&"mark-end job-time-limit".to_string()));
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_heal_with_no_heal_in_flight_gives_back_a_halt_at_once() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Ok(status("halted", None)),
+        ]),
+        heal_wait_minutes: Some(45),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    assert_eq!(host.healing_calls, 1);
+    assert_eq!(lane_states(&log), ["working", "halted"], "{log:#?}");
+    assert!(clock.now() < Duration::from_secs(10), "{:?}", clock.now());
+    assert!(host.calls.contains(&"give-back end halted".to_string()));
+}
+
+#[test]
+fn job_heal_a_failed_probe_counts_as_no_heal() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Ok(status("halted", None)),
+        ]),
+        healing: VecDeque::from([Err(format!("probe refused for task {TASK_ID}"))]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    assert_eq!(lane_states(&log), ["working", "halted"], "{log:#?}");
+    assert!(clock.now() < Duration::from_secs(10), "{:?}", clock.now());
+    assert!(host.calls.contains(&"give-back end halted".to_string()));
+    assert!(
+        host.recorded
+            .iter()
+            .any(|line| line.starts_with("healing: probe refused")),
+        "{:?}",
+        host.recorded
+    );
+    assert_no_task_text(&log);
 }
 
 #[test]
