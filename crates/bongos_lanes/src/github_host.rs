@@ -3766,16 +3766,36 @@ pub(crate) fn hosted_view_of<'a>(
         let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(body) else {
             continue;
         };
+        // The ending the note names (a held task reads as its fix queued); only while
+        // self-healing is on, so with it off every wait reads as it always did.
+        let ending = settings
+            .self_healing
+            .enabled
+            .then(|| {
+                claim
+                    .note
+                    .as_ref()
+                    .and_then(bongos_hosted::github_words::note_ending)
+            })
+            .flatten();
         if claim.lane.is_some() {
             let engine = claim.engine.as_ref().map_or("an engine", |e| e.as_str());
             waits.push(HostedWait::RemoteClaim {
                 engine: engine.to_string(),
             });
+            if let Some(ending) = ending {
+                waits.push(HostedWait::Ended(ending));
+            }
             held.push((task.clone(), claim));
         } else if claim.state == Some(bongos_lanes_model::OwnerState::Halted) {
-            waits.push(HostedWait::Halted);
+            waits.push(match ending {
+                Some(ending) => HostedWait::Ended(ending),
+                None => HostedWait::Halted,
+            });
         } else if claim.released_done(None) {
             waits.push(HostedWait::FinishedWaitingToMerge);
+        } else if let Some(ending) = ending {
+            waits.push(HostedWait::Ended(ending));
         }
     }
     held.sort_by(|a, b| a.0.cmp(&b.0));
@@ -4127,6 +4147,7 @@ async fn run(
             repo,
             &planned_kinds(loaded),
             fan_cap(loaded),
+            loaded.hosted.self_healing.enabled,
         ))
         .map_err(|error| Refusal {
             code: 1,
@@ -4327,12 +4348,38 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
 /// The one fresh read `status` shows: the last pass, the last verify, every lane slot of
 /// `planned` (kind and cap) and, with a `fan_cap` above 0, the fan requests with their results.
 /// The word and the window both count from it, so they agree.
+///
+/// With `with_endings` (self-healing is on) it also reads the plan's task records, whose notes
+/// carry the endings `status` shows; with it off the read set is what it always was.
 pub async fn read_status_records(
     repo: &ProjectRepo,
     planned: &[(String, u32)],
     fan_cap: u32,
+    with_endings: bool,
 ) -> Result<Records> {
-    read_records_with_status(repo, Vec::new(), planned, fan_cap).await
+    let keys = if with_endings {
+        let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX)
+            .await
+            .context("reading the plan's tasks")?;
+        status_task_keys(with_endings, lanes.graph.walk().map(|task| task.id.clone()))
+    } else {
+        Vec::new()
+    };
+    read_records_with_status(repo, keys, planned, fan_cap).await
+}
+
+/// The task record keys `status` reads for the endings: those of `ids` with self-healing on, none
+/// with it off.
+pub(crate) fn status_task_keys(
+    self_healing: bool,
+    ids: impl IntoIterator<Item = bongos_lanes_model::TaskId>,
+) -> Vec<RecordKey> {
+    if !self_healing {
+        return Vec::new();
+    }
+    ids.into_iter()
+        .filter_map(|id| crate::remote_claims::task_key(&id).ok())
+        .collect()
 }
 
 /// Reads `keys` fresh together with what [`read_status_records`] reads.

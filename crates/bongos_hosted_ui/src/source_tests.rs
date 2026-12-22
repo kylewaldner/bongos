@@ -51,6 +51,7 @@ impl HostedSource for Fake {
             fan: None,
             pass: None,
             verify: None,
+            endings: Vec::new(),
             provenance: Provenance::Live,
         })
     }

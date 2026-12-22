@@ -90,6 +90,7 @@ fn status_fixture() -> StatusData {
             },
         ],
         fan: None,
+        endings: Vec::new(),
         pass: Some(PassRecord {
             at: NOW - 125,
             started: vec![start.clone()],
@@ -338,6 +339,7 @@ fn the_window_and_the_word_agree_on_one_read() {
             settings: fixture.hosted.clone(),
             kinds: live.kinds.clone(),
             fan: live.fan,
+            endings: Vec::new(),
             pass: None,
             verify: None,
             provenance: Provenance::Live,
