@@ -51,6 +51,9 @@ pub enum ClaimBy {
     Lane(String),
     /// A trigger that consumes the queue, by name.
     Trigger(String),
+    /// A heal of the item's stop, by the engine that began it: the heal's own end settles the
+    /// item or gives it back, so no lane, trigger or reconcile settles this claim.
+    Heal(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

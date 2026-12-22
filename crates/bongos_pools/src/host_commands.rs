@@ -799,6 +799,48 @@ pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
     )
 }
 
+/// Where the heal budget of `project` reads its queues from, made now from this process's writer,
+/// the queue book, the secret patterns, the links setting and (when `tasks`) the task graph; on
+/// every call it looks the project's remote authority up again (so an authority opened or closed
+/// since is the one written to) and answers `None` while the queues are not read in yet. `None`
+/// now while the pools are off or this process does not hold the writer.
+pub(crate) fn queues_source(
+    project: &str,
+    tasks: bool,
+    cx: &App,
+) -> Option<crate::self_healing::QueuesSource> {
+    let book = queue_book(cx)?;
+    let writer = writer_of(project, cx).ok()?;
+    let secret_patterns = ProjectRepositorySettings::try_get(cx)
+        .map(|settings| settings.secret_patterns.clone())
+        .unwrap_or_default();
+    let remotes = cx.try_global::<RemoteQueues>().cloned();
+    let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+    let graph = tasks.then(|| task_graph(project, cx)).flatten();
+    let project = project.to_string();
+    Some(Arc::new(move || {
+        if !book.is_set(&project) {
+            return None;
+        }
+        let remote = remotes.as_ref().and_then(|remotes| remotes.get(&project));
+        let tasks = graph
+            .clone()
+            .map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) });
+        Some(
+            Queues::new(QueuesParts {
+                project: project.clone(),
+                writer: writer.clone(),
+                book: book.clone(),
+                secret_patterns: secret_patterns.clone(),
+                now: system_clock(),
+            })
+            .with_remote(remote)
+            .with_links(links_on)
+            .with_tasks(tasks),
+        )
+    }))
+}
+
 fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task<Result<Value>>> {
     pools_enabled(cx)?;
     let command: QueueCommand = parse(payload, "queue")?;

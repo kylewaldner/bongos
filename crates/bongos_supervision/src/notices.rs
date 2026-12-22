@@ -176,7 +176,11 @@ impl InboxSink for NoticeFanout {
 /// The task an alert's key names: `stuck:<task>:<held>` (a stuck holder) and
 /// `waiting:check:<task>` (a check waiting in its pool). Other alerts name none.
 pub fn alert_task(line: &AlertLine) -> Option<String> {
-    let key = line.key.as_str();
+    key_task(&line.key)
+}
+
+/// The task an alert key names (see [`alert_task`]).
+fn key_task(key: &str) -> Option<String> {
     let task = if let Some(rest) = key.strip_prefix("waiting:check:") {
         rest
     } else if let Some(rest) = key.strip_prefix("stuck:") {
@@ -192,16 +196,23 @@ pub fn alert_task(line: &AlertLine) -> Option<String> {
 /// same alert always has the same signature.
 pub fn watcher_stop(row: &AlertRow) -> StopFacts {
     let line = &row.line;
+    let run = match &line.target {
+        Target::Run(id) => Some(id.as_str()),
+        _ => None,
+    };
+    alert_stop(run, &line.key, &line.watcher)
+}
+
+/// The stop of an alert of `watcher` with key `key`, about run `run`, as [`watcher_stop`] files
+/// it: what a heal of the same failure files too, so the two fold into one fix-queue item.
+pub fn alert_stop(run: Option<&str>, key: &str, watcher: &str) -> StopFacts {
     StopFacts {
-        run: match &line.target {
-            Target::Run(id) => Some(id.clone()),
-            _ => None,
-        },
+        run: run.map(str::to_string),
         workflow: None,
-        task: alert_task(line),
-        reason: line.key.clone(),
-        class: line.watcher.clone(),
-        source: StopSource::Watcher(line.watcher.clone()),
+        task: key_task(key),
+        reason: key.to_string(),
+        class: watcher.to_string(),
+        source: StopSource::Watcher(watcher.to_string()),
         evidence: None,
     }
 }

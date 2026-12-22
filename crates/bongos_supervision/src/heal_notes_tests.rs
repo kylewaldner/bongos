@@ -198,6 +198,7 @@ fn arm(mut fixture: Fixture) -> Armed {
             landing: landing.clone(),
             roll: fixture.roll.clone(),
             rerun: fixture.recorder.clone(),
+            budgets: fixture.budgets.clone(),
             enabled: Arc::new(|| true),
         },
         Arc::new(move || *now.lock().unwrap()),

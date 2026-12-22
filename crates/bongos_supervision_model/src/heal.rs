@@ -165,6 +165,11 @@ pub struct QueueItem {
     /// The text of the overrun line that triggered it, for an overrun heal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overrun_line: Option<String>,
+    /// The watcher of the alert that triggered it, so its heal files the stop the router files
+    /// for that alert even once the alert's row is gone. Absent on items queued before it was
+    /// recorded and on `heal: now`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watcher: Option<String>,
 }
 
 /// Row `active/<workflow>`: the heal in progress.

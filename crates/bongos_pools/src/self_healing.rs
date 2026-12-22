@@ -6,12 +6,13 @@
 //! nothing else is written. The push stamps come from the queues' own clock.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bongos_hosted_model::SelfHealing;
-use bongos_hosted_model::healing::{Filed, StopFacts, StopSink};
+use bongos_hosted_model::healing::{Filed, HealBegin, HealBudget, HealClaim, StopFacts, StopSink};
 
 use crate::queue_links::Links;
-use crate::queues::{HealSeed, PushRefused, Pushed, Queues};
+use crate::queues::{HealBid, HealSeed, HealVerdict, PushRefused, Pushed, Queues};
 
 /// Who the sink pushes as.
 const FILED_BY: &str = "self-healing";
@@ -69,6 +70,12 @@ impl PoolsStopSink {
     /// Files `stop`: one push, folded into the live item of its signature when there is one. On a
     /// remote authority the push is one swap, so a loser of the swap folds into the winner's item.
     pub async fn file_stop(&self, stop: &StopFacts) -> Result<Filed, String> {
+        let pushed = self.push(stop, None).await?;
+        Ok(self.filed(&pushed, stop.person_must_act().is_some()))
+    }
+
+    /// The push that files `stop`, beginning the heal `heal` in its write when given.
+    async fn push(&self, stop: &StopFacts, heal: Option<HealBid<'_>>) -> Result<Pushed, String> {
         let declared = self
             .queues
             .dedupe_field(&self.queue)
@@ -86,19 +93,18 @@ impl PoolsStopSink {
             depth: STOP_DEPTH,
             person,
         };
-        let pushed = self
-            .queues
-            .push_shared_seeded(
+        self.queues
+            .push_shared_bidding(
                 &self.queue,
                 Self::fields(stop),
                 None,
                 links,
                 FILED_BY,
                 Some(seed),
+                heal,
             )
             .await
-            .map_err(|refused: PushRefused| refused.to_string())?;
-        Ok(self.filed(&pushed, person.is_some()))
+            .map_err(|refused: PushRefused| refused.to_string())
     }
 
     fn filed(&self, pushed: &Pushed, person: bool) -> Filed {
@@ -134,4 +140,142 @@ pub fn stop_sink_for(
     }
     PoolsStopSink::from_settings(queues()?, settings)
         .map(|sink| Box::new(sink) as Box<dyn StopSink + Send>)
+}
+
+/// Where a [`PoolsHealBudget`] reads the project's [`Queues`] from: asked again on every begin
+/// and end, so a remote authority opened (or closed) since the budget was made is the one written
+/// to. `None` while the queues are not ready.
+pub type QueuesSource = Arc<dyn Fn() -> Option<Queues> + Send + Sync>;
+
+/// The bound on the heals of a stop, kept on its item of the fix queue: [`HealBudget`] over the
+/// project's [`Queues`] for the queue `[self_healing] queue` names, with `[self_healing]
+/// max_heals`. A begin is the stop sink's push with the heal's count and claim in its one write
+/// (a local transaction, or one swap of the queue's record decided again after a lost swap), so
+/// every engine over the same queues counts the same heals.
+///
+/// The queues, and with them the engine a claim is made for ([`heal_engine`]), are read from the
+/// source on every call. An end takes the queue from the claim's item and the engine from the
+/// claim, so a claim begun under other settings (another queue, self-healing turned off since)
+/// still ends.
+pub struct PoolsHealBudget {
+    queues: QueuesSource,
+    settings: SelfHealing,
+}
+
+impl PoolsHealBudget {
+    /// A budget under `settings` over the queues `queues` gives.
+    pub fn new(queues: QueuesSource, settings: SelfHealing) -> PoolsHealBudget {
+        PoolsHealBudget { queues, settings }
+    }
+
+    fn queues(&self) -> Result<Queues, String> {
+        (self.queues)().ok_or_else(|| "the fix queue is not ready".to_string())
+    }
+
+    /// Files `stop` and, in the same write, counts a heal on its item and claims the item for
+    /// this engine while fewer than `max_heals` heals were counted and nobody holds it. Refused
+    /// while self-healing is off or names no queue.
+    pub async fn begin(&self, stop: &StopFacts) -> Result<HealBegin, String> {
+        let queue = match (&self.settings.queue, self.settings.enabled) {
+            (Some(queue), true) => queue.clone(),
+            _ => return Err("self-healing is off".to_string()),
+        };
+        let queues = self.queues()?;
+        let engine = heal_engine(&queues);
+        let sink = PoolsStopSink::new(queues, queue, self.settings.stops_kept);
+        let run = format!("heal-{}", bongos_work_model::new_id());
+        let bid = HealBid {
+            engine: &engine,
+            run: &run,
+            max_heals: self.settings.max_heals,
+        };
+        let pushed = sink.push(stop, Some(bid)).await?;
+        let item = &pushed.item;
+        let name = format!("{}#{}", item.queue, item.seq);
+        let heals = item.healing.as_ref().map_or(0, |healing| healing.heals);
+        Ok(match bid.verdict_of(item) {
+            HealVerdict::Allowed => HealBegin::Allowed {
+                item: name,
+                heals,
+                engine,
+                run,
+            },
+            HealVerdict::Spent => HealBegin::Spent { item: name, heals },
+            HealVerdict::Held => HealBegin::Held { item: name, heals },
+        })
+    }
+
+    /// Ends the heal claim `claim` names (its item `queue#seq`, its engine, its run id): done when
+    /// `healed`, else open again for the fix workflow. An item that no longer holds that claim
+    /// (ended already, or claimed again by a later heal of the same engine) is left as it is.
+    pub async fn end(&self, claim: &HealClaim, healed: bool) -> Result<(), String> {
+        let (queue, seq) = claim
+            .item
+            .rsplit_once('#')
+            .and_then(|(queue, seq)| Some((queue, seq.parse::<u64>().ok()?)))
+            .filter(|(queue, _)| !queue.is_empty())
+            .ok_or_else(|| format!("{} is not a queue item", claim.item))?;
+        self.queues()?
+            .end_heal(queue, seq, &claim.engine, &claim.run, healed)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(())
+    }
+
+    /// The claims heals on this engine hold now in the queue the settings name; none when they
+    /// name no queue.
+    pub async fn claims(&self) -> Result<Vec<HealClaim>, String> {
+        let Some(queue) = &self.settings.queue else {
+            return Ok(Vec::new());
+        };
+        let queues = self.queues()?;
+        let engine = heal_engine(&queues);
+        let items = queues
+            .heal_claims(queue, &engine)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(items
+            .into_iter()
+            .map(|item| HealClaim {
+                item: format!("{}#{}", item.queue, item.seq),
+                engine: engine.clone(),
+                run: item.claim.map(|claim| claim.run).unwrap_or_default(),
+            })
+            .collect())
+    }
+}
+
+/// Blocks until the queue is written, so a caller must not invoke it on the UI thread when the
+/// queue is on a remote authority.
+impl HealBudget for PoolsHealBudget {
+    fn begin_heal(&mut self, stop: &StopFacts) -> Result<HealBegin, String> {
+        smol::block_on(self.begin(stop))
+    }
+
+    fn end_heal(&mut self, claim: &HealClaim, healed: bool) -> Result<(), String> {
+        smol::block_on(self.end(claim, healed))
+    }
+
+    fn heal_claims(&mut self) -> Result<Vec<HealClaim>, String> {
+        smol::block_on(self.claims())
+    }
+}
+
+/// The engine a project's heal claims are made for: the remote authority's engine id while the
+/// queues are on one, else this process (one writer holds a local store).
+pub fn heal_engine(queues: &Queues) -> String {
+    queues
+        .remote_engine()
+        .unwrap_or_else(|| LOCAL_ENGINE.to_string())
+}
+
+/// The engine of heal claims on a local store.
+pub const LOCAL_ENGINE: &str = "local";
+
+/// The budget heals are bounded by under `settings`, over the queues `queues` gives on each call.
+/// It is made whether or not self-healing is on, so a claim begun before it was turned off still
+/// ends; its begins are refused while it is off. `Send`, so a heal coordinator on a thread of its
+/// own can begin and end heals through it.
+pub fn heal_budget_for(settings: &SelfHealing, queues: QueuesSource) -> Box<dyn HealBudget + Send> {
+    Box::new(PoolsHealBudget::new(queues, settings.clone()))
 }

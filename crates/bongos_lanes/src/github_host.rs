@@ -388,6 +388,21 @@ pub type StopSinkFactory = Rc<
     ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
 >;
 
+/// Builds the bound on the heals of a stop, kept with the stop's fix-queue item, for the project
+/// with id `project` under its `[self_healing]` table (the pools crate, which sits above this one,
+/// owns the queues); `None` while the queues cannot be reached from this process. It is made
+/// whether or not self-healing is on, so a heal claim begun before it was turned off still ends;
+/// the heal coordinator begins heals through it only while self-healing is on, and otherwise
+/// bounds heals by its own count only. The budget is `Send`: the coordinator begins and ends
+/// heals through it on a thread of its own.
+pub type HealBudgetFactory = Rc<
+    dyn Fn(
+        &str,
+        &bongos_hosted_model::SelfHealing,
+        &mut App,
+    ) -> Option<Box<dyn bongos_hosted_model::healing::HealBudget + Send>>,
+>;
+
 /// Answers whether a heal is in flight for any of `runs` (the runs of one lane) of the project
 /// with id `project` (the supervision crate, which sits above this one, holds the heal
 /// coordinators). Asked only while self-healing is on.
@@ -402,6 +417,7 @@ struct HostedHooks {
     pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
     stop_sink: Option<StopSinkFactory>,
+    heal_budget: Option<HealBudgetFactory>,
     healing_probe: Option<HealingProbe>,
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
@@ -458,6 +474,23 @@ pub fn stop_sink(
     cx: &mut App,
 ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>> {
     let factory = cx.default_global::<HostedHooks>().stop_sink.clone()?;
+    factory(project, settings, cx)
+}
+
+/// Sets what builds the bound on the heals of a stop (the pools crate, which sits above this one,
+/// keeps it on the stop's item of the fix queue).
+pub fn set_heal_budget(factory: HealBudgetFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().heal_budget = Some(factory);
+}
+
+/// The bound on the heals of `project`'s stops under `settings`, on or off (see
+/// [`HealBudgetFactory`]), or `None` when none is set or the queues cannot be reached.
+pub fn heal_budget(
+    project: &str,
+    settings: &bongos_hosted_model::SelfHealing,
+    cx: &mut App,
+) -> Option<Box<dyn bongos_hosted_model::healing::HealBudget + Send>> {
+    let factory = cx.default_global::<HostedHooks>().heal_budget.clone()?;
     factory(project, settings, cx)
 }
 
