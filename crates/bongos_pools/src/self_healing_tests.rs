@@ -1,4 +1,4 @@
-//! The fix-queue sink over real queues: locally in a state store, and on a remote authority kept
+//! The fix-queue sink and the heal budget over real queues: locally in a state store, and on a remote authority kept
 //! in memory. The clock is the queues' injected one; nothing sleeps, and each test has its own
 //! store.
 
@@ -6,8 +6,10 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bongos_hosted_model::SelfHealing;
-use bongos_hosted_model::healing::{Filed, HealthStop, StopFacts, StopSink, StopSource};
-use bongos_pools_model::{Item, LinkKind, QUEUES_NAMESPACE, seq_key};
+use bongos_hosted_model::healing::{
+    Filed, HealBegin, HealBudget, HealthStop, StopFacts, StopSink, StopSource,
+};
+use bongos_pools_model::{ClaimBy, Item, ItemState, LinkKind, QUEUES_NAMESPACE, seq_key};
 use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::authority::RetryPolicy;
 use gpui::TestAppContext;
@@ -17,7 +19,9 @@ use crate::queues::{Queues, QueuesParts, RemoteQueues};
 use crate::queues_tests::{NOW, book, clock, items};
 use crate::remote_queues::{QueueRecord, RemoteQueueStore, queue_key};
 use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
-use crate::self_healing::{DEDUPE_REQUIRED, PoolsStopSink, stop_sink_for};
+use crate::self_healing::{
+    DEDUPE_REQUIRED, PoolsHealBudget, PoolsStopSink, heal_budget_for, stop_sink_for,
+};
 
 /// A fix queue de-duplicating on `signature`, with the fields a stop is filed with.
 const FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { run = { type = \"text\", optional = true }, workflow = { type = \"text\", optional = true }, task = { type = \"text\", optional = true }, reason = { type = \"text\" }, class = { type = \"text\" }, signature = { type = \"text\" }, evidence = { type = \"text\", optional = true } }\ndedupe = \"signature\"\n";
@@ -379,4 +383,261 @@ async fn two_filers_of_one_signature_fold_into_one_item(cx: &mut TestAppContext)
         "nothing went to the local stores"
     );
     assert!(items(&laptop_bench.writer).is_empty());
+}
+
+fn budget(queues: Queues, engine: &str) -> PoolsHealBudget {
+    PoolsHealBudget::new(queues, "fixes", 20, 2, engine)
+}
+
+fn allowed(item: &str, heals: u32) -> HealBegin {
+    HealBegin::Allowed {
+        item: item.to_string(),
+        heals,
+    }
+}
+
+// The first heal of a stop files its item with one stop and one heal, claimed for the engine by
+// a heal, in the one push: no other write is needed for the claim.
+#[gpui::test]
+async fn the_first_heal_files_the_item_with_one_heal_and_claims_it(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let mut desk = budget(local_queues(&bench.writer, FIXES), "desk");
+
+    let begun = desk
+        .begin_heal(&stop("run-1", Some("t1"), "build failed"))
+        .unwrap();
+
+    assert_eq!(begun, allowed("fixes#1", 1));
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1);
+    let healing = stored[0].healing.as_ref().unwrap();
+    assert_eq!((healing.count, healing.heals, healing.depth), (1, 1, 1));
+    assert_eq!(stored[0].state, ItemState::Claimed);
+    assert_eq!(
+        stored[0].claim.as_ref().unwrap().by,
+        ClaimBy::Heal("desk".to_string())
+    );
+    assert!(
+        !stored[0].is_takeable(),
+        "no lane takes an item a heal holds"
+    );
+}
+
+// With max_heals = 2 the third heal of one signature is spent: nothing is claimed or counted,
+// the stop is still filed, and the item stays open for the fix workflow.
+#[gpui::test]
+async fn the_third_heal_of_one_signature_is_spent(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let mut desk = budget(local_queues(&bench.writer, FIXES), "desk");
+    for heals in 1..=2 {
+        let begun = desk
+            .begin_heal(&stop(&format!("run-{heals}"), Some("t1"), "build failed"))
+            .unwrap();
+        assert_eq!(begun, allowed("fixes#1", heals));
+        desk.release("fixes#1").unwrap();
+    }
+
+    let third = desk
+        .begin_heal(&stop("run-3", Some("t1"), "build failed"))
+        .unwrap();
+
+    assert_eq!(
+        third,
+        HealBegin::Spent {
+            item: "fixes#1".to_string(),
+            heals: 2
+        }
+    );
+    let stored = items(&bench.writer);
+    let healing = stored[0].healing.as_ref().unwrap();
+    assert_eq!((healing.count, healing.heals), (3, 2), "the stop is filed");
+    assert!(stored[0].is_takeable(), "the fix workflow takes it");
+}
+
+// A second engine over the same queue store continues the count: the first engine's heal counted
+// on the item, so the second gets the last heal and a third begin is spent.
+#[gpui::test]
+async fn a_second_engine_continues_the_count(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let mut desk = budget(local_queues(&bench.writer, FIXES), "desk");
+    let mut laptop = budget(local_queues(&bench.writer, FIXES), "laptop");
+    desk.begin_heal(&stop("run-1", Some("t1"), "build failed"))
+        .unwrap();
+
+    let held = laptop
+        .begin_heal(&stop("run-2", Some("t1"), "build failed"))
+        .unwrap();
+    assert_eq!(
+        held,
+        HealBegin::Held {
+            item: "fixes#1".to_string(),
+            heals: 1
+        },
+        "the desk's heal holds the item"
+    );
+    laptop
+        .release("fixes#1")
+        .expect("releasing a claim another engine holds is a no-op");
+    assert_eq!(items(&bench.writer)[0].state, ItemState::Claimed);
+    desk.release("fixes#1").unwrap();
+
+    let second = laptop
+        .begin_heal(&stop("run-3", Some("t1"), "build failed"))
+        .unwrap();
+    assert_eq!(second, allowed("fixes#1", 2));
+    laptop.release("fixes#1").unwrap();
+    let third = desk
+        .begin_heal(&stop("run-4", Some("t1"), "build failed"))
+        .unwrap();
+    assert!(
+        matches!(third, HealBegin::Spent { heals: 2, .. }),
+        "{third:?}"
+    );
+}
+
+// A failed heal releases its claim: the item is open, unclaimed and not done, so the fix workflow
+// takes it; a heal that healed settles it as done.
+#[gpui::test]
+async fn release_leaves_the_item_open_and_settle_ends_it(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let mut desk = budget(local_queues(&bench.writer, FIXES), "desk");
+    desk.begin_heal(&stop("run-1", Some("t1"), "build failed"))
+        .unwrap();
+
+    desk.release("fixes#1").unwrap();
+    let released = items(&bench.writer).remove(0);
+    assert_eq!(released.state, ItemState::Open);
+    assert!(released.claim.is_none() && released.ended.is_none());
+    assert!(released.is_takeable());
+    assert_eq!(
+        released.healing.as_ref().unwrap().heals,
+        1,
+        "the heal stays counted"
+    );
+
+    desk.begin_heal(&stop("run-2", Some("t1"), "build failed"))
+        .unwrap();
+    desk.settle("fixes#1").unwrap();
+    let settled = items(&bench.writer).remove(0);
+    assert_eq!(settled.state, ItemState::Done);
+    assert!(settled.claim.is_none());
+    assert_eq!(settled.ended.as_ref().unwrap().why, "healed");
+    assert!(
+        desk.settle("fixes#2").is_ok(),
+        "no such claim: nothing written"
+    );
+    assert!(desk.release("other#1").is_err(), "an item of another queue");
+}
+
+// A failed begin files nothing new: a queue that does not de-duplicate on the signature refuses,
+// and no item or sequence is written.
+#[gpui::test]
+async fn a_failed_begin_files_nothing(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let mut plain = budget(local_queues(&bench.writer, PLAIN_FIXES), "desk");
+    let seq_before = seq_of(&bench.writer);
+
+    let error = plain
+        .begin_heal(&stop("run-1", Some("t1"), "build failed"))
+        .unwrap_err();
+
+    assert_eq!(error, DEDUPE_REQUIRED);
+    assert!(items(&bench.writer).is_empty());
+    assert_eq!(seq_of(&bench.writer), seq_before);
+}
+
+// While self-healing is off there is no budget, and the queues are not asked for; on, the budget
+// takes `max_heals` from the settings.
+#[gpui::test]
+async fn the_budget_follows_the_settings(_cx: &mut TestAppContext) {
+    assert!(heal_budget_for(&SelfHealing::default(), || panic!("not asked")).is_none());
+    let bench = bench();
+    let mut on = SelfHealing::on_for_tests("fixes");
+    on.max_heals = 1;
+    let mut budget = heal_budget_for(&on, || Some(local_queues(&bench.writer, FIXES)))
+        .expect("a budget while self-healing is on");
+    assert_eq!(
+        budget
+            .begin_heal(&stop("run-1", Some("t1"), "build failed"))
+            .unwrap(),
+        allowed("fixes#1", 1)
+    );
+    budget.release("fixes#1").unwrap();
+    assert!(matches!(
+        budget
+            .begin_heal(&stop("run-2", Some("t1"), "build failed"))
+            .unwrap(),
+        HealBegin::Spent { heals: 1, .. }
+    ));
+    assert!(heal_budget_for(&on, || None).is_none());
+}
+
+// Two engines on a remote authority racing for the last heal: the desk's swap lands first and
+// gets it; the laptop's swap is lost, decided again on the new read, and is spent. Only one
+// heal is counted past the first.
+#[gpui::test]
+async fn two_engines_never_both_get_the_last_heal(cx: &mut TestAppContext) {
+    let desk_bench = bench();
+    let laptop_bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    let clock_of = Clock::new();
+    let desk = budget(
+        remote_queues(&desk_bench.writer, &remote, "desk", &clock_of),
+        "desk",
+    );
+    let laptop = Arc::new(budget(
+        remote_queues(&laptop_bench.writer, &remote, "laptop", &clock_of),
+        "laptop",
+    ));
+    let first = desk
+        .begin(&stop("run-1", Some("t1"), "build failed"))
+        .await
+        .unwrap();
+    assert_eq!(first, allowed("fixes#1", 1));
+    desk.end("fixes#1", false).await.unwrap();
+
+    let open = remote.gate_next_swap(&cx.background_executor);
+    let racing = cx.foreground_executor().spawn({
+        let laptop = laptop.clone();
+        async move {
+            laptop
+                .begin(&stop("run-laptop", Some("t1"), "build failed"))
+                .await
+        }
+    });
+    cx.run_until_parked();
+    let from_desk = desk
+        .begin(&stop("run-desk", Some("t1"), "build failed"))
+        .await
+        .unwrap();
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    let from_laptop = racing.await.unwrap();
+
+    assert_eq!(remote.lost_swaps(), 1);
+    assert_eq!(from_desk, allowed("fixes#1", 2));
+    assert!(
+        matches!(from_laptop, HealBegin::Spent { heals: 2, .. }),
+        "{from_laptop:?}"
+    );
+    let record = record(&remote);
+    assert_eq!(record.items.len(), 1);
+    let item = &record.items[0];
+    assert_eq!(item.item.healing.as_ref().unwrap().heals, 2);
+    assert_eq!(
+        item.item.healing.as_ref().unwrap().count,
+        3,
+        "every stop is filed"
+    );
+    assert_eq!(
+        item.holder.as_ref().map(|engine| engine.as_str()),
+        Some("desk")
+    );
+
+    // The desk's heal fails: the item is open on the remote again, held by nobody.
+    desk.end("fixes#1", false).await.unwrap();
+    let record = self::record(&remote);
+    assert!(record.items[0].holder.is_none());
+    assert_eq!(record.items[0].item.state, ItemState::Open);
+    assert!(record.items[0].item.claim.is_none());
 }

@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, Result, anyhow};
 use bongos_lanes::remote_claims::release_held;
 use bongos_lanes_model::TaskId;
-use bongos_pools_model::{Claim, ClaimBy, Item, ItemState, LinkKind, Stamp};
+use bongos_pools_model::{Claim, ClaimBy, Ended, Item, ItemState, LinkKind, Stamp};
 use bongos_project_repo::{
     Decision, Fresh, RecordWrite, RetryWaiter, SharedState, SwapOutcome, swap_with_retry,
 };
@@ -38,7 +38,7 @@ use bongos_project_repo_model::authority::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::queues::{Dedupe, Pushed};
+use crate::queues::{Dedupe, HealVerdict, Pushed, end_heal_claim, heal_claimed_by};
 use crate::remote_ledgers::{LedgerWatch, ledger_key};
 use crate::triggers::stamp;
 
@@ -366,6 +366,12 @@ impl RemoteQueueStore {
             {
                 link(&mut folded, &items, &item.pushed)?;
                 dedupe.add_stop(&mut folded, &item.fields, &item.pushed.at);
+                if let Some(bid) = dedupe.heal
+                    && bid.judge(&mut folded, remote.holder.is_some(), &item.pushed.at)
+                        == HealVerdict::Allowed
+                {
+                    remote.holder = Some(self.engine.clone());
+                }
                 remote.item = folded.clone();
                 return Ok(Some(Pushed {
                     item: folded,
@@ -374,11 +380,17 @@ impl RemoteQueueStore {
             }
             let added = item.pushed.clone();
             link(&mut item, &items, &added)?;
+            let mut holder = None;
             if let Some(dedupe) = folds {
                 dedupe.first_stop(&mut item);
+                if let Some(bid) = dedupe.heal
+                    && bid.judge(&mut item, false, &added.at) == HealVerdict::Allowed
+                {
+                    holder = Some(self.engine.clone());
+                }
             }
             record.items.push(RemoteItem {
-                holder: None,
+                holder,
                 item: item.clone(),
             });
             Ok(Some(Pushed {
@@ -576,6 +588,38 @@ impl RemoteQueueStore {
         };
         self.release_held_tasks(&released).await;
         Ok(true)
+    }
+
+    /// Ends the heal claim this engine holds on item `seq` of `queue` (claimed by a heal on
+    /// `engine`), in one swap of the record read: `done` makes the item done (`ended` by `by`
+    /// with `why`) and releases the tasks it held, otherwise it is open again for the fix
+    /// workflow. Stops other engines folded in since the claim are kept. Answers the item as
+    /// written, `None` when this engine holds no such claim (ended already), with nothing written.
+    pub async fn end_heal(
+        &self,
+        queue: &str,
+        seq: u64,
+        engine: &str,
+        done: Option<Ended>,
+    ) -> Result<Option<Item>> {
+        let ended = self
+            .change(queue, "ending a heal of", |record| {
+                let Some(remote) = record.items.iter_mut().find(|remote| {
+                    remote.item.seq == seq
+                        && remote.holder.as_ref() == Some(&self.engine)
+                        && heal_claimed_by(&remote.item, engine)
+                }) else {
+                    return Ok(None);
+                };
+                remote.holder = None;
+                end_heal_claim(&mut remote.item, done.clone());
+                Ok(Some(remote.item.clone()))
+            })
+            .await?;
+        if let Some(item) = &ended {
+            self.release_held_tasks(item).await;
+        }
+        Ok(ended)
     }
 
     /// Releases each task that the fix `item` held halted while it worked on it, now that the item
