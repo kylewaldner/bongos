@@ -289,20 +289,24 @@ fn check_item_inputs<'a>(
 }
 
 /// Refuses each source of a trigger's `inputs` or push `fields` that a trigger cannot set: a
-/// trigger sets `literal:<text>`, on a queue `item.<field>` and on a push `push.sha`; a task or todo source would
-/// silently fall back to the workflow's own.
+/// trigger sets `literal:<text>`, on a queue `item.<field>`, on a push `push.sha` and on a halt or
+/// alert the `run.*` fields of the stop; a task or todo source would silently fall back to the
+/// workflow's own.
+#[allow(clippy::too_many_arguments)]
 fn check_trigger_sources(
     trigger: &str,
     what: &str,
     sources: &BTreeMap<String, String>,
     on_push: bool,
+    on_stop: bool,
     file: &str,
     line: usize,
     out: &mut Vec<Problem>,
 ) {
     for (name, source) in sources {
         let tip = on_push && source == crate::triggers::PUSH_SHA_SOURCE;
-        if tip || source.starts_with("literal:") || item_field(source).is_some() {
+        let stop = on_stop && bongos_pools_model::decl::RUN_SOURCES.contains(&source.as_str());
+        if tip || stop || source.starts_with("literal:") || item_field(source).is_some() {
             continue;
         }
         out.push(problem(
@@ -564,6 +568,7 @@ fn check_trigger(
     let name = trigger.name.as_str();
     let mut on_queue = None;
     let on_push = matches!(trigger.on, On::Push { .. });
+    let on_stop = matches!(trigger.on, On::Halt | On::Alert { .. });
     match &trigger.on {
         On::Queue { queue, consume } => {
             on_queue = queues
@@ -590,6 +595,7 @@ fn check_trigger(
                 "field",
                 fields,
                 on_push,
+                on_stop,
                 TRIGGERS_FILE,
                 action_line,
                 out,
@@ -625,6 +631,7 @@ fn check_trigger(
                 "input",
                 inputs,
                 on_push,
+                on_stop,
                 TRIGGERS_FILE,
                 action_line,
                 out,

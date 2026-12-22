@@ -278,6 +278,40 @@ impl GiveBackSeams for Fake {
         self.calls.push("dispatch".to_string());
         Ok(())
     }
+
+    fn halted_unheld(&mut self, task: &str) -> Result<bool, String> {
+        self.calls.push(format!("halted unheld {task}"));
+        Ok(self.record.as_ref().is_some_and(|record| {
+            record.owner.is_none()
+                && record.halted
+                && record.note.as_ref().is_none_or(|note| note.held_by.is_none())
+        }))
+    }
+
+    fn hold(&mut self, task: &str, item: &str) -> Result<bool, String> {
+        let Some(record) = self
+            .record
+            .as_mut()
+            .filter(|record| record.owner.is_none() && record.halted)
+        else {
+            return Ok(false);
+        };
+        self.calls.push(format!("hold {task} {item}"));
+        let note = record.note.get_or_insert_with(|| HostedNote {
+            attempts: 0,
+            class: EndClass::RunnerLost,
+            tree: String::new(),
+            cancels: 0,
+            held_by: None,
+            ending: None,
+        });
+        note.held_by = Some(item.to_string());
+        note.ending = Some(Ending::FixQueued {
+            item: item.to_string(),
+        });
+        self.writes.push(format!("task {task}"));
+        Ok(true)
+    }
 }
 
 fn request(caller: Caller, outcome: JobOutcome) -> GiveBackRequest {
@@ -902,6 +936,35 @@ fn healing_files_nothing_with_no_claim_or_a_failed_push() {
     assert_eq!(filings(&fake), 0);
     assert!(fake.writes.is_empty());
     assert_eq!(fake.record.unwrap().owner, Some(run("7", 1)));
+}
+
+#[test]
+fn healing_a_task_the_lane_already_kept_halted_is_held_by_the_filed_item() {
+    // The lane halted and released its claim kept halted before the give-back read it.
+    let mut fake = healing(halt_facts());
+    {
+        let record = fake.record.as_mut().unwrap();
+        record.owner = None;
+        record.halted = true;
+    }
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    let item = "fixes#1".to_string();
+    assert_eq!(
+        done.released,
+        Some((TASK.to_string(), Release::HeldByFix { item: item.clone() }))
+    );
+    assert_eq!(filings(&fake), 1);
+    let note = fake.record.clone().unwrap().note.unwrap();
+    assert_eq!(note.held_by, Some(item.clone()));
+    assert_eq!(note.ending, Some(Ending::FixQueued { item }));
+    assert!(index(&fake, "file stop") < index(&fake, "hold t1 fixes#1"));
+    assert!(done.refreshed && done.dispatched);
+    // A second give-back finds the task held already: nothing more is filed or written.
+    let writes = fake.writes.len();
+    let again = give_back(&mut fake, &request(Caller::End, JobOutcome::Halted)).unwrap();
+    assert_eq!(again.released, None);
+    assert_eq!(filings(&fake), 1);
+    assert_eq!(fake.writes.len(), writes);
 }
 
 #[test]

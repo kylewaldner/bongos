@@ -732,6 +732,26 @@ action = { workflow = "triage report", task = "0193-task", inputs = { goal = "pu
 }
 
 #[test]
+fn a_halt_or_alert_trigger_may_push_the_run_fields_of_the_stop() {
+    let triggers = r#"schema = 1
+[[trigger]]
+name = "on-halt"
+on = "halt"
+action = { push = { queue = "reports", fields = { text = "run.failure" } } }
+
+[[trigger]]
+name = "starved"
+on = { alert = { watcher = "starved" } }
+action = { push = { queue = "fixes", fields = { test = "run.signature" } } }
+"#;
+    let inputs = ReferenceInputs {
+        triggers: triggers.to_string(),
+        ..base()
+    };
+    assert!(lines(&inputs).is_empty(), "{:?}", lines(&inputs));
+}
+
+#[test]
 fn the_declared_repositories_are_read_from_the_project_file() {
     use crate::references::{declared_repositories_in, read_inputs};
     let dir = tempfile::tempdir().unwrap();

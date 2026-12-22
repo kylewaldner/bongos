@@ -20,7 +20,9 @@
 //! ([`Filed::person`]): then the row becomes today's person row and gets today's person delivery,
 //! as the person route would have under the wake mode. The stop's signature is made of the
 //! alert's key and watcher, so a repeat of the same alert, or the same alert from two engines,
-//! folds into one item. A filing that fails leaves the row owed (`Shown`, `FixQueue`): it is not
+//! folds into one item. A halt alert of a run whose stop the engine read when the run failed
+//! ([`record_run_stop`]) files that stop instead, the one the hosted give-back files for the same
+//! halt, so the two fold into one item. A filing that fails leaves the row owed (`Shown`, `FixQueue`): it is not
 //! marked filed, and the router files it again on its next pass.
 
 use std::path::{Path, PathBuf};
@@ -191,9 +193,36 @@ fn key_task(key: &str) -> Option<String> {
     (!task.is_empty()).then(|| task.to_string())
 }
 
-/// The stop a fix-queue row files: from the alert's watcher, about its run (if it targets one)
-/// and the task its key names. The reason is the alert's key and the class its watcher, so the
-/// same alert always has the same signature.
+/// How many runs' halt stops [`record_run_stop`] keeps; the oldest run ids go first.
+const RUN_STOPS_KEPT: usize = 256;
+
+/// The stop each failed run ended on, as the engine read it when the run failed, by run id.
+static RUN_STOPS: Mutex<std::collections::BTreeMap<String, StopFacts>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// Records `stop`, the stop run `run` failed on as the hosted give-back reads it, so the halt
+/// alert of that run files the same stop ([`watcher_stop`]) and the two fold into one item.
+pub fn record_run_stop(run: &str, stop: StopFacts) {
+    let mut stops = RUN_STOPS.lock().unwrap_or_else(|error| error.into_inner());
+    stops.insert(run.to_string(), stop);
+    while stops.len() > RUN_STOPS_KEPT {
+        stops.pop_first();
+    }
+}
+
+fn run_stop(run: &str) -> Option<StopFacts> {
+    RUN_STOPS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(run)
+        .cloned()
+}
+
+/// The stop a fix-queue row files. A halt alert of a run whose stop was recorded
+/// ([`record_run_stop`]) files that stop, the hosted give-back's for the same halt; any other
+/// alert files the stop of its watcher, about its run (if it targets one) and the task its key
+/// names, its reason the alert's key and its class the watcher, so the same alert always has the
+/// same signature.
 pub fn watcher_stop(row: &AlertRow) -> StopFacts {
     let line = &row.line;
     let run = match &line.target {
@@ -206,6 +235,11 @@ pub fn watcher_stop(row: &AlertRow) -> StopFacts {
 /// The stop of an alert of `watcher` with key `key`, about run `run`, as [`watcher_stop`] files
 /// it: what a heal of the same failure files too, so the two fold into one fix-queue item.
 pub fn alert_stop(run: Option<&str>, key: &str, watcher: &str) -> StopFacts {
+    if watcher == bongos_supervision_model::router::HALT_WATCHER
+        && let Some(stop) = run.and_then(run_stop)
+    {
+        return stop;
+    }
     StopFacts {
         run: run.map(str::to_string),
         workflow: None,

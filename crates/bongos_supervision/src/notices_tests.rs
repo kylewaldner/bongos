@@ -1019,3 +1019,51 @@ fn an_automatic_end_fires_no_alert_trigger() {
     router.pass(epoch, T0 + 1000, false).unwrap();
     assert!(engine.queue.fired.lock().unwrap().is_empty());
 }
+
+// A halt alert and the hosted give-back of the same halt file one stop, so they fold into one
+// item. The run id is this test's own: the recorded stops are kept per process.
+#[test]
+fn a_halt_alert_files_the_stop_the_give_back_files_for_the_same_run() {
+    let run_id = "r-halt-and-give-back-fold";
+    let give_back = StopFacts {
+        run: Some(run_id.to_string()),
+        workflow: Some("lane".to_string()),
+        task: Some("t1".to_string()),
+        reason: "tests_failed".to_string(),
+        class: "task".to_string(),
+        source: StopSource::Halt,
+        evidence: Some(format!("hosted/evidence-{run_id}")),
+    };
+    crate::notices::record_run_stop(run_id, give_back.clone());
+    let row = AlertRow {
+        line: AlertLine {
+            to: To::Healer,
+            ..watcher_line(
+                1,
+                bongos_supervision_model::router::HALT_WATCHER,
+                "task:tests_failed:check",
+                run(run_id),
+            )
+        },
+        state: AlertState::Shown,
+        routed_to: RoutedTo::FixQueue,
+        at: T0,
+    };
+    assert_eq!(crate::notices::watcher_stop(&row), give_back);
+
+    let queue = FakeQueue::on();
+    crate::notices::file_alert(&*queue, "p", &row);
+    queue.file("p", &give_back).unwrap();
+    let items = queue.items();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].2.len(), 2);
+    // Another watcher's alert about the same run keeps its own stop.
+    let other = AlertRow {
+        line: watcher_line(2, "stuck-holder", "stuck:t1:pool-a", run(run_id)),
+        ..row
+    };
+    assert_eq!(
+        crate::notices::watcher_stop(&other).source,
+        StopSource::Watcher("stuck-holder".to_string())
+    );
+}

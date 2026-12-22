@@ -866,6 +866,10 @@ pub fn run_ended(run: &str, state: RunStatus, cx: &mut App) {
         return;
     };
     if let Some((key, text, at)) = &ended.failure {
+        // The halt alert files the stop the lane's give-back files for this run: one item.
+        if let Some(stop) = bongos_lanes::github_host::run_stop_facts(run, cx) {
+            crate::notices::record_run_stop(run, stop);
+        }
         participant.on_run_failed(&ended.project, run, key, text, *at, cx);
     }
     participant.on_job_ended(&ended.project, run, &ended.text, cx);

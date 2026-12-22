@@ -1885,6 +1885,92 @@ pub async fn release_held(
     Ok(written)
 }
 
+/// Whether `task`'s record is one nobody owns, kept halted and held by no fix item: what a lane
+/// that halted and was stopped leaves when it released its claim before the job's give-back read
+/// it (a fresh read).
+pub async fn halted_unheld(state: &dyn SharedState, task: &TaskId) -> Result<bool, StateError> {
+    let key = task_key(task).map_err(StateError::Denied)?;
+    let read = state
+        .read_fresh(std::slice::from_ref(&key))
+        .await
+        .map_err(state_error)?;
+    Ok(read
+        .get(&key)
+        .and_then(|record| toml::from_str::<TaskClaim>(&record.body).ok())
+        .is_some_and(|claim| halted_without_holder(&claim)))
+}
+
+fn halted_without_holder(claim: &TaskClaim) -> bool {
+    let halted = claim
+        .kept()
+        .is_some_and(|kept| kept.state == OwnerState::Halted);
+    halted && claim.note.as_ref().is_none_or(|note| note.held_by.is_none())
+}
+
+/// Holds `task`, already released kept halted, by the fix item `item` its stop was filed as: one
+/// swap of the task's ref at the version read writes the record's note naming `item` as its
+/// holder (and the stop's ending as a queued fix), everything else kept, so [`release_held`]
+/// frees it once `item` settles. A record that is absent, owned, not halted or held already is
+/// left alone. A lost swap reads again ([`swap_with_retry`]). Answers whether it was written.
+pub async fn hold_halted(
+    state: &dyn SharedState,
+    task: &TaskId,
+    item: &str,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<bool, StateError> {
+    let key = task_key(task).map_err(StateError::Denied)?;
+    let outcome = swap_with_retry(
+        state,
+        std::slice::from_ref(&key),
+        |fresh| {
+            let Some(record) = fresh.get(&key) else {
+                return Decision::GiveUp;
+            };
+            let Ok(current) = toml::from_str::<TaskClaim>(&record.body) else {
+                return Decision::GiveUp;
+            };
+            if !halted_without_holder(&current) {
+                return Decision::GiveUp;
+            }
+            let note = HostedNote {
+                held_by: Some(item.to_string()),
+                ending: Some(bongos_hosted_model::healing::Ending::FixQueued {
+                    item: item.to_string(),
+                }),
+                ..current.note.clone().unwrap_or(HostedNote {
+                    attempts: 0,
+                    class: bongos_hosted_model::note::EndClass::RunnerLost,
+                    tree: String::new(),
+                    cancels: 0,
+                    held_by: None,
+                    ending: None,
+                })
+            };
+            let next = TaskClaim {
+                note: Some(note),
+                ..current
+            };
+            match toml::to_string(&next) {
+                Ok(body) => Decision::Writes(vec![RecordWrite {
+                    key: key.clone(),
+                    expected: Some(record.version.clone()),
+                    body: Some(body),
+                }]),
+                Err(_) => Decision::GiveUp,
+            }
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    let written = matches!(outcome, SwapOutcome::Written(_));
+    if written {
+        log::info!("lanes: {task} kept halted is held by fix {item}");
+    }
+    Ok(written)
+}
+
 /// The results of `tree`'s tasks as their remote records carry them, by task id.
 pub fn tree_results(tree: &bongos_work_model::store::WorkTree) -> BTreeMap<String, ClaimResult> {
     tree.tasks()

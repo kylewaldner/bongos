@@ -266,6 +266,28 @@ impl Item {
             .filter(|task| !task.is_empty())
     }
 
+    /// The text `queue list` and the queue view show for the item's self-healing record
+    /// ([`Healing::text`]), led by the class and reason of its stop when its fields carry them
+    /// (a filed stop's `class` and `reason`). `None` for an item with no record.
+    pub fn healing_text(&self) -> Option<String> {
+        let healing = self.healing.as_ref()?;
+        let field = |name: &str| {
+            self.fields
+                .get(name)
+                .map(String::as_str)
+                .filter(|text| !text.is_empty())
+        };
+        let stop = match (field("class"), field("reason")) {
+            (Some(class), Some(reason)) => Some(format!("{class}: {reason}")),
+            (Some(only), None) | (None, Some(only)) => Some(only.to_string()),
+            (None, None) => None,
+        };
+        match (stop, healing.text()) {
+            (Some(stop), Some(text)) => Some(format!("{stop}; {text}")),
+            (stop, text) => stop.or(text),
+        }
+    }
+
     /// Whether a pull may take it: open, with no claim and no refused start.
     pub fn is_takeable(&self) -> bool {
         self.state == ItemState::Open

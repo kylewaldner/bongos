@@ -452,3 +452,20 @@ fn a_link_stopped_round_trips_and_is_omitted_when_false() {
     assert!(!back.before[1].stopped);
     assert_eq!(back, linked);
 }
+
+#[test]
+fn the_healing_text_of_an_item_leads_with_the_class_and_reason_of_its_stop() {
+    let mut held = healing_person_item();
+    let plain = held.healing.as_ref().unwrap().text().unwrap();
+    assert_eq!(held.healing_text(), Some(plain.clone()));
+    held.fields
+        .insert("class".to_string(), "task".to_string());
+    held.fields
+        .insert("reason".to_string(), "tests_failed".to_string());
+    assert_eq!(
+        held.healing_text(),
+        Some(format!("task: tests_failed; {plain}"))
+    );
+    held.healing = None;
+    assert_eq!(held.healing_text(), None);
+}

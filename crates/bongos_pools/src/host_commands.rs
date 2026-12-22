@@ -304,7 +304,7 @@ pub fn queue_items_doc_with(
                     value["text"] = json!(text);
                 }
             }
-            if let Some(healing) = item.healing.as_ref().and_then(|healing| healing.text()) {
+            if let Some(healing) = item.healing_text() {
                 let text = match value.get("text").and_then(Value::as_str) {
                     Some(text) => format!("{text}  {healing}"),
                     None => healing,

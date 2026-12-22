@@ -200,7 +200,7 @@ pub fn item_text(
     if let Some(reasons) = reasons.and_then(ItemReasons::text) {
         text.push_str(&format!("  {reasons}"));
     }
-    if let Some(healing) = item.healing.as_ref().and_then(|healing| healing.text()) {
+    if let Some(healing) = item.healing_text() {
         text.push_str(&format!("  {healing}"));
     }
     text

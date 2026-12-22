@@ -35,7 +35,7 @@ use crate::remote_claims::{
     claim, decide, give_back_earlier, held_claims, lane_holding, lane_key, recover, release,
     release_held, task_ended, task_key, write_progress,
 };
-use crate::remote_claims::{ClaimResult, publish_result, result_changes};
+use crate::remote_claims::{ClaimResult, halted_unheld, hold_halted, publish_result, result_changes};
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
 use crate::test_support::InstantWaiter;
@@ -4435,6 +4435,36 @@ async fn a_settled_fix_releases_its_halted_task_and_a_hosted_lane_takes_it(
         task_claim(&remote, "t1")
             .unwrap()
             .owned_by(&runner_engine(), &build(1))
+    );
+}
+
+#[gpui::test]
+async fn a_task_the_lane_kept_halted_is_held_by_its_fix_and_released_when_it_settles(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let before = held_halted(&remote, "t1", None);
+    assert_eq!(halted_unheld(&*remote, &task("t1")).await, Ok(true));
+    // Before the hold, the settling of the fix finds nothing to release.
+    assert_eq!(release_held_on(&remote, "t1", "fixes#1").await, Ok(false));
+
+    let waiter = InstantWaiter::default();
+    let held = hold_halted(&*remote, &task("t1"), "fixes#1", policy(), &waiter).await;
+    assert_eq!(held, Ok(true));
+    let record = task_claim(&remote, "t1").unwrap();
+    let note = record.note.clone().unwrap();
+    assert_eq!(note.held_by.as_deref(), Some("fixes#1"));
+    assert_eq!(record.result, before.result, "the result is kept");
+    assert_eq!(halted_unheld(&*remote, &task("t1")).await, Ok(false));
+    // Held already: a second hold writes nothing.
+    let again = hold_halted(&*remote, &task("t1"), "fixes#2", policy(), &waiter).await;
+    assert_eq!(again, Ok(false));
+
+    assert_eq!(release_held_on(&remote, "t1", "fixes#1").await, Ok(true));
+    let outcome = claim_on(&remote, &hosted(1, &["t1"], "r2")).await;
+    assert!(
+        matches!(&outcome, ClaimOutcome::Claimed { task: taken, .. } if taken == &task("t1")),
+        "{outcome:?}"
     );
 }
 

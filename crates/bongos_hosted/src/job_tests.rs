@@ -670,6 +670,31 @@ fn job_heal_a_healed_lane_goes_back_to_work_and_the_job_ends_at_rest() {
 }
 
 #[test]
+fn job_heal_in_flight_is_not_stopped_at_stop_new_work_minutes() {
+    // stop_new_work is one minute in; the heal runs until the five-minute wait passes.
+    let mut host = FakeHost {
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Ok(status("halted", None)),
+        ]),
+        timing: Some((30, 1)),
+        heal_wait_minutes: Some(5),
+        healing: VecDeque::from([Ok(true)]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    let stops: Vec<&String> = log
+        .iter()
+        .filter(|line| line.contains("lanes stop sent"))
+        .collect();
+    assert_eq!(stops.len(), 1, "{log:#?}");
+    assert!(stops[0].ends_with("the lane halted"), "{log:#?}");
+    assert!(clock.now() >= Duration::from_secs(302), "{:?}", clock.now());
+}
+
+#[test]
 fn job_heal_past_the_heal_wait_gives_the_lane_back_halted() {
     let mut host = FakeHost {
         statuses: VecDeque::from([

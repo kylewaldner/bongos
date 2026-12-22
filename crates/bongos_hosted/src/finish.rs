@@ -18,7 +18,9 @@
 //!    keeps the task halted; a succeeded task clears the note. With self-healing on, the stop of
 //!    a halted or deferred job is first filed in the fix queue, and the halted claim is then held
 //!    by the filed item ([`Release::HeldByFix`]); a stop that cannot be filed is reported and the
-//!    task is kept halted as with self-healing off.
+//!    task is kept halted as with self-healing off. A lane that halted and released its claim
+//!    kept halted before the give-back read it has its stop filed the same way, and the filed
+//!    item then holds the released record ([`GiveBackSeams::hold`]).
 //!    A give-back for a cancel (class `Cancelled`) then deletes the cancel record it honored,
 //!    `hosted/cancel-<run id>`; one that cannot is reported, and the record is left for the
 //!    next give-back or the dispatcher's pass.
@@ -192,6 +194,17 @@ pub trait GiveBackSeams {
     fn file_stop(&mut self, _facts: &StopFacts) -> Result<Filed, String> {
         Err("no stop sink".to_string())
     }
+    /// Whether `task`'s record is one nobody owns, kept halted and held by no item: the lane
+    /// halted and released its claim itself before the give-back read it (a fresh read). By
+    /// default it is not.
+    fn halted_unheld(&mut self, _task: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Holds `task`, already released kept halted, by the fix item `item`, in one swap; whether
+    /// the record was written. Only called after [`GiveBackSeams::halted_unheld`] said yes.
+    fn hold(&mut self, _task: &str, _item: &str) -> Result<bool, String> {
+        Ok(false)
+    }
 }
 
 /// What a give-back did.
@@ -340,6 +353,33 @@ fn held_by_fix(task: &str, seams: &mut dyn GiveBackSeams, notes: &mut Vec<String
     }
 }
 
+/// The hold of a halted or deferred job's task the lane already released kept halted: the first
+/// of `tasks` whose record is kept halted with no holder has its stop filed and is held by the
+/// filed item. A remote error is reported in the notes; the claim is gone either way.
+fn hold_released(seams: &mut dyn GiveBackSeams, tasks: &[String], done: &mut GaveBack) {
+    for task in tasks {
+        match seams.halted_unheld(task) {
+            Ok(true) => {}
+            Ok(false) => continue,
+            Err(error) => {
+                done.notes
+                    .push(format!("the halted task {task} could not be read: {error}"));
+                continue;
+            }
+        }
+        if let Release::HeldByFix { item } = held_by_fix(task, seams, &mut done.notes) {
+            match seams.hold(task, &item) {
+                Ok(true) => done.released = Some((task.clone(), Release::HeldByFix { item })),
+                Ok(false) => {}
+                Err(error) => done.notes.push(format!(
+                    "the halted task {task} was not held by {item}: {error}"
+                )),
+            }
+        }
+        return;
+    }
+}
+
 /// The class a job's end sets before it cancels its live run at the deadline: the claim's
 /// release, whoever makes it (the dispatcher's own, once the cancelled job ended), writes the
 /// note of `class`. Answers the task it was set for.
@@ -430,6 +470,12 @@ pub fn give_back(
         {
             done.released = Some((held.task.clone(), release));
         }
+    } else if request.caller != Caller::Start
+        && matches!(request.outcome, JobOutcome::Halted | JobOutcome::Deferred)
+    {
+        // The lane halted and released its claim kept halted before this read: its stop is
+        // filed all the same and the item holds the task, so its settling releases it.
+        hold_released(seams, &done.pushed.clone(), &mut done);
     }
 
     // The cancel record this give-back honors goes with the claim, never before it: a release

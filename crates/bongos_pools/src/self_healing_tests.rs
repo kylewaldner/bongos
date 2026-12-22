@@ -257,6 +257,36 @@ async fn unattended_approvals_file_a_question_with_no_default_takeable(_cx: &mut
     assert!(!stored[0].is_takeable());
 }
 
+// A person-only stop folded into a live takeable item of the same signature marks that item as
+// the person's: no pull takes it any more, and a later plain stop does not clear the mark.
+#[gpui::test]
+async fn a_person_only_stop_folded_into_a_takeable_item_makes_it_not_takeable(
+    _cx: &mut TestAppContext,
+) {
+    let bench = bench();
+    let facts = deferred("question-with-no-default");
+    let mut attended = sink(&bench.writer).with_unattended_approvals(true);
+    assert!(!file(&mut attended, &facts).person);
+    assert!(items(&bench.writer)[0].is_takeable());
+
+    let mut unattended_off = sink(&bench.writer);
+    let filed = file(&mut unattended_off, &facts);
+    assert!(filed.person);
+    assert!(!filed.new, "folded into the item of the same signature");
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(
+        stored[0].healing.as_ref().unwrap().person.as_deref(),
+        Some("an approval, a gate or a question with no default")
+    );
+    assert!(!stored[0].is_takeable());
+
+    file(&mut attended, &facts);
+    let stored = items(&bench.writer);
+    assert!(stored[0].healing.as_ref().unwrap().person.is_some());
+    assert!(!stored[0].is_takeable());
+}
+
 // With unattended approvals on, a secret, a protected path, a hosted declaration and a gate wait
 // stay person-only; a third fix round is never person-only, on or off.
 #[gpui::test]

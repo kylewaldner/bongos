@@ -1322,9 +1322,16 @@ impl Dedupe<'_> {
     /// Adds the stop of a push with `fields`, pushed at `at`, to `into`, the item it folds into.
     /// The push's links are not merged here: they are resolved and checked against `into` itself
     /// first ([`add_links`]), so a self-link, a cycle or a state that takes no links is judged on
-    /// the item folded into.
+    /// the item folded into. A stop only a person can answer marks the item it folds into as
+    /// the person's, so no pull or heal takes it any more; a plain stop never clears that mark.
     pub(crate) fn add_stop(&self, into: &mut Item, fields: &BTreeMap<String, String>, at: &str) {
         bongos_pools_model::fold(into, fields, (&[], &[]), at, self.kept);
+        if let Some(why) = self.seed.and_then(|seed| seed.person) {
+            let healing = into.healing.get_or_insert_with(Default::default);
+            if healing.person.is_none() {
+                healing.person = Some(why.to_string());
+            }
+        }
     }
 
     /// Makes `pushed`, a new item, hold its push as its first stop when the push carries the

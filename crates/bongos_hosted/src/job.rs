@@ -611,8 +611,9 @@ fn watch(
                 None
             }
         };
+        // A heal in flight is the lane's own work, not new work: no stop while it lasts.
         let reason = reason.or_else(|| {
-            (now.saturating_sub(started) >= timing.stop_new_work)
+            (view != LaneView::Healing && now.saturating_sub(started) >= timing.stop_new_work)
                 .then_some("no new work after stop_new_work_minutes")
         });
         if let Some(reason) = reason

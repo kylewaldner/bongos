@@ -997,6 +997,21 @@ pub(crate) fn stop_facts_of(
     })
 }
 
+/// The facts of the stop run `run` of a task ended on, as the give-back of its lane reads them
+/// ([`stop_facts_of`]); `None` for a run of no task, an unknown run or one that did not stop.
+pub fn run_stop_facts(run: &str, cx: &App) -> Option<bongos_hosted_model::healing::StopFacts> {
+    let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
+    let lifecycle = engine.lifecycle();
+    let record = lifecycle.record(run)?;
+    let task = record.subject.task_id()?.to_string();
+    let last = LastRunRead {
+        run: run.to_string(),
+        workflow: record.workflow.clone(),
+        state: lifecycle.state(run)?,
+    };
+    stop_facts_of(&task, &last)
+}
+
 /// The newest run of each of `tasks` in the engine's lifecycle, read for the stop facts.
 fn last_runs_of(tasks: &[String], cx: &App) -> BTreeMap<String, LastRunRead> {
     let mut reads = BTreeMap::new();
@@ -1120,6 +1135,25 @@ impl GiveBackSeams for HostGiveBack {
             Some(sink) => sink.file(facts),
             None => Err("no stop sink".to_string()),
         }
+    }
+
+    fn halted_unheld(&mut self, task: &str) -> Result<bool, String> {
+        smol::block_on(crate::remote_claims::halted_unheld(
+            self.remote.state.as_ref(),
+            &bongos_lanes_model::TaskId::new(task.to_string()),
+        ))
+        .map_err(|error| error.to_string())
+    }
+
+    fn hold(&mut self, task: &str, item: &str) -> Result<bool, String> {
+        smol::block_on(crate::remote_claims::hold_halted(
+            self.remote.state.as_ref(),
+            &bongos_lanes_model::TaskId::new(task.to_string()),
+            item,
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())
     }
 
     fn local_tasks(&mut self) -> Vec<String> {
