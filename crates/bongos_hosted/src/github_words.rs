@@ -18,7 +18,9 @@ use bongos_project_repo_model::authority::RecordKey;
 
 use crate::dispatch::{PASS_RECORD, Records, VERIFY_RECORD, lane_key};
 use crate::fan_pass::{listed_fans, live as fan_live};
-use crate::requirements::{PresenceOptions, with_presence_options};
+use crate::requirements::PresenceOptions;
+use crate::requirements_api::{ApiLimits, checked_list};
+use crate::retry::SystemClock;
 
 /// What every verb says under local authority.
 pub const AUTHORITY_REFUSAL: &str =
@@ -265,7 +267,13 @@ fn parse_json_flag(verb: &str, args: &[String]) -> Result<bool, Refusal> {
 
 /// The requirements of the plan with their presence from the forge.
 pub fn requirements_list(loaded: &Loaded, forge: &dyn Forge) -> Vec<Requirement> {
-    let mut list = with_presence_options(&loaded.plan, forge, &loaded.options);
+    let mut list = checked_list(
+        &loaded.plan,
+        forge,
+        &loaded.options,
+        ApiLimits::default(),
+        &SystemClock::new(),
+    );
     mark_gate_rules(&mut list, &loaded.current_hash);
     for requirement in &mut list {
         if requirement.kind == Kind::Environment && requirement.presence == Presence::NotChecked {
