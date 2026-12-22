@@ -495,7 +495,7 @@
       "alt-shift-enter": "toast::RunAction",
       "cmd-shift-s": "workspace::SaveAs",
       "cmd-shift-n": "workspace::NewWindow",
-      "ctrl-`": "terminal_panel::Toggle",
+      "ctrl-`": "terminal::Toggle",
       "cmd-1": ["workspace::ActivatePane", 0],
       "cmd-2": ["workspace::ActivatePane", 1],
       "cmd-3": ["workspace::ActivatePane", 2],
@@ -1347,18 +1347,6 @@
       "g": "inbox::Refresh",
       "right": "inbox::FocusItem",
       "left": "inbox::FocusList",
-    },
-  },
-  {
-    // The item modal of the Inbox sidebar. Esc closes it through `menu::Cancel`.
-    "context": "InboxItemModal",
-    "bindings": {
-      "n": "inbox::Next",
-      "p": "inbox::Previous",
-      "a": "inbox::Accept",
-      "d": "inbox::Dismiss",
-      "f": "inbox::OpenFile",
-      "o": "inbox::OpenTarget",
     },
   },
   {

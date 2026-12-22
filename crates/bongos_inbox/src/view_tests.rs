@@ -409,51 +409,6 @@ async fn the_item_pane_shows_the_parsed_header_and_body(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
-async fn in_the_sidebar_ret_opens_the_modal_and_n_and_p_move_inside_it(cx: &mut TestAppContext) {
-    let (env, mut win) = setup(cx).await;
-    deliver(&env, "older", 10);
-    deliver(&env, "newer", 5);
-    env.wait_unread(cx, 2).await;
-    let view = open_view(&mut win);
-    view.update(&mut win.cx, |view, cx| view.set_layout(Layout::Sidebar, cx));
-    win.cx.run_until_parked();
-    assert!(!win.has_modal());
-
-    win.cx.dispatch_action(OpenItem);
-    env.wait_unread(cx, 1).await;
-    win.cx.run_until_parked();
-    assert!(win.has_modal(), "RET opens the modal");
-    assert!(
-        !item_focused(&mut win, &view),
-        "the split's pane stays unused"
-    );
-    assert_eq!(unread_flags(&win, &view), [false, true]);
-
-    // `n` shows the next item, which is then read.
-    win.cx.dispatch_action(Next);
-    env.wait_unread(cx, 0).await;
-    win.cx.run_until_parked();
-    assert_eq!(cursor_summary(&win, &view).as_deref(), Some("older"));
-    assert!(win.has_modal());
-    let shown = win.workspace.read_with(&win.cx, |workspace, cx| {
-        let modal = workspace.active_modal::<ItemModal>(cx).unwrap();
-        modal.read(cx).detail(cx).map(|detail| detail.title)
-    });
-    assert_eq!(shown.as_deref(), Some("older"));
-
-    // `p` goes back.
-    win.cx.dispatch_action(Previous);
-    win.cx.run_until_parked();
-    assert_eq!(cursor_summary(&win, &view).as_deref(), Some("newer"));
-    assert!(win.has_modal());
-
-    win.cx.dispatch_action(menu::Cancel);
-    win.cx.run_until_parked();
-    assert!(!win.has_modal(), "Esc closes the modal");
-    assert!(is_focused(&mut win, &view), "the focus is back on the list");
-}
-
-#[gpui::test]
 async fn ret_then_u_at_once_leaves_the_item_unread(cx: &mut TestAppContext) {
     let (env, mut win) = setup(cx).await;
     let path = deliver(&env, "only", 5);

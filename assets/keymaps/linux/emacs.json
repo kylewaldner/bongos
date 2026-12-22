@@ -768,13 +768,6 @@
     },
   },
   {
-    "context": "InboxItemModal",
-    "bindings": {
-      "ctrl-n": "inbox::Next",
-      "ctrl-p": "inbox::Previous",
-    },
-  },
-  {
     // The compound emacs chords are sent to the pty as control bytes (ctrl-x is 0x18, ctrl-c 0x03,
     // ctrl-f 0x06, ctrl-s 0x13, ctrl-w 0x17), so a program running in the terminal receives them.
     "context": "Terminal",

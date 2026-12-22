@@ -1,7 +1,6 @@
 //! The keys of the Inbox: `C-c i` opens it under the Emacs base, the mode keys of the view (key
-//! context `InboxView`) and of the item modal (`InboxItemModal`) reach their actions in a real
-//! window, `n` typed in an editor is still text, and the palette lists the inbox's commands only
-//! while `inbox.enabled`.
+//! context `InboxView`) reach their actions in a real window, `n` typed in an editor is still
+//! text, and the palette lists the inbox's commands only while `inbox.enabled`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,7 +17,7 @@ use tempfile::TempDir;
 use util::path;
 use workspace::{MultiWorkspace, Workspace};
 
-use bongos_inbox::{Inbox, InboxDirs, InboxEvent, InboxState, InboxView, Layout};
+use bongos_inbox::{Inbox, InboxDirs, InboxEvent, InboxState, InboxView};
 use bongos_inbox_model::format::Item;
 use bongos_inbox_model::maildir;
 
@@ -58,18 +57,8 @@ const EMACS_VIEW_KEYS: &[(&str, &str)] = &[
     ("ctrl-b", "inbox::FocusList"),
 ];
 
-const MODAL_KEYS: &[(&str, &str)] = &[
-    ("n", "inbox::Next"),
-    ("p", "inbox::Previous"),
-    ("a", "inbox::Accept"),
-    ("d", "inbox::Dismiss"),
-    ("o", "inbox::OpenTarget"),
-    ("escape", "menu::Cancel"),
-];
-
 const VIEW: [&str; 3] = ["Workspace", "Pane", "InboxView"];
 const ITEM_PANE: [&str; 4] = ["Workspace", "Pane", "InboxView", "InboxItem"];
-const MODAL: [&str; 3] = ["Workspace", "Modal", "InboxItemModal"];
 const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> Keymap {
@@ -109,7 +98,7 @@ fn runs(keymap: &Keymap, input: &str, contexts: &[&str], action: &str) -> bool {
 }
 
 #[gpui::test]
-async fn the_view_and_the_modal_resolve_their_keys_in_both_profiles(cx: &mut TestAppContext) {
+async fn the_view_resolves_its_keys_in_both_profiles(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for (paths, emacs_base) in [
         (&LINUX[..], true),
@@ -127,25 +116,12 @@ async fn the_view_and_the_modal_resolve_their_keys_in_both_profiles(cx: &mut Tes
                 );
             }
         }
-        for (input, action) in MODAL_KEYS {
-            assert!(
-                runs(&keymap, input, &MODAL, action),
-                "{profile}: {input} in the modal"
-            );
-        }
         // The Emacs keys come with the Emacs base only.
         for (input, action) in EMACS_VIEW_KEYS {
             assert_eq!(
                 runs(&keymap, input, &VIEW, action),
                 emacs_base,
                 "{profile}: {input}"
-            );
-        }
-        for (input, action) in [("ctrl-n", "inbox::Next"), ("ctrl-p", "inbox::Previous")] {
-            assert_eq!(
-                runs(&keymap, input, &MODAL, action),
-                emacs_base,
-                "{profile}: {input} in the modal"
             );
         }
         // The Inbox keys are the view's alone: an editor keeps its own.
@@ -343,13 +319,6 @@ impl World {
         self.cx
             .update(|window, cx| view.focus_handle(cx).is_focused(window))
     }
-
-    fn has_modal(&mut self) -> bool {
-        self.workspace
-            .update_in(&mut self.cx, |workspace, window, cx| {
-                workspace.has_active_modal(window, cx)
-            })
-    }
 }
 
 #[gpui::test]
@@ -444,30 +413,6 @@ async fn g_o_and_slash_are_bound_in_the_focused_view(cx: &mut TestAppContext) {
         });
         assert!(bound, "{key} runs {name} in the focused view");
     }
-}
-
-#[gpui::test]
-async fn n_p_and_escape_work_in_the_modal(cx: &mut TestAppContext) {
-    let mut world = world(&["newer", "older"], cx).await;
-    let view = world.open_view();
-    view.update(&mut world.cx, |view, cx| {
-        view.set_layout(Layout::Sidebar, cx)
-    });
-    world.cx.run_until_parked();
-    assert!(!world.has_modal());
-
-    world.type_keys("enter");
-    assert!(world.has_modal(), "RET opens the modal");
-    for (down, up) in [("n", "p"), ("ctrl-n", "ctrl-p")] {
-        world.type_keys(down);
-        assert_eq!(world.cursor(&view).as_deref(), Some("older"), "{down}");
-        world.type_keys(up);
-        assert_eq!(world.cursor(&view).as_deref(), Some("newer"), "{up}");
-        assert!(world.has_modal());
-    }
-    world.type_keys("escape");
-    assert!(!world.has_modal(), "Esc closes the modal");
-    assert!(world.list_focused(&view), "the focus is back on the list");
 }
 
 #[gpui::test]

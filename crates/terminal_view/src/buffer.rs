@@ -22,9 +22,7 @@ use terminal::Terminal;
 use util::ResultExt as _;
 use workspace::{Toast, Workspace, item::ItemHandle};
 
-use crate::{
-    TerminalView, default_working_directory, first_project_directory, terminal_panel, terminals,
-};
+use crate::{TerminalView, default_working_directory, first_project_directory, terminals};
 
 /// The major mode of every terminal buffer, and the `major_mode` value of a terminal view's key
 /// context while buffers are enabled.
@@ -322,7 +320,7 @@ pub fn open_terminal_buffer_in(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if !terminal_panel::is_enabled_in_workspace(workspace, cx) {
+    if !terminals::is_enabled_in_workspace(workspace, cx) {
         echo(
             workspace,
             "Cannot open a terminal: terminal not yet supported for remote projects".into(),

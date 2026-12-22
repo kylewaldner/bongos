@@ -492,31 +492,6 @@ async fn the_pane_provider_builds_a_plain_editor_while_disabled(cx: &mut TestApp
         .expect("an editor");
     assert!(!attached(&editor, cx), "no addon while off");
     assert!(display_text(&editor, cx).contains("=== prompt"));
-    assert_eq!(
-        cx.update(|_, cx| PromptsPaneProvider.mode_line(item.as_ref(), cx)),
-        None,
-        "no mode line in the header while off"
-    );
-}
-
-#[gpui::test]
-async fn the_pane_provider_gives_the_session_header_its_mode_line(cx: &mut TestAppContext) {
-    let (project, buffer) = open_buffer(cx, true, "prompts.txt", THREE).await;
-    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
-    let item = cx.update(|window, cx| {
-        PromptsPaneProvider.build_item(buffer.clone(), project.clone(), window, cx)
-    });
-    cx.run_until_parked();
-    let editor = cx
-        .update(|_, cx| item.act_as::<Editor>(cx))
-        .expect("an editor");
-    assert!(attached(&editor, cx));
-    move_to(&editor, 2, cx);
-    assert_eq!(
-        cx.update(|_, cx| PromptsPaneProvider.mode_line(item.as_ref(), cx))
-            .as_deref(),
-        Some("prompt 2/4 · sent 14:02 · auto-submit on")
-    );
 }
 
 pub(crate) async fn workspace_on(

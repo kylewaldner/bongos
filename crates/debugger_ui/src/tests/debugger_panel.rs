@@ -465,11 +465,6 @@ async fn test_run_in_terminal_makes_a_terminal_buffer_while_buffers_are_enabled(
                 Some(rows[0].id),
                 "the listed buffer holds the debug terminal"
             );
-            let workspace = multi.workspace().read(cx);
-            assert!(
-                terminals::panel(workspace, cx).is_none(),
-                "no terminal panel while buffers are enabled"
-            );
         })
         .unwrap();
 }
@@ -645,7 +640,6 @@ async fn test_handle_error_run_in_terminal_reverse_request(
     workspace
         .update(cx, |workspace, _window, cx| {
             let workspace = workspace.workspace().read(cx);
-            assert!(terminals::panel(workspace, cx).is_some());
             assert_eq!(0, terminals::terminal_views(workspace, cx).len());
         })
         .unwrap();

@@ -768,13 +768,6 @@
     },
   },
   {
-    "context": "InboxItemModal",
-    "bindings": {
-      "ctrl-n": "inbox::Next",
-      "ctrl-p": "inbox::Previous",
-    },
-  },
-  {
     // keyboard-quit outside editors; the GitPanel keeps its ctrl-g chords.
     "context": "Workspace && !GitPanel",
     "bindings": {

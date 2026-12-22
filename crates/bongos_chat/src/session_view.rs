@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use editor::Editor;
-use gpui::{App, AppContext as _, Entity, SharedString, Window};
+use gpui::{App, AppContext as _, Entity, Window};
 use language::Buffer;
 use project::Project;
 use workspace::item::ItemHandle;
@@ -20,13 +20,6 @@ pub trait PromptPaneProvider: 'static {
         window: &mut Window,
         cx: &mut App,
     ) -> Box<dyn ItemHandle>;
-
-    /// Extra text for the session header about `item`, the item of the prompts pane (for
-    /// feature 25, the mode line). Asked on every render; the view re-renders when the prompts
-    /// editor changes, so it can follow point.
-    fn mode_line(&self, _item: &dyn ItemHandle, _cx: &App) -> Option<SharedString> {
-        None
-    }
 }
 
 /// A plain text editor: no block rules, no `prompts:` commands.
