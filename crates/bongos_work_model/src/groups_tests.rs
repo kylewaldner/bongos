@@ -316,7 +316,7 @@ mod record {
         );
         let refused = GroupRecord {
             finish_requested: true,
-            ..done.clone()
+            ..done
         };
         assert!(finish_started(&refused, run("f2")).is_err());
     }
