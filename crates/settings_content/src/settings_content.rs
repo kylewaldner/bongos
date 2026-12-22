@@ -304,6 +304,9 @@ pub struct SettingsContent {
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
 
+    /// Settings for task groups that own one branch for their children.
+    pub task_groups: Option<TaskGroupsSettingsContent>,
+
     /// Settings for the long-lived server: one bongos instance that outlives its windows.
     pub server: Option<ServerSettingsContent>,
 
@@ -317,7 +320,49 @@ pub struct SettingsContent {
     #[schemars(extend("x-section" = "MCP"))]
     pub mcp: Option<McpSettingsContent>,
 
-    /// Settings for graph edits: workflow steps that change the task graph.
+    /// Settings for task groups that own one branch for their children.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct TaskGroupsSettingsContent {
+    /// Whether task groups may own a branch. While it is off, `[group_branch]` tables are not
+    /// acted on.
+    ///
+    /// Default: false
+    pub branches: Option<bool>,
+    /// How a group branch lands: straight into the default branch, or through a pull request.
+    /// A project's `[task_groups]` table and a group's own `landing` override it.
+    ///
+    /// Default: direct
+    pub landing: Option<LandingSetting>,
+    /// How many times landing is retried before the group waits on a person.
+    ///
+    /// Default: 3
+    pub landing_retries: Option<u32>,
+    /// How many commits behind its base a group branch may fall before it is updated.
+    ///
+    /// Default: 50
+    pub update_when_behind: Option<u32>,
+    /// Seconds between two refreshes of a group branch's state.
+    ///
+    /// Default: 120
+    #[schemars(range(min = 1, max = 86400))]
+    pub refresh_interval_seconds: Option<u32>,
+}
+
+/// How a group branch lands.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum LandingSetting {
+    /// Merge straight into the default branch.
+    #[default]
+    Direct,
+    /// Open a pull request and merge it.
+    PullRequest,
+}
+
+/// Settings for graph edits: workflow steps that change the task graph.
     pub graph_edits: Option<GraphEditsSettingsContent>,
 
     /// Settings for pools: named limits on how much work runs at once.
