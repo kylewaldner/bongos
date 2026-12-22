@@ -102,6 +102,8 @@ mod server_restore_tests;
 mod supervision_keymap_tests;
 #[cfg(test)]
 mod supervision_view_keymap_tests;
+#[cfg(test)]
+mod surface_inventory_tests;
 pub(crate) mod surfaces;
 #[cfg(test)]
 mod surfaces_tests;
