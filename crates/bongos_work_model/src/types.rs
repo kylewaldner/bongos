@@ -548,7 +548,7 @@ pub struct TaskFile {
     pub stacked_on: Option<StackedOn>,
     /// Set on a group that owns one branch for its children.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub group_branch: Option<GroupBranch>,
+    pub group_branch: Option<Box<GroupBranch>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<Todo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

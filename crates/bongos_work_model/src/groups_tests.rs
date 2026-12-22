@@ -7,7 +7,7 @@ use crate::groups::{branch_group_of, is_branch_group};
 use crate::*;
 
 fn declare(mut task: store::Task) -> store::Task {
-    file_mut(&mut task).group_branch = Some(GroupBranch {
+    file_mut(&mut task).group_branch = Some(Box::new(GroupBranch {
         name: "topic/x".to_string(),
         repository: None,
         landing: None,
@@ -16,7 +16,7 @@ fn declare(mut task: store::Task) -> store::Task {
         design_workflow: None,
         finish_workflow: None,
         extra: Extra::new(),
-    });
+    }));
     task
 }
 
@@ -46,7 +46,7 @@ fn state_of(tree: &store::WorkTree, slug: &str) -> State {
 fn the_group_branch_table_round_trips_and_an_absent_one_writes_nothing() {
     let mut file = TaskFile::new("g", Kind::Other);
     assert!(!serialize_task(&file).unwrap().contains("group_branch"));
-    file.group_branch = Some(GroupBranch {
+    file.group_branch = Some(Box::new(GroupBranch {
         name: "topic/x".to_string(),
         repository: Some("bongos".to_string()),
         landing: Some(LandingMode::PullRequest),
@@ -55,7 +55,7 @@ fn the_group_branch_table_round_trips_and_an_absent_one_writes_nothing() {
         design_workflow: Some("design".to_string()),
         finish_workflow: Some("finish".to_string()),
         extra: Extra::new(),
-    });
+    }));
     let text = serialize_task(&file).unwrap();
     assert!(text.contains("[group_branch]"), "{text}");
     assert!(text.contains("landing = \"pull-request\""), "{text}");
