@@ -79,6 +79,8 @@ struct FakeHost {
     healing_calls: u32,
     /// `self_healing.heal_wait_minutes` of the hosted status; its default when `None`.
     heal_wait_minutes: Option<u64>,
+    /// The status doc says `self_healing.enabled` is false.
+    self_healing_off: bool,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -159,8 +161,12 @@ impl JobHost for FakeHost {
             "stop_new_work_minutes": stop,
             "job_minutes": job,
         } });
-        if let Some(wait) = self.heal_wait_minutes {
-            doc["self_healing"] = json!({ "enabled": true, "heal_wait_minutes": wait });
+        // Self-healing is on when a wait or a probe answer is set, unless `self_healing_off`.
+        if self.heal_wait_minutes.is_some() || !self.healing.is_empty() {
+            doc["self_healing"] = json!({
+                "enabled": !self.self_healing_off,
+                "heal_wait_minutes": self.heal_wait_minutes.unwrap_or(45),
+            });
         }
         Ok(doc)
     }
@@ -602,8 +608,10 @@ fn job_timing_reads_the_heal_wait_with_its_default() {
         "self_healing": { "enabled": true, "heal_wait_minutes": 7 }
     }));
     assert_eq!(timing.heal_wait, Duration::from_secs(7 * 60));
+    assert!(timing.self_healing);
     let defaults = JobTiming::from_status(&json!({ "timing": { "job_minutes": 90 } }));
     assert_eq!(defaults.heal_wait, Duration::from_secs(45 * 60));
+    assert!(!defaults.self_healing);
 }
 
 /// The lines of `log` that name the lane's state, in order, with repeats folded.
@@ -725,7 +733,7 @@ fn job_heal_the_deadline_wins_over_a_heal_in_flight() {
 }
 
 #[test]
-fn job_heal_with_no_heal_in_flight_gives_back_a_halt_at_once() {
+fn job_heal_with_no_heal_appearing_in_the_grace_gives_back_the_halt() {
     let mut host = FakeHost {
         statuses: VecDeque::from([
             Ok(status("running", Some("run-1"))),
@@ -737,7 +745,69 @@ fn job_heal_with_no_heal_in_flight_gives_back_a_halt_at_once() {
     let clock = FakeClock::new();
     let (code, log) = run(&mut host, &clock);
     assert_eq!(code, EXIT_FAILED, "{log:#?}");
-    assert_eq!(host.healing_calls, 1);
+    // Probed on every poll of the grace, and no stop was sent before it ran out.
+    assert!(host.healing_calls >= 5, "{}", host.healing_calls);
+    assert_eq!(
+        lane_states(&log),
+        ["working", "healing", "halted"],
+        "{log:#?}"
+    );
+    let grace = crate::job::HEAL_START_GRACE;
+    assert!(clock.now() >= grace, "{:?}", clock.now());
+    assert!(
+        clock.now() <= grace + Duration::from_secs(6),
+        "{:?}",
+        clock.now()
+    );
+    assert!(host.calls.contains(&"give-back end halted".to_string()));
+}
+
+#[test]
+fn job_heal_appearing_one_poll_after_the_halt_is_waited_for() {
+    let mut statuses = VecDeque::from([Ok(status("running", Some("run-1")))]);
+    for _ in 0..4 {
+        statuses.push_back(Ok(status("halted", None)));
+    }
+    for _ in 0..3 {
+        statuses.push_back(Ok(status("running", Some("run-1"))));
+    }
+    statuses.push_back(Ok(status("idle", None)));
+    let mut host = FakeHost {
+        statuses,
+        stopped_after_stop: Some(status("stopped", None)),
+        timing: Some((30, 210)),
+        // The first halted read probes no, the next one yes.
+        healing: VecDeque::from([Ok(false), Ok(true)]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        lane_states(&log),
+        ["working", "healing", "working", "idle", "stopped"],
+        "{log:#?}"
+    );
+    assert!(host.calls.contains(&"give-back end at rest".to_string()));
+    assert!(!host.calls.iter().any(|call| call.contains("halted")));
+}
+
+#[test]
+fn job_heal_with_self_healing_off_never_probes_and_a_halt_exits_at_once() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Ok(status("halted", None)),
+        ]),
+        heal_wait_minutes: Some(45),
+        self_healing_off: true,
+        healing: VecDeque::from([Ok(true)]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    assert_eq!(host.healing_calls, 0);
     assert_eq!(lane_states(&log), ["working", "halted"], "{log:#?}");
     assert!(clock.now() < Duration::from_secs(10), "{:?}", clock.now());
     assert!(host.calls.contains(&"give-back end halted".to_string()));
@@ -756,8 +826,17 @@ fn job_heal_a_failed_probe_counts_as_no_heal() {
     let clock = FakeClock::new();
     let (code, log) = run(&mut host, &clock);
     assert_eq!(code, EXIT_FAILED, "{log:#?}");
-    assert_eq!(lane_states(&log), ["working", "halted"], "{log:#?}");
-    assert!(clock.now() < Duration::from_secs(10), "{:?}", clock.now());
+    // The grace still applies: the failed probe is retried until it runs out.
+    assert_eq!(
+        lane_states(&log),
+        ["working", "healing", "halted"],
+        "{log:#?}"
+    );
+    assert!(
+        clock.now() >= crate::job::HEAL_START_GRACE,
+        "{:?}",
+        clock.now()
+    );
     assert!(host.calls.contains(&"give-back end halted".to_string()));
     assert!(
         host.recorded

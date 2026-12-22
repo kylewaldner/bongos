@@ -92,7 +92,13 @@ pub struct JobTiming {
     /// `self_healing.heal_wait_minutes`: how long a halted lane whose run has a heal in flight is
     /// waited for before it is given back as halted.
     pub heal_wait: Duration,
+    /// `self_healing.enabled`: off, a halt is final at once and no heal is asked about.
+    pub self_healing: bool,
 }
+
+/// How long a halted lane is waited for after its first halted read, with self-healing on, for a
+/// heal of its run to appear (it starts a moment after the lane shows halted).
+pub const HEAL_START_GRACE: Duration = Duration::from_secs(10);
 
 /// How long before `job_minutes` the deadline is.
 pub const DEADLINE_MARGIN_MINUTES: u64 = 20;
@@ -124,6 +130,7 @@ impl JobTiming {
                         bongos_hosted_model::SelfHealing::default().heal_wait_minutes,
                     )),
             ),
+            self_healing: doc["self_healing"]["enabled"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -463,6 +470,8 @@ fn watch(
     let mut last_evidence: Option<String> = None;
     // When the lane was first read halted in its current halt.
     let mut halted_since: Option<Duration> = None;
+    // Whether a probe said a heal is in flight in this halt.
+    let mut heal_seen = false;
     let outcome = |code: i32, halted: bool, ended: Option<(EndClass, Option<u64>)>| match ended {
         Some((class, until)) => (code, JobOutcome::Ended(class), until),
         None if halted => (code, JobOutcome::Halted, None),
@@ -538,18 +547,27 @@ fn watch(
         // A halted lane whose run has a heal in flight stays busy until the heal ends, the heal
         // wait (from the first halted read of this halt) passes or the job's work was ended (its
         // deadline above); then the halt is final. Only a halted lane is asked about.
+        // A heal starts a moment after the lane shows halted, so with self-healing on a halt is
+        // not final for a short grace after its first read unless a probe already said no heal
+        // is coming after having said yes; the grace counts as busy.
         let view = if view == LaneView::Halted {
             let since = *halted_since.get_or_insert(now);
-            if ended.is_none()
-                && now.saturating_sub(since) < timing.heal_wait
-                && heal_in_flight(host, options)
-            {
-                LaneView::Healing
+            let waited = now.saturating_sub(since);
+            if timing.self_healing && ended.is_none() && waited < timing.heal_wait {
+                if heal_in_flight(host, options) {
+                    heal_seen = true;
+                    LaneView::Healing
+                } else if !heal_seen && waited < HEAL_START_GRACE.min(timing.heal_wait) {
+                    LaneView::Healing
+                } else {
+                    LaneView::Halted
+                }
             } else {
                 LaneView::Halted
             }
         } else {
             halted_since = None;
+            heal_seen = false;
             view
         };
         if last != Some(view) {

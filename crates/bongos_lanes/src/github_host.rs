@@ -156,8 +156,8 @@ fn local_in_project_file(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        heal_in_flight, healing_answer, local_in_project_file, push_branches, set_healing_probe,
-        validate_hosted_folder,
+        heal_answer_found, heal_in_flight, healing_answer, local_in_project_file, push_branches,
+        set_healing_probe, validate_hosted_folder,
     };
 
     #[gpui::test]
@@ -180,6 +180,18 @@ mod tests {
         let message: serde_json::Value =
             serde_json::from_str(answer["message"].as_str().unwrap()).unwrap();
         assert_eq!(message[bongos_hosted::job::HEALING_KEY], false);
+    }
+
+    #[gpui::test]
+    fn the_healing_answer_is_no_while_self_healing_is_off_even_with_a_probe_saying_yes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runs = vec!["run-1".to_string()];
+        cx.update(|cx| {
+            set_healing_probe(std::rc::Rc::new(|_, _, _| true), cx);
+            assert!(heal_answer_found(true, "p1", &runs, cx));
+            assert!(!heal_answer_found(false, "p1", &runs, cx));
+        });
     }
 
     #[test]
@@ -431,6 +443,12 @@ pub fn heal_in_flight(project: &str, runs: &[String], cx: &mut App) -> bool {
         return false;
     };
     probe(project, runs, cx)
+}
+
+/// The answer of `github healing` for a lane with `runs`: no while self-healing is off, whatever
+/// the probe says.
+fn heal_answer_found(enabled: bool, project: &str, runs: &[String], cx: &mut App) -> bool {
+    enabled && !runs.is_empty() && heal_in_flight(project, runs, cx)
 }
 
 /// The hosted settings of `project` as last told to the observers; `None` when they were never
@@ -2117,7 +2135,7 @@ fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value
         let project = repo.location().id.clone();
         let found = cx.update(|cx| {
             let runs = runs_of_lane(&read.state, &lane, cx);
-            !runs.is_empty() && heal_in_flight(&project, &runs, cx)
+            heal_answer_found(enabled, &project, &runs, cx)
         });
         Ok(healing_answer(found))
     })
