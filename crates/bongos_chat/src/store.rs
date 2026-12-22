@@ -101,6 +101,8 @@ pub struct ChatStore {
     /// new writer's.
     disk_lock: Arc<Mutex<()>>,
     indexing: Option<Task<()>>,
+    /// Whether an indexing pass has finished in the current enabled period.
+    indexed: bool,
     seeding: Option<Task<()>>,
     stats: ChatStats,
     _subscriptions: Vec<Subscription>,
@@ -131,6 +133,7 @@ impl ChatStore {
             writer: None,
             disk_lock: Arc::new(Mutex::new(())),
             indexing: None,
+            indexed: false,
             seeding: None,
             stats: ChatStats::default(),
             _subscriptions: subscriptions,
@@ -154,6 +157,12 @@ impl ChatStore {
 
     pub fn stats(&self) -> ChatStats {
         self.stats
+    }
+
+    /// Whether the store has indexed the work tree at least once, so a missing record is really
+    /// missing and not just not indexed yet.
+    pub fn is_indexed(&self) -> bool {
+        self.enabled && self.indexed
     }
 
     /// Every indexed record file, by path.
@@ -306,6 +315,7 @@ impl ChatStore {
             // Dropping the writer drops the queued jobs, whose callers get `Off`.
             self.writer = None;
             self.indexing = None;
+            self.indexed = false;
             self.seeding = None;
             if !self.index.is_empty() {
                 self.index.clear();
@@ -345,6 +355,7 @@ impl ChatStore {
         }
         let Some(tree) = self.work.read(cx).snapshot() else {
             self.indexing = None;
+            self.indexed = false;
             if !self.index.is_empty() {
                 self.index.clear();
                 cx.emit(ChatStoreEvent::Changed);
@@ -374,6 +385,7 @@ impl ChatStore {
                 let paths_changed = !this.index.keys().eq(index.keys());
                 this.stats.parses += parses;
                 this.index = index;
+                this.indexed = true;
                 if parses > 0 || paths_changed {
                     cx.emit(ChatStoreEvent::Changed);
                     cx.notify();

@@ -2418,6 +2418,31 @@ mv "$inbox/tmp/$name" "$inbox/new/$name"
 
 Bongos ships no helper program for posting: the file format above is the interface.
 
+## Everything is a buffer
+
+With `buffers.enabled` on (the default), the project tree, outline, git view, terminals, Work, chats and
+the like are buffers: each lives in the buffer list whether or not a window shows it, and none of
+them is a panel in a dock.
+
+- The keys that used to toggle a panel no longer toggle. The same key shows the buffer in a window
+  (`work: show`, `chat: show list`, and the matching commands of the other views), or selects its
+  window if it is already shown. `C-x 0` hides it, as for every buffer, because a buffer has no
+  toggle state. While `buffers.enabled` is off, each show command falls back to the old panel
+  toggle, so the same key still opens and closes the panel.
+- Closing a tab hides the buffer instead of killing it. This holds for every way of closing a tab,
+  including `ctrl-w` in the vscode and vim profiles and any binding of `pane::CloseActiveItem`: the
+  binding is unchanged, but it hides. The buffer stays alive, keeps its place and any unsaved text,
+  and is listed in the buffer list (`C-x b`); kill it with `C-x k` or from the switcher. A modified
+  file is asked about at quit and at `C-x k`, not at close.
+  Three settings tune this:
+  - `buffers.enabled` (true): the whole feature. When false, closing a tab closes the buffer and the
+    panels are back.
+  - `buffers.max_hidden_live_processes` (8): how many hidden buffers may keep a running process
+    (a terminal or a chat), kept between 1 and 64.
+  - `buffers.keep_parsed_hidden_files` (32): how many hidden clean file buffers keep their parsed state.
+
+  All three are on the Editor page of the settings window.
+
 ## Languages
 
 Each language below gets highlighting, a language server and formatting with no setup. A server

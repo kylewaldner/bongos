@@ -34,6 +34,14 @@ struct Harness {
 }
 
 async fn harness(buffers: bool, cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+    harness_with(Some(buffers), cx).await
+}
+
+/// [`harness`] with `buffers.enabled` left at its default when `buffers` is `None`.
+async fn harness_with(
+    buffers: Option<bool>,
+    cx: &mut TestAppContext,
+) -> (Harness, &mut VisualTestContext) {
     cx.executor().allow_parking();
     let temp = TempDir::new().unwrap();
     let root = canonical(&temp).join("work");
@@ -56,7 +64,9 @@ async fn harness(buffers: bool, cx: &mut TestAppContext) -> (Harness, &mut Visua
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(buffers);
+                if buffers.is_some() {
+                    content.buffers.get_or_insert_default().enabled = buffers;
+                }
                 content.work.get_or_insert_default().default_width = Some(WIDTH);
                 let minibuffer = content.minibuffer.get_or_insert_default();
                 minibuffer.enabled_for =
@@ -277,4 +287,18 @@ async fn with_buffers_off_the_panel_is_added(cx: &mut TestAppContext) {
     assert!(work_of(&harness, cx).is_some(), "found through the panel");
     assert_eq!(surface_rows(cx), 0, "no surface buffer");
     assert_eq!(center_panes(&harness, cx).len(), 1);
+}
+
+#[gpui::test]
+async fn with_the_default_settings_the_panel_is_not_added(cx: &mut TestAppContext) {
+    let (harness, cx) = harness_with(None, cx).await;
+
+    cx.update(|_, cx| assert!(crate::panel::buffers_enabled(cx), "on by default"));
+    assert!(
+        harness
+            .workspace
+            .read_with(cx, |workspace, cx| workspace.panel::<WorkPanel>(cx))
+            .is_none(),
+        "no panel in any dock"
+    );
 }

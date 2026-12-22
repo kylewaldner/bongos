@@ -6304,6 +6304,10 @@ mod tests {
                         .language_extensions
                         .get_or_insert_default()
                         .enabled = Some(false);
+                    // These tests open project, outline and terminal panels in docks; with buffers
+                    // on, those are buffers instead and no panel is added. Tests of the buffer list
+                    // turn it on themselves.
+                    settings.buffers.get_or_insert_default().enabled = Some(false);
                 });
             });
             initialize_workspace(app_state.clone(), cx);

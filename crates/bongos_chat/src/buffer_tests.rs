@@ -1096,3 +1096,36 @@ async fn restored_hidden_chat_returns_hidden_and_ended_and_resumes(cx: &mut Test
     });
     assert_eq!(terminal, resumed.terminal);
 }
+
+#[gpui::test]
+async fn restoring_a_chat_the_store_has_no_record_of_registers_nothing(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let record = world.record("Kept chat").await;
+    let workspace = world.workspace.clone();
+
+    let gone = world.cx.update(|window, cx| {
+        crate::buffer::restore_chat(
+            bongos_buffers_model::RestoreRecord::Chat {
+                chat_id: "no-such-chat".into(),
+            },
+            &workspace,
+            window,
+            cx,
+        )
+    });
+    assert!(gone.await.unwrap().is_none());
+    assert_eq!(world.chat_rows(), 0);
+
+    let kept = world.cx.update(|window, cx| {
+        crate::buffer::restore_chat(
+            bongos_buffers_model::RestoreRecord::Chat {
+                chat_id: record.id.clone(),
+            },
+            &workspace,
+            window,
+            cx,
+        )
+    });
+    assert!(kept.await.unwrap().is_some());
+    assert_eq!(world.chat_rows(), 1);
+}

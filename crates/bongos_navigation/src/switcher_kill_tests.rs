@@ -1027,6 +1027,7 @@ async fn ctrl_k_kills_a_live_buffer_through_the_registry_only_while_buffers_are_
     let id = cx
         .update(|_, cx| live::register(kind, None, cx))
         .expect("the registry is installed");
+    set_buffers_enabled(false, cx);
     let pane = active_pane(&workspace, cx);
     cx.update(|window, cx| live::show(id, &workspace, &pane, window, cx));
     cx.run_until_parked();

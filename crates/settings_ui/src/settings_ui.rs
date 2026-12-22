@@ -6586,6 +6586,34 @@ pub mod test {
         );
     }
 
+    #[gpui::test]
+    async fn test_buffers_settings_are_listed_on_a_page(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| register_settings(cx));
+        cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state, cx);
+        });
+        let paths: Vec<&str> = cx.update(|cx| {
+            crate::page_data::settings_data(cx)
+                .into_iter()
+                .flat_map(|page| page.items.into_vec())
+                .filter_map(|item| match item {
+                    SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                    _ => None,
+                })
+                .filter(|path| path.starts_with("buffers."))
+                .collect()
+        });
+        assert_eq!(
+            paths,
+            [
+                "buffers.enabled",
+                "buffers.max_hidden_live_processes",
+                "buffers.keep_parsed_hidden_files"
+            ]
+        );
+    }
+
     struct BaseKeymapDropdownView {
         field: SettingField<settings::BaseKeymapContent>,
     }

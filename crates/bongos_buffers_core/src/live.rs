@@ -736,6 +736,10 @@ pub fn show(
             let Some(item) = kind.new_view(workspace, window, cx) else {
                 let name = kind.name(cx);
                 echo(workspace, cannot_show_message(&name), cx);
+                // The other windows' views are already gone: their emptied panes still get filled.
+                for left in left {
+                    fill_left_pane(&registry, id, left, cx);
+                }
                 return;
             };
             add_to(pane, item.boxed_clone(), window, cx);
