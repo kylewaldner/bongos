@@ -30,7 +30,8 @@ use bongos_lanes::remote_claims::release_held;
 use bongos_lanes_model::TaskId;
 use bongos_pools_model::{Claim, ClaimBy, Ended, Item, ItemState, LinkKind, Stamp};
 use bongos_project_repo::{
-    Decision, Fresh, RecordWrite, RetryWaiter, SharedState, SwapOutcome, swap_with_retry,
+    Decision, Fresh, RecordWrite, RetryWaiter, SharedState, StateError, SwapOutcome,
+    swap_with_retry,
 };
 use bongos_project_repo_model::authority::{
     EngineId, Provenance, RecordKey, RetryPolicy, UnixSeconds,
@@ -39,7 +40,8 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::queues::{
-    Dedupe, HealVerdict, Pushed, end_heal_claim, heal_claimed_by, holds_heal_claim,
+    Dedupe, HealVerdict, Pushed, RepairRule, end_heal_claim, heal_claimed_by, holds_heal_claim,
+    mark_repair, needs_you_text, repair_fields, requeue_subject,
 };
 use crate::remote_ledgers::{LedgerWatch, ledger_key};
 use crate::triggers::stamp;
@@ -55,6 +57,53 @@ pub struct QueueRecord {
     pub sequence: u64,
     #[serde(default)]
     pub items: Vec<RemoteItem>,
+    /// The ids of the self-healing items exhausted at the repair depth whose needs-you inbox
+    /// item (`inbox/self-healing-<item id>`) is owed: marked in the swap that exhausts the item,
+    /// cleared once the inbox item is known written ([`RemoteQueueStore::deliver_needs_you`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs_you: Vec<String>,
+}
+
+/// The inbox record of the needs-you item of item `id`: one per item, so writing it again is a
+/// no-op.
+pub fn needs_you_key(id: &str) -> Result<RecordKey> {
+    RecordKey::Inbox(format!("self-healing-{id}"))
+        .validated()
+        .map_err(|error| anyhow!("the needs-you item of {id} cannot be a record: {error}"))
+}
+
+/// Who the needs-you items come from.
+const NEEDS_YOU_SOURCE: &str = "self-healing";
+
+/// The body of the needs-you inbox item of `item`, exhausted at the repair depth in `project`,
+/// told with `text` ([`needs_you_text`]), written at `now`.
+fn needs_you_body(project: &str, item: &Item, text: &str, now: UnixSeconds) -> String {
+    let name = bongos_pools_model::links::item_name(item);
+    let inbox = bongos_inbox_model::format::Item {
+        version: bongos_inbox_model::format::SUPPORTED_VERSION,
+        kind: bongos_hosted::health::NEEDS_YOU_KIND.to_string(),
+        created: DateTime::<Utc>::from_timestamp(i64::try_from(now).unwrap_or(0), 0)
+            .unwrap_or_default(),
+        source: NEEDS_YOU_SOURCE.to_string(),
+        group: Some(format!("queue:{}", item.queue)),
+        target: Some(format!("item:{name}")),
+        summary: text.to_string(),
+        actions: Vec::new(),
+        extra: vec![(
+            bongos_inbox_model::remote::PROJECT.to_string(),
+            project.to_string(),
+        )],
+        body: format!(
+            "Self-healing filed repairs of {name} as deep as it may go, and the last one also \
+             exhausted its attempts. Requeue or close {name} by hand.\n"
+        ),
+        body_loaded: true,
+    };
+    bongos_inbox_model::remote::RemoteItem::new(
+        NEEDS_YOU_SOURCE,
+        &bongos_inbox_model::format::render(&inbox),
+    )
+    .render()
 }
 
 /// One item of a queue, with the engine that took it.
@@ -124,6 +173,9 @@ pub struct RemoteQueueStore {
     lock_expiry_seconds: u64,
     /// The holders' ledger refs as this reader saw them, by queue.
     ledgers: Mutex<BTreeMap<String, Arc<LedgerWatch>>>,
+    /// Self-healing's repair rule while it is on, with the project its needs-you items name
+    /// ([`RemoteQueueStore::set_repair`]); none by default.
+    repair: Mutex<Option<(RepairRule, String)>>,
 }
 
 impl RemoteQueueStore {
@@ -145,7 +197,27 @@ impl RemoteQueueStore {
             waiter,
             lock_expiry_seconds,
             ledgers: Mutex::new(BTreeMap::new()),
+            repair: Mutex::new(None),
         }
+    }
+
+    /// Follows self-healing in project `project`: with a rule, the settle swap that exhausts a
+    /// self-healing item of the fix queue files its repair (below the repair depth) or owes its
+    /// needs-you item (at it), and the swap that makes a repair done requeues its subject; with
+    /// none every item settles as before.
+    pub fn set_repair(&self, rule: Option<RepairRule>, project: &str) {
+        *self
+            .repair
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+            rule.map(|rule| (rule, project.to_string()));
+    }
+
+    fn repair_rule(&self) -> Option<(RepairRule, String)> {
+        self.repair
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     fn ledgers_of(&self, queue: &str) -> Arc<LedgerWatch> {
@@ -544,19 +616,35 @@ impl RemoteQueueStore {
     /// copy alone (this engine skips the item while its copy is refused), so the item reopens
     /// without it. Nothing is written while the copy is still claimed or when this engine does not
     /// hold the item. Answers whether it was settled.
+    ///
+    /// Under self-healing's repair rule ([`RemoteQueueStore::set_repair`]) the same swap decides,
+    /// on the record it read, what follows for a self-healing item of the fix queue: one that
+    /// becomes exhausted there below the repair depth gets its repair (one deeper, linked before
+    /// it) pushed into the record, one at the depth is marked as owing its needs-you item (written after
+    /// the swap, [`RemoteQueueStore::deliver_needs_you`]), and a repair that becomes done
+    /// requeues its subject. A swap lost to another engine reads again and decides again, so one
+    /// exhaustion files one repair; a swap that fails writes none of it.
     pub async fn settle(&self, item: &Item) -> Result<bool> {
         if item.is_claimed() {
             return Ok(false);
         }
+        let repair = self.repair_rule();
+        let rule = repair
+            .as_ref()
+            .map(|(rule, _)| rule)
+            .filter(|rule| rule.repairs(item));
+        let at = self.now_stamp();
         let settled = self
             .change(&item.queue, "settling an item of", |record| {
-                let Some(remote) = record.items.iter_mut().find(|remote| {
+                let Some(index) = record.items.iter().position(|remote| {
                     remote.item.seq == item.seq
                         && remote.item.id == item.id
                         && remote.holder.as_ref() == Some(&self.engine)
                 }) else {
                     return Ok(None);
                 };
+                let sequence = record.sequence;
+                let remote = &mut record.items[index];
                 remote.holder = None;
                 let read = std::mem::replace(
                     &mut remote.item,
@@ -565,6 +653,7 @@ impl RemoteQueueStore {
                         ..item.clone()
                     },
                 );
+                let was = read.state;
                 // The item as written, with each stopped task link of the record read that the
                 // copy lacks or has not stopped (a stop added on the remote after the take), so
                 // its task is released too.
@@ -582,14 +671,141 @@ impl RemoteQueueStore {
                         None => released.before.push(link),
                     }
                 }
-                Ok(Some(released))
+                if let Some(rule) = rule {
+                    if item.state == ItemState::Exhausted && was != ItemState::Exhausted {
+                        if rule.files_repair(item) {
+                            let mut repair = Item {
+                                id: bongos_work_model::new_id(),
+                                queue: item.queue.clone(),
+                                seq: sequence,
+                                fields: repair_fields(item, rule.dedupe.as_deref()),
+                                state: ItemState::Open,
+                                attempts: 0,
+                                claim: None,
+                                failures: Vec::new(),
+                                pushed: Stamp {
+                                    by: crate::queues::REPAIR_BY.to_string(),
+                                    at: at.clone(),
+                                },
+                                ended: None,
+                                unattended: item.unattended,
+                                refused: None,
+                                before: Vec::new(),
+                                after: Vec::new(),
+                                link_notes: Vec::new(),
+                                healing: None,
+                            };
+                            mark_repair(&mut repair, item);
+                            record.items.push(RemoteItem {
+                                holder: None,
+                                item: repair,
+                            });
+                        } else if !record.needs_you.contains(&item.id) {
+                            record.needs_you.push(item.id.clone());
+                        }
+                    }
+                    if item.state == ItemState::Done && was != ItemState::Done {
+                        requeue_subject(
+                            item,
+                            record.items.iter_mut().map(|remote| &mut remote.item),
+                            Some(rule),
+                        );
+                    }
+                }
+                let owes = !record.needs_you.is_empty();
+                Ok(Some((released, owes)))
             })
             .await?;
-        let Some(released) = settled else {
+        let Some((released, owes)) = settled else {
             return Ok(false);
         };
         self.release_held_tasks(&released).await;
+        if owes && let Err(error) = self.deliver_needs_you(&item.queue).await {
+            log::warn!(
+                "queues: the needs-you items of {} were not written ({error:#}); the next pass writes them",
+                item.queue
+            );
+        }
         Ok(true)
+    }
+
+    /// Writes each needs-you inbox item the record of `queue` owes ([`QueueRecord::needs_you`])
+    /// that the inbox does not hold yet, each its own record (`inbox/self-healing-<item id>`)
+    /// written only while absent, so a second write of one is a no-op; then clears the marks of
+    /// those now known written, in one more swap. A crash or a failed write between the swap that
+    /// marked an item and its inbox item leaves the mark, and the next pass (the next settle of
+    /// the queue, or a call of this) writes the missing item. Answers how many were written.
+    pub async fn deliver_needs_you(&self, queue: &str) -> Result<usize> {
+        let Some((_, project)) = self.repair_rule() else {
+            return Ok(0);
+        };
+        let key = queue_key(queue)?;
+        let fresh = self
+            .state
+            .read_fresh(std::slice::from_ref(&key))
+            .await
+            .with_context(|| format!("reading queue {queue}"))?;
+        let record = record_in(&fresh, &key)?;
+        if record.needs_you.is_empty() {
+            return Ok(0);
+        }
+        let items: Vec<Item> = record
+            .items
+            .iter()
+            .map(|remote| remote.item.clone())
+            .collect();
+        let now = self.now_seconds();
+        let mut owed: Vec<(RecordKey, String)> = Vec::new();
+        for id in &record.needs_you {
+            // An item no longer in the record owes nothing; its mark is cleared below.
+            let Some(item) = items.iter().find(|item| &item.id == id) else {
+                continue;
+            };
+            match needs_you_key(id) {
+                Ok(key) => owed.push((
+                    key,
+                    needs_you_body(&project, item, &needs_you_text(item, &items), now),
+                )),
+                Err(error) => log::warn!("queues: {error:#}; its mark is cleared"),
+            }
+        }
+        let keys: Vec<RecordKey> = owed.iter().map(|(key, _)| key.clone()).collect();
+        let found = if keys.is_empty() {
+            Fresh::default()
+        } else {
+            self.state
+                .read_fresh(&keys)
+                .await
+                .context("reading the needs-you items")?
+        };
+        let mut written = 0;
+        for (key, body) in owed {
+            if found.get(&key).is_some() {
+                continue;
+            }
+            let write = RecordWrite {
+                key: key.clone(),
+                expected: None,
+                body: Some(body),
+            };
+            match self.state.swap(vec![write]).await {
+                Ok(_) => written += 1,
+                // Another engine wrote it meanwhile.
+                Err(StateError::Contention { .. }) => {}
+                Err(error) => {
+                    return Err(anyhow::Error::new(error)
+                        .context(format!("writing the needs-you item {}", key.ref_name())));
+                }
+            }
+        }
+        let delivered = record.needs_you;
+        self.change(queue, "clearing the needs-you marks of", |record| {
+            let before = record.needs_you.len();
+            record.needs_you.retain(|id| !delivered.contains(id));
+            Ok((record.needs_you.len() != before).then_some(()))
+        })
+        .await?;
+        Ok(written)
     }
 
     /// Ends the heal claim this engine holds on item `seq` of `queue` (claimed by a heal on

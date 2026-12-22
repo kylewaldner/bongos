@@ -971,6 +971,9 @@ pub struct TriggerQueues {
     pub book: QueueBook,
     /// The `queues` settings a consumer's job end reads.
     pub limits: Rc<dyn Fn() -> QueueLimits>,
+    /// Self-healing's repair rule while it is on, which a consumer's job end follows as a lane's
+    /// does ([`crate::queues::QueuePulls::set_repair`]).
+    pub repair: Rc<dyn Fn() -> Option<crate::queues::RepairRule>>,
     /// The time now, as the items keep it.
     pub now: QueueClock,
 }
