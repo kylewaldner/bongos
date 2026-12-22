@@ -10,8 +10,8 @@ pub mod section;
 pub mod verdict;
 
 pub use decl::{
-    CheckDecl, ChecksTable, Digest, DigestError, Finding, Inherit, NeedEntry, Parts, Scope,
-    Severity, digest, parse, parse_file, validate,
+    CheckDecl, ChecksTable, Digest, DigestError, Finding, FlakyDecl, FlakyPolicy, Inherit,
+    NeedEntry, Parts, Scope, Severity, digest, parse, parse_file, validate,
 };
 pub use effective::{
     Applicability, Declared, Dropped, EffectiveSet, Loosening, LooseningKind, NamedSet, NamedSets,
