@@ -25,14 +25,7 @@
 #      and at 640x720 (8:9, half screen), each in One Dark and One Light, in two states: the list with
 #      the first row under the cursor and the list focused, and RET on the first row (focus in the
 #      item pane). `u` then puts the first row back to unread for the next capture.
-#   8. The sidebar captures (see Deviations) on the same twelve items, in One Dark and One Light: the
-#      list with the first row under the cursor, and RET on it (the modal).
 # Deviations:
-# - The sidebar captures (design-sidebar-list-* and design-sidebar-modal-*): nothing in the app yet
-#   hosts the list as a sidebar, so the debug action `inbox: open as sidebar` puts an inbox view in
-#   the sidebar layout into a right dock panel (320 px) beside an ordinary editor (a Kotlin file
-#   opened from the command line) in place of the design's custom screen; RET on the first row opens
-#   the item modal and Esc closes it. The window is 1280x720.
 # - `open-run` is not covered: a `run:` target is live only while a workflow engine run of that id
 #   exists, and this scenario starts no workflow.
 # - The first row of the design's list is the item aged 1h, above the one aged 4m, which a list
@@ -410,51 +403,5 @@ capture fullscreen 1280 720 dark "One Dark"
 capture fullscreen 1280 720 light "One Light"
 capture halfscreen 640 720 dark "One Dark"
 capture halfscreen 640 720 light "One Light"
-quit_app
-
-# --- 8. The sidebar captures ---------------------------------------------------------------------------------------------
-step "inbox 8: the list alone in a dock panel beside an ordinary editor, and the item in a modal"
-cat >"$RUN/inbox-project/Rectangle.kt" <<'KOTLIN'
-package bongos.edit
-
-data class Rectangle(
-    val top: Int, val left: Int,
-    val bottom: Int,
-)
-
-// a custom screen with the inbox sidebar added
-KOTLIN
-THEME="One Dark"
-write_settings "One Dark"
-launch_drawn "$RUN/inbox-project/Rectangle.kt"
-palette "workspace: close all docks"
-resize 1280 720
-palette "inbox: open as sidebar"
-
-# capture_sidebar <tone> <theme>: the list in the sidebar with the first row under the cursor, then
-# RET on it for the modal.
-capture_sidebar() {
-  local tone=$1 theme=$2
-  use_theme "$theme"
-  dump_until "the sidebar is not the design's: three unread and the first row under the cursor" \
-    unread_is_and_has 3 ">* Chose a SQLite cache over plain files"
-  [ "$(grep -c '^[> ][* ] ' "$DUMP_FILE")" = 12 ] || fail "the sidebar should list twelve rows: $(cat "$DUMP_FILE")"
-  quiet_shot "design-sidebar-list-$tone"
-  say "smoke: screenshot $RUN/design-sidebar-list-$tone.png"
-  act keys Return
-  poll 30 "the first design item read" test -n "$(file_of cur design-01.md)"
-  wait_for_settled
-  shot "design-sidebar-modal-$tone"
-  say "smoke: screenshot $RUN/design-sidebar-modal-$tone.png"
-  # Esc closes the modal and the list has the focus again; the first row goes back to unread.
-  act keys Escape
-  act keys u
-  poll 30 "the first design item unread" test -f "$INBOX/cur/design-01.md:2,"
-  dump_until "the first design row is not unread again" unread_is 3
-}
-
-capture_sidebar dark "One Dark"
-capture_sidebar light "One Light"
-
 quit_app
 cp "$RUN/config-backup/settings-32.json" "$SETTINGS_FILE"

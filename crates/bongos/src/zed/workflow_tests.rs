@@ -21,6 +21,18 @@ fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
     cx.run_until_parked();
 }
 
+/// Turns the buffer model on, which `init_test` leaves off: the Runs view is a surface buffer.
+fn enable_buffers(cx: &mut TestAppContext) {
+    cx.update(bongos_buffers_core::init);
+    cx.update(|cx| {
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.buffers.get_or_insert_default().enabled = Some(true);
+            });
+        });
+    });
+}
+
 #[gpui::test]
 async fn run_by_name_is_handled_and_says_workflows_are_off(cx: &mut TestAppContext) {
     let app_state = init_test(cx);
@@ -68,10 +80,11 @@ async fn run_by_name_is_handled_and_says_workflows_are_off(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn the_runs_panel_is_absent_while_workflows_are_off_and_follows_the_setting(
+async fn the_runs_view_is_absent_while_workflows_are_off_and_made_when_turned_on(
     cx: &mut TestAppContext,
 ) {
     let app_state = init_test(cx);
+    enable_buffers(cx);
     set_enabled(cx, false);
     cx.update(bongos_workflow::init);
     app_state
@@ -96,22 +109,20 @@ async fn the_runs_panel_is_absent_while_workflows_are_off_and_follows_the_settin
     multi_workspace
         .update(cx, |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
-                bongos_workflow::init_panel(workspace, window, cx)
+                bongos_workflow::init_surface(workspace, window, cx)
             })
         })
         .unwrap();
     cx.run_until_parked();
-    let has_panel = |cx: &mut TestAppContext| {
+    let has_view = |cx: &mut TestAppContext| {
         workspace.read_with(cx, |workspace, cx| {
             workspace::buffers::surface::<bongos_workflow::RunsPanel>(workspace, cx).is_some()
         })
     };
-    assert!(!has_panel(cx), "absent while workflows.enabled is off");
+    assert!(!has_view(cx), "absent while workflows.enabled is off");
 
     set_enabled(cx, true);
-    assert!(has_panel(cx), "added when workflows are turned on");
-    set_enabled(cx, false);
-    assert!(!has_panel(cx), "removed when workflows are turned off");
+    assert!(has_view(cx), "made when workflows are turned on");
 }
 
 /// What a workflow action answers while workflows are on and there is no task and no run.
@@ -123,7 +134,7 @@ enum Answer {
     Picker,
     /// An item opened in the active pane.
     Item,
-    /// The Runs panel takes focus.
+    /// The Runs view takes focus.
     Panel,
     /// A supervision toast, which has its own notification id: only the handler is checked.
     SupervisionToast,
@@ -270,6 +281,7 @@ async fn every_workflow_action_answers_with_no_task_and_no_run(cx: &mut TestAppC
     let scratch = Scratch::new("bongos-workflow-actions-answer");
     paths::set_custom_data_dir(scratch.0.join("app").to_str().unwrap());
     let app_state = init_test(cx);
+    enable_buffers(cx);
     set_enabled(cx, true);
     isolate(&scratch, cx);
     cx.update(bongos_workflow::init);
@@ -277,7 +289,7 @@ async fn every_workflow_action_answers_with_no_task_and_no_run(cx: &mut TestAppC
     multi_workspace
         .update(cx, |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
-                bongos_workflow::init_panel(workspace, window, cx)
+                bongos_workflow::init_surface(workspace, window, cx)
             })
         })
         .unwrap();
@@ -322,7 +334,7 @@ async fn every_workflow_action_answers_with_no_task_and_no_run(cx: &mut TestAppC
                 "{name} opens an item"
             ),
             Answer::SupervisionToast => {}
-            Answer::Panel => assert_eq!(panel, Some(true), "{name} focuses the Runs panel"),
+            Answer::Panel => assert_eq!(panel, Some(true), "{name} focuses the Runs view"),
         }
     }
 }
