@@ -182,9 +182,13 @@ pub trait StopSink {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HealBegin {
-    /// The heal is counted (`heals` includes it) and the item is claimed for this engine: the
-    /// heal may start, and its end settles or releases the item.
-    Allowed { item: String, heals: u32 },
+    /// The heal is counted (`heals` includes it) and the item is claimed for a heal on `engine`:
+    /// the heal may start, and its end settles or releases the item through that engine.
+    Allowed {
+        item: String,
+        heals: u32,
+        engine: String,
+    },
     /// The item's heals are spent: no heal starts, and the fix workflow takes the item.
     Spent { item: String, heals: u32 },
     /// Another heal or the fix workflow holds the item (or it ended, or waits on a person):
@@ -203,6 +207,14 @@ impl HealBegin {
     }
 }
 
+/// A claim a heal holds on a fix-queue item: the item (`queue#seq`) and the engine the heal
+/// claimed it for.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct HealClaim {
+    pub item: String,
+    pub engine: String,
+}
+
 /// The bound on the heals of one stop, kept with its fix-queue item so every engine counts the
 /// same heals.
 ///
@@ -212,11 +224,16 @@ impl HealBegin {
 /// count and the claim are one write, two engines never both get the last heal, and a heal that
 /// crashes after it began has cost one heal and never adds one. An `Err` filed nothing.
 ///
-/// A heal that began ends with [`HealBudget::settle`] when it healed (the item is done) or
-/// [`HealBudget::release`] when it failed or never started (the item stays open, unclaimed, for
-/// the fix workflow).
+/// A heal that began ends with [`HealBudget::end_heal`], given the claim as it began (its item
+/// names its queue, and the engine is the one [`HealBegin::Allowed`] named, whatever the settings
+/// say now): done when it healed, otherwise open again, unclaimed, for the fix workflow. An item
+/// no heal on that engine claims is left as it is.
+///
+/// [`HealBudget::heal_claims`] lists the claims heals on this engine hold now in the queue the
+/// settings name, so a restart can release those no heal it knows of holds (a crash between the
+/// begin and the heal's own record).
 pub trait HealBudget {
     fn begin_heal(&mut self, stop: &StopFacts) -> Result<HealBegin, String>;
-    fn settle(&mut self, item: &str) -> Result<(), String>;
-    fn release(&mut self, item: &str) -> Result<(), String>;
+    fn end_heal(&mut self, claim: &HealClaim, healed: bool) -> Result<(), String>;
+    fn heal_claims(&mut self) -> Result<Vec<HealClaim>, String>;
 }

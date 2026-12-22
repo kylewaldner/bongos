@@ -675,6 +675,28 @@ impl RemoteQueueStore {
         Ok(released.is_some())
     }
 
+    /// The items of `queue`, read fresh, that this engine holds under a claim by a heal on
+    /// `engine`, oldest first.
+    pub async fn heal_claims(&self, queue: &str, engine: &str) -> Result<Vec<Item>> {
+        let key = queue_key(queue)?;
+        let fresh = self
+            .state
+            .read_fresh(std::slice::from_ref(&key))
+            .await
+            .with_context(|| format!("reading queue {queue}"))?;
+        let mut record = record_in(&fresh, &key)?;
+        record.items.sort_by_key(|remote| remote.item.seq);
+        Ok(record
+            .items
+            .into_iter()
+            .filter(|remote| {
+                remote.holder.as_ref() == Some(&self.engine)
+                    && heal_claimed_by(&remote.item, engine)
+            })
+            .map(|remote| remote.item)
+            .collect())
+    }
+
     /// The items of `queue` read fresh, oldest first, each taken item with its holder and marked
     /// stale when its holder's ledger ref has not changed for `lock_expiry_seconds`.
     pub async fn view(&self, queue: &str) -> Result<RemoteQueueView> {

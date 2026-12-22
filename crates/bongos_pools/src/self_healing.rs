@@ -6,9 +6,12 @@
 //! nothing else is written. The push stamps come from the queues' own clock.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use bongos_hosted_model::SelfHealing;
-use bongos_hosted_model::healing::{Filed, HealBegin, HealBudget, StopFacts, StopSink};
+use bongos_hosted_model::healing::{
+    Filed, HealBegin, HealBudget, HealClaim, StopFacts, StopSink,
+};
 
 use crate::queue_links::Links;
 use crate::queues::{HealBid, HealSeed, HealVerdict, PushRefused, Pushed, Queues};
@@ -141,87 +144,104 @@ pub fn stop_sink_for(
         .map(|sink| Box::new(sink) as Box<dyn StopSink + Send>)
 }
 
+/// Where a [`PoolsHealBudget`] reads the project's [`Queues`] from: asked again on every begin
+/// and end, so a remote authority opened (or closed) since the budget was made is the one written
+/// to. `None` while the queues are not ready.
+pub type QueuesSource = Arc<dyn Fn() -> Option<Queues> + Send + Sync>;
+
 /// The bound on the heals of a stop, kept on its item of the fix queue: [`HealBudget`] over the
 /// project's [`Queues`] for the queue `[self_healing] queue` names, with `[self_healing]
 /// max_heals`. A begin is the stop sink's push with the heal's count and claim in its one write
 /// (a local transaction, or one swap of the queue's record decided again after a lost swap), so
 /// every engine over the same queues counts the same heals.
+///
+/// The queues, and with them the engine a claim is made for ([`heal_engine`]), are read from the
+/// source on every call. An end takes the queue from the claim's item and the engine from the
+/// claim, so a claim begun under other settings (another queue, self-healing turned off since)
+/// still ends.
 pub struct PoolsHealBudget {
-    sink: PoolsStopSink,
-    max_heals: u32,
-    /// The engine heal claims are made for: only it settles or releases them.
-    engine: String,
+    queues: QueuesSource,
+    settings: SelfHealing,
 }
 
 impl PoolsHealBudget {
-    /// A budget of `max_heals` heals per item of `queue` over `queues`, claiming for `engine`.
-    pub fn new(
-        queues: Queues,
-        queue: impl Into<String>,
-        stops_kept: u32,
-        max_heals: u32,
-        engine: impl Into<String>,
-    ) -> PoolsHealBudget {
-        PoolsHealBudget {
-            sink: PoolsStopSink::new(queues, queue, stops_kept),
-            max_heals,
-            engine: engine.into(),
-        }
+    /// A budget under `settings` over the queues `queues` gives.
+    pub fn new(queues: QueuesSource, settings: SelfHealing) -> PoolsHealBudget {
+        PoolsHealBudget { queues, settings }
     }
 
-    /// The budget of `settings` for `engine`: `None` while self-healing is off or names no queue.
-    pub fn from_settings(
-        queues: Queues,
-        settings: &SelfHealing,
-        engine: impl Into<String>,
-    ) -> Option<PoolsHealBudget> {
-        if !settings.enabled {
-            return None;
-        }
-        let queue = settings.queue.as_deref()?;
-        Some(PoolsHealBudget::new(
-            queues,
-            queue,
-            settings.stops_kept,
-            settings.max_heals,
-            engine,
-        ))
+    fn queues(&self) -> Result<Queues, String> {
+        (self.queues)().ok_or_else(|| "the fix queue is not ready".to_string())
     }
 
     /// Files `stop` and, in the same write, counts a heal on its item and claims the item for
-    /// this engine while fewer than `max_heals` heals were counted and nobody holds it.
+    /// this engine while fewer than `max_heals` heals were counted and nobody holds it. Refused
+    /// while self-healing is off or names no queue.
     pub async fn begin(&self, stop: &StopFacts) -> Result<HealBegin, String> {
+        let queue = match (&self.settings.queue, self.settings.enabled) {
+            (Some(queue), true) => queue.clone(),
+            _ => return Err("self-healing is off".to_string()),
+        };
+        let queues = self.queues()?;
+        let engine = heal_engine(&queues);
+        let sink = PoolsStopSink::new(queues, queue, self.settings.stops_kept);
         let run = format!("heal-{}", bongos_work_model::new_id());
         let bid = HealBid {
-            engine: &self.engine,
+            engine: &engine,
             run: &run,
-            max_heals: self.max_heals,
+            max_heals: self.settings.max_heals,
         };
-        let pushed = self.sink.push(stop, Some(bid)).await?;
+        let pushed = sink.push(stop, Some(bid)).await?;
         let item = &pushed.item;
         let name = format!("{}#{}", item.queue, item.seq);
         let heals = item.healing.as_ref().map_or(0, |healing| healing.heals);
         Ok(match bid.verdict_of(item) {
-            HealVerdict::Allowed => HealBegin::Allowed { item: name, heals },
+            HealVerdict::Allowed => HealBegin::Allowed {
+                item: name,
+                heals,
+                engine,
+            },
             HealVerdict::Spent => HealBegin::Spent { item: name, heals },
             HealVerdict::Held => HealBegin::Held { item: name, heals },
         })
     }
 
-    /// Ends this engine's heal claim on `item` (`queue#seq`): done when `healed`, else open
-    /// again for the fix workflow. An item no heal of this engine claims (ended already) is left
-    /// as it is.
-    pub async fn end(&self, item: &str, healed: bool) -> Result<(), String> {
-        let seq = item
-            .strip_prefix(&format!("{}#", self.sink.queue))
-            .and_then(|seq| seq.parse::<u64>().ok())
-            .ok_or_else(|| format!("{item} is not an item of the fix queue {}", self.sink.queue))?;
-        self.sink
-            .queues
-            .end_heal(&self.sink.queue, seq, &self.engine, healed)
+    /// Ends the heal claim `claim` names (its item `queue#seq`, its engine): done when `healed`,
+    /// else open again for the fix workflow. An item no heal on the claim's engine claims (ended
+    /// already) is left as it is.
+    pub async fn end(&self, claim: &HealClaim, healed: bool) -> Result<(), String> {
+        let (queue, seq) = claim
+            .item
+            .rsplit_once('#')
+            .and_then(|(queue, seq)| Some((queue, seq.parse::<u64>().ok()?)))
+            .filter(|(queue, _)| !queue.is_empty())
+            .ok_or_else(|| format!("{} is not a queue item", claim.item))?;
+        self.queues()?
+            .end_heal(queue, seq, &claim.engine, healed)
             .await
             .map_err(|error| format!("{error:#}"))?;
         Ok(())
+    }
+
+    /// The claims heals on this engine hold now in the queue the settings name; none when they
+    /// name no queue.
+    pub async fn claims(&self) -> Result<Vec<HealClaim>, String> {
+        let Some(queue) = &self.settings.queue else {
+            return Ok(Vec::new());
+        };
+        let queues = self.queues()?;
+        let engine = heal_engine(&queues);
+        let items = queues
+            .heal_claims(queue, &engine)
+            .await
+            .map_err(|error| format!("{error:#}"))?;
+        Ok(items
+            .into_iter()
+            .map(|item| HealClaim {
+                item: format!("{}#{}", item.queue, item.seq),
+                engine: engine.clone(),
+            })
+            .collect())
     }
 }
 
@@ -232,12 +252,12 @@ impl HealBudget for PoolsHealBudget {
         smol::block_on(self.begin(stop))
     }
 
-    fn settle(&mut self, item: &str) -> Result<(), String> {
-        smol::block_on(self.end(item, true))
+    fn end_heal(&mut self, claim: &HealClaim, healed: bool) -> Result<(), String> {
+        smol::block_on(self.end(claim, healed))
     }
 
-    fn release(&mut self, item: &str) -> Result<(), String> {
-        smol::block_on(self.end(item, false))
+    fn heal_claims(&mut self) -> Result<Vec<HealClaim>, String> {
+        smol::block_on(self.claims())
     }
 }
 
@@ -250,20 +270,12 @@ pub fn heal_engine(queues: &Queues) -> String {
 }
 
 /// The engine of heal claims on a local store.
-const LOCAL_ENGINE: &str = "local";
+pub const LOCAL_ENGINE: &str = "local";
 
-/// The budget heals are bounded by under `settings`: `None` while self-healing is off (then
-/// `queues` is not even asked for), or when the queues are not ready. It is `Send`, so a heal
-/// coordinator on a thread of its own can begin and end heals through it.
-pub fn heal_budget_for(
-    settings: &SelfHealing,
-    queues: impl FnOnce() -> Option<Queues>,
-) -> Option<Box<dyn HealBudget + Send>> {
-    if !settings.enabled {
-        return None;
-    }
-    let queues = queues()?;
-    let engine = heal_engine(&queues);
-    PoolsHealBudget::from_settings(queues, settings, engine)
-        .map(|budget| Box::new(budget) as Box<dyn HealBudget + Send>)
+/// The budget heals are bounded by under `settings`, over the queues `queues` gives on each call.
+/// It is made whether or not self-healing is on, so a claim begun before it was turned off still
+/// ends; its begins are refused while it is off. `Send`, so a heal coordinator on a thread of its
+/// own can begin and end heals through it.
+pub fn heal_budget_for(settings: &SelfHealing, queues: QueuesSource) -> Box<dyn HealBudget + Send> {
+    Box::new(PoolsHealBudget::new(queues, settings.clone()))
 }
