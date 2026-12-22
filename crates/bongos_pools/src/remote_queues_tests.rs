@@ -314,6 +314,7 @@ fn a_record_round_trips_an_item_with_links() {
     let record = QueueRecord {
         sequence: 2,
         items: vec![RemoteItem { holder: None, item }],
+        ..QueueRecord::default()
     };
     let body = toml::to_string(&record).unwrap();
     assert_eq!(body.matches("started").count(), 1);
@@ -511,8 +512,10 @@ fn a_record_round_trips_an_item_with_healing() {
             holder: None,
             item: item.clone(),
         }],
+        ..QueueRecord::default()
     };
     assert!(!toml::to_string(&plain).unwrap().contains("healing"));
+    assert!(!toml::to_string(&plain).unwrap().contains("needs_you"));
     item.healing = Some(bongos_pools_model::Healing {
         stops: vec![bongos_pools_model::StopEntry {
             run: "0190run".to_string(),
@@ -529,6 +532,7 @@ fn a_record_round_trips_an_item_with_healing() {
     let record = QueueRecord {
         sequence: 2,
         items: vec![RemoteItem { holder: None, item }],
+        ..QueueRecord::default()
     };
     let body = toml::to_string(&record).unwrap();
     let back: QueueRecord = toml::from_str(&body).unwrap();
@@ -1019,4 +1023,385 @@ async fn a_failed_release_is_logged_and_the_settle_still_succeeds(_cx: &mut Test
         Some("fixes#1".to_string()),
         "the task stays held for a later pass"
     );
+}
+
+/// Self-healing's repair rule over `fixes`, two repairs deep.
+fn repair_rule() -> crate::queues::RepairRule {
+    crate::queues::RepairRule {
+        queue: QUEUE.to_string(),
+        depth: 2,
+    }
+}
+
+/// This engine's store over `state`, following the repair rule in project `p`.
+fn repair_store(state: Arc<dyn SharedState>) -> RemoteQueueStore {
+    let clock = Clock::new();
+    let desk = RemoteQueueStore::new(
+        engine("desk"),
+        state,
+        Arc::new(move || clock.seconds()),
+        RetryPolicy::default(),
+        Arc::new(InstantWaiter),
+        EXPIRY,
+    );
+    desk.set_repair(Some(repair_rule()), "p");
+    desk
+}
+
+/// Enqueues `id` on `queue` with a self-healing record at `depth` repairing `subject` (or no
+/// record with `depth` 0); exhausted by hand when `taken` is unset, else taken by this engine.
+async fn put_fix(
+    desk: &RemoteQueueStore,
+    queue: &str,
+    id: &str,
+    depth: u32,
+    subject: Option<&str>,
+    taken: bool,
+) -> Item {
+    desk.enqueue(queue, id, fields(id), "kim").await.unwrap();
+    let item = desk
+        .change_items(queue, "healing", |items| {
+            let item = items.iter_mut().find(|item| item.id == id).unwrap();
+            item.healing = (depth > 0).then(|| Healing {
+                depth,
+                subject: subject.map(str::to_string),
+                ..Healing::default()
+            });
+            if !taken {
+                item.state = ItemState::Exhausted;
+                item.attempts = 3;
+            }
+            Ok(Some(item.clone()))
+        })
+        .await
+        .unwrap()
+        .unwrap();
+    if !taken {
+        return item;
+    }
+    desk.take_where(
+        queue,
+        ClaimBy::Lane("build-1".to_string()),
+        "run-1",
+        |item| item.id == id,
+    )
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+/// This engine's copy of `item` exhausted on its last attempt.
+fn exhausted(item: &Item) -> Item {
+    Item {
+        attempts: 3,
+        ..settled(item, ItemState::Exhausted)
+    }
+}
+
+/// The record of `queue` on `remote`.
+fn record_of(remote: &FakeRemote, queue: &str) -> QueueRecord {
+    toml::from_str(&remote.body(&queue_key(queue).unwrap()).unwrap()).unwrap()
+}
+
+/// The repairs on `record`: the items with a subject, as `(depth, subject)`.
+fn repairs(record: &QueueRecord) -> Vec<(u32, String)> {
+    record
+        .items
+        .iter()
+        .filter_map(|remote| {
+            let healing = remote.item.healing.as_ref()?;
+            Some((healing.depth, healing.subject.clone()?))
+        })
+        .collect()
+}
+
+#[gpui::test]
+async fn a_depth_1_fix_exhausted_on_the_remote_files_a_depth_2_repair_in_the_same_swap(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = repair_store(remote.clone());
+    let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+    let swaps = remote.swaps();
+
+    assert!(desk.settle(&exhausted(&fix)).await.unwrap());
+
+    assert_eq!(
+        remote.swaps(),
+        swaps + 1,
+        "the exhaustion and the repair are one swap"
+    );
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items.len(), 2);
+    assert_eq!(record.items[0].item.state, ItemState::Exhausted);
+    let repair = &record.items[1];
+    assert_eq!(
+        (repair.holder.clone(), repair.item.state),
+        (None, ItemState::Open)
+    );
+    assert_eq!(
+        repair.item.seq, record.sequence,
+        "its seq is the swap's position"
+    );
+    assert_eq!(repairs(&record), [(2, "id-1".to_string())]);
+    assert_eq!(
+        repair
+            .item
+            .before
+            .iter()
+            .map(|link| (link.kind, link.id.as_str()))
+            .collect::<Vec<_>>(),
+        [(LinkKind::Item, "id-1")]
+    );
+    assert_eq!(repair.item.fields["title"], "id-1");
+    assert!(repair.item.fields["reason"].contains("fixes#1"));
+    assert!(record.needs_you.is_empty());
+    assert_eq!(
+        remote.body(&crate::remote_queues::needs_you_key("id-1").unwrap()),
+        None,
+        "below the repair depth nobody is told"
+    );
+}
+
+#[gpui::test]
+async fn a_depth_2_repair_exhausted_on_the_remote_writes_one_needs_you_item_naming_both(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = repair_store(remote.clone());
+    put_fix(&desk, QUEUE, "id-1", 1, None, false).await;
+    let repair = put_fix(&desk, QUEUE, "id-2", 2, Some("id-1"), true).await;
+
+    assert!(desk.settle(&exhausted(&repair)).await.unwrap());
+
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items.len(), 2, "no deeper repair");
+    assert!(
+        record.needs_you.is_empty(),
+        "the mark clears once the item is written"
+    );
+    let body = remote
+        .body(&crate::remote_queues::needs_you_key("id-2").unwrap())
+        .expect("the needs-you item");
+    // `id-2` was pushed at the record's third swap.
+    assert!(
+        body.contains("fixes#3") && body.contains("fixes#1"),
+        "{body}"
+    );
+    assert_eq!(
+        remote.body(&crate::remote_queues::needs_you_key("id-1").unwrap()),
+        None
+    );
+
+    // A second pass writes nothing more.
+    let swaps = remote.swaps();
+    assert_eq!(desk.deliver_needs_you(QUEUE).await.unwrap(), 0);
+    assert!(!desk.settle(&exhausted(&repair)).await.unwrap());
+    assert_eq!(remote.swaps(), swaps);
+}
+
+#[gpui::test]
+async fn a_depth_2_repair_settled_done_on_the_remote_requeues_its_subject(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = repair_store(remote.clone());
+    put_fix(&desk, QUEUE, "id-1", 1, None, false).await;
+    let repair = put_fix(&desk, QUEUE, "id-2", 2, Some("id-1"), true).await;
+
+    assert!(
+        desk.settle(&settled(&repair, ItemState::Done))
+            .await
+            .unwrap()
+    );
+
+    let record = record(&remote).unwrap();
+    let subject = &record.items[0];
+    assert_eq!(
+        (
+            subject.item.state,
+            subject.item.attempts,
+            subject.holder.clone()
+        ),
+        (ItemState::Open, 0, None)
+    );
+    assert_eq!(record.items[1].item.state, ItemState::Done);
+    assert_eq!(record.items.len(), 2);
+}
+
+#[gpui::test]
+async fn items_the_repair_rule_does_not_cover_settle_on_the_remote_as_before(
+    _cx: &mut TestAppContext,
+) {
+    // No self-healing record on the fix queue; a self-healing record on another queue; and a
+    // store with no rule (self-healing off).
+    let remote = Arc::new(FakeRemote::default());
+    let desk = repair_store(remote.clone());
+    let plain = put_fix(&desk, QUEUE, "id-1", 0, None, true).await;
+    assert!(desk.settle(&exhausted(&plain)).await.unwrap());
+    let other = put_fix(&desk, "other", "id-2", 1, None, true).await;
+    assert!(desk.settle(&exhausted(&other)).await.unwrap());
+    let off_remote = Arc::new(FakeRemote::default());
+    let off = store(&off_remote, "desk", &Clock::new());
+    let fix = put_fix(&off, QUEUE, "id-3", 1, None, true).await;
+    assert!(off.settle(&exhausted(&fix)).await.unwrap());
+
+    for (remote, queue) in [(&remote, QUEUE), (&remote, "other"), (&off_remote, QUEUE)] {
+        let record = record_of(remote, queue);
+        assert_eq!(record.items.len(), 1, "{queue}: no repair");
+        assert_eq!(record.items[0].item.state, ItemState::Exhausted);
+        assert!(record.needs_you.is_empty());
+    }
+}
+
+#[gpui::test]
+async fn a_failed_settle_swap_marks_nothing_exhausted_and_the_retry_decides_again(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = repair_store(remote.clone());
+    let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+    let cut = remote.clone();
+    remote.before_next_swap(move || cut.set_unreachable(true));
+
+    assert!(desk.settle(&exhausted(&fix)).await.is_err());
+
+    remote.set_unreachable(false);
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items.len(), 1, "no repair");
+    assert_eq!(record.items[0].item.state, ItemState::Claimed);
+    assert!(record.items[0].holder.is_some());
+
+    assert!(desk.settle(&exhausted(&fix)).await.unwrap());
+    assert_eq!(
+        repairs(&record_of(&remote, QUEUE)),
+        [(2, "id-1".to_string())]
+    );
+}
+
+#[gpui::test]
+async fn a_settle_swap_lost_to_another_engine_reads_again_and_files_one_repair(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = repair_store(remote.clone());
+    let fix = put_fix(&desk, QUEUE, "id-1", 1, None, true).await;
+    // Another engine pushes between this engine's read and its swap.
+    let other = remote.clone();
+    remote.before_next_swap(move || {
+        let key = queue_key(QUEUE).unwrap();
+        let mut record: QueueRecord = toml::from_str(&other.body(&key).unwrap()).unwrap();
+        record.sequence += 1;
+        let mut pushed = record.items[0].item.clone();
+        pushed.id = "id-9".to_string();
+        pushed.seq = record.sequence;
+        pushed.state = ItemState::Open;
+        pushed.claim = None;
+        pushed.healing = None;
+        record.items.push(RemoteItem {
+            holder: None,
+            item: pushed,
+        });
+        other.put(key, &toml::to_string(&record).unwrap());
+    });
+
+    assert!(desk.settle(&exhausted(&fix)).await.unwrap());
+    // A second settle of the same copy finds the item no longer held: nothing more.
+    assert!(!desk.settle(&exhausted(&fix)).await.unwrap());
+
+    assert_eq!(remote.lost_swaps(), 1);
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items.len(), 3, "the other push is kept");
+    assert_eq!(repairs(&record), [(2, "id-1".to_string())], "one repair");
+    assert_eq!(record.items[2].item.seq, record.sequence);
+}
+
+/// A shared state whose writes of inbox records fail while `fail` is set, as a crash between the
+/// queue's swap and the inbox write would leave things.
+#[derive(Default)]
+struct InboxWritesFail {
+    remote: Arc<FakeRemote>,
+    fail: std::sync::Mutex<bool>,
+}
+
+impl SharedState for InboxWritesFail {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Task<anyhow::Result<Fresh>> {
+        self.remote.read_fresh(keys)
+    }
+
+    fn swap(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
+        if *self.fail.lock().unwrap()
+            && writes
+                .iter()
+                .any(|write| matches!(write.key, RecordKey::Inbox(_)))
+        {
+            return Task::ready(Err(StateError::RemoteUnreachable(
+                "the remote did not answer".to_string(),
+            )));
+        }
+        self.remote.swap(writes)
+    }
+
+    fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>> {
+        self.remote.append(append)
+    }
+}
+
+/// A depth 2 repair exhausted while its inbox item cannot be written: the item settles, the mark
+/// stays on the record and no inbox item is written.
+async fn exhausted_with_inbox_down() -> (Arc<InboxWritesFail>, RemoteQueueStore) {
+    let state = Arc::new(InboxWritesFail::default());
+    *state.fail.lock().unwrap() = true;
+    let desk = repair_store(state.clone());
+    put_fix(&desk, QUEUE, "id-1", 1, None, false).await;
+    let repair = put_fix(&desk, QUEUE, "id-2", 2, Some("id-1"), true).await;
+    assert!(desk.settle(&exhausted(&repair)).await.unwrap());
+    let record = record(&state.remote).unwrap();
+    assert_eq!(record.items[1].item.state, ItemState::Exhausted);
+    assert_eq!(record.needs_you, ["id-2"]);
+    assert_eq!(
+        state
+            .remote
+            .body(&crate::remote_queues::needs_you_key("id-2").unwrap()),
+        None
+    );
+    (state, desk)
+}
+
+#[gpui::test]
+async fn a_needs_you_item_lost_after_the_swap_is_written_by_the_next_pass(
+    _cx: &mut TestAppContext,
+) {
+    let (state, desk) = exhausted_with_inbox_down().await;
+    *state.fail.lock().unwrap() = false;
+
+    assert_eq!(desk.deliver_needs_you(QUEUE).await.unwrap(), 1);
+
+    let key = crate::remote_queues::needs_you_key("id-2").unwrap();
+    assert!(state.remote.body(&key).is_some());
+    assert!(record(&state.remote).unwrap().needs_you.is_empty());
+    assert_eq!(
+        desk.deliver_needs_you(QUEUE).await.unwrap(),
+        0,
+        "written once"
+    );
+}
+
+#[gpui::test]
+async fn a_needs_you_item_already_written_is_not_written_again_and_its_mark_clears(
+    _cx: &mut TestAppContext,
+) {
+    let (state, desk) = exhausted_with_inbox_down().await;
+    *state.fail.lock().unwrap() = false;
+    // The crash fell after the inbox write, before the mark was cleared.
+    let key = crate::remote_queues::needs_you_key("id-2").unwrap();
+    state.remote.put(key.clone(), "written before the crash");
+
+    assert_eq!(desk.deliver_needs_you(QUEUE).await.unwrap(), 0);
+
+    assert_eq!(
+        state.remote.body(&key).as_deref(),
+        Some("written before the crash")
+    );
+    assert!(record(&state.remote).unwrap().needs_you.is_empty());
 }

@@ -381,14 +381,34 @@ pub(crate) fn settle_trigger_claim(
     now: &str,
 ) -> Result<Option<Item>> {
     let holds = |item: &Item| held_task_names(item, None);
-    settle_claim(tx, run, end, limits, max_attempts, now, holds, |by| {
-        matches!(by, ClaimBy::Trigger(_))
-    })
+    // A trigger's claim keeps the queue's own `on_exhausted`: self-healing repairs only what a
+    // lane works on (the remote settle swap still files a repair for a remote fix queue).
+    let repair = Repair::default();
+    settle_claim(
+        tx,
+        run,
+        end,
+        limits,
+        max_attempts,
+        now,
+        holds,
+        repair,
+        |by| matches!(by, ClaimBy::Trigger(_)),
+    )
+}
+
+/// The repair rule a settling follows, and whether the queues live on the remote authority (whose
+/// settle swap then files the repair and requeues the subject).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Repair<'a> {
+    pub rule: Option<&'a RepairRule>,
+    pub remote: bool,
 }
 
 /// [`settle_trigger_claim`] for the item a lane claimed for run `run`, when no lane holds the run
 /// any more (so no job end settles it): the same settling, by `queues`, `holds` naming the tasks
-/// an item it exhausts holds.
+/// an item it exhausts holds, and an exhausted item following `repair`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn settle_unheld_lane_claim(
     tx: &mut StateTx,
     run: &str,
@@ -397,10 +417,19 @@ pub(crate) fn settle_unheld_lane_claim(
     max_attempts: impl Fn(&str) -> u32,
     now: &str,
     holds: impl Fn(&Item) -> Vec<String>,
+    repair: Repair<'_>,
 ) -> Result<Option<Item>> {
-    settle_claim(tx, run, end, limits, max_attempts, now, holds, |by| {
-        matches!(by, ClaimBy::Lane(_))
-    })
+    settle_claim(
+        tx,
+        run,
+        end,
+        limits,
+        max_attempts,
+        now,
+        holds,
+        repair,
+        |by| matches!(by, ClaimBy::Lane(_)),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -412,6 +441,7 @@ fn settle_claim(
     max_attempts: impl Fn(&str) -> u32,
     now: &str,
     holds: impl Fn(&Item) -> Vec<String>,
+    repair: Repair<'_>,
     claimed_by: impl Fn(&ClaimBy) -> bool,
 ) -> Result<Option<Item>> {
     let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
@@ -437,6 +467,9 @@ fn settle_claim(
                 at: now.to_string(),
                 why: format!("run {} succeeded", short_run(run)),
             });
+            if !repair.remote {
+                requeue_subject_in(tx, &item, repair.rule)?;
+            }
         }
         TriggerRunEnd::Cancelled {
             failure: Some(reason),
@@ -452,7 +485,7 @@ fn settle_claim(
                 now.to_string(),
             );
             if item.state == ItemState::Exhausted {
-                owe_exhausted_notice(tx, &item, &holds(&item))?;
+                exhaust_in(tx, &item, &holds(&item), repair.rule, repair.remote, now)?;
             }
         }
         TriggerRunEnd::Cancelled { failure: None } => {
@@ -812,6 +845,272 @@ pub fn take_exhausted_notices(writer: &StateWriter) -> Result<Vec<ExhaustedNotic
         }
         Ok(notices)
     })
+}
+
+/// The prefix of the needs-you items owed in a project's own store, `needs-you/<item id>`:
+/// written in the transaction that exhausts a self-healing item at the repair depth, naming it and
+/// its subject. Under a remote authority the remote inbox item takes its place
+/// ([`RemoteQueueStore::deliver_needs_you`]).
+pub const NEEDS_YOU_PREFIX: &str = "needs-you/";
+
+/// What self-healing does with an exhausted item of its fix queue while it is on (the queue then
+/// acts as `on_exhausted = "repair"`): an item with a self-healing record below `depth` files a
+/// repair of itself, one deeper; at `depth` a person is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepairRule {
+    /// The fix queue (`[self_healing] queue`).
+    pub queue: String,
+    /// `[self_healing] repair_depth`, at least 1.
+    pub depth: u32,
+}
+
+impl RepairRule {
+    /// The rule of `settings`: `None` while self-healing is off or names no queue, so every queue
+    /// is told as before.
+    pub fn from_settings(settings: &bongos_hosted_model::SelfHealing) -> Option<RepairRule> {
+        if !settings.enabled {
+            return None;
+        }
+        Some(RepairRule {
+            queue: settings.queue.clone()?,
+            depth: settings.repair_depth.max(1),
+        })
+    }
+
+    /// Whether the rule decides what becomes of `item`: an item of the fix queue with a
+    /// self-healing record. Any other item keeps its queue's own `on_exhausted`.
+    pub fn repairs(&self, item: &Item) -> bool {
+        item.queue == self.queue && item.healing.is_some()
+    }
+
+    /// Whether exhausted `item` files a repair (its depth is below the bound) rather than telling
+    /// a person.
+    pub fn files_repair(&self, item: &Item) -> bool {
+        repair_depth_of(item) < self.depth
+    }
+}
+
+/// How deep a repair `item` is: 1 for a stop's own fix (a record that names no depth counts as 1).
+pub fn repair_depth_of(item: &Item) -> u32 {
+    item.healing
+        .as_ref()
+        .map_or(1, |healing| healing.depth.max(1))
+}
+
+/// What an exhausted item of `decl` does under `rule`: the fix queue repairs while self-healing is
+/// on; a queue that declares `repair` anywhere else (or while self-healing is off) is told as
+/// `notify`.
+pub fn exhausted_action(decl: &QueueDecl, rule: Option<&RepairRule>) -> ExhaustedAction {
+    match (decl.on_exhausted, rule) {
+        (_, Some(rule)) if rule.queue == decl.name => ExhaustedAction::Repair,
+        (ExhaustedAction::Repair, _) => ExhaustedAction::Notify,
+        (action, _) => action,
+    }
+}
+
+/// The field a fix-queue push de-duplicates on; a repair's own is set apart from its subject's.
+const SIGNATURE_FIELD: &str = "signature";
+
+/// The fields of the repair of `exhausted`: its own fields, naming the stopped work, with its
+/// `reason` naming the exhausted item too, and a signature of its own so no stop folds into it.
+pub(crate) fn repair_fields(exhausted: &Item) -> BTreeMap<String, String> {
+    let name = bongos_pools_model::links::item_name(exhausted);
+    let mut fields = exhausted.fields.clone();
+    let reason = match exhausted.fields.get("reason") {
+        Some(reason) => format!("repair of {name}, which exhausted its attempts: {reason}"),
+        None => format!("repair of {name}, which exhausted its attempts"),
+    };
+    fields.insert("reason".to_string(), reason);
+    if fields.contains_key(SIGNATURE_FIELD) {
+        fields.insert(
+            SIGNATURE_FIELD.to_string(),
+            format!("repair-of-{}", exhausted.id),
+        );
+    }
+    fields
+}
+
+/// Makes `repair`, a new open item, the repair of `exhausted`: one deeper, `exhausted` as its
+/// subject, and linked before it.
+pub(crate) fn mark_repair(repair: &mut Item, exhausted: &Item) {
+    repair.healing = Some(bongos_pools_model::Healing {
+        depth: repair_depth_of(exhausted) + 1,
+        subject: Some(exhausted.id.clone()),
+        ..Default::default()
+    });
+    repair.before = vec![bongos_pools_model::Link {
+        kind: LinkKind::Item,
+        id: exhausted.id.clone(),
+        name: bongos_pools_model::links::item_name(exhausted),
+        started: false,
+        stopped: false,
+        added: repair.pushed.clone(),
+    }];
+}
+
+/// Who files a repair.
+pub(crate) const REPAIR_BY: &str = "self-healing";
+
+/// What follows in `tx` from `item` becoming exhausted, `holds` naming the tasks it holds: under
+/// `rule`, a self-healing item of the fix queue below the repair depth files its repair (pushed in
+/// this transaction) and owes no notice; one at the depth owes the notice and a needs-you item.
+/// Every other item owes the notice as before. With `remote` set the queue lives on the remote
+/// authority, whose settle swap files the repair and whose inbox carries the needs-you item, so
+/// only the notice is written here. Answers whether the rule decided it (then the queue's own
+/// `on_exhausted` does not apply).
+pub(crate) fn exhaust_in(
+    tx: &mut StateTx,
+    item: &Item,
+    holds: &[String],
+    rule: Option<&RepairRule>,
+    remote: bool,
+    now: &str,
+) -> Result<bool> {
+    let Some(rule) = rule.filter(|rule| rule.repairs(item)) else {
+        owe_exhausted_notice(tx, item, holds)?;
+        return Ok(false);
+    };
+    if rule.files_repair(item) {
+        if !remote {
+            let pushed = push_in(
+                tx,
+                &item.queue,
+                repair_fields(item),
+                item.unattended,
+                &Links::default(),
+                &LinkTasks::default(),
+                REPAIR_BY,
+                now.to_string(),
+            )?;
+            let mut repair = pushed;
+            mark_repair(&mut repair, item);
+            put_item(tx, &repair)?;
+            log::info!(
+                "queues: item {} of {} is exhausted at repair depth {}; repair {} filed",
+                item.seq,
+                item.queue,
+                repair_depth_of(item),
+                repair.seq
+            );
+        }
+        return Ok(true);
+    }
+    owe_exhausted_notice(tx, item, holds)?;
+    if !remote {
+        owe_needs_you(tx, item)?;
+    }
+    Ok(true)
+}
+
+/// Records in `tx` the needs-you item of `item`, exhausted at the repair depth, naming it and its
+/// subject; written again with the same key, so it is owed once.
+fn owe_needs_you(tx: &mut StateTx, item: &Item) -> Result<()> {
+    let items = read_items(&tx.as_read().kv(QUEUES_NAMESPACE), &item.queue)?;
+    let mut owed = toml::Table::new();
+    owed.insert("queue".to_string(), toml::Value::String(item.queue.clone()));
+    let seq = i64::try_from(item.seq).context("the sequence of the item is too large")?;
+    owed.insert("item".to_string(), toml::Value::Integer(seq));
+    owed.insert(
+        "text".to_string(),
+        toml::Value::String(needs_you_text(item, &items)),
+    );
+    tx.kv(QUEUES_NAMESPACE).put(
+        &format!("{NEEDS_YOU_PREFIX}{}", item.id),
+        toml::Value::Table(owed),
+    )
+}
+
+/// What a person is told of `item`, exhausted at the repair depth, its subject read from `items`.
+pub fn needs_you_text(item: &Item, items: &[Item]) -> String {
+    let name = bongos_pools_model::links::item_name(item);
+    let subject = item
+        .healing
+        .as_ref()
+        .and_then(|healing| healing.subject.as_ref())
+        .map(|id| {
+            items
+                .iter()
+                .find(|other| &other.id == id)
+                .map_or_else(|| id.clone(), bongos_pools_model::links::item_name)
+        });
+    match subject {
+        Some(subject) => format!(
+            "repair {name} of {subject} exhausted its attempts at the repair depth: {name} and {subject} need you"
+        ),
+        None => format!("fix {name} exhausted its attempts at the repair depth: it needs you"),
+    }
+}
+
+/// The needs-you items owed in the store `writer` writes, as `(item id, text)`.
+pub fn owed_needs_you(writer: &StateWriter) -> Result<Vec<(String, String)>> {
+    writer.read(|read| {
+        Ok(read
+            .kv(QUEUES_NAMESPACE)
+            .scan(NEEDS_YOU_PREFIX)?
+            .into_iter()
+            .map(|(key, value)| {
+                let id = key.trim_start_matches(NEEDS_YOU_PREFIX).to_string();
+                let text = value
+                    .get("text")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                (id, text)
+            })
+            .collect())
+    })
+}
+
+/// Opens `item` again with no attempt, as `queue: requeue` does an exhausted or closed one.
+pub(crate) fn reopen(item: &mut Item) {
+    item.state = ItemState::Open;
+    item.attempts = 0;
+    item.claim = None;
+    item.ended = None;
+    item.refused = None;
+}
+
+/// The subject of `repair`, a repair that just ended done under `rule`, requeued in place among
+/// `items` when it is still exhausted: the repair's work lets it run again. `None` when `repair`
+/// is no repair, or its subject is gone or no longer exhausted.
+pub(crate) fn requeue_subject<'a>(
+    repair: &Item,
+    items: impl IntoIterator<Item = &'a mut Item>,
+    rule: Option<&RepairRule>,
+) -> Option<Item> {
+    rule.filter(|rule| rule.repairs(repair))?;
+    if repair.state != ItemState::Done {
+        return None;
+    }
+    let subject = repair.healing.as_ref()?.subject.as_ref()?;
+    let item = items.into_iter().find(|item| {
+        &item.id == subject && item.queue == repair.queue && item.state == ItemState::Exhausted
+    })?;
+    reopen(item);
+    Some(item.clone())
+}
+
+/// [`requeue_subject`] in `tx`, for a project whose queues are its own store's.
+pub(crate) fn requeue_subject_in(
+    tx: &mut StateTx,
+    repair: &Item,
+    rule: Option<&RepairRule>,
+) -> Result<Option<Item>> {
+    if rule.is_none_or(|rule| !rule.repairs(repair)) {
+        return Ok(None);
+    }
+    let mut items = read_items(&tx.as_read().kv(QUEUES_NAMESPACE), &repair.queue)?;
+    let Some(subject) = requeue_subject(repair, items.iter_mut(), rule) else {
+        return Ok(None);
+    };
+    put_item(tx, &subject)?;
+    log::info!(
+        "queues: repair {} of {} is done; its subject {} is requeued",
+        repair.seq,
+        repair.queue,
+        subject.seq
+    );
+    Ok(Some(subject))
 }
 
 /// Counts a failed attempt at `item`, as of run `run` failing with `reason`: the attempt and the
@@ -1401,11 +1700,7 @@ impl Queues {
                 Ok(())
             }
             ItemState::Exhausted | ItemState::Closed => {
-                item.state = ItemState::Open;
-                item.attempts = 0;
-                item.claim = None;
-                item.ended = None;
-                item.refused = None;
+                reopen(item);
                 Ok(())
             }
             state => anyhow::bail!(
@@ -1832,6 +2127,8 @@ pub struct QueuePulls {
     views: RemoteViews,
     /// What each waiting fix of a project waits for, as its last pick planned it (a line each).
     waits: Mutex<BTreeMap<String, Vec<String>>>,
+    /// Self-healing's repair rule while it is on ([`QueuePulls::set_repair`]); none by default.
+    repair: Mutex<Option<RepairRule>>,
     /// While set, every read of the items for the links fails (a test's broken store).
     #[cfg(test)]
     pub(crate) fail_link_reads: AtomicBool,
@@ -1868,9 +2165,32 @@ impl QueuePulls {
             links: Arc::new(AtomicBool::new(false)),
             views: RemoteViews::default(),
             waits: Mutex::new(BTreeMap::new()),
+            repair: Mutex::new(None),
             #[cfg(test)]
             fail_link_reads: AtomicBool::new(false),
         }
+    }
+
+    /// Follows self-healing: with a rule (`[self_healing] enabled`, [`RepairRule::from_settings`])
+    /// an exhausted self-healing item of the fix queue files its repair or tells a person, and a
+    /// repair done requeues its subject; with none every queue settles as before.
+    pub fn set_repair(&self, rule: Option<RepairRule>) {
+        *self
+            .repair
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = rule;
+    }
+
+    fn repair_rule(&self) -> Option<RepairRule> {
+        self.repair
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Whether the queues of `project` live on the remote authority.
+    fn is_remote(&self, project: Option<&str>) -> bool {
+        project.is_some_and(|project| self.remotes.get(project).is_some())
     }
 
     /// Follows `queues.links`: with it on, a free lane pulls every `pulls` entry before the
@@ -1990,13 +2310,15 @@ impl QueuePulls {
         let pulled = pulled_queues(&context.table, &lane.kind);
         let read = tx.as_read();
         let kv = read.kv(QUEUES_NAMESPACE);
+        let rule = self.repair_rule();
         for queue in queues.iter().filter(|queue| {
             queue.on_exhausted == ExhaustedAction::Stop && pulled.contains(&queue.name)
         }) {
-            if read_items(&kv, &queue.name)?
-                .iter()
-                .any(|item| item.state == ItemState::Exhausted)
-            {
+            // A self-healing item the repair rule decided stops no lane.
+            if read_items(&kv, &queue.name)?.iter().any(|item| {
+                item.state == ItemState::Exhausted
+                    && rule.as_ref().is_none_or(|rule| !rule.repairs(item))
+            }) {
                 return Ok(Some(queue.name.clone()));
             }
         }
@@ -2022,7 +2344,8 @@ impl QueuePulls {
     /// What follows from `item` being exhausted in `tx` of `project`: the notice is owed, naming
     /// the tasks it holds, and for
     /// a `stop` queue every lane whose kind pulls from it is asked to stop (a running one at its
-    /// job boundary) with [`StopCause::Extension`].
+    /// job boundary) with [`StopCause::Extension`]. A self-healing item of the fix queue follows
+    /// the repair rule instead ([`exhaust_in`]).
     fn exhausted(
         &self,
         tx: &mut StateTx,
@@ -2030,7 +2353,18 @@ impl QueuePulls {
         item: &Item,
         now: &str,
     ) -> Result<()> {
-        owe_exhausted_notice(tx, item, &self.held_task_names(project, item))?;
+        let rule = self.repair_rule();
+        let decided = exhaust_in(
+            tx,
+            item,
+            &self.held_task_names(project, item),
+            rule.as_ref(),
+            self.is_remote(project),
+            now,
+        )?;
+        if decided {
+            return Ok(());
+        }
         let Some(project) = project else {
             return Ok(());
         };
@@ -2740,6 +3074,10 @@ impl QueuePulls {
                     at: now,
                     why: format!("run {short} succeeded"),
                 });
+                let project = transaction_project();
+                if !self.is_remote(project.as_deref()) {
+                    requeue_subject_in(tx, &item, self.repair_rule().as_ref())?;
+                }
                 Some(LaneAfterJob::Idle)
             }
             // A failed run can still be retried, so the item never reopens beside it: the run is
@@ -2929,6 +3267,9 @@ impl QueuePulls {
                             at: now.clone(),
                             why: format!("run {short} succeeded"),
                         });
+                        if !self.is_remote(Some(project)) {
+                            requeue_subject_in(tx, &item, self.repair_rule().as_ref())?;
+                        }
                         reconciled.done.push(item.seq);
                     }
                     ClaimEnd::Failed(reason) => {
@@ -2985,6 +3326,11 @@ impl QueuePulls {
     ) -> Result<Option<Item>> {
         let now = (self.now)();
         let end = TriggerRunEnd::Cancelled { failure };
+        let rule = self.repair_rule();
+        let repair = Repair {
+            rule: rule.as_ref(),
+            remote: self.is_remote(Some(project)),
+        };
         let settled = writer.transact(|tx| {
             settle_unheld_lane_claim(
                 tx,
@@ -2994,6 +3340,7 @@ impl QueuePulls {
                 |queue| self.max_attempts(Some(project), queue),
                 &now,
                 |item| self.held_task_names(Some(project), item),
+                repair,
             )
         })?;
         if let Some(item) = &settled {

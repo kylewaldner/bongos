@@ -149,6 +149,10 @@ pub enum ExhaustedAction {
     #[default]
     Notify,
     Stop,
+    /// An exhausted self-healing item files a repair of itself, up to the repair depth, and only
+    /// then tells a person. Only the self-healing fix queue repairs, and only while self-healing
+    /// is on; anywhere else it is told as `notify`.
+    Repair,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -524,11 +528,12 @@ pub fn parse_queues(text: &str) -> Result<Parsed<QueueDecl>, ParseError> {
         let on_exhausted = match string_field(entry, "on_exhausted", &mut out).as_deref() {
             None | Some("notify") => ExhaustedAction::Notify,
             Some("stop") => ExhaustedAction::Stop,
+            Some("repair") => ExhaustedAction::Repair,
             Some(other) => {
                 out.push(Diagnostic {
                     line: entry.key_line("on_exhausted"),
                     message: format!(
-                        "queue `{name}`: on_exhausted must be notify or stop, not \"{other}\""
+                        "queue `{name}`: on_exhausted must be notify, stop or repair, not \"{other}\""
                     ),
                 });
                 ExhaustedAction::Notify

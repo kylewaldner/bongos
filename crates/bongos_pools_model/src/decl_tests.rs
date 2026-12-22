@@ -135,6 +135,54 @@ unattended = true
     assert_eq!(queue.key_line("task_field"), 5);
 }
 
+/// The `on_exhausted` of a queue with `on_exhausted = <value>` (or none when `None`), and the
+/// diagnostics of the file.
+fn on_exhausted_of(value: Option<&str>) -> (ExhaustedAction, Vec<(usize, String)>) {
+    let line = value.map_or(String::new(), |value| {
+        format!("on_exhausted = \"{value}\"\n")
+    });
+    let text = format!("schema = 1\n[[queue]]\nname = \"fixes\"\n{line}");
+    let parsed = parse_queues(&text).unwrap();
+    let diagnostics = parsed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.line, diagnostic.message.clone()))
+        .collect();
+    (parsed.decls[0].on_exhausted, diagnostics)
+}
+
+#[test]
+fn on_exhausted_parses_repair_beside_notify_and_stop() {
+    assert_eq!(on_exhausted_of(None), (ExhaustedAction::Notify, vec![]));
+    assert_eq!(
+        on_exhausted_of(Some("notify")),
+        (ExhaustedAction::Notify, vec![])
+    );
+    assert_eq!(
+        on_exhausted_of(Some("stop")),
+        (ExhaustedAction::Stop, vec![])
+    );
+    assert_eq!(
+        on_exhausted_of(Some("repair")),
+        (ExhaustedAction::Repair, vec![])
+    );
+}
+
+#[test]
+fn an_unknown_on_exhausted_is_refused_on_its_line_and_reads_as_notify() {
+    assert_eq!(
+        on_exhausted_of(Some("mend")),
+        (
+            ExhaustedAction::Notify,
+            vec![(
+                4,
+                "queue `fixes`: on_exhausted must be notify, stop or repair, not \"mend\""
+                    .to_string()
+            )]
+        )
+    );
+}
+
 const TRIGGERS: &str = r#"schema = 1
 [[trigger]]
 name = "nightly-check"
