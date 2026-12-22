@@ -413,53 +413,9 @@ impl InboxView {
         .detach();
     }
 
-    /// `d` in the modal: archives the item shown and moves on to the next item row (group rows are
-    /// passed over; the previous item row when none follows) and marks it read, as `n` does. Does
-    /// nothing when the cursor is on a group row, so a group is never archived unseen.
-    pub fn dismiss_in_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(cursor) = self.cursor() else {
-            return;
-        };
-        if self.rows[cursor].item.is_none() {
-            return;
-        }
-        let is_item = |index: &usize| self.rows[*index].item.is_some();
-        let next = (cursor + 1..self.rows.len())
-            .find(is_item)
-            .or_else(|| (0..cursor).rev().find(is_item))
-            .map(|index| self.rows[index].key.clone());
-        self.dismiss(window, cx);
-        let Some(key) = next else {
-            return;
-        };
-        if let Some(index) = self.rows.iter().position(|row| row.key == key) {
-            self.set_cursor(index, cx);
-            self.operate(true, cx);
-        }
-    }
-
     /// `←` and Esc: the focus goes back to the list.
     pub fn focus_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
-    }
-
-    /// Moves the cursor to the next item row in the direction of `offset` (group rows are passed
-    /// over) and marks the item there read: what `n` and `p` do in the modal. Stays put when there
-    /// is no item row that way.
-    pub fn step_item(&mut self, offset: isize, cx: &mut Context<Self>) {
-        let Some(cursor) = self.cursor() else {
-            return;
-        };
-        let is_item = |index: &usize| self.rows[*index].item.is_some();
-        let target = if offset >= 0 {
-            (cursor + 1..self.rows.len()).find(is_item)
-        } else {
-            (0..cursor).rev().find(is_item)
-        };
-        if let Some(index) = target {
-            self.set_cursor(index, cx);
-            self.operate(true, cx);
-        }
     }
 
     /// Opens the file of the item under the cursor in a read-only editor tab, markdown
@@ -472,11 +428,9 @@ impl InboxView {
     }
 
     /// `a`: runs the first action of the item under the cursor that is registered, or says there
-    /// is none. On a group row it says to expand the group. `in_modal` archives as `d` does in
-    /// the modal. Returns what the action asked for.
+    /// is none. On a group row it says to expand the group. Returns what the action asked for.
     pub fn accept(
         &mut self,
-        in_modal: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ActionOutcome {
@@ -488,13 +442,12 @@ impl InboxView {
             bongos_minibuffer::message(window, cx, NO_PRIMARY_ACTION);
             return ActionOutcome::Keep;
         };
-        self.run_action(&name, item, in_modal, window, cx)
+        self.run_action(&name, item, window, cx)
     }
 
     /// `o`: opens the target of the item under the cursor, or says why it cannot.
     pub fn open_target(
         &mut self,
-        in_modal: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ActionOutcome {
@@ -502,7 +455,7 @@ impl InboxView {
             return ActionOutcome::Keep;
         };
         let outcome = actions::open_target(&item, window, cx);
-        self.apply(outcome, in_modal, window, cx);
+        self.apply(outcome, window, cx);
         outcome
     }
 
@@ -521,7 +474,6 @@ impl InboxView {
         &mut self,
         name: &str,
         item: ItemRef,
-        in_modal: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> ActionOutcome {
@@ -529,21 +481,19 @@ impl InboxView {
             return ActionOutcome::Keep;
         };
         let outcome = handler(&item, window, cx);
-        self.apply(outcome, in_modal, window, cx);
+        self.apply(outcome, window, cx);
         outcome
     }
 
     fn apply(
         &mut self,
         outcome: ActionOutcome,
-        in_modal: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match outcome {
             ActionOutcome::Keep => {}
             ActionOutcome::MarkRead => self.operate(true, cx),
-            ActionOutcome::Archive if in_modal => self.dismiss_in_modal(window, cx),
             ActionOutcome::Archive => self.dismiss(window, cx),
         }
     }
@@ -896,10 +846,10 @@ impl Render for InboxView {
             .on_action(cx.listener(|this, _: &MarkUnread, _, cx| this.mark_unread(cx)))
             .on_action(cx.listener(|this, _: &Dismiss, window, cx| this.dismiss(window, cx)))
             .on_action(cx.listener(|this, _: &Accept, window, cx| {
-                this.accept(false, window, cx);
+                this.accept(window, cx);
             }))
             .on_action(cx.listener(|this, _: &OpenTarget, window, cx| {
-                this.open_target(false, window, cx);
+                this.open_target(window, cx);
             }))
             .on_action(cx.listener(|this, _: &Filter, window, cx| this.ask_filter(window, cx)))
             .on_action(cx.listener(|this, _: &crate::Refresh, _, cx| this.refresh(cx)))

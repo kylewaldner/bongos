@@ -231,7 +231,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "RunModal"],
     &["Workspace", "KeybindEditorModal", "Editor mode=single_line"],
     &["Workspace", "SkillCreator", "Editor mode=single_line"],
-    &["Workspace", "InboxItemModal"],
     &["Workspace", "ContextServerToolsModal"],
     &[
         "Workspace",
