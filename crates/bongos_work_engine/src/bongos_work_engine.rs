@@ -8,6 +8,7 @@ pub mod branch_sync;
 pub mod changes_engine;
 pub mod code_root;
 pub mod engine;
+pub mod group_store;
 pub mod move_commands_engine;
 pub mod oneoffs_engine;
 pub mod opening;
