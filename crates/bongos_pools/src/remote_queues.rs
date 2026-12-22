@@ -38,7 +38,9 @@ use bongos_project_repo_model::authority::{
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::queues::{Dedupe, HealVerdict, Pushed, end_heal_claim, heal_claimed_by};
+use crate::queues::{
+    Dedupe, HealVerdict, Pushed, end_heal_claim, heal_claimed_by, holds_heal_claim,
+};
 use crate::remote_ledgers::{LedgerWatch, ledger_key};
 use crate::triggers::stamp;
 
@@ -591,15 +593,17 @@ impl RemoteQueueStore {
     }
 
     /// Ends the heal claim this engine holds on item `seq` of `queue` (claimed by a heal on
-    /// `engine`), in one swap of the record read: `done` makes the item done (`ended` by `by`
-    /// with `why`) and releases the tasks it held, otherwise it is open again for the fix
-    /// workflow. Stops other engines folded in since the claim are kept. Answers the item as
-    /// written, `None` when this engine holds no such claim (ended already), with nothing written.
+    /// `engine` under run id `run`), in one swap of the record read: `done` makes the item done
+    /// (`ended` by `by` with `why`) and releases the tasks it held, otherwise it is open again for
+    /// the fix workflow. Stops other engines folded in since the claim are kept. Answers the item
+    /// as written, `None` when this engine holds no such claim (ended already, or claimed again by
+    /// a later heal), with nothing written.
     pub async fn end_heal(
         &self,
         queue: &str,
         seq: u64,
         engine: &str,
+        run: &str,
         done: Option<Ended>,
     ) -> Result<Option<Item>> {
         let ended = self
@@ -607,7 +611,7 @@ impl RemoteQueueStore {
                 let Some(remote) = record.items.iter_mut().find(|remote| {
                     remote.item.seq == seq
                         && remote.holder.as_ref() == Some(&self.engine)
-                        && heal_claimed_by(&remote.item, engine)
+                        && holds_heal_claim(&remote.item, engine, run)
                 }) else {
                     return Ok(None);
                 };

@@ -959,6 +959,12 @@ pub(crate) fn heal_claimed_by(item: &Item, engine: &str) -> bool {
             .is_some_and(|claim| matches!(&claim.by, ClaimBy::Heal(by) if by == engine))
 }
 
+/// Whether `item` holds the heal claim a heal on `engine` made under run id `run`: not a later
+/// claim of the same engine on the same item.
+pub(crate) fn holds_heal_claim(item: &Item, engine: &str, run: &str) -> bool {
+    heal_claimed_by(item, engine) && item.claim.as_ref().is_some_and(|claim| claim.run == run)
+}
+
 /// Ends the heal claim on `item`: done with `done` (the end), or open again with no attempt.
 pub(crate) fn end_heal_claim(item: &mut Item, done: Option<Ended>) {
     item.claim = None;
@@ -1624,16 +1630,18 @@ impl Queues {
         Ok(closed)
     }
 
-    /// Ends the heal claim a heal on `engine` holds on item `seq` of `queue`, in one write: with
-    /// `healed` the item is done, otherwise it is open again (no attempt counted) so the fix
-    /// workflow takes it. The item as written; `None` when no heal on `engine` claims it (ended
-    /// already), with nothing written. Under a remote authority this is one swap of the queue's
-    /// record ([`RemoteQueueStore::end_heal`]).
+    /// Ends the heal claim a heal on `engine` made under run id `run` on item `seq` of `queue`,
+    /// in one write: with `healed` the item is done, otherwise it is open again (no attempt
+    /// counted) so the fix workflow takes it. The item as written; `None` when the item no longer
+    /// holds that claim (ended already, or claimed again by a later heal), with nothing written.
+    /// Under a remote authority this is one swap of the queue's record
+    /// ([`RemoteQueueStore::end_heal`]).
     pub async fn end_heal(
         &self,
         queue: &str,
         seq: u64,
         engine: &str,
+        run: &str,
         healed: bool,
     ) -> Result<Option<Item>> {
         let done = healed.then(|| Ended {
@@ -1642,7 +1650,7 @@ impl Queues {
             why: "healed".to_string(),
         });
         if let Some(remote) = &self.remote {
-            return remote.end_heal(queue, seq, engine, done).await;
+            return remote.end_heal(queue, seq, engine, run, done).await;
         }
         self.parts.writer.transact(|tx| {
             let key = bongos_pools_model::item_key(queue, seq);
@@ -1651,7 +1659,7 @@ impl Queues {
             };
             let mut item = parse_item(&key, value)
                 .with_context(|| format!("item {seq} of {queue} cannot be read"))?;
-            if !heal_claimed_by(&item, engine) {
+            if !holds_heal_claim(&item, engine, run) {
                 return Ok(None);
             }
             end_heal_claim(&mut item, done);

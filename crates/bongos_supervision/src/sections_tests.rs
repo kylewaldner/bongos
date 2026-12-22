@@ -164,6 +164,7 @@ fn heals_healers_kept_copies_rolling_changes_and_asks_are_listed() {
             trigger: Trigger::Now,
             edit_by: None,
             overrun_line: None,
+            watcher: None,
         },
     });
     rows.log.push((

@@ -1106,6 +1106,8 @@ pub(crate) struct FakeItem {
     pub(crate) heals: u32,
     /// The engine whose heal claims it.
     pub(crate) claim: Option<String>,
+    /// The run id of the heal claim.
+    pub(crate) run: String,
     pub(crate) done: bool,
 }
 
@@ -1118,6 +1120,8 @@ pub(crate) struct FakeQueue {
     pub(crate) fail: Mutex<Option<String>>,
     /// While set, an end or a listing of the claims fails (the queue cannot be reached).
     pub(crate) unreachable: Mutex<bool>,
+    /// The claims made so far, for the run id of the next one.
+    pub(crate) claims: Mutex<u32>,
 }
 
 impl FakeQueue {
@@ -1127,15 +1131,16 @@ impl FakeQueue {
         items.values().next().unwrap().clone()
     }
 
-    fn end(&self, item: &str, engine: &str, done: bool) -> Result<(), String> {
+    fn end(&self, claim: &HealClaim, done: bool) -> Result<(), String> {
         if *self.unreachable.lock().unwrap() {
             return Err("the fix queue cannot be reached".into());
         }
         let mut items = self.items.lock().unwrap();
-        if let Some(found) = items
-            .values_mut()
-            .find(|found| found.item == item && found.claim.as_deref() == Some(engine))
-        {
+        if let Some(found) = items.values_mut().find(|found| {
+            found.item == claim.item
+                && found.claim.as_deref() == Some(claim.engine.as_str())
+                && found.run == claim.run
+        }) {
             found.claim = None;
             found.done = done;
         }
@@ -1176,15 +1181,19 @@ impl HealBudget for FakeBudget {
         }
         found.heals += 1;
         found.claim = Some(self.engine.clone());
+        let mut claims = self.queue.claims.lock().unwrap();
+        *claims += 1;
+        found.run = format!("heal-claim-{claims}");
         Ok(HealBegin::Allowed {
             item,
             heals: found.heals,
             engine: self.engine.clone(),
+            run: found.run.clone(),
         })
     }
 
     fn end_heal(&mut self, claim: &HealClaim, healed: bool) -> Result<(), String> {
-        self.queue.end(&claim.item, &claim.engine, healed)
+        self.queue.end(claim, healed)
     }
 
     fn heal_claims(&mut self) -> Result<Vec<HealClaim>, String> {
@@ -1201,6 +1210,7 @@ impl HealBudget for FakeBudget {
             .map(|found| HealClaim {
                 item: found.item.clone(),
                 engine: self.engine.clone(),
+                run: found.run.clone(),
             })
             .collect())
     }
@@ -1236,6 +1246,11 @@ impl Fixture {
             max_heals,
         });
         *self.budgets.budget.lock().unwrap() = Some(Arc::new(Mutex::new(budget)));
+    }
+
+    /// No budget can be reached (the hosted settings or the queue book not read yet).
+    pub(crate) fn no_budget_yet(&self) {
+        *self.budgets.budget.lock().unwrap() = None;
     }
 
     /// Self-healing turned off: no heal begins through the budget, whose claims still end.
@@ -1679,4 +1694,207 @@ fn a_heal_files_the_stop_the_router_files_for_the_same_alert() {
         items.keys().cloned().collect::<Vec<_>>(),
         vec![routed.signature()]
     );
+}
+
+/// A claim of `engine` on the item of the same failure of `r1`, made by a process that died
+/// before it recorded its heal.
+fn crashed_claim(queue: &Arc<FakeQueue>, engine: &str) {
+    let mut crashed = FakeBudget {
+        queue: queue.clone(),
+        engine: engine.into(),
+        max_heals: 2,
+    };
+    let stop = crate::notices::alert_stop(Some("r1"), SAME_KEY, "halt");
+    assert!(matches!(
+        crashed.begin_heal(&stop).unwrap(),
+        HealBegin::Allowed { .. }
+    ));
+}
+
+// The fix queue cannot be reached when the coordinator starts (the hosted settings and the queue
+// book are read after it): the start sweeps nothing, and the claim a crash left is released by
+// the first due sweep once the budget is ready. After that sweep no other is due.
+#[test]
+fn a_crash_claim_is_released_once_the_budget_becomes_ready_after_the_start() {
+    let queue = Arc::new(FakeQueue::default());
+    let fixture = budgeted_fixture(&queue, "desk");
+    crashed_claim(&queue, "desk");
+    fixture.no_budget_yet();
+
+    let restarted = fixture.another_coordinator();
+    restarted.started().unwrap();
+    assert_eq!(restarted.sweep_claims_due(), None, "no budget: nothing due");
+    assert_eq!(queue.only().claim.as_deref(), Some("desk"));
+
+    fixture.heal_budget(&queue, "desk", 2);
+    let swept = restarted.sweep_claims_due().expect("due").unwrap();
+
+    assert_eq!(swept.released, vec!["fixes#1".to_string()]);
+    let item = queue.only();
+    assert_eq!((item.claim, item.done, item.heals), (None, false, 1));
+    assert_eq!(
+        restarted.sweep_claims_due(),
+        None,
+        "swept once: no other due"
+    );
+}
+
+// A budget that is there but whose queue cannot be listed yet (its queue book not read in) keeps
+// the sweep due; the next due sweep that lists it releases the crash's claim.
+#[test]
+fn a_sweep_whose_queue_is_not_ready_stays_due() {
+    let queue = Arc::new(FakeQueue::default());
+    let fixture = budgeted_fixture(&queue, "desk");
+    crashed_claim(&queue, "desk");
+    *queue.unreachable.lock().unwrap() = true;
+
+    let restarted = fixture.another_coordinator();
+    restarted.started().unwrap();
+    assert_eq!(
+        restarted.sweep_claims_due().expect("still due").unwrap(),
+        Default::default()
+    );
+    assert_eq!(queue.only().claim.as_deref(), Some("desk"));
+
+    *queue.unreachable.lock().unwrap() = false;
+    let swept = restarted.sweep_claims_due().expect("still due").unwrap();
+
+    assert_eq!(swept.released, vec!["fixes#1".to_string()]);
+    assert_eq!(queue.only().claim, None);
+    assert_eq!(restarted.sweep_claims_due(), None);
+}
+
+// A due sweep never releases the claim of a heal in progress, and a claim end that fails makes
+// the sweep due again, which then ends the claim from its kept row.
+#[test]
+fn a_due_sweep_keeps_a_live_heals_claim_and_a_failed_end_makes_it_due_again() {
+    let queue = Arc::new(FakeQueue::default());
+    let fixture = budgeted_fixture(&queue, "desk");
+    fixture.no_budget_yet();
+    fixture.coordinator.started().unwrap();
+    fixture.heal_budget(&queue, "desk", 2);
+    let heal_id = fixture.started(same_failure(&fixture, 1));
+
+    let swept = fixture
+        .coordinator
+        .sweep_claims_due()
+        .expect("due")
+        .unwrap();
+    assert_eq!(swept, Default::default());
+    assert_eq!(queue.only().claim.as_deref(), Some("desk"));
+    assert_eq!(fixture.coordinator.sweep_claims_due(), None);
+
+    *queue.unreachable.lock().unwrap() = true;
+    fixture.coordinator.heal_ended(&heal_id).unwrap();
+    assert_eq!(fixture.budget_rows().len(), 1, "kept for the sweep");
+    *queue.unreachable.lock().unwrap() = false;
+
+    let swept = fixture
+        .coordinator
+        .sweep_claims_due()
+        .expect("due again")
+        .unwrap();
+    assert_eq!(swept.ended, vec![heal_id]);
+    assert!(fixture.budget_rows().is_empty());
+    assert_eq!(queue.only().claim, None);
+}
+
+// A stale `budget/` row (its claim ended already, its drop lost) names an earlier claim of this
+// engine on the same item a heal in progress claims again: the sweep drops the stale row without
+// releasing the later claim, whose own end then releases it.
+#[test]
+fn a_stale_row_never_releases_a_later_claim_of_the_same_engine() {
+    let queue = Arc::new(FakeQueue::default());
+    let fixture = budgeted_fixture(&queue, "desk");
+    let first = fixture.started(same_failure(&fixture, 1));
+    let stale = fixture
+        .store
+        .get(HEAL_NAMESPACE, &format!("{BUDGET_PREFIX}{first}"));
+    fixture.coordinator.heal_ended(&first).unwrap();
+    let later = fixture.started(same_failure(&fixture, 2));
+    assert_eq!(queue.only().run, "heal-claim-2");
+    fixture
+        .store
+        .commit(&[HealOp::Put {
+            namespace: HEAL_NAMESPACE,
+            key: format!("{BUDGET_PREFIX}{first}"),
+            value: stale.unwrap(),
+        }])
+        .unwrap();
+
+    let swept = fixture.coordinator.sweep_claims().unwrap();
+
+    assert_eq!(swept.ended, vec![first]);
+    assert!(swept.released.is_empty(), "{swept:?}");
+    assert_eq!(queue.only().claim.as_deref(), Some("desk"));
+    assert_eq!(
+        fixture.budget_rows(),
+        vec![format!("{BUDGET_PREFIX}{later}")]
+    );
+    fixture.coordinator.heal_ended(&later).unwrap();
+    assert_eq!(queue.only().claim, None);
+}
+
+/// A heal of `r1` in progress in workflow `build`, and an alert of the watcher `loop` on `r2` of
+/// the same workflow queued behind it, whose alert row is then pruned.
+fn queued_loop_alert(fixture: &Fixture) -> (String, AlertRow) {
+    fixture.run("r2", facts("build", "job2"));
+    let heal_id = fixture.started(same_failure(fixture, 1));
+    let row = alert(
+        2,
+        "loop",
+        "loop:the same step again:write",
+        "r2",
+        To::Healer,
+    );
+    assert_eq!(fixture.offer(&row), Outcome::Queued);
+    fixture
+        .store
+        .commit(&[HealOp::Delete {
+            namespace: SUPERVISION_NAMESPACE,
+            key: alert_key(2),
+        }])
+        .unwrap();
+    (heal_id, row)
+}
+
+// A queued alert whose row is gone by its release files the stop the router filed for it: its
+// queue item recorded the watcher.
+#[test]
+fn a_queued_alert_whose_row_is_gone_files_the_routers_stop() {
+    let queue = Arc::new(FakeQueue::default());
+    let fixture = budgeted_fixture(&queue, "desk");
+    let (heal_id, row) = queued_loop_alert(&fixture);
+
+    let released = fixture.coordinator.heal_ended(&heal_id).unwrap().unwrap();
+
+    assert!(matches!(released, Outcome::Started { .. }), "{released:?}");
+    let routed = crate::notices::watcher_stop(&row).signature();
+    let items = queue.items.lock().unwrap();
+    assert!(items.contains_key(&routed), "{items:?}");
+    assert_eq!(items[&routed].claim.as_deref(), Some("desk"));
+}
+
+// An item queued before the watcher was recorded, whose alert row is gone, names no watcher: no
+// stop is filed under a guessed one and no heal starts.
+#[test]
+fn a_queued_alert_with_no_known_watcher_files_nothing() {
+    let queue = Arc::new(FakeQueue::default());
+    let fixture = budgeted_fixture(&queue, "desk");
+    let (heal_id, _) = queued_loop_alert(&fixture);
+    let key = queue_key("build", 1);
+    let mut item =
+        QueueItem::from_json(&fixture.store.json(HEAL_NAMESPACE, &key).unwrap()).unwrap();
+    assert_eq!(item.watcher.as_deref(), Some("loop"));
+    item.watcher = None;
+    fixture
+        .store
+        .commit(&[HealOp::put_heal(key, item.to_json())])
+        .unwrap();
+
+    let released = fixture.coordinator.heal_ended(&heal_id).unwrap().unwrap();
+
+    assert!(matches!(released, Outcome::Refused { .. }), "{released:?}");
+    assert_eq!(queue.items.lock().unwrap().len(), 1, "nothing new filed");
+    assert_eq!(fixture.would_heal.entries().len(), 1);
 }

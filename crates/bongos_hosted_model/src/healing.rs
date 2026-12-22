@@ -182,12 +182,14 @@ pub trait StopSink {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum HealBegin {
-    /// The heal is counted (`heals` includes it) and the item is claimed for a heal on `engine`:
-    /// the heal may start, and its end settles or releases the item through that engine.
+    /// The heal is counted (`heals` includes it) and the item is claimed for a heal on `engine`
+    /// under the claim's own `run` id: the heal may start, and its end settles or releases the
+    /// item through that engine, only while the item still holds that claim.
     Allowed {
         item: String,
         heals: u32,
         engine: String,
+        run: String,
     },
     /// The item's heals are spent: no heal starts, and the fix workflow takes the item.
     Spent { item: String, heals: u32 },
@@ -207,12 +209,14 @@ impl HealBegin {
     }
 }
 
-/// A claim a heal holds on a fix-queue item: the item (`queue#seq`) and the engine the heal
-/// claimed it for.
+/// A claim a heal holds on a fix-queue item: the item (`queue#seq`), the engine the heal claimed
+/// it for, and the claim's run id (`heal-<id>`, new for each begin), which tells this claim from
+/// a later one of the same engine on the same item.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct HealClaim {
     pub item: String,
     pub engine: String,
+    pub run: String,
 }
 
 /// The bound on the heals of one stop, kept with its fix-queue item so every engine counts the
@@ -227,7 +231,8 @@ pub struct HealClaim {
 /// A heal that began ends with [`HealBudget::end_heal`], given the claim as it began (its item
 /// names its queue, and the engine is the one [`HealBegin::Allowed`] named, whatever the settings
 /// say now): done when it healed, otherwise open again, unclaimed, for the fix workflow. An item
-/// no heal on that engine claims is left as it is.
+/// that no longer holds that claim (no heal on that engine claims it under the claim's run id) is
+/// left as it is.
 ///
 /// [`HealBudget::heal_claims`] lists the claims heals on this engine hold now in the queue the
 /// settings name, so a restart can release those no heal it knows of holds (a crash between the

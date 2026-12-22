@@ -511,6 +511,31 @@ impl HealContext {
         }
     }
 
+    /// Sweeps, off the main thread, the fix-queue claims of each started project whose sweep has
+    /// not done its work yet: its fix queue was not ready when it started (the hosted settings or
+    /// the queue book not read yet), or a claim end failed since. A no-op for the others.
+    fn sweep_due_claims(self: &Arc<Self>, cx: &mut App) {
+        if !self.supervision_on() {
+            return;
+        }
+        let projects: Vec<String> = self.shared().recovered.iter().cloned().collect();
+        if projects.is_empty() {
+            return;
+        }
+        let hub = self.hub.clone();
+        cx.background_spawn(async move {
+            for project in projects {
+                let Some(coordinator) = hub.coordinator(&project) else {
+                    continue;
+                };
+                if let Some(Err(error)) = coordinator.sweep_claims_due() {
+                    log::error!("supervision: sweeping the fix-queue claims of {project}: {error}");
+                }
+            }
+        })
+        .detach();
+    }
+
     fn hear_landings(self: &Arc<Self>, project: &str, cx: &mut App) {
         let Some(repo) = self.repo(project) else {
             return;
@@ -625,6 +650,7 @@ impl HealContext {
         if !self.supervision_on() {
             return;
         }
+        self.sweep_due_claims(cx);
         // A project opened since the last look gets its alert toasts in a window.
         if self.shared().window {
             crate::toast_wiring::attach_open_projects(cx);
@@ -2005,7 +2031,11 @@ pub fn install_with(
     // The heal budgets follow the hosted settings too, like the fix queue of the router.
     let budgets = context.clone();
     bongos_lanes::github_host::on_hosted_settings(
-        std::rc::Rc::new(move |_, cx| budgets.refresh_budgets(cx)),
+        std::rc::Rc::new(move |_, cx| {
+            budgets.refresh_budgets(cx);
+            // A fix queue ready only now gets the sweep the start could not make.
+            budgets.sweep_due_claims(cx);
+        }),
         cx,
     );
     let events = context.clone();

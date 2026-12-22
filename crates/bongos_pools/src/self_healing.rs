@@ -198,15 +198,16 @@ impl PoolsHealBudget {
                 item: name,
                 heals,
                 engine,
+                run,
             },
             HealVerdict::Spent => HealBegin::Spent { item: name, heals },
             HealVerdict::Held => HealBegin::Held { item: name, heals },
         })
     }
 
-    /// Ends the heal claim `claim` names (its item `queue#seq`, its engine): done when `healed`,
-    /// else open again for the fix workflow. An item no heal on the claim's engine claims (ended
-    /// already) is left as it is.
+    /// Ends the heal claim `claim` names (its item `queue#seq`, its engine, its run id): done when
+    /// `healed`, else open again for the fix workflow. An item that no longer holds that claim
+    /// (ended already, or claimed again by a later heal of the same engine) is left as it is.
     pub async fn end(&self, claim: &HealClaim, healed: bool) -> Result<(), String> {
         let (queue, seq) = claim
             .item
@@ -215,7 +216,7 @@ impl PoolsHealBudget {
             .filter(|(queue, _)| !queue.is_empty())
             .ok_or_else(|| format!("{} is not a queue item", claim.item))?;
         self.queues()?
-            .end_heal(queue, seq, &claim.engine, healed)
+            .end_heal(queue, seq, &claim.engine, &claim.run, healed)
             .await
             .map_err(|error| format!("{error:#}"))?;
         Ok(())
@@ -238,6 +239,7 @@ impl PoolsHealBudget {
             .map(|item| HealClaim {
                 item: format!("{}#{}", item.queue, item.seq),
                 engine: engine.clone(),
+                run: item.claim.map(|claim| claim.run).unwrap_or_default(),
             })
             .collect())
     }
