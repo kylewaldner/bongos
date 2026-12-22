@@ -5887,12 +5887,12 @@ mod tests {
             .expect("restore_multiworkspace should succeed");
         cx.run_until_parked();
 
-        // The restored window has its active workspace, keeps both project groups, and
-        // `NextProject` cycles whatever workspaces the window holds without leaving it.
+        // The restored window reopens a workspace for each of its two project groups, and
+        // `NextProject` cycles both without leaving the window.
         let count = restored
             .read_with(cx, |mw: &MultiWorkspace, _| mw.workspaces().count())
             .unwrap();
-        assert!(count >= 1);
+        assert_eq!(count, 2, "each project group is reopened");
         assert_eq!(
             restored
                 .read_with(cx, |mw: &MultiWorkspace, _| mw.project_group_keys().len())

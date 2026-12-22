@@ -10252,6 +10252,7 @@ pub async fn restore_multiworkspace(
     };
 
     apply_restored_multiworkspace_state(window_handle, &state, app_state.fs.clone(), cx).await;
+    reopen_project_groups(window_handle, app_state, cx).await;
 
     window_handle
         .update(cx, |_, window, _cx| {
@@ -10260,6 +10261,48 @@ pub async fn restore_multiworkspace(
         .ok();
 
     Ok(window_handle)
+}
+
+/// Opens a workspace in the window for every local project group that has none, behind the
+/// active one, so a restored window reaches all its projects (`NextProject` cycles them).
+async fn reopen_project_groups(
+    window_handle: WindowHandle<MultiWorkspace>,
+    app_state: Arc<AppState>,
+    cx: &mut AsyncApp,
+) {
+    let missing: Vec<Vec<PathBuf>> = window_handle
+        .read_with(cx, |multi_workspace, cx| {
+            multi_workspace
+                .project_group_keys()
+                .into_iter()
+                .filter(|key| key.host().is_none() && !key.path_list().paths().is_empty())
+                .filter(|key| {
+                    multi_workspace
+                        .workspace_for_paths(key.path_list(), None, cx)
+                        .is_none()
+                })
+                .map(|key| key.path_list().paths().to_vec())
+                .collect()
+        })
+        .unwrap_or_default();
+    for paths in missing {
+        let result = cx
+            .update(|cx| {
+                Workspace::new_local(
+                    paths,
+                    app_state.clone(),
+                    Some(window_handle),
+                    None,
+                    None,
+                    OpenMode::Add,
+                    cx,
+                )
+            })
+            .await;
+        if let Err(err) = result {
+            log::error!("Failed to reopen a project group: {err:#}");
+        }
+    }
 }
 
 pub async fn apply_restored_multiworkspace_state(
