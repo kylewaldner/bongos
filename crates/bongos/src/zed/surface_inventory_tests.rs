@@ -92,7 +92,7 @@ const EXCEPTIONS: &[(&str, &str)] = &[];
 
 /// `(type, step that removes it)`: the panels that are still docked panels. Each is removed when
 /// its surface replaces it.
-const FORMER_PANELS: &[(&str, u32)] = &[("DebugPanel", 47)];
+const FORMER_PANELS: &[(&str, u32)] = &[("DebugPanel", 48)];
 
 /// `(panel type, file that defines it)`: the types whose by-type dock lookup is gone outside the
 /// file of the panel itself. Callers go through `workspace::buffers::surface`.
@@ -104,7 +104,7 @@ const MIGRATED_PANELS: &[(&str, &str)] = &[
 ];
 
 /// `(file, panel type)`: by-type lookups of a migrated panel that are still in the code and move to
-/// `workspace::buffers::surface` with steps 47 and 48. Temporary: each row goes with its panel.
+/// `workspace::buffers::surface` with step 48. Temporary: each row goes with its panel.
 const TEMPORARY_LOOKUPS: &[(&str, &str)] = &[("debugger_ui/src/debugger_ui.rs", "DebugPanel")];
 
 const LOOKUP_FUNCTIONS: &[&str] = &[
@@ -502,7 +502,7 @@ fn new_panel_impl_fails() {
         "{violations:#?}"
     );
     for (name, step) in FORMER_PANELS {
-        assert!(matches!(step, 47), "{name} has no removal step");
+        assert!(matches!(step, 48), "{name} has no removal step");
     }
 }
 
