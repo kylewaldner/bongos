@@ -1776,8 +1776,8 @@ fn generate_commands(_: &App) -> Vec<VimCommand> {
         VimCommand::str(("L", "explore"), "project_panel::ToggleFocus"),
         VimCommand::str(("S", "explore"), "project_panel::ToggleFocus"),
         VimCommand::str(("Ve", "xplore"), "project_panel::ToggleFocus"),
-        VimCommand::str(("te", "rm"), "terminal_panel::Toggle"),
-        VimCommand::str(("T", "erm"), "terminal_panel::Toggle"),
+        VimCommand::str(("te", "rm"), "workspace::NewTerminal"),
+        VimCommand::str(("T", "erm"), "workspace::NewTerminal"),
         VimCommand::str(("G", "it"), "git_panel::ToggleFocus"),
         VimCommand::str(("D", "ebug"), "debug_panel::ToggleFocus"),
         VimCommand::new(("noh", "lsearch"), search::buffer_search::Dismiss),
@@ -3741,8 +3741,13 @@ mod test {
                 .is_some()
         });
         assert!(shown, "the terminal buffer is shown in the active pane");
-        let has_panel = cx
-            .workspace(|workspace, _, cx| terminal_view::terminals::panel(workspace, cx).is_some());
-        assert!(!has_panel, "no terminal panel is involved");
+        let panels = cx.workspace(|workspace, _, cx| {
+            workspace
+                .all_docks()
+                .iter()
+                .map(|dock| dock.read(cx).panels_len())
+                .sum::<usize>()
+        });
+        assert_eq!(panels, 0, "no panel is involved");
     }
 }

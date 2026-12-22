@@ -1,6 +1,5 @@
-//! Tests of task spawning through `terminals`: into terminal buffers while buffers are enabled,
-//! into the terminal panel while they are off. Tasks run in display-only terminals that simulate
-//! their process.
+//! Tests of task spawning through `terminals`, into terminal buffers. Tasks run in display-only
+//! terminals that simulate their process.
 
 use std::process::ExitStatus;
 
@@ -19,8 +18,8 @@ struct World {
     cx: VisualTestContext,
 }
 
-/// A window on an empty project with buffers on, or off when `enabled` is false.
-async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
+/// A window on an empty project with buffers on and no panel in any dock.
+async fn setup(cx: &mut TestAppContext) -> World {
     let params = cx.update(|cx| {
         let params = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -33,7 +32,7 @@ async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
+                content.buffers.get_or_insert_default().enabled = Some(true);
             });
         });
     });
@@ -93,20 +92,14 @@ impl World {
         })
     }
 
-    fn set_buffers_enabled(&mut self, enabled: bool) {
-        self.cx.update(|_, cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |content| {
-                    content.buffers.get_or_insert_default().enabled = Some(enabled);
-                });
-            });
-        });
-        self.cx.run_until_parked();
-    }
-
-    fn has_panel(&mut self) -> bool {
+    /// How many panels the docks of the workspace hold.
+    fn panel_count(&mut self) -> usize {
         self.workspace.read_with(&self.cx, |workspace, cx| {
-            terminals::panel(workspace, cx).is_some()
+            workspace
+                .all_docks()
+                .iter()
+                .map(|dock| dock.read(cx).panels_len())
+                .sum()
         })
     }
 
@@ -122,7 +115,7 @@ impl World {
 
 #[gpui::test]
 async fn a_task_spawns_as_a_terminal_buffer_in_the_active_window(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
 
     let run = world.spawn(build_task());
 
@@ -143,10 +136,7 @@ async fn a_task_spawns_as_a_terminal_buffer_in_the_active_window(cx: &mut TestAp
             .update(|_, cx| terminals::buffer_for_terminal(&terminal, cx)),
         Some(rows[0].id)
     );
-    let has_panel = world.workspace.read_with(&world.cx, |workspace, cx| {
-        terminals::panel(workspace, cx).is_some()
-    });
-    assert!(!has_panel, "the task needed no terminal panel");
+    assert_eq!(world.panel_count(), 0, "the task needed no panel");
 
     world.exit(&terminal);
     let status = run.await.expect("the spawn was not cancelled");
@@ -155,7 +145,7 @@ async fn a_task_spawns_as_a_terminal_buffer_in_the_active_window(cx: &mut TestAp
 
 #[gpui::test]
 async fn rerunning_a_task_reuses_its_terminal_buffer(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let first_run = world.spawn(build_task());
     let view = world
         .active_terminal_view()
@@ -199,104 +189,8 @@ async fn rerunning_a_task_reuses_its_terminal_buffer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn tasks_go_to_the_terminal_panel_while_buffers_are_off(cx: &mut TestAppContext) {
-    let mut world = setup(false, cx).await;
-    let workspace = world.workspace.downgrade();
-    let load = world.cx.update(|window, cx| {
-        window.spawn(cx, async move |cx| {
-            terminals::load_panel(workspace, cx.clone()).await
-        })
-    });
-    load.await.expect("the panel loads");
-
-    let run = world.spawn(build_task());
-
-    let views = world.workspace.read_with(&world.cx, |workspace, cx| {
-        assert!(
-            terminals::panel(workspace, cx).is_some(),
-            "the panel is loaded"
-        );
-        terminals::terminal_views(workspace, cx)
-    });
-    assert_eq!(views.len(), 1, "the task runs in the panel");
-    let terminal = views[0].read_with(&world.cx, |view, _| view.terminal().clone());
-    assert_eq!(world.task_label(&terminal).as_deref(), Some("build"));
-    assert!(
-        world.active_terminal_view().is_none(),
-        "no center pane shows the task"
-    );
-    assert!(
-        world.cx.update(|_, cx| live::list(cx)).is_empty(),
-        "no buffer is registered while buffers are off"
-    );
-
-    world.exit(&terminal);
-    let status = run.await.expect("the spawn was not cancelled");
-    assert!(status.expect("the task ran").success());
-}
-
-#[gpui::test]
-async fn turning_buffers_off_sends_tasks_to_a_terminal_panel(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
-    assert!(!world.has_panel(), "no panel while buffers are on");
-
-    world.set_buffers_enabled(false);
-    let run = world.spawn(build_task());
-
-    assert!(world.has_panel(), "the task loaded the terminal panel");
-    let views = world.workspace.read_with(&world.cx, |workspace, cx| {
-        terminals::terminal_views(workspace, cx)
-    });
-    assert_eq!(views.len(), 1, "the task runs in the panel");
-    let terminal = views[0].read_with(&world.cx, |view, _| view.terminal().clone());
-    assert_eq!(world.task_label(&terminal).as_deref(), Some("build"));
-    assert!(
-        world.cx.update(|_, cx| live::list(cx)).is_empty(),
-        "no buffer is registered while buffers are off"
-    );
-
-    world.exit(&terminal);
-    let status = run.await.expect("the spawn was not cancelled");
-    assert!(status.expect("the task ran").success());
-}
-
-#[gpui::test]
-async fn turning_buffers_on_makes_tasks_terminal_buffers(cx: &mut TestAppContext) {
-    let mut world = setup(false, cx).await;
-    let workspace = world.workspace.downgrade();
-    let load = world.cx.update(|window, cx| {
-        window.spawn(cx, async move |cx| {
-            terminals::load_panel(workspace, cx.clone()).await
-        })
-    });
-    load.await.expect("the panel loads");
-
-    world.set_buffers_enabled(true);
-    let run = world.spawn(build_task());
-
-    let rows = world.cx.update(|_, cx| live::list(cx));
-    assert_eq!(rows.len(), 1, "the task got a buffer");
-    assert_eq!(rows[0].kind, "terminal");
-    let view = world
-        .active_terminal_view()
-        .expect("the active pane shows the task's terminal");
-    let terminal = view.read_with(&world.cx, |view, _| view.terminal().clone());
-    assert_eq!(world.task_label(&terminal).as_deref(), Some("build"));
-    assert_eq!(
-        world
-            .cx
-            .update(|_, cx| terminals::buffer_for_terminal(&terminal, cx)),
-        Some(rows[0].id)
-    );
-
-    world.exit(&terminal);
-    let status = run.await.expect("the spawn was not cancelled");
-    assert!(status.expect("the task ran").success());
-}
-
-#[gpui::test]
 async fn a_rerun_waiting_on_a_killed_buffer_gets_a_new_buffer(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     // Two concurrent runs of the task, each in its own buffer. They spawn through
     // `terminals::spawn_task` so nothing else waits on their completion.
     let concurrent = SpawnInTerminal {
@@ -371,7 +265,7 @@ async fn a_rerun_waiting_on_a_killed_buffer_gets_a_new_buffer(cx: &mut TestAppCo
 
 #[gpui::test]
 async fn every_waiter_hears_a_task_end(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let run = world.spawn(build_task());
     let terminal = world.shown_terminal();
     let (first, second) = world.cx.update(|_, cx| {
@@ -402,7 +296,7 @@ async fn every_waiter_hears_a_task_end(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_rerun_waiting_in_a_closed_window_leaves_no_entry(cx: &mut TestAppContext) {
-    let world = setup(true, cx).await;
+    let world = setup(cx).await;
     let World {
         workspace,
         cx: mut window_cx,
@@ -450,50 +344,11 @@ async fn a_rerun_waiting_in_a_closed_window_leaves_no_entry(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn loads_asked_for_together_share_one_panel_load(cx: &mut TestAppContext) {
-    let World {
-        workspace,
-        cx: mut window_cx,
-    } = setup(false, cx).await;
-    let async_cx = window_cx.update(|window, cx| window.to_async(cx));
-    let mut first = Box::pin(terminals::load_panel(
-        workspace.downgrade(),
-        async_cx.clone(),
-    ));
-    let mut second = Box::pin(terminals::load_panel(workspace.downgrade(), async_cx));
-    assert!(futures::poll!(first.as_mut()).is_pending());
-    assert!(futures::poll!(second.as_mut()).is_pending());
-    assert_eq!(
-        window_cx.update(|_, cx| terminals::panel_loads(cx)),
-        (1, 1),
-        "the second caller waits for the first load"
-    );
-
-    first.await.expect("the first caller's load");
-    second.await.expect("the second caller's load");
-    window_cx.run_until_parked();
-
-    assert_eq!(
-        window_cx.update(|_, cx| terminals::panel_loads(cx)),
-        (0, 1),
-        "the finished load leaves no entry"
-    );
-    let panels = workspace.read_with(&window_cx, |workspace, cx| {
-        workspace
-            .all_docks()
-            .iter()
-            .filter(|dock| dock.read(cx).panel::<crate::TerminalPanel>().is_some())
-            .count()
-    });
-    assert_eq!(panels, 1);
-}
-
-#[gpui::test]
 async fn a_released_workspace_drops_its_waiting_reruns(cx: &mut TestAppContext) {
     let World {
         workspace,
         cx: mut window_cx,
-    } = setup(true, cx).await;
+    } = setup(cx).await;
     let concurrent = SpawnInTerminal {
         allow_concurrent_runs: true,
         use_new_terminal: true,
@@ -533,4 +388,43 @@ async fn a_released_workspace_drops_its_waiting_reruns(cx: &mut TestAppContext) 
     assert_eq!(app.update(|cx| terminals::deferred_watched_count(cx)), 0);
     assert!(rerun.await.is_err(), "the dropped rerun reports no run");
     drop(runs);
+}
+
+/// A fresh profile has no terminal until one is opened; a task then makes a terminal buffer shown
+/// in the center, and the workspace never gets a panel for it.
+#[gpui::test]
+async fn a_task_makes_a_terminal_buffer_in_a_workspace_with_no_terminal_panel(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup(cx).await;
+    assert_eq!(world.panel_count(), 0, "no panel is registered");
+    assert!(
+        world.cx.update(|_, cx| live::list(cx)).is_empty(),
+        "a new workspace has no terminal buffer"
+    );
+    let views = world.workspace.read_with(&world.cx, |workspace, cx| {
+        terminals::terminal_views(workspace, cx)
+    });
+    assert!(views.is_empty(), "a new workspace has no terminal view");
+    assert!(
+        world.active_terminal_view().is_none(),
+        "a new workspace shows no terminal"
+    );
+
+    let run = world.spawn(build_task());
+
+    assert_eq!(world.panel_count(), 0, "the task added no panel");
+    let rows = world.cx.update(|_, cx| live::list(cx));
+    assert_eq!(rows.len(), 1, "the task got one terminal buffer");
+    assert_eq!(rows[0].kind, "terminal");
+    let views = world.workspace.read_with(&world.cx, |workspace, cx| {
+        terminals::terminal_views(workspace, cx)
+    });
+    assert_eq!(views.len(), 1, "the buffer has one view in this workspace");
+    let terminal = world.shown_terminal();
+    assert_eq!(world.task_label(&terminal).as_deref(), Some("build"));
+
+    world.exit(&terminal);
+    let status = run.await.expect("the spawn was not cancelled");
+    assert!(status.expect("the task ran").success());
 }

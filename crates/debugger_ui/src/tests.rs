@@ -7,7 +7,6 @@ use gpui::{Entity, TestAppContext, WindowHandle};
 use project::{Project, debugger::session::Session};
 use settings::SettingsStore;
 use task::SharedTaskContext;
-use terminal_view::terminals;
 use workspace::MultiWorkspace;
 
 use crate::{debugger_panel::DebugPanel, session::DebugSession};
@@ -92,17 +91,6 @@ pub async fn init_test_workspace(
         })
         .unwrap();
 
-    // While buffers are enabled terminals are buffers and no terminal panel is loaded.
-    workspace_handle
-        .update(cx, |multi, window, cx| {
-            let weak_workspace = multi.workspace().downgrade();
-            cx.spawn_in(window, async move |_, cx| {
-                terminals::load_panel(weak_workspace, cx.clone()).await
-            })
-        })
-        .unwrap()
-        .await
-        .expect("Failed to load terminal panel");
     workspace_handle
 }
 

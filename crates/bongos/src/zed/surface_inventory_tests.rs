@@ -112,10 +112,7 @@ const MIGRATED_PANELS: &[(&str, &str)] = &[
 
 /// `(file, panel type)`: by-type lookups of a migrated panel that are still in the code and move to
 /// `workspace::buffers::surface` with steps 47 and 48. Temporary: each row goes with its panel.
-const TEMPORARY_LOOKUPS: &[(&str, &str)] = &[
-    ("debugger_ui/src/debugger_ui.rs", "DebugPanel"),
-    ("terminal_view/src/terminals.rs", "TerminalPanel"),
-];
+const TEMPORARY_LOOKUPS: &[(&str, &str)] = &[("debugger_ui/src/debugger_ui.rs", "DebugPanel")];
 
 const LOOKUP_FUNCTIONS: &[&str] = &[
     "toggle_panel_focus",
@@ -537,4 +534,37 @@ fn by_type_lookup_of_migrated_panel_fails() {
             .all(|line| line.contains("crates/demo/src/other.rs") && line.contains("GitPanel")),
         "{violations:#?}"
     );
+}
+
+/// The type name of the terminal panel appears in no source outside its own file: terminals are
+/// buffers, and nothing else reaches for the panel. A keymap context string (`"TerminalPanel"`
+/// in quotes) is no use of the type, and this file names the type to scan for it.
+#[test]
+fn no_source_outside_the_panel_file_names_the_terminal_panel_type() {
+    let own_file = "crates/terminal_view/src/terminal_panel.rs";
+    let this_file = "crates/bongos/src/zed/surface_inventory_tests.rs";
+    let needle = ["Terminal", "Panel"].concat();
+    let quoted = format!("\"{needle}\"");
+    let violations: Vec<String> = workspace_sources()
+        .into_iter()
+        .filter(|(path, _)| path != own_file && path != this_file)
+        .filter(|(_, text)| text.replace(&quoted, "").contains(&needle))
+        .map(|(path, _)| path)
+        .collect();
+    assert!(
+        violations.is_empty(),
+        "these sources name the terminal panel type:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// The scan of the test above sees a use of the type and ignores a keymap context string.
+#[test]
+fn the_terminal_panel_scan_tells_a_type_from_a_context_string() {
+    let needle = ["Terminal", "Panel"].concat();
+    let quoted = format!("\"{needle}\"");
+    let context = format!("const TERMINAL: [&str; 2] = [{quoted}, \"Terminal\"];");
+    let usage = format!("let panel = workspace.panel::<{needle}>(cx);");
+    assert!(!context.replace(&quoted, "").contains(&needle));
+    assert!(usage.replace(&quoted, "").contains(&needle));
 }

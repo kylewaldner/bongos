@@ -1,35 +1,26 @@
 //! The terminals of a workspace: the active terminal view, task spawning and the terminal toggle.
-//! The terminal panel serves them while buffers are off. While buffers are enabled terminal
-//! buffers serve them and a new workspace gets no terminal panel.
+//! Terminal buffers serve them all; a workspace has no terminal panel.
 
-use std::{path::PathBuf, process::ExitStatus, rc::Rc, sync::Arc};
+use std::{path::PathBuf, process::ExitStatus, rc::Rc};
 
 use anyhow::{Context as _, Result, anyhow};
 use bongos_buffers_core::live::{self, LiveBuffers};
 use bongos_buffers_model::BufferId;
 use collections::{HashMap, HashSet};
-use futures::{
-    FutureExt as _,
-    channel::oneshot,
-    future::{Shared, join_all},
-};
-use gpui::{
-    App, AsyncWindowContext, Context, Entity, EntityId, Global, Task, TaskExt as _, WeakEntity,
-    Window,
-};
+use futures::{channel::oneshot, future::join_all};
+use gpui::{App, Context, Entity, EntityId, Global, Task, WeakEntity, Window};
 use project::Project;
-use task::{RevealStrategy, Shell, SpawnInTerminal, TaskId};
+use task::{RevealStrategy, Shell, ShellBuilder, SpawnInTerminal, TaskId};
 use terminal::Terminal;
 use workspace::{Workspace, item::ItemHandle};
 
 use crate::{
     TerminalView,
     buffer::{self, TerminalBuffer},
-    terminal_panel::{self, TerminalPanel, prepare_task_for_spawn},
 };
 
-/// Sets the task spawner of every workspace, which follows the live `buffers.enabled` setting,
-/// and makes any terminal view a center pane gets while buffers are enabled a terminal buffer.
+/// Sets the task spawner of every workspace, registers the terminal commands, and makes any
+/// terminal view a center pane gets a terminal buffer.
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(
         |workspace: &mut Workspace, window: Option<&mut Window>, cx: &mut Context<Workspace>| {
@@ -37,6 +28,21 @@ pub(crate) fn init(cx: &mut App) {
                 return;
             };
             set_task_spawner(workspace);
+            workspace.register_action(|workspace, action: &workspace::NewTerminal, window, cx| {
+                buffer::open_terminal_buffer(workspace, action.local, window, cx);
+            });
+            workspace.register_action(|workspace, action: &workspace::OpenTerminal, window, cx| {
+                buffer::open_terminal_buffer_in(
+                    workspace,
+                    action.local,
+                    Some(action.working_directory.clone()),
+                    window,
+                    cx,
+                );
+            });
+            workspace.register_action(|workspace, _: &crate::Toggle, window, cx| {
+                show_or_open(workspace, window, cx);
+            });
             let entity = cx.entity();
             cx.subscribe_in(&entity, window, |workspace, entity, event, window, cx| {
                 if let workspace::Event::ItemAdded { item } = event {
@@ -49,168 +55,35 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-/// Makes tasks of `workspace` spawn through [`spawn_task`], in the terminal panel or in a
-/// terminal buffer as `buffers.enabled` says at each spawn.
+/// Makes tasks of `workspace` spawn through [`spawn_task`], into terminal buffers.
 pub(crate) fn set_task_spawner(workspace: &mut Workspace) {
     workspace.set_terminal_provider(WorkspaceTerminalProvider(workspace.weak_handle()));
 }
 
-/// The terminal panel of `workspace`, when it has one. A workspace made while buffers are
-/// enabled has none until buffers are turned off and a task or the toggle needs it.
-pub fn panel(workspace: &Workspace, cx: &App) -> Option<Entity<TerminalPanel>> {
-    workspace.panel::<TerminalPanel>(cx)
-}
-
-/// The active terminal view: the terminal panel's active terminal while buffers are off, the
-/// active center item when it is a terminal while they are enabled.
+/// The active terminal view: the active center item when it is a terminal.
 pub fn active_terminal_view(workspace: &Workspace, cx: &App) -> Option<Entity<TerminalView>> {
-    if buffer::buffers_enabled(cx) {
-        return workspace
-            .active_item(cx)
-            .and_then(|item| item.downcast::<TerminalView>());
-    }
-    panel(workspace, cx)?
-        .read(cx)
-        .active_pane
-        .read(cx)
-        .active_item()?
-        .downcast::<TerminalView>()
+    workspace
+        .active_item(cx)
+        .and_then(|item| item.downcast::<TerminalView>())
 }
 
-/// Every terminal view of `workspace`: those of the terminal panel while buffers are off, the
-/// views of terminal buffers this workspace holds while they are enabled.
+/// Every terminal view of `workspace`: the views of the terminal buffers this workspace holds.
 pub fn terminal_views(workspace: &Workspace, cx: &App) -> Vec<Entity<TerminalView>> {
-    if buffer::buffers_enabled(cx) {
-        let workspace_id = workspace.weak_handle().entity_id();
-        return buffer::terminal_buffers(cx)
-            .into_iter()
-            .flat_map(|(id, _)| live::views_of(id, cx))
-            .filter(|(_, view_workspace, _)| view_workspace.entity_id() == workspace_id)
-            .filter_map(|(_, _, item)| item.downcast::<TerminalView>())
-            .collect();
-    }
-    let Some(panel) = panel(workspace, cx) else {
-        return Vec::new();
-    };
-    panel
-        .read(cx)
-        .panes()
+    let workspace_id = workspace.weak_handle().entity_id();
+    buffer::terminal_buffers(cx)
         .into_iter()
-        .flat_map(|pane| pane.read(cx).items())
-        .filter_map(|item| item.downcast::<TerminalView>())
+        .flat_map(|(id, _)| live::views_of(id, cx))
+        .filter(|(_, view_workspace, _)| view_workspace.entity_id() == workspace_id)
+        .filter_map(|(_, _, item)| item.downcast::<TerminalView>())
         .collect()
 }
 
-/// While buffers are off, loads the terminal panel and adds it to `workspace`. While they are
-/// enabled the workspace gets no panel.
-///
-/// Callers that ask while a load of the same workspace is running wait for that load, so the
-/// panel's saved terminals are restored once.
-pub async fn load_panel(
-    workspace: WeakEntity<Workspace>,
-    mut cx: AsyncWindowContext,
-) -> Result<()> {
-    let load = cx.update(|window, cx| -> Result<Option<PanelLoad>> {
-        if buffer::buffers_enabled(cx) {
-            return Ok(None);
-        }
-        let entity = workspace.upgrade().context("the workspace is gone")?;
-        if panel(entity.read(cx), cx).is_some() {
-            return Ok(None);
-        }
-        let key = entity.entity_id();
-        if let Some(load) = cx
-            .try_global::<PanelLoads>()
-            .and_then(|loads| loads.running.get(&key))
-        {
-            return Ok(Some(load.clone()));
-        }
-        let workspace = workspace.clone();
-        let window_cx = window.to_async(cx);
-        // Spawned on the app, not the window, so the entry goes even when the window closes.
-        let load = cx
-            .spawn(async move |cx| {
-                let result = add_loaded_panel(workspace, window_cx)
-                    .await
-                    .map_err(Arc::new);
-                cx.update(|cx| {
-                    cx.default_global::<PanelLoads>().running.remove(&key);
-                });
-                result
-            })
-            .shared();
-        let loads = cx.default_global::<PanelLoads>();
-        loads.running.insert(key, load.clone());
-        loads.started += 1;
-        Ok(Some(load))
-    })??;
-    if let Some(load) = load {
-        load.await.map_err(|error| anyhow!("{error:#}"))?;
-    }
-    Ok(())
+/// Whether `workspace`'s project can run terminals.
+pub(crate) fn is_enabled_in_workspace(workspace: &Workspace, cx: &App) -> bool {
+    workspace.project().read(cx).supports_terminal(cx)
 }
 
-type PanelLoad = Shared<Task<Result<(), Arc<anyhow::Error>>>>;
-
-/// The terminal panel load running for each workspace.
-#[derive(Default)]
-struct PanelLoads {
-    running: HashMap<EntityId, PanelLoad>,
-    /// How many loads were started, for tests.
-    started: usize,
-}
-
-impl Global for PanelLoads {}
-
-async fn add_loaded_panel(
-    workspace: WeakEntity<Workspace>,
-    mut cx: AsyncWindowContext,
-) -> Result<()> {
-    let loaded = TerminalPanel::load(workspace.clone(), cx.clone()).await?;
-    workspace.update_in(&mut cx, |workspace, window, cx| {
-        if panel(workspace, cx).is_none() {
-            workspace.add_panel(loaded, window, cx)
-        }
-    })?;
-    Ok(())
-}
-
-/// Focuses the terminal panel, or leaves it, while buffers are off. While they are enabled,
-/// shows the most recent terminal buffer of the project, opening a new one when there is none.
-pub fn toggle_focus(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    if buffer::buffers_enabled(cx) {
-        show_or_open(workspace, window, cx);
-    } else if panel(workspace, cx).is_some() {
-        workspace.toggle_panel_focus::<TerminalPanel>(window, cx);
-    } else {
-        load_panel_and_focus(window, cx);
-    }
-}
-
-/// Opens or closes the terminal panel while buffers are off. While they are enabled, does what
-/// [`toggle_focus`] does.
-pub fn toggle(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    if buffer::buffers_enabled(cx) {
-        show_or_open(workspace, window, cx);
-    } else if panel(workspace, cx).is_none() {
-        load_panel_and_focus(window, cx);
-    } else if !workspace.toggle_panel_focus::<TerminalPanel>(window, cx) {
-        workspace.close_panel::<TerminalPanel>(window, cx);
-    }
-}
-
-/// Loads the terminal panel of a workspace made while buffers were enabled, now that they are
-/// off, and focuses it.
-fn load_panel_and_focus(window: &mut Window, cx: &mut Context<Workspace>) {
-    cx.spawn_in(window, async move |workspace, cx| {
-        load_panel(workspace.clone(), cx.clone()).await?;
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.toggle_panel_focus::<TerminalPanel>(window, cx);
-        })
-    })
-    .detach_and_log_err(cx);
-}
-
+/// Shows the most recent terminal buffer of the project, opening a new one when there is none.
 fn show_or_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let project = workspace.project().entity_id();
     let registry = LiveBuffers::global(cx);
@@ -241,21 +114,17 @@ pub fn buffer_for_terminal(terminal: &Entity<Terminal>, cx: &App) -> Option<Buff
 }
 
 /// Registers `terminal`, shown outside the center panes (as a debug session's terminal is), as
-/// a terminal buffer while buffers are enabled.
+/// a terminal buffer.
 pub fn track_terminal(
     terminal: Entity<Terminal>,
     project: Option<WeakEntity<Project>>,
     cx: &mut App,
 ) -> Option<BufferId> {
-    if !buffer::buffers_enabled(cx) {
-        return None;
-    }
     buffer::buffer_for_terminal(&terminal, cx)
         .or_else(|| buffer::register_terminal_buffer(terminal, project, cx))
 }
 
-/// Spawns `task` in a terminal of `workspace`: in the terminal panel while buffers are off, in a
-/// terminal buffer shown in the active pane while they are enabled.
+/// Spawns `task` in a terminal buffer of `workspace`, shown in the active pane.
 ///
 /// A task whose terminal is reused (it does not ask for a new terminal, or does not allow
 /// concurrent runs) runs again in the terminal buffer of its last run: the buffer keeps its id
@@ -266,24 +135,6 @@ pub fn spawn_task(
     window: &mut Window,
     cx: &mut App,
 ) -> Task<Result<WeakEntity<Terminal>>> {
-    if !buffer::buffers_enabled(cx) {
-        if let Some(panel) = panel(workspace.read(cx), cx) {
-            return panel.update(cx, |panel, cx| panel.spawn_task(task, window, cx));
-        }
-        // A workspace made while buffers were enabled gets its panel when it first needs it.
-        let workspace = workspace.downgrade();
-        let task = task.clone();
-        return window.spawn(cx, async move |cx| {
-            load_panel(workspace.clone(), cx.clone()).await?;
-            let panel = workspace
-                .read_with(cx, |workspace, cx| panel(workspace, cx))?
-                .context("the workspace has no terminal panel")?;
-            panel
-                .update_in(cx, |panel, window, cx| panel.spawn_task(&task, window, cx))?
-                .await
-        });
-    }
-
     let task = match prepare_task(workspace.read(cx).project().read(cx), task, cx) {
         Ok(task) => task,
         Err(error) => return Task::ready(Err(error)),
@@ -401,13 +252,6 @@ fn buffer_is_live(id: BufferId, cx: &App) -> bool {
     LiveBuffers::global(cx).is_some_and(|registry| registry.read(cx).kind(id).is_some())
 }
 
-/// The terminal panel loads running and the number started.
-#[cfg(test)]
-pub(crate) fn panel_loads(cx: &App) -> (usize, usize) {
-    cx.try_global::<PanelLoads>()
-        .map_or((0, 0), |loads| (loads.running.len(), loads.started))
-}
-
 /// The workspaces whose release drops their waiting spawns.
 #[cfg(test)]
 pub(crate) fn deferred_watched_count(cx: &App) -> usize {
@@ -445,6 +289,26 @@ pub(crate) fn prepare_task(
     Ok(prepare_task_for_spawn(task, &shell, is_windows))
 }
 
+/// Prepares a `SpawnInTerminal` by computing the command, args, and command_label
+/// based on the shell configuration. This is a pure function that can be tested
+/// without spawning actual terminals.
+pub fn prepare_task_for_spawn(
+    task: &SpawnInTerminal,
+    shell: &Shell,
+    is_windows: bool,
+) -> SpawnInTerminal {
+    let builder = ShellBuilder::new(shell, is_windows);
+    let command_label = builder.command_label(task.command.as_deref().unwrap_or(""));
+    let (command, args) = builder.build_no_quote(task.command.clone(), &task.args);
+
+    SpawnInTerminal {
+        command_label,
+        command: Some(command),
+        args,
+        ..task.clone()
+    }
+}
+
 /// The terminal buffers of `workspace`'s project whose terminal ran a task labeled `label`,
 /// oldest first.
 fn buffers_for_task(
@@ -478,7 +342,7 @@ fn spawn_in_new_buffer(
     window: &mut Window,
     cx: &mut App,
 ) -> Task<Result<WeakEntity<Terminal>>> {
-    if !terminal_panel::is_enabled_in_workspace(workspace.read(cx), cx) {
+    if !is_enabled_in_workspace(workspace.read(cx), cx) {
         return Task::ready(Err(anyhow!(
             "terminal not yet supported for remote projects"
         )));
@@ -583,7 +447,7 @@ fn replace_in_buffer(
 }
 
 /// Makes a terminal view a center pane of `workspace` got the held view of a terminal buffer,
-/// registering its terminal when no buffer holds it yet, while buffers are enabled. Terminals
+/// registering its terminal when no buffer holds it yet. Terminals
 /// opened in the center by any path (a split's clone, a task revealed in the center) so show in
 /// the buffer list and ask before a kill.
 fn adopt_terminal_view(
@@ -593,7 +457,7 @@ fn adopt_terminal_view(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !buffer::buffers_enabled(cx) || live::id_for_item(item, cx).is_some() {
+    if live::id_for_item(item, cx).is_some() {
         return;
     }
     let Some(view) = item.downcast::<TerminalView>() else {
@@ -709,7 +573,7 @@ fn display_only_terminal(cx: &mut App) -> Entity<Terminal> {
 }
 
 /// The task spawner of a workspace: spawns through [`spawn_task`], so a task goes to a terminal
-/// buffer or to the terminal panel as `buffers.enabled` says when it spawns.
+/// buffer.
 struct WorkspaceTerminalProvider(WeakEntity<Workspace>);
 
 impl workspace::TerminalProvider for WorkspaceTerminalProvider {
