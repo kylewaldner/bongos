@@ -987,15 +987,17 @@ fn show_software_emulation_warning_if_needed(
 
 fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<anyhow::Result<()>> {
     cx.spawn_in(window, async move |workspace_handle, cx| {
-        // While buffers are enabled the project tree, the outline and the debugger are surface
-        // buffers, made hidden here, and none of the three panels is added. The debugger's
-        // actions and session provider are installed first, so a debug session started before
-        // any show lands in its hidden surface.
+        // While buffers are enabled the project tree, the outline, the debugger and the git panel
+        // are surface buffers, made hidden here, and none of their panels is added. The
+        // debugger's actions and session provider are installed first, so a debug session
+        // started before any show lands in its hidden surface. The git surface is made once its
+        // panel has loaded with its saved state.
         let buffers_enabled = cx.update(|_, cx| bongos_buffers_core::live::enabled(cx))?;
         if buffers_enabled {
             let workspace = workspace_handle.upgrade().context("workspace dropped")?;
             workspace.update(cx, |workspace, _| DebugPanel::install(workspace));
             cx.update(|window, cx| {
+                surfaces::begin_git_load(workspace.entity_id(), cx);
                 bongos_buffers_core::surface::create_hidden(&workspace, window, cx)
             })?;
         }
@@ -1034,10 +1036,28 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             }
         };
 
+        let git = {
+            let workspace_handle = workspace_handle.clone();
+            let mut cx = cx.clone();
+            async move {
+                if !buffers_enabled {
+                    add_panel_when_ready(git_panel, workspace_handle, cx).await;
+                    return;
+                }
+                let loaded = git_panel.await.context("failed to load panel").log_err();
+                if let Some(workspace) = workspace_handle.upgrade() {
+                    cx.update(|window, cx| {
+                        surfaces::finish_git_load(&workspace, loaded, window, cx)
+                    })
+                    .log_err();
+                }
+            }
+        };
+
         futures::join!(
             tree_and_outline,
             terminal_panel.map(|result| result.context("failed to load panel").log_err()),
-            add_panel_when_ready(git_panel, workspace_handle.clone(), cx.clone()),
+            git,
             async {
                 if let Some(debug_panel) = debug_panel {
                     add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()).await;
