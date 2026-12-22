@@ -211,8 +211,21 @@ async fn indicator_shows_the_active_items_modes_and_follows_focus(cx: &mut TestA
 }
 
 #[gpui::test]
+async fn with_the_default_settings_the_indicator_shows(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (window, workspace) = open_window(cx).await;
+    let indicator = add_indicator(&workspace, window, cx);
+    add_view(&workspace, window, "rust-mode", &["auto-save"], cx);
+    assert_eq!(
+        indicator_text(&indicator, cx).as_deref(),
+        Some("rust-mode (auto-save)")
+    );
+}
+
+#[gpui::test]
 async fn indicator_renders_nothing_while_buffers_are_off(cx: &mut TestAppContext) {
     init_test(cx);
+    set_enabled(cx, false);
     let (window, workspace) = open_window(cx).await;
     let indicator = add_indicator(&workspace, window, cx);
     add_view(&workspace, window, "rust-mode", &["auto-save"], cx);

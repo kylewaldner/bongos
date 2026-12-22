@@ -523,7 +523,8 @@ async fn hide_hook_follows_buffers_enabled(cx: &mut TestAppContext) {
     let item = held_items(id, cx).remove(0);
     test_view(item.as_ref()).update(cx, |view, _| view.dirty = true);
 
-    // Off by default: no hook, so closing a modified view asks to save.
+    // Off: no hook, so closing a modified view asks to save.
+    set_enabled(cx, false);
     assert!(!cx.update(|cx| workspace::buffers::should_hide(item.as_ref(), cx)));
     let close = in_window(cx, window, |window, cx| {
         pane.update(cx, |pane, cx| {
@@ -552,6 +553,28 @@ async fn hide_hook_follows_buffers_enabled(cx: &mut TestAppContext) {
     // Off again: the hook is gone.
     set_enabled(cx, false);
     assert!(!cx.update(|cx| workspace::buffers::should_hide(item.as_ref(), cx)));
+}
+
+#[gpui::test]
+async fn with_the_default_settings_closing_a_tab_hides_the_buffer(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (window, workspace) = open_window(cx).await;
+    let pane = active_pane(&workspace, cx);
+    let id = register(&TestKind::new("file", ShowRule::Twice), cx);
+    show(id, &workspace, &pane, window, cx);
+    let item = held_items(id, cx).remove(0);
+    test_view(item.as_ref()).update(cx, |view, _| view.dirty = true);
+
+    let close = in_window(cx, window, |window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.close_item_by_id(item.item_id(), SaveIntent::Close, window, cx)
+        })
+    });
+    assert!(!cx.has_pending_prompt(), "no save prompt");
+    close.await.unwrap();
+    assert!(items(&pane, cx).is_empty());
+    assert_eq!(held_items(id, cx)[0].item_id(), item.item_id());
+    assert_eq!(names_and_shown(cx), vec![("file".to_string(), 0)]);
 }
 
 #[gpui::test]
@@ -759,6 +782,7 @@ async fn empty_window_fallback_waits_for_buffers_enabled(cx: &mut TestAppContext
     let second = split(&workspace, window, cx);
     let fallbacks = count_fallbacks(cx);
     let id = register(&TestKind::new("term", ShowRule::Moves), cx);
+    set_enabled(cx, false);
 
     // Off: neither a move nor a hide that empties a pane calls the fallback.
     show(id, &workspace, &first, window, cx);
@@ -1045,4 +1069,28 @@ async fn a_buffer_hidden_in_one_os_window_shows_in_the_other(cx: &mut TestAppCon
         "the hidden view in A is dropped"
     );
     assert_eq!(cross_window_moves(cx), 1);
+}
+
+#[gpui::test]
+async fn a_move_whose_new_view_cannot_be_made_still_fills_the_pane_it_emptied(
+    cx: &mut TestAppContext,
+) {
+    init_test(cx);
+    set_enabled(cx, true);
+    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_b, workspace_b) = open_window(cx).await;
+    let pane_a = active_pane(&workspace_a, cx);
+    let pane_b = active_pane(&workspace_b, cx);
+    let fallbacks = count_fallbacks(cx);
+    let kind = TestKind::new("term", ShowRule::Moves);
+    let id = register(&kind, cx);
+    show(id, &workspace_a, &pane_a, window_a, cx);
+    kind.can_show.set(false);
+
+    show(id, &workspace_b, &pane_b, window_b, cx);
+
+    assert!(items(&pane_a, cx).is_empty());
+    assert!(items(&pane_b, cx).is_empty());
+    assert_eq!(*fallbacks.borrow(), vec![workspace_a.entity_id()]);
+    assert!(has_echo(&workspace_b, &cannot_show_message("term"), cx));
 }

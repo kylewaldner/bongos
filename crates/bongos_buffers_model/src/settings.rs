@@ -1,5 +1,5 @@
 /// Default for `BuffersSettings::enabled`.
-pub const DEFAULT_ENABLED: bool = false;
+pub const DEFAULT_ENABLED: bool = true;
 /// Default for `BuffersSettings::max_hidden_live_processes`.
 pub const DEFAULT_MAX_HIDDEN_LIVE_PROCESSES: usize = 8;
 /// Default for `BuffersSettings::keep_parsed_hidden_files`.

@@ -6277,6 +6277,72 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
+    fn buffers_section() -> [SettingsPageItem; 4] {
+        [
+            SettingsPageItem::SectionHeader("Buffers"),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Enable Buffer List",
+                description: "Whether the buffer list is on. While it is on, closing a tab of a listed buffer only hides it.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("buffers.enabled"),
+                    pick: |settings_content| settings_content.buffers.as_ref()?.enabled.as_ref(),
+                    write: |settings_content, value, _| {
+                        settings_content.buffers.get_or_insert_default().enabled = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Hidden Live Processes",
+                description: "How many hidden buffers may keep a live process. Values are kept between 1 and 64.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("buffers.max_hidden_live_processes"),
+                    pick: |settings_content| {
+                        settings_content
+                            .buffers
+                            .as_ref()?
+                            .max_hidden_live_processes
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .buffers
+                            .get_or_insert_default()
+                            .max_hidden_live_processes = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+            SettingsPageItem::SettingItem(SettingItem {
+                title: "Hidden Parsed Files",
+                description: "How many hidden clean file buffers keep their parsed state.",
+                field: Box::new(SettingField {
+                    organization_override: None,
+                    json_path: Some("buffers.keep_parsed_hidden_files"),
+                    pick: |settings_content| {
+                        settings_content
+                            .buffers
+                            .as_ref()?
+                            .keep_parsed_hidden_files
+                            .as_ref()
+                    },
+                    write: |settings_content, value, _| {
+                        settings_content
+                            .buffers
+                            .get_or_insert_default()
+                            .keep_parsed_hidden_files = value;
+                    },
+                }),
+                metadata: None,
+                files: USER,
+            }),
+        ]
+    }
+
     fn scratch_notes_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Scratch Notes"),
@@ -6332,6 +6398,7 @@ fn editor_page() -> SettingsPage {
         vim_settings_section(),
         markdown_section(),
         scratch_buffers_section(),
+        buffers_section(),
         language_settings_data(),
     );
 

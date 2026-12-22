@@ -370,6 +370,7 @@ async fn surface_finds_a_hidden_surface_only_while_enabled(cx: &mut TestAppConte
     init_test(cx);
     let (window, workspace) = open_window(cx).await;
     let made = register_panel(cx);
+    set_enabled(cx, false);
 
     // Off: `create_hidden` makes nothing.
     create_hidden(&workspace, window, cx);

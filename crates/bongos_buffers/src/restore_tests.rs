@@ -1036,7 +1036,8 @@ async fn restored_terminal_whose_directory_is_gone_starts_in_the_project_root_na
     );
     assert!(
         text.contains(&terminal_view::buffer::directory_gone_note(
-            "/root/removed-dir"
+            "/root/removed-dir",
+            true
         )),
         "{text:?}"
     );
