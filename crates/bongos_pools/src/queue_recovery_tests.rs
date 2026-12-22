@@ -2576,3 +2576,38 @@ async fn a_repair_sets_apart_the_queues_declared_dedupe_field(_cx: &mut TestAppC
     );
     assert_eq!(stored(&bench.writer, 2).fields, repair.fields);
 }
+
+// The repair rule follows the commit's `[self_healing]` settings: on with a queue it is the
+// rule of that queue at the repair depth, de-duplicating on what the queue declares; off, absent
+// or unreadable settings leave no rule, so every queue settles as before.
+#[gpui::test]
+async fn following_repair_sets_the_rule_from_the_hosted_settings_and_clears_it(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let claims = QueueClaims::default();
+    let pulls = register(cx, &book, &claims);
+    let (watch, _told) = queue_watch("p", &bench, &book, &claims, &pulls, None);
+    assert!(pulls.repair_rule().is_none(), "no rule before a commit");
+
+    let on = "schema = 1\n[self_healing]\nenabled = true\nqueue = \"fixes\"\nrepair_depth = 3\n";
+    cx.update(|cx| watch.follow_repair(Some(on), cx));
+    let rule = pulls.repair_rule().expect("self-healing on sets the rule");
+    assert_eq!((rule.queue.as_str(), rule.depth), ("fixes", 3));
+    assert_eq!(rule.dedupe, None, "the queue's own declaration decides");
+
+    for (what, hosted) in [
+        (
+            "off",
+            Some("schema = 1\n[self_healing]\nenabled = false\nqueue = \"fixes\"\n"),
+        ),
+        ("not read", Some("this is not toml [")),
+        ("absent", None),
+    ] {
+        cx.update(|cx| watch.follow_repair(Some(on), cx));
+        assert!(pulls.repair_rule().is_some(), "{what}: set again first");
+        cx.update(|cx| watch.follow_repair(hosted, cx));
+        assert!(pulls.repair_rule().is_none(), "{what}: the rule is cleared");
+    }
+}
