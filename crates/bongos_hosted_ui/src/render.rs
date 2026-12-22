@@ -3,7 +3,7 @@
 
 use bongos_hosted::dispatch::{PassRecord, StartEntry, VerifyRecord};
 use bongos_hosted_model::HostedSettings;
-use bongos_hosted_model::requirements::{Presence, Requirement};
+use bongos_hosted_model::requirements::{Requirement, render_grouped_labeled};
 use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
 
 /// The title of the requirements buffer.
@@ -89,31 +89,7 @@ pub fn requirements_text(
     if list.is_empty() {
         return NOTHING_REQUIRED.to_string();
     }
-    let label = labeled(provenance, now);
-    let mut out = String::new();
-    for requirement in list {
-        let presence = match requirement.presence {
-            Presence::Present | Presence::Missing | Presence::AsksAgain => {
-                format!("{}{label}", requirement.presence.text())
-            }
-            _ => requirement.presence.text(),
-        };
-        out.push_str(&format!(
-            "[{presence}] {} {}\n",
-            requirement.kind.label(),
-            requirement.name
-        ));
-        out.push_str(&format!("    purpose: {}\n", requirement.purpose));
-        out.push_str(&format!("    scope: {}\n", requirement.scope));
-        out.push_str(&format!("    where: {}\n", requirement.location));
-        if !requirement.nodes.is_empty() {
-            out.push_str(&format!("    nodes: {}\n", requirement.nodes.join(", ")));
-        }
-        for note in &requirement.notes {
-            out.push_str(&format!("    note: {note}\n"));
-        }
-    }
-    out
+    render_grouped_labeled(list, &labeled(provenance, now))
 }
 
 /// What a switch that is off holds back.
