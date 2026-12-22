@@ -46,7 +46,12 @@ const DEDICATION_KEY: (&str, &str) = ("ctrl-c down", "window::ToggleWindowDedica
 const WORKSPACE: [&str; 1] = ["Workspace"];
 const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
 const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
-const CHAT_TERMINAL: [&str; 3] = ["Workspace", "ChatPanel", "Terminal"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
 const CHAT_BUFFER: [&str; 4] = ["Workspace", "Pane", "ChatBuffer", "Terminal"];
 
 /// The source text of the window action declarations.

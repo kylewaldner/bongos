@@ -43,7 +43,7 @@ const FIXTURE: &str = r#"[
     },
   },
   {
-    "context": "ChatPanel > Terminal",
+    "context": "ChatBuffer > Terminal",
     "bindings": {
       "ctrl-c c n": "chat::New",
     },

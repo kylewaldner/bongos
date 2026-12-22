@@ -36,8 +36,13 @@ const EDITOR_KEYS: &[(&str, &str)] = &[
 ];
 
 const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
-const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
-const CHAT_TERMINAL: [&str; 5] = ["Workspace", "Dock", "ChatPanel", "ChatSession", "Terminal"];
+const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
 const ISEARCH: [&str; 3] = ["Workspace", "Isearch", "Editor mode=full"];
 const STRIP_ISEARCH: [&str; 4] = ["Workspace", "Minibuffer", "Isearch", "Editor mode=full"];
 const KILL_RING: [&str; 3] = ["Workspace", "KillRing", "Editor"];

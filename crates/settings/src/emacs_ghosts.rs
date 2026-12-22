@@ -111,7 +111,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full markdown_table"],
     &["Workspace", "Pane", "Editor mode=full prompts"],
     &["Workspace", "Pane", "ChatList"],
-    &["Workspace", "Dock", "ChatPanel", "Terminal"],
     &[
         "Workspace",
         "Pane",
