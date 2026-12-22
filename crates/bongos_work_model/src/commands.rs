@@ -284,6 +284,9 @@ fn edit_task(
 /// Refuses on a group, which has no `what` (todos, result).
 fn require_leaf(place: &Place, tree: &WorkTree, what: &str) -> std::result::Result<(), Refusal> {
     if derive::shape(place.task, tree) == Shape::Group {
+        if what == "todos" && crate::groups::is_branch_group(place.task) {
+            return Err(crate::rules::group_branch_todos(place.slug()));
+        }
         Err(format!(
             "{} is a group, and a group has no {what}",
             place.slug()
