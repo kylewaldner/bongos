@@ -1,17 +1,15 @@
 //! The inbox view: a workspace item titled "Inbox" that shows the list of items, one row each,
-//! newest first. In the split layout the item under the cursor shows in a pane at the right of the
-//! list (42% of the width below 60 em, else the list takes 34%); in the sidebar layout the view is
-//! the list alone (a narrow pane or a dock panel can host it) and the item opens in a modal.
+//! newest first. The item under the cursor shows in a pane at the right of the list (42% of the
+//! width below 60 em, else the list takes 34%).
 //!
 //! The cursor moves with `inbox: next` and `inbox: previous` and changes nothing on disk;
 //! `inbox: open item` marks the item under it read and `inbox: mark unread` unread, through the
 //! inbox's queue of operations. The cursor stays on its item across rescans; when that item goes,
 //! it moves to the row that followed it.
 //!
-//! `inbox: open item` (RET) and `inbox: focus item` (`→`) mark the item read and, in the split
-//! layout, move focus to the item pane; `inbox: focus list` (`←`) and `menu: cancel` (Esc) move it
-//! back. In the sidebar layout they open the modal. `inbox: open file` opens the item's file in a
-//! read-only editor tab.
+//! `inbox: open item` (RET) and `inbox: focus item` (`→`) mark the item read and move focus to the
+//! item pane; `inbox: focus list` (`←`) and `menu: cancel` (Esc) move it back. `inbox: open file`
+//! opens the item's file in a read-only editor tab.
 //!
 //! On a group row RET expands the group, showing its members as rows under it, or collapses it.
 //! `inbox: dismiss` (`d`) archives the item under the cursor, or every member of the group under
@@ -20,7 +18,6 @@
 
 use crate::actions::{self, ActionOutcome, EXPAND_FIRST, InboxActions, ItemRef, NO_PRIMARY_ACTION};
 use crate::item::{self, ItemDetail};
-use crate::modal::ItemModal;
 use crate::rows::{self, PILL_FILL_OPACITY, Pill, RowKey, ViewRow};
 use crate::{
     Accept, Dismiss, Filter, FocusItem, FocusList, Inbox, InboxEvent, InboxSettings, InboxState,
@@ -57,15 +54,6 @@ const SCROLL_STEP: f32 = 48.;
 /// member's dot is under the group's summary.
 const MEMBER_INDENT: f32 = DOT + 10.;
 
-/// Where the view shows the item under the cursor.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Layout {
-    /// The list and the item pane side by side.
-    Split,
-    /// The list alone; the item opens in a modal.
-    Sidebar,
-}
-
 /// Where the inbox reads the time for ages; the system clock unless replaced.
 pub struct Clock(pub Rc<dyn Fn() -> DateTime<Utc>>);
 
@@ -85,9 +73,8 @@ pub fn set_clock(clock: impl Fn() -> DateTime<Utc> + 'static, cx: &mut App) {
 pub struct InboxView {
     inbox: Option<Entity<InboxState>>,
     workspace: WeakEntity<Workspace>,
-    layout: Layout,
     focus_handle: FocusHandle,
-    /// The item pane's focus handle (split layout).
+    /// The item pane's focus handle.
     item_focus: FocusHandle,
     item_scroll: ScrollHandle,
     scroll_handle: UniformListScrollHandle,
@@ -124,7 +111,6 @@ impl InboxView {
         let mut this = Self {
             inbox,
             workspace,
-            layout: Layout::Split,
             focus_handle: cx.focus_handle(),
             item_focus: cx.focus_handle(),
             item_scroll: ScrollHandle::new(),
@@ -141,16 +127,6 @@ impl InboxView {
         };
         this.rebuild(cx);
         this
-    }
-
-    pub fn layout(&self) -> Layout {
-        self.layout
-    }
-
-    /// Switches between the split layout and the list-only sidebar layout.
-    pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
-        self.layout = layout;
-        cx.notify();
     }
 
     /// Whether the item pane has the focus.
@@ -359,8 +335,8 @@ impl InboxView {
         self.operate(true, cx);
     }
 
-    /// RET and `→`: marks the item under the cursor read and shows it, in the item pane (which
-    /// takes the focus) or in the modal. On a group row it expands or collapses the group.
+    /// RET and `→`: marks the item under the cursor read and shows it in the item pane, which
+    /// takes the focus. On a group row it expands or collapses the group.
     pub fn focus_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(row) = self.selected() else {
             return;
@@ -371,10 +347,7 @@ impl InboxView {
             return;
         }
         self.operate(true, cx);
-        match self.layout {
-            Layout::Split => window.focus(&self.item_focus, cx),
-            Layout::Sidebar => self.show_modal(window, cx),
-        }
+        window.focus(&self.item_focus, cx);
     }
 
     /// Expands the group `key` or collapses it; the cursor stays on the group row.
@@ -468,15 +441,6 @@ impl InboxView {
     /// `←` and Esc: the focus goes back to the list.
     pub fn focus_list(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus_handle, cx);
-    }
-
-    fn show_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let view = cx.entity();
-        self.workspace
-            .update(cx, |workspace, cx| {
-                workspace.toggle_modal(window, cx, |_, cx| ItemModal::new(view, cx));
-            })
-            .log_err();
     }
 
     /// Moves the cursor to the next item row in the direction of `offset` (group rows are passed
@@ -681,10 +645,6 @@ impl InboxView {
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.set_cursor(index, cx);
                 window.focus(&this.focus_handle, cx);
-                // In the sidebar a click opens the item.
-                if this.layout == Layout::Sidebar {
-                    this.focus_item(window, cx);
-                }
             }))
             .child(
                 div()
@@ -901,31 +861,21 @@ impl Render for InboxView {
         let colors = cx.theme().colors().clone();
         let item_focused = self.item_focus.is_focused(window);
         let list_focused = !item_focused && self.focus_handle.contains_focused(window, cx);
-        let panes = match self.layout {
-            Layout::Sidebar => div()
-                .size_full()
-                .child(self.render_list(list_focused, cx))
-                .into_any_element(),
-            Layout::Split => {
-                let narrow =
-                    window.viewport_size().width < rems(NARROW_EMS).to_pixels(window.rem_size());
-                let list = self.render_list(list_focused, cx);
-                let item = self.render_item_pane(item_focused, narrow, cx);
-                h_flex()
-                    .size_full()
-                    .child(
-                        div()
-                            .flex_none()
-                            .h_full()
-                            .w(relative(if narrow { 0.42 } else { 0.34 }))
-                            .border_r_1()
-                            .border_color(colors.border_variant)
-                            .child(list),
-                    )
-                    .child(item)
-                    .into_any_element()
-            }
-        };
+        let narrow = window.viewport_size().width < rems(NARROW_EMS).to_pixels(window.rem_size());
+        let list = self.render_list(list_focused, cx);
+        let item = self.render_item_pane(item_focused, narrow, cx);
+        let panes = h_flex()
+            .size_full()
+            .child(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .w(relative(if narrow { 0.42 } else { 0.34 }))
+                    .border_r_1()
+                    .border_color(colors.border_variant)
+                    .child(list),
+            )
+            .child(item);
         div()
             .id("inbox-view")
             .key_context("InboxView")

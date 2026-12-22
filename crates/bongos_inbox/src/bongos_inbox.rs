@@ -64,7 +64,7 @@ pub use inbox_settings::InboxSettings;
 pub use item::{ActionCap, Block, ItemDetail, LineKind, Paragraph};
 pub use modal::ItemModal;
 pub use targets::{Located, TargetResolvers, TargetState};
-pub use view::{Clock, InboxView, Layout, now, set_clock};
+pub use view::{Clock, InboxView, now, set_clock};
 
 #[cfg(debug_assertions)]
 pub use dump::{DUMP_FILE, DumpDir};

@@ -1,4 +1,4 @@
-//! The item in a modal over the whole window, for the sidebar layout: 640 px wide (never wider
+//! The item in a modal over the whole window: 640 px wide (never wider
 //! than the window less 40 px), a 2 px accent line along its top edge, the elevated surface with
 //! the border outline, rounded corners and a shadow, over a dim scrim. `inbox: next` and
 //! `inbox: previous` (`n` and `p`) show the next or previous item, which is then read, passing

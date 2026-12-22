@@ -18,7 +18,7 @@ use tempfile::TempDir;
 use util::path;
 use workspace::{MultiWorkspace, Workspace};
 
-use bongos_inbox::{Inbox, InboxDirs, InboxEvent, InboxState, InboxView, Layout};
+use bongos_inbox::{Inbox, InboxDirs, InboxEvent, InboxState, InboxView};
 use bongos_inbox_model::format::Item;
 use bongos_inbox_model::maildir;
 
@@ -343,13 +343,6 @@ impl World {
         self.cx
             .update(|window, cx| view.focus_handle(cx).is_focused(window))
     }
-
-    fn has_modal(&mut self) -> bool {
-        self.workspace
-            .update_in(&mut self.cx, |workspace, window, cx| {
-                workspace.has_active_modal(window, cx)
-            })
-    }
 }
 
 #[gpui::test]
@@ -444,30 +437,6 @@ async fn g_o_and_slash_are_bound_in_the_focused_view(cx: &mut TestAppContext) {
         });
         assert!(bound, "{key} runs {name} in the focused view");
     }
-}
-
-#[gpui::test]
-async fn n_p_and_escape_work_in_the_modal(cx: &mut TestAppContext) {
-    let mut world = world(&["newer", "older"], cx).await;
-    let view = world.open_view();
-    view.update(&mut world.cx, |view, cx| {
-        view.set_layout(Layout::Sidebar, cx)
-    });
-    world.cx.run_until_parked();
-    assert!(!world.has_modal());
-
-    world.type_keys("enter");
-    assert!(world.has_modal(), "RET opens the modal");
-    for (down, up) in [("n", "p"), ("ctrl-n", "ctrl-p")] {
-        world.type_keys(down);
-        assert_eq!(world.cursor(&view).as_deref(), Some("older"), "{down}");
-        world.type_keys(up);
-        assert_eq!(world.cursor(&view).as_deref(), Some("newer"), "{up}");
-        assert!(world.has_modal());
-    }
-    world.type_keys("escape");
-    assert!(!world.has_modal(), "Esc closes the modal");
-    assert!(world.list_focused(&view), "the focus is back on the list");
 }
 
 #[gpui::test]
