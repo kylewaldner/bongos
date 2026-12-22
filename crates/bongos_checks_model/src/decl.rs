@@ -129,6 +129,88 @@ pub enum Scope {
     Invalid(toml::Value),
 }
 
+/// The `flaky` table of a check, as written. Integers are `i64` so that a zero or negative value
+/// parses and [`validate`] reports it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct FlakyDecl {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tip_reruns: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_reruns: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rerun_registered: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_time_cap: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_percent: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_window: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub close_repeats: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosted_base_budget_minutes: Option<i64>,
+    /// Keys this model does not know; kept, and warned about by [`validate`].
+    #[serde(flatten)]
+    pub unknown: toml::Table,
+}
+
+/// The flaky policy of a check with every default filled in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FlakyPolicy {
+    pub enabled: bool,
+    pub tip_reruns: u32,
+    pub base_reruns: u32,
+    pub rerun_registered: bool,
+    pub first_time_cap: u32,
+    pub rate_percent: u32,
+    pub rate_window: u32,
+    pub close_repeats: u32,
+    pub hosted_base_budget_minutes: u32,
+}
+
+impl FlakyPolicy {
+    /// The defaults; the only place the numbers are written.
+    pub const PORTABLE: FlakyPolicy = FlakyPolicy {
+        enabled: true,
+        tip_reruns: 3,
+        base_reruns: 3,
+        rerun_registered: true,
+        first_time_cap: 2,
+        rate_percent: 50,
+        rate_window: 20,
+        close_repeats: 10,
+        hosted_base_budget_minutes: 10,
+    };
+
+    /// The policy of `decl`, missing keys from [`Self::PORTABLE`]. A value out of range (which
+    /// [`validate`] reports) is clamped into the field's type; this never panics.
+    pub fn resolve(decl: Option<&FlakyDecl>) -> FlakyPolicy {
+        let base = Self::PORTABLE;
+        let Some(decl) = decl else {
+            return base;
+        };
+        let number = |value: Option<i64>, default: u32| {
+            value.map_or(default, |v| v.clamp(0, i64::from(u32::MAX)) as u32)
+        };
+        FlakyPolicy {
+            enabled: decl.enabled.unwrap_or(base.enabled),
+            tip_reruns: number(decl.tip_reruns, base.tip_reruns),
+            base_reruns: number(decl.base_reruns, base.base_reruns),
+            rerun_registered: decl.rerun_registered.unwrap_or(base.rerun_registered),
+            first_time_cap: number(decl.first_time_cap, base.first_time_cap),
+            rate_percent: number(decl.rate_percent, base.rate_percent),
+            rate_window: number(decl.rate_window, base.rate_window),
+            close_repeats: number(decl.close_repeats, base.close_repeats),
+            hosted_base_budget_minutes: number(
+                decl.hosted_base_budget_minutes,
+                base.hosted_base_budget_minutes,
+            ),
+        }
+    }
+}
+
 /// The declaration of one check. Optional keys keep what was written; the accessors give the
 /// defaults.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -180,6 +262,9 @@ pub struct CheckDecl {
     pub or_accepted: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget_minutes: Option<u32>,
+    /// Per-check flaky-test policy; every key left out takes its portable default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flaky: Option<FlakyDecl>,
     /// Keys this model does not know; kept, and warned about by [`validate`].
     #[serde(flatten)]
     pub unknown: toml::Table,

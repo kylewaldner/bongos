@@ -103,6 +103,39 @@ fn validate_one(
             push(format!("{path} does not exist in the definitions"));
         }
     }
+    if let Some(flaky) = &decl.flaky {
+        for (key, value, min, max) in [
+            ("tip_reruns", flaky.tip_reruns, 1, None),
+            ("base_reruns", flaky.base_reruns, 1, None),
+            ("close_repeats", flaky.close_repeats, 1, None),
+            ("rate_percent", flaky.rate_percent, 0, Some(100)),
+            ("rate_window", flaky.rate_window, 1, None),
+            ("first_time_cap", flaky.first_time_cap, 0, None),
+            (
+                "hosted_base_budget_minutes",
+                flaky.hosted_base_budget_minutes,
+                1,
+                None,
+            ),
+        ] {
+            let Some(value) = value else { continue };
+            if value < min || max.is_some_and(|max| value > max) {
+                let bound = match max {
+                    Some(max) => format!("between {min} and {max}"),
+                    None => format!("at least {min}"),
+                };
+                push(format!("flaky.{key} is {value}; it must be {bound}"));
+            }
+        }
+    }
+    for key in decl.flaky.iter().flat_map(|flaky| flaky.unknown.keys()) {
+        findings.push(Finding::warning(
+            file,
+            decl.line,
+            Some(&decl.name),
+            format!("unknown key flaky.{key}"),
+        ));
+    }
     for key in decl.unknown.keys() {
         findings.push(Finding::warning(
             file,
