@@ -8,6 +8,7 @@
 //!   of every code repository, and the workflow host's slug.
 
 use bongos_forge::RepoRef;
+use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::plan::{HostedPlan, SecretRole, WorkflowHost};
 
 use crate::requirements::repo_ref_of_url;
@@ -34,12 +35,18 @@ pub fn for_plan(
 ) -> Scrub {
     // The actions token is among the secrets unless it is the job token, which the plan leaves
     // out; its value is scrubbed all the same.
+    // The job token lives in the variables the generated workflows set for it.
+    let job_token_names = if plan.tokens.actions_uses_job_token() {
+        vec![GITHUB_TOKEN_ENV, ACTIONS_API_ENV]
+    } else {
+        Vec::new()
+    };
     let secrets: Vec<String> = plan
         .secrets
         .iter()
         .filter(|secret| secret.role != SecretRole::ProjectRepository)
         .map(|secret| secret.name.as_str())
-        .chain(plan.tokens.actions.as_deref())
+        .chain(job_token_names)
         .filter_map(&env)
         .filter(|value| !value.is_empty())
         .collect();
@@ -61,6 +68,7 @@ pub fn for_plan(
         WorkflowHost::ProjectRepository if project.is_none() => {
             let private = repositories
                 .iter()
+                .filter(|item| !item.is_empty())
                 .map(|item| Repository::of(item))
                 .collect();
             return Scrub::of(secrets, None, private);

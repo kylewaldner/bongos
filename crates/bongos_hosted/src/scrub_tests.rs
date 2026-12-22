@@ -82,11 +82,27 @@ fn a_token_value_from_the_environment_reads_secret() {
 }
 
 #[test]
-fn the_actions_token_value_reads_secret() {
+fn the_job_token_in_its_variables_reads_secret() {
     let mut plan = private_with_host().build().unwrap();
-    plan.tokens.actions = Some("GITHUB_TOKEN".into());
-    let scrub = scrub_of(&plan, None, &env(&[("GITHUB_TOKEN", "ghs_job789")]));
-    assert_eq!(scrub.text("job ghs_job789"), format!("job {SECRET}"));
+    plan.tokens.actions = Some(bongos_hosted_model::JOB_TOKEN.into());
+    let values = env(&[
+        ("GITHUB_TOKEN", "ghs_job789"),
+        ("ACTIONS_API_TOKEN", "ghs_api456"),
+    ]);
+    let scrub = scrub_of(&plan, None, &values);
+    assert_eq!(
+        scrub.text("job ghs_job789 api ghs_api456"),
+        format!("job {SECRET} api {SECRET}")
+    );
+}
+
+#[test]
+fn without_a_workflow_host_no_name_changes() {
+    let scrub = Scrub::new(["ghp_x"], ["owner/project", "owner/app"], None);
+    assert_eq!(
+        scrub.text("owner/project owner/app ghp_x"),
+        format!("owner/project owner/app {SECRET}")
+    );
 }
 
 #[test]
