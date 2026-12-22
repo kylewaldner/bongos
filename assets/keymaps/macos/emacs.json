@@ -796,32 +796,6 @@
     },
   },
   {
-    // Chat terminals: ctrl-c is pending here, so the C-c c keys work and C-c C-c sends the
-    // interrupt at once. A lone ctrl-c reaches the CLI after the one-second prefix timeout.
-    "context": "ChatPanel > Terminal",
-    "bindings": {
-      "ctrl-c c n": "chat::New",
-      "ctrl-c c P": "chat::ShowList",
-      "ctrl-c c o": "chat::Open",
-      "ctrl-c c ]": "chat::Next",
-      "ctrl-c c [": "chat::Previous",
-      "ctrl-c c k": "chat::Close",
-      "ctrl-c c a": "chat::Archive",
-      "ctrl-c c u": "chat::Restore",
-      "ctrl-c c l": "chat::ShowArchive",
-      "ctrl-c c r": "chat::Rename",
-      "ctrl-c c F": "chat::Fork",
-      "ctrl-c c f": "chat::ForkToTask",
-      "ctrl-c c p": "chat::TogglePromptEditor",
-      "ctrl-c c t": "chat::FocusTerminal",
-      "ctrl-c c e": "chat::FocusPrompts",
-      "ctrl-c c v": "chat::ShowArtifacts",
-      "ctrl-c w B": "task::Propose",
-      "ctrl-c ctrl-c": ["terminal::SendKeystroke", "ctrl-c"],
-      "ctrl-g": ["terminal::SendKeystroke", "ctrl-g"],
-    },
-  },
-  {
     // Chat buffers (chat-mode, while buffers.enabled is on) take the chat terminal keys too:
     // ctrl-c stays pending, so the C-c c keys work and C-c C-c sends the interrupt at once, and
     // the C-x buffer and window keys of the Workspace block still reach the buffer.

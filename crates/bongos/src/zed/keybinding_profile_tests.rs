@@ -15,8 +15,13 @@ pub(super) const WORKSPACE: [&str; 1] = ["Workspace"];
 const PICKER: [&str; 3] = ["Workspace", "Picker", "Editor mode=single_line"];
 const MINIBUFFER: [&str; 4] = ["Workspace", "Minibuffer", "Picker", "Editor mode=full"];
 pub(super) const PANE_TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
-pub(super) const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
-const CHAT_TERMINAL: [&str; 4] = ["Workspace", "Dock", "ChatPanel", "Terminal"];
+pub(super) const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
 pub(super) const PROMPTS_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full prompts"];
 pub(super) const WAIT_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full wait_buffer"];
 /// The editor a review note is typed in, inside the editor of the review diff.

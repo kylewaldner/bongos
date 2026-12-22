@@ -631,6 +631,17 @@ async fn vscode_binds_the_same_commands_on_both_platforms(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn no_emacs_keymap_names_a_chat_or_terminal_panel_context(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for path in ["keymaps/linux/emacs.json", "keymaps/macos/emacs.json"] {
+        let text = asset_text(path);
+        for name in ["ChatPanel", "TerminalPanel"] {
+            assert!(!text.contains(name), "{path} still names {name}");
+        }
+    }
+}
+
+#[gpui::test]
 async fn no_bundled_keymap_names_a_removed_action_or_context(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     // The agent panel, inline assist, agent diff, threads sidebar and ACP logs are gone, so no

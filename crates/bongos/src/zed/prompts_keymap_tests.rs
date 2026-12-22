@@ -39,8 +39,13 @@ const UNBOUND: &[&str] = &[
 
 const PROMPTS_EDITOR: [&str; 4] = ["Workspace", "Pane", "Editor mode=full", "prompts"];
 const PLAIN_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
-const CHAT_TERMINAL: [&str; 5] = ["Workspace", "Dock", "ChatPanel", "ChatSession", "Terminal"];
-const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
+const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> (Keymap, Vec<KeyBinding>) {
     cx.update(|cx| {

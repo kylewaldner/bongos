@@ -261,8 +261,13 @@ const CONFLICTS: &[(&str, &str, Option<&str>)] = &[
 const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
 const MARK_MODE_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full selection_mode"];
 const PANE: [&str; 2] = ["Workspace", "Pane"];
-const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
-const CHAT_TERMINAL: [&str; 5] = ["Workspace", "Dock", "ChatPanel", "ChatSession", "Terminal"];
+const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
 
 /// The keymaps in load order, with the sources the app loads them with (`load_default_keymap`).
 fn load_all(platform: &Platform, emacs: bool, cx: &gpui::TestAppContext) -> Vec<KeyBinding> {
