@@ -27,6 +27,8 @@ pub struct StatusData {
     pub kinds: Vec<KindLive>,
     /// The live fan jobs and their cap; `None` without a `caps.fan_out`.
     pub fan: Option<FanLive>,
+    /// Each task's ending, read only with self-healing on.
+    pub endings: Vec<(String, bongos_hosted_model::healing::Ending)>,
     /// The last `hosted/pass` record; `None` when none was written.
     pub pass: Option<PassRecord>,
     /// The last `hosted/verify` record; `None` when none was written.
@@ -147,6 +149,11 @@ pub fn status_text(data: &StatusData, now: UnixSeconds) -> String {
     }
     if let Some(fan) = data.fan {
         out.push_str(&format!("    fan_out: {} of {} live\n", fan.live, fan.cap));
+    }
+    if data.settings.self_healing.enabled {
+        for (task, ending) in &data.endings {
+            out.push_str(&format!("ending: {task}: {ending}\n"));
+        }
     }
     out.push_str("switches\n");
     let switches = data.settings.switches;

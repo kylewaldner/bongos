@@ -2740,3 +2740,128 @@ mod evidence_reads {
         assert_eq!(*remote.reads.lock(), 0);
     }
 }
+
+mod endings_in_waits {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::HostedSettings;
+    use bongos_hosted_model::healing::Ending;
+    use bongos_project_repo_model::authority::RecordKey;
+
+    fn body(state: &str, note_extra: &str) -> String {
+        format!(
+            "{state}\n[note]\nattempts = 2\nclass = \"job-time-limit\"\ntree = \"tree-a\"\ncancels = 0\n{note_extra}"
+        )
+    }
+
+    fn settings(enabled: bool) -> HostedSettings {
+        let mut settings = HostedSettings::default();
+        settings.self_healing.enabled = enabled;
+        settings
+    }
+
+    fn waits(body: &str, enabled: bool) -> Vec<HostedWait> {
+        let key = RecordKey::Task("t1".to_string());
+        hosted_view_of([(&key, body)], &[], &settings(enabled), &[])
+            .waits
+            .into_iter()
+            .filter(|wait| {
+                !matches!(
+                    wait,
+                    HostedWait::CapFull { .. } | HostedWait::SwitchOff { .. }
+                )
+            })
+            .collect()
+    }
+
+    fn texts(waits: &[HostedWait]) -> Vec<String> {
+        waits.iter().map(HostedWait::text).collect()
+    }
+
+    #[test]
+    fn a_held_task_shows_its_fix_queued_instead_of_halted() {
+        let body = body("state = \"halted\"", "held_by = \"fixes#3\"\n");
+        assert_eq!(texts(&waits(&body, true)), ["fix queued: fixes#3"]);
+    }
+
+    #[test]
+    fn a_halted_task_with_an_ending_shows_the_ending() {
+        let body = body("state = \"halted\"", "[note.ending]\nkind = \"healing\"\n");
+        assert_eq!(waits(&body, true), [HostedWait::Ended(Ending::Healing)]);
+    }
+
+    #[test]
+    fn a_lane_held_task_with_an_ending_waits_on_the_claim_then_shows_the_ending() {
+        let held = body(
+            "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"",
+            "[note.ending]\nkind = \"healing\"\n",
+        );
+        assert_eq!(
+            waits(&held, true),
+            [
+                HostedWait::RemoteClaim {
+                    engine: "hosted-build-1".to_string()
+                },
+                HostedWait::Ended(Ending::Healing)
+            ]
+        );
+        assert_eq!(
+            waits(&held, false),
+            [HostedWait::RemoteClaim {
+                engine: "hosted-build-1".to_string()
+            }]
+        );
+    }
+
+    fn status_endings(self_healing: bool) -> Vec<(String, Ending)> {
+        use crate::github_host::{remote_records_with_status, status_task_keys};
+        use crate::remote_claims_tests::FakeRemote;
+        use bongos_lanes_model::TaskId;
+
+        let remote = FakeRemote::default();
+        remote.put(
+            RecordKey::Task("t1".to_string()),
+            body("state = \"halted\"", "[note.ending]\nkind = \"healing\"\n"),
+        );
+        let keys = status_task_keys(self_healing, [TaskId("t1".to_string())]);
+        let planned = [("build".to_string(), 1)];
+        let records =
+            futures::executor::block_on(remote_records_with_status(&remote, keys, &planned, 0))
+                .unwrap();
+        bongos_hosted::github_words::LiveCounts::from_records(&planned, 0, &records).endings
+    }
+
+    #[test]
+    fn the_status_read_carries_the_endings_with_self_healing_on() {
+        assert_eq!(status_endings(true), [("t1".to_string(), Ending::Healing)]);
+    }
+
+    #[test]
+    fn with_self_healing_off_the_status_reads_no_task_record() {
+        use crate::github_host::status_task_keys;
+        use bongos_lanes_model::TaskId;
+
+        assert!(status_task_keys(false, [TaskId("t1".to_string())]).is_empty());
+        assert!(status_endings(false).is_empty());
+    }
+
+    #[test]
+    fn a_retried_task_shows_its_ending() {
+        let body = body("", "[note.ending]\nkind = \"retried\"\nattempt = 2\n");
+        assert_eq!(texts(&waits(&body, true)), ["retried"]);
+    }
+
+    #[test]
+    fn a_halted_task_with_no_note_fields_reads_as_it_always_did() {
+        let body = body("state = \"halted\"", "");
+        assert_eq!(texts(&waits(&body, true)), ["halted, needs you"]);
+    }
+
+    #[test]
+    fn with_self_healing_off_a_halted_task_shows_todays_text() {
+        let held = body("state = \"halted\"", "held_by = \"fixes#3\"\n");
+        assert_eq!(texts(&waits(&held, false)), ["halted, needs you"]);
+        let retried = body("", "[note.ending]\nkind = \"retried\"\nattempt = 2\n");
+        assert!(waits(&retried, false).is_empty());
+    }
+}
