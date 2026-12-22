@@ -61,6 +61,7 @@ pub(crate) fn record(check: &str, id: &str, scope: Scope) -> EvidenceRecord {
         scope_reason: None,
         started_by: StartedBy::Person,
         parts: Vec::new(),
+        flaky: None,
         output: Output::Path("/o".to_string()),
         cut: 0,
     }
@@ -275,6 +276,7 @@ fn a_parameterized_pass_satisfies_nothing() {
         items: vec!["a".into()],
         repeat_index: None,
         tree: Some(TreeKind::Base),
+        at: None,
     });
     assert_eq!(status(&row, std::slice::from_ref(&rec)), RowStatus::Missing);
     let sat = satisfied(
@@ -292,6 +294,7 @@ fn a_parameterized_pass_satisfies_nothing() {
         items: vec![],
         repeat_index: Some(3),
         tree: None,
+        at: None,
     });
     assert!(matches!(
         status(&row, &[pass, failed]),
@@ -394,6 +397,7 @@ fn accepted_by_b_on_the_same_tree_only() {
         items: vec![],
         repeat_index: None,
         tree: None,
+        at: None,
     });
     assert_eq!(or_accepted(&rows[0], &[param], &cur, &rows), None);
     let mut failed = flake_pass.clone();
@@ -594,4 +598,33 @@ fn newest_is_decided_by_id_not_by_position() {
         status(&row, &[pass_new, fail]),
         RowStatus::Satisfied { record_id, .. } if record_id == "3"
     ));
+}
+
+#[test]
+fn flaky_and_at_are_optional_and_absent_when_unset() {
+    let rec = record("tests", "1", Scope::Unscoped);
+    let json = serde_json::to_value(&rec).unwrap();
+    assert!(json.get("flaky").is_none());
+    assert_eq!(serde_json::from_value::<EvidenceRecord>(json).unwrap(), rec);
+
+    let params = Params {
+        items: vec![],
+        repeat_index: None,
+        tree: None,
+        at: None,
+    };
+    assert!(serde_json::to_value(&params).unwrap().get("at").is_none());
+    let old: Params =
+        serde_json::from_str(r#"{"items":[],"repeat_index":null,"tree":null}"#).unwrap();
+    assert_eq!(old, params);
+
+    let mut with = rec;
+    with.flaky = Some(crate::flaky::FlakyOutcome {
+        pin_commit: "c".to_string(),
+        tests: Vec::new(),
+        skipped: Some("budget".to_string()),
+    });
+    let back: EvidenceRecord =
+        serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
+    assert_eq!(back, with);
 }
