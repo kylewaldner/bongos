@@ -12,7 +12,7 @@ const MACOS: (&str, &str) = ("keymaps/default-macos.json", "keymaps/macos/emacs.
 /// Every key sequence of the D21 table and the action it runs.
 const CHAT_KEYS: &[(&str, &str)] = &[
     ("ctrl-c c n", "chat::New"),
-    ("ctrl-c c P", "chat::TogglePanel"),
+    ("ctrl-c c P", "chat::ShowList"),
     ("ctrl-c c o", "chat::Open"),
     ("ctrl-c c ]", "chat::Next"),
     ("ctrl-c c [", "chat::Previous"),
