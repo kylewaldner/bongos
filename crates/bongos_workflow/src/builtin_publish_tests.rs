@@ -214,6 +214,7 @@ impl Case {
             facts: crate::runtime::RunFacts::default(),
             permit: Default::default(),
             mode: Default::default(),
+            unattended_approvals: false,
         })?;
         node.wait_finished(1).remove(0).outcome
     }
@@ -745,6 +746,7 @@ fn ship_pr_on_a_pc_adopts_the_open_pull_request_and_ends_as_before() {
         facts: crate::runtime::RunFacts::default(),
         permit: Default::default(),
         mode: Default::default(),
+        unattended_approvals: false,
     })
     .unwrap();
     let published = node.wait_finished(1).remove(0).outcome.unwrap();

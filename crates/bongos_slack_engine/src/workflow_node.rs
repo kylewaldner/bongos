@@ -754,12 +754,37 @@ enum Ask {
     Nothing,
     /// A person must approve this exact text first.
     Question(String),
+    /// The post would ask, but the run's project has unattended approvals on and nobody can
+    /// answer: no gate opens and the start fails with this detail.
+    Refuse(String),
     /// It may go out at once.
     Send,
 }
 
+/// Whether a person attends the run `start` belongs to.
+fn attended(start: &BuiltinStart<'_>) -> bool {
+    PostJob::read(start).is_ok_and(|job| job.origin == Origin::AttendedRun)
+}
+
 impl SlackPostNode {
+    /// What the start gate says. A post that would ask for any reason (a conversation not on the
+    /// allowed list, or a try after an interruption) is refused instead when the run's project
+    /// has unattended approvals on, unless a person is attending the run.
     fn ask(&self, start: &BuiltinStart<'_>) -> Ask {
+        match self.ask_person(start) {
+            Ask::Question(question) if start.unattended_approvals && !attended(start) => {
+                let conversation = PostJob::read(start)
+                    .map(|job| job.channel.label())
+                    .unwrap_or_default();
+                Ask::Refuse(format!(
+                    "unattended approvals is on for this project and nobody can approve a post to {conversation}, which is not on the project's allowed list: allow it in the project's Slack settings, or turn unattended approvals off"
+                ))
+            }
+            other => other,
+        }
+    }
+
+    fn ask_person(&self, start: &BuiltinStart<'_>) -> Ask {
         let Ok(job) = PostJob::read(start) else {
             return Ask::Nothing;
         };
@@ -823,7 +848,7 @@ impl BuiltinNode for SlackPostNode {
     fn start_gate(&self, start: &BuiltinStart<'_>) -> Option<String> {
         match self.ask(start) {
             Ask::Question(question) => Some(question),
-            Ask::Nothing | Ask::Send => None,
+            Ask::Nothing | Ask::Refuse(_) | Ask::Send => None,
         }
     }
 
@@ -837,6 +862,11 @@ impl BuiltinNode for SlackPostNode {
         let failure = |detail: String| {
             Failure::new(FailureReason::PostNotSent, Some(start.key.clone()), detail)
         };
+        if start.unattended_approvals
+            && let Ask::Refuse(detail) = self.ask(&start)
+        {
+            return Err(failure(detail));
+        }
         let job = PostJob::read(&start).map_err(failure)?;
         let slot = (job.run.clone(), job.key.clone());
         let line = {

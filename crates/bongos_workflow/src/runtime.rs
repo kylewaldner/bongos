@@ -2579,6 +2579,10 @@ impl<R: Runner> Runtime<R> {
                                 facts: run.facts(),
                                 permit: permit.clone(),
                                 mode,
+                                unattended_approvals: self
+                                    .gate_rules
+                                    .as_ref()
+                                    .is_some_and(|source| source.unattended(&run.id).is_some()),
                             })
                         })
                 })
@@ -3187,6 +3191,10 @@ impl<R: Runner> Runtime<R> {
                     facts: run.facts(),
                     permit,
                     mode,
+                    unattended_approvals: self
+                        .gate_rules
+                        .as_ref()
+                        .is_some_and(|source| source.unattended(&run.id).is_some()),
                 };
                 if let Some(question) = builtin.start_gate(&start)
                     && !record::start_gate_approved(&run.events, &key, &question, BY_PERSON)

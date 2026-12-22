@@ -137,6 +137,7 @@ fn start(
         facts: crate::runtime::RunFacts::default(),
         permit: Default::default(),
         mode: Default::default(),
+        unattended_approvals: false,
     })
 }
 
