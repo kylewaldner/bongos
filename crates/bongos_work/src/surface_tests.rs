@@ -42,6 +42,15 @@ async fn harness_with(
     buffers: Option<bool>,
     cx: &mut TestAppContext,
 ) -> (Harness, &mut VisualTestContext) {
+    harness_full(buffers, true, cx).await
+}
+
+/// [`harness_with`] with `work.enabled` set to `work_enabled` before the window opens.
+async fn harness_full(
+    buffers: Option<bool>,
+    work_enabled: bool,
+    cx: &mut TestAppContext,
+) -> (Harness, &mut VisualTestContext) {
     cx.executor().allow_parking();
     let temp = TempDir::new().unwrap();
     let root = canonical(&temp).join("work");
@@ -60,7 +69,7 @@ async fn harness_with(
         WorkSettings::register(cx);
         app_state
     });
-    set_enabled(cx, true);
+    set_enabled(cx, work_enabled);
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
@@ -94,10 +103,12 @@ async fn harness_with(
     workspace.update_in(cx, |workspace, window, cx| {
         window.focus(&workspace.focus_handle(cx), cx)
     });
-    wait_until(cx, "the first load", |cx| {
-        store.read_with(cx, |store, _| store.snapshot().is_some())
-    })
-    .await;
+    if work_enabled {
+        wait_until(cx, "the first load", |cx| {
+            store.read_with(cx, |store, _| store.snapshot().is_some())
+        })
+        .await;
+    }
     (
         Harness {
             workspace,
@@ -159,6 +170,17 @@ fn surface_rows(cx: &mut VisualTestContext) -> usize {
             .filter(|row| row.kind == "surface")
             .count()
     })
+}
+
+#[gpui::test]
+async fn enabling_work_creates_the_view(cx: &mut TestAppContext) {
+    let (harness, cx) = harness_full(Some(true), false, cx).await;
+    cx.run_until_parked();
+    assert!(work_of(&harness, cx).is_none(), "no view while disabled");
+
+    set_enabled(cx, true);
+    cx.run_until_parked();
+    assert!(work_of(&harness, cx).is_some(), "view made once enabled");
 }
 
 #[gpui::test]

@@ -13890,8 +13890,7 @@ mod tests {
             })
             .collect();
         for expected in [
-            "Work Panel Dock",
-            "Work Panel Default Width",
+            "Work Window Default Width",
             "Repositories",
             "Add Repository",
         ] {
