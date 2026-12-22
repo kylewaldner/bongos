@@ -4383,7 +4383,7 @@ fn result_changes_name_each_result_set_changed_or_cleared() {
 
 /// Puts on `remote` the record of `id` kept halted with its note held by `item` (none with
 /// `None`) after two tries, carrying a published result.
-fn held_halted(remote: &FakeRemote, id: &str, item: Option<&str>) -> TaskClaim {
+pub(crate) fn held_halted(remote: &FakeRemote, id: &str, item: Option<&str>) -> TaskClaim {
     let note = HostedNote {
         held_by: item.map(str::to_string),
         ending: Some(bongos_hosted_model::healing::Ending::FixQueued {

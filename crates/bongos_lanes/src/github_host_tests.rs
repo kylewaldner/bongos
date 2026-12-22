@@ -2050,6 +2050,62 @@ mod held_by_fix {
     }
 }
 
+// The health step's release of a task held by a settled fix, over the remote's own records.
+mod host_release {
+    use std::sync::Arc;
+
+    use bongos_hosted::health::HealthSeams as _;
+    use bongos_lanes_model::OwnerState;
+    use bongos_project_repo_model::authority::RetryPolicy;
+    use gpui::TestAppContext;
+
+    use crate::github_host::HostHealth;
+    use crate::remote_claims::ClaimNotes;
+    use crate::remote_claims_tests::{FakeRemote, held_halted, task_claim};
+
+    fn health(remote: &Arc<FakeRemote>, cx: &TestAppContext) -> HostHealth {
+        HostHealth {
+            state: remote.clone(),
+            locks: None,
+            targets: Default::default(),
+            project: "p".to_string(),
+            unattended_approvals: false,
+            sink: None,
+            retry: RetryPolicy {
+                max: 3,
+                base_delay: std::time::Duration::from_millis(10),
+                max_delay: std::time::Duration::from_millis(40),
+            },
+            executor: cx.executor(),
+        }
+    }
+
+    #[gpui::test]
+    fn release_held_frees_only_a_halted_task_held_by_that_item(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = Arc::new(FakeRemote::default());
+        let before = held_halted(&remote, "t1", Some("fixes#1"));
+        let mut health = health(&remote, cx);
+
+        // Another item's release, and a task with no record, leave the record as it is.
+        assert_eq!(health.release_held("t1", "fixes#2"), Ok(false));
+        assert_eq!(health.release_held("nobody", "fixes#1"), Ok(false));
+        let kept = task_claim(&remote, "t1").unwrap();
+        assert_eq!(kept.note, before.note);
+        assert_eq!(kept.kept().unwrap().state, OwnerState::Halted);
+
+        assert_eq!(health.release_held("t1", "fixes#1"), Ok(true));
+        let released = task_claim(&remote, "t1").unwrap();
+        assert_eq!(released.state, None, "no kept halted state");
+        let note = released.note.clone().unwrap();
+        assert_eq!((note.held_by, note.attempts), (None, 0));
+        assert_eq!(released.result, before.result, "the result is kept");
+
+        // Released already: nothing is held by the item any more.
+        assert_eq!(health.release_held("t1", "fixes#1"), Ok(false));
+    }
+}
+
 // The evidence of a hosted run: written at the tick's interval by the caller's clock, only with
 // self-healing on and a run to write of, by one swap of its own key, and once more at the
 // give-back before the claim's release.

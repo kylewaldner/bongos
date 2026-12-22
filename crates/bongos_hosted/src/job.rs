@@ -100,6 +100,10 @@ pub struct JobTiming {
 /// heal of its run to appear (it starts a moment after the lane shows halted).
 pub const HEAL_START_GRACE: Duration = Duration::from_secs(10);
 
+/// How long a halted lane is still waited for after the probe stopped seeing its heal, with
+/// self-healing on: the heal's marker clears a moment before the lane shows running again.
+pub const HEAL_END_GRACE: Duration = Duration::from_secs(10);
+
 /// How long before `job_minutes` the deadline is.
 pub const DEADLINE_MARGIN_MINUTES: u64 = 20;
 
@@ -472,6 +476,8 @@ fn watch(
     let mut halted_since: Option<Duration> = None;
     // Whether a probe said a heal is in flight in this halt.
     let mut heal_seen = false;
+    // When a probe last said a heal is in flight in this halt.
+    let mut heal_last_seen: Option<Duration> = None;
     let outcome = |code: i32, halted: bool, ended: Option<(EndClass, Option<u64>)>| match ended {
         Some((class, until)) => (code, JobOutcome::Ended(class), until),
         None if halted => (code, JobOutcome::Halted, None),
@@ -556,8 +562,14 @@ fn watch(
             if timing.self_healing && ended.is_none() && waited < timing.heal_wait {
                 if heal_in_flight(host, options) {
                     heal_seen = true;
+                    heal_last_seen = Some(now);
                     LaneView::Healing
                 } else if !heal_seen && waited < HEAL_START_GRACE.min(timing.heal_wait) {
+                    LaneView::Healing
+                } else if heal_last_seen
+                    .is_some_and(|at| now.saturating_sub(at) < HEAL_END_GRACE.min(timing.heal_wait))
+                {
+                    // The heal ended a moment ago: the lane flips to running in a poll or two.
                     LaneView::Healing
                 } else {
                     LaneView::Halted
@@ -568,6 +580,7 @@ fn watch(
         } else {
             halted_since = None;
             heal_seen = false;
+            heal_last_seen = None;
             view
         };
         if last != Some(view) {

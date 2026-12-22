@@ -389,11 +389,11 @@ async fn a_refused_start_is_not_taken_again_until_a_new_verified_commit(cx: &mut
         notices: Rc::new(|_: &str, _: &str, _: &mut App| {}),
         booked: Rc::new(std::cell::Cell::new(true)),
     };
-    cx.update(|cx| watch.commit(FIXES, false, cx));
+    cx.update(|cx| watch.commit(FIXES, None, false, cx));
     cx.run_until_parked();
     assert!(item(&bench).refused.is_some());
 
-    cx.update(|cx| watch.commit(FIXES, true, cx));
+    cx.update(|cx| watch.commit(FIXES, None, true, cx));
     cx.run_until_parked();
     assert_eq!(
         item_jobs(&bench).len(),

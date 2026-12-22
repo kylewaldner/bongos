@@ -262,6 +262,35 @@ fn a_heal_run_whose_additions_were_not_read_refuses_its_start() {
 }
 
 #[test]
+fn a_lane_run_whose_additions_were_not_read_refuses_its_start() {
+    let world = world("");
+    let definition = parse(FLOW).unwrap();
+    let key = NodeKey::new("work", 1);
+    let state = RunState::default();
+    let unread = ExtraPolicies {
+        sources: true,
+        runs: BTreeMap::new(),
+    };
+    let mut lane = world.binding.clone();
+    lane.setup.facts.started_by = Some(StartedBy::Lane);
+    let node = start(&definition, &key, &state, &lane);
+    let failure =
+        step_policy_with(&node, &lane, &world.inputs(false), &unread, Some("claude")).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
+    // With no source registered, nothing is waited for.
+    assert_eq!(
+        step_policy_with(
+            &node,
+            &lane,
+            &world.inputs(false),
+            &ExtraPolicies::default(),
+            Some("claude")
+        ),
+        Ok(None)
+    );
+}
+
+#[test]
 fn a_run_whose_starter_is_not_known_and_whose_additions_were_not_read_refuses_its_start() {
     let world = world("");
     let definition = parse(FLOW).unwrap();

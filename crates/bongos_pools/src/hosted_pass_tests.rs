@@ -821,3 +821,305 @@ fn the_pass_reads_the_fix_queue_only_while_self_healing_is_on() {
     );
     assert_eq!(fix_pass_queue(&SelfHealing::on_for_tests("bad/name")), None);
 }
+
+// The whole pass over a fix queue's record: the factory's queue names make the pass read the fix
+// queue, its health step finds the item ended, releases the halted task the item held and deletes
+// the evidence the item named. The store, the forge and the step's seams are fakes over one
+// in-memory remote; the queue record is the remote queue store's own.
+mod fix_queue_pass {
+    use std::sync::Arc;
+
+    use bongos_forge::{CallOptions, FakeForge, RepoRef};
+    use bongos_hosted::dispatch::{
+        DISPATCHER_ENGINE, PassOptions, PassSeams, PassStore, PassWrite, Records, SeamInput,
+        SeamReport, Stored, run_pass,
+    };
+    use bongos_hosted::health::{self, CedeWrite, EndedItem, HealthSeams, WriteError};
+    use bongos_hosted_model::{HostedSettings, SelfHealing};
+    use bongos_lanes::github_host::PassQueueNames;
+    use bongos_lanes_model::TaskId;
+    use bongos_pools_model::{Healing, ItemState, StopEntry};
+    use bongos_project_repo::{RecordWrite, SharedState};
+    use bongos_project_repo_model::authority::{LockRecord, RecordKey, RetryPolicy};
+
+    use super::{fix_pass_queue, pass_queues};
+    use crate::remote_queues::{QueueRecord, RemoteQueueStore, queue_key};
+    use crate::remote_queues_tests::{held_for, put_halted_for, released_by_fix};
+    use crate::remote_test_support::{Clock, FakeRemote, InstantWaiter, engine};
+
+    const QUEUE: &str = "fixes";
+    const EVIDENCE: &str = "evidence-run-1";
+    /// A Unix time for the pass; never the wall clock.
+    const NOW: u64 = 1_800_000_000;
+
+    fn changes(error: bongos_project_repo::StateError) -> String {
+        error.to_string()
+    }
+
+    /// The pass's store over the remote: reads, lists the `hosted/` records and swaps as the
+    /// project's authority does.
+    struct RemoteStore(Arc<FakeRemote>);
+
+    impl PassStore for RemoteStore {
+        fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+            let fresh =
+                smol::block_on(self.0.read_fresh(keys)).map_err(|error| error.to_string())?;
+            Ok(fresh
+                .records
+                .into_iter()
+                .map(|(key, record)| {
+                    (
+                        key,
+                        Stored {
+                            version: record.version,
+                            body: record.body,
+                        },
+                    )
+                })
+                .collect())
+        }
+
+        fn list_hosted(&self) -> Result<Vec<String>, String> {
+            Ok(self
+                .0
+                .records
+                .records
+                .lock()
+                .unwrap()
+                .keys()
+                .filter_map(|key| match key {
+                    RecordKey::Hosted(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect())
+        }
+
+        fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+            let writes = writes
+                .into_iter()
+                .map(|write| RecordWrite {
+                    key: write.key,
+                    expected: write.expected,
+                    body: Some(write.body),
+                })
+                .collect();
+            smol::block_on(self.0.swap(writes))
+                .map(drop)
+                .map_err(changes)
+        }
+
+        fn delete(&self, keys: Vec<(RecordKey, String)>) -> Result<(), String> {
+            let writes = keys
+                .into_iter()
+                .map(|(key, version)| RecordWrite {
+                    key,
+                    expected: Some(version),
+                    body: None,
+                })
+                .collect();
+            smol::block_on(self.0.swap(writes))
+                .map(drop)
+                .map_err(changes)
+        }
+    }
+
+    /// The health step's seams over the same remote: the queue's record is read as the queue
+    /// store writes it, a release is the claims' own, a delete one swap.
+    struct RemoteHealth(Arc<FakeRemote>);
+
+    impl HealthSeams for RemoteHealth {
+        fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
+            RemoteStore(self.0.clone()).read_fresh(keys)
+        }
+
+        fn cede(&mut self, _writes: Vec<CedeWrite>) -> Result<(), WriteError> {
+            Err(WriteError::Remote("this pass cedes nothing".to_string()))
+        }
+
+        fn delete(&mut self, key: &RecordKey, version: &str) -> Result<(), WriteError> {
+            RemoteStore(self.0.clone())
+                .delete(vec![(key.clone(), version.to_string())])
+                .map_err(WriteError::Remote)
+        }
+
+        fn create(&mut self, _key: &RecordKey, _body: &str) -> Result<bool, String> {
+            Err("this pass creates nothing".to_string())
+        }
+
+        fn rewrite(
+            &mut self,
+            _key: &RecordKey,
+            _version: &str,
+            _body: &str,
+        ) -> Result<(), WriteError> {
+            Err(WriteError::Remote("this pass rewrites nothing".to_string()))
+        }
+
+        fn expired_locks(&mut self) -> Result<Vec<(String, LockRecord)>, String> {
+            Ok(Vec::new())
+        }
+
+        fn break_lock(&mut self, _name: &str, _seen: &LockRecord) -> Result<(), WriteError> {
+            Err(WriteError::Remote("this pass breaks no lock".to_string()))
+        }
+
+        fn tree(&mut self, _task: &str) -> Option<String> {
+            None
+        }
+
+        fn project(&self) -> String {
+            "p".to_string()
+        }
+
+        fn ended_items(&mut self, _queue: &str, body: &str) -> Result<Vec<EndedItem>, String> {
+            let record: QueueRecord = toml::from_str(body).map_err(|error| error.to_string())?;
+            Ok(record
+                .items
+                .iter()
+                .map(|remote| &remote.item)
+                .filter(|item| matches!(item.state, ItemState::Done | ItemState::Closed))
+                .map(|item| EndedItem {
+                    name: bongos_pools_model::links::item_name(item),
+                    evidence: item
+                        .healing
+                        .iter()
+                        .flat_map(|healing| &healing.stops)
+                        .filter_map(|stop| stop.evidence.clone())
+                        .collect(),
+                })
+                .collect())
+        }
+
+        fn release_held(&mut self, task: &str, item: &str) -> Result<bool, String> {
+            smol::block_on(bongos_lanes::remote_claims::release_held(
+                &*self.0,
+                &TaskId::new(task),
+                item,
+                RetryPolicy::default(),
+                &InstantWaiter,
+            ))
+            .map_err(|error| error.to_string())
+        }
+    }
+
+    /// The pass with the health step alone.
+    struct HealthOnly(RemoteHealth);
+
+    impl PassSeams for HealthOnly {
+        fn health(&mut self, input: &SeamInput) -> SeamReport {
+            health::give_back(&mut self.0, input)
+        }
+    }
+
+    fn settings() -> HostedSettings {
+        let mut settings = HostedSettings::default();
+        settings.switches.health_actions = true;
+        settings.self_healing = SelfHealing::on_for_tests(QUEUE);
+        settings
+    }
+
+    /// A fix item of the queue that ended `state`, naming the evidence of a stop of task `t1`,
+    /// beside an item still open that names other evidence.
+    async fn ended_fix(remote: &Arc<FakeRemote>, state: ItemState) {
+        let clock = Clock::new();
+        let desk = RemoteQueueStore::new(
+            engine("desk"),
+            remote.clone(),
+            Arc::new(move || clock.seconds()),
+            RetryPolicy::default(),
+            Arc::new(InstantWaiter),
+            600,
+        );
+        for id in ["id-1", "id-2"] {
+            desk.enqueue(QUEUE, id, Default::default(), "kim")
+                .await
+                .unwrap();
+        }
+        desk.change_items(QUEUE, "ending", |items| {
+            for (item, evidence) in items.iter_mut().zip([EVIDENCE, "evidence-run-2"]) {
+                item.healing = Some(Healing {
+                    stops: vec![StopEntry {
+                        run: "run".to_string(),
+                        task: "t1".to_string(),
+                        at: "now".to_string(),
+                        evidence: Some(format!("hosted/{evidence}")),
+                    }],
+                    count: 1,
+                    depth: 1,
+                    ..Healing::default()
+                });
+            }
+            // Settled in the record without the eager release, as a crash before it leaves it.
+            items[0].state = state;
+            Ok(Some(()))
+        })
+        .await
+        .unwrap();
+    }
+
+    #[gpui::test]
+    async fn the_pass_releases_a_task_held_by_an_ended_fix_and_deletes_its_evidence(
+        _cx: &mut gpui::TestAppContext,
+    ) {
+        for state in [ItemState::Done, ItemState::Closed] {
+            let remote = Arc::new(FakeRemote::default());
+            ended_fix(&remote, state).await;
+            put_halted_for(&remote, "t1", "fixes#1");
+            put_halted_for(&remote, "t2", "fixes#2");
+            for name in [EVIDENCE, "evidence-run-2"] {
+                remote.put(RecordKey::Hosted(name.to_string()), "run = \"x\"\n");
+            }
+            let settings = settings();
+            // The queues the pass reads are the factory's: the fix queue while self-healing is on.
+            let table = bongos_lanes_model::parse("schema = 1\n").unwrap();
+            let names = PassQueueNames {
+                links: pass_queues(false, &table, &[]),
+                fix: fix_pass_queue(&settings.self_healing),
+            };
+            assert_eq!(names.read(), [QUEUE]);
+            let options = PassOptions {
+                engine: DISPATCHER_ENGINE.to_string(),
+                report_only: false,
+                now: NOW,
+                settings,
+                kinds: Vec::new(),
+                task_ids: vec!["t1".to_string(), "t2".to_string()],
+                repo: RepoRef::parse("owner/project").unwrap(),
+                git_ref: "main".to_string(),
+                call: CallOptions::default(),
+                queues: names.read(),
+            };
+            let forge = FakeForge::new();
+            forge.default_runs_list(Ok(Vec::new()));
+            let mut seams = HealthOnly(RemoteHealth(remote.clone()));
+
+            let report = run_pass(
+                &RemoteStore(remote.clone()),
+                &*forge,
+                &mut seams,
+                &|_| Default::default(),
+                &options,
+            )
+            .unwrap();
+
+            assert!(
+                released_by_fix(&remote, "t1"),
+                "{state:?}: {:?}",
+                report.seams.notes
+            );
+            assert_eq!(
+                held_for(&remote, "t2"),
+                Some("fixes#2".to_string()),
+                "an item still open keeps its hold"
+            );
+            assert_eq!(remote.body(&RecordKey::Hosted(EVIDENCE.to_string())), None);
+            assert!(
+                remote
+                    .body(&RecordKey::Hosted("evidence-run-2".to_string()))
+                    .is_some(),
+                "the open item's evidence is kept"
+            );
+            assert!(remote.body(&queue_key(QUEUE).unwrap()).is_some());
+        }
+    }
+}

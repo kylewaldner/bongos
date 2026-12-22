@@ -396,3 +396,55 @@ fn the_watcher_host_is_silent_only_while_work_is_live_and_it_stopped_passing() {
         interval
     ));
 }
+
+// The timer's claim sweeps: one at a time, and each sweep that stays due doubles the passes
+// skipped before the next, until a sweep does all its work or the settings change.
+#[test]
+fn a_claim_sweep_in_flight_blocks_the_next_pass() {
+    let mut pacing = crate::heal_wiring::SweepPacing::default();
+    assert!(pacing.begin());
+    assert!(!pacing.begin(), "still running");
+    assert!(!pacing.begin(), "still running");
+    pacing.finish(true);
+    assert!(pacing.begin());
+}
+
+#[test]
+fn a_claim_sweep_that_stays_due_backs_off_and_a_settings_change_resets_it() {
+    let mut pacing = crate::heal_wiring::SweepPacing::default();
+    let mut gaps = Vec::new();
+    for _ in 0..4 {
+        let mut skipped = 0;
+        while !pacing.begin() {
+            skipped += 1;
+        }
+        pacing.finish(false);
+        gaps.push(skipped);
+    }
+    assert!(
+        gaps.windows(2).all(|pair| pair[1] > pair[0]),
+        "each wait is longer: {gaps:?}"
+    );
+
+    pacing.reset();
+    assert!(pacing.begin(), "the next pass sweeps");
+    pacing.finish(true);
+    assert!(pacing.begin(), "a done sweep starts the pace over");
+    pacing.finish(false);
+    assert!(!pacing.begin());
+    assert!(pacing.begin(), "one pass skipped after the first failure");
+}
+
+#[test]
+fn the_claim_sweep_backoff_is_bounded() {
+    let mut pacing = crate::heal_wiring::SweepPacing::default();
+    for _ in 0..40 {
+        while !pacing.begin() {}
+        pacing.finish(false);
+    }
+    let mut skipped = 0;
+    while !pacing.begin() {
+        skipped += 1;
+    }
+    assert!(skipped <= 31, "{skipped}");
+}

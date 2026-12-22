@@ -240,7 +240,6 @@ enum GithubWord {
         index: Option<u32>,
     },
     /// Print the evidence record a hosted run pushed, read fresh from the remote.
-    #[command(hide = true)]
     Evidence {
         /// The id of the run.
         run: String,

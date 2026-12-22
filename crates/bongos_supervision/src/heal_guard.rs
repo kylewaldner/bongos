@@ -129,6 +129,30 @@ impl RepairClaimSource {
     }
 }
 
+/// The [`RepairClaims`] of the host that owns the queues: the run's claimed item, read from the
+/// claims the queue watch keeps for each project that follows self-healing
+/// (`[self_healing] enabled`). Nothing is claimed while the pools are not registered.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct QueueRepairClaims;
+
+impl RepairClaims for QueueRepairClaims {
+    fn claim_of(&self, run_id: &str, cx: &App) -> RepairClaim {
+        bongos_pools::queue_claims(cx).map_or(RepairClaim::NoClaim, |claims| {
+            repair_claim_of(claims.run_claim(run_id))
+        })
+    }
+}
+
+/// What a run's item claim means for the repair rules.
+pub fn repair_claim_of(claim: bongos_pools::RunItemClaim) -> RepairClaim {
+    match claim {
+        bongos_pools::RunItemClaim::None => RepairClaim::NoClaim,
+        bongos_pools::RunItemClaim::Plain => RepairClaim::Plain,
+        bongos_pools::RunItemClaim::Healing => RepairClaim::Repair,
+        bongos_pools::RunItemClaim::Unreadable => RepairClaim::Unreadable,
+    }
+}
+
 /// The [`ExtraRuleSource`] of heal and repair runs.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HealGuard;
@@ -147,11 +171,38 @@ impl ExtraRuleSource for HealGuard {
         }
         repair_mode(run, RepairClaimSource::claim_of(&run.id, cx))
     }
+
+    /// Reads the run's claim once for its mode and every node's rules.
+    fn of_run(
+        &self,
+        run: &PolicyRun,
+        nodes: &[String],
+        cx: &App,
+    ) -> (Option<Mode>, Vec<(String, Vec<Rule>)>) {
+        if is_heal(run) {
+            return (
+                heal_mode(run),
+                nodes
+                    .iter()
+                    .map(|node| (node.clone(), heal_rules(run, node)))
+                    .collect(),
+            );
+        }
+        let claim = RepairClaimSource::claim_of(&run.id, cx);
+        (
+            repair_mode(run, claim),
+            nodes
+                .iter()
+                .map(|node| (node.clone(), repair_rules(run, node, claim)))
+                .collect(),
+        )
+    }
 }
 
 /// Adds the heal guard to the rules every step's policy reads.
 pub fn register_heal_guard(cx: &mut App) {
     ExtraPolicyRules::register(Rc::new(HealGuard), cx);
+    RepairClaimSource::register(Rc::new(QueueRepairClaims), cx);
 }
 
 /// Whether the healer started `run`.

@@ -890,6 +890,36 @@ fn a_heal_is_in_flight_for_its_run_until_it_ends() {
 }
 
 #[test]
+fn a_heal_queued_behind_another_counts_as_in_flight_for_its_run() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    fixture.run("r2", facts("build", "job2"));
+    let first = fixture.started(fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer)));
+    let second = alert(2, "halt", "task:b", "r2", To::Healer);
+    assert_eq!(fixture.offer(&second), Outcome::Queued);
+    let queued = ["r2".to_string()];
+    assert!(
+        fixture
+            .coordinator
+            .active_heal("build")
+            .unwrap()
+            .unwrap()
+            .run
+            == "r1"
+    );
+    assert!(
+        fixture.coordinator.heal_in_flight(&queued),
+        "queued, not active"
+    );
+    assert!(!fixture.coordinator.heal_in_flight(&["r3".to_string()]));
+    fixture.coordinator.heal_ended(&first).unwrap();
+    assert!(
+        fixture.coordinator.heal_in_flight(&queued),
+        "the queued heal started"
+    );
+}
+
+#[test]
 fn a_stall_key_without_a_node_is_ignored_and_stops_nothing() {
     let fixture = Fixture::new();
     fixture.run("r1", facts("build", "job1"));
@@ -1797,6 +1827,31 @@ fn a_due_sweep_keeps_a_live_heals_claim_and_a_failed_end_makes_it_due_again() {
     assert_eq!(swept.ended, vec![heal_id]);
     assert!(fixture.budget_rows().is_empty());
     assert_eq!(queue.only().claim, None);
+}
+
+// A `budget/` row whose item is no `queue#seq` could never be ended: the sweep drops it instead of
+// staying due for good.
+#[test]
+fn a_budget_row_whose_item_cannot_be_parsed_is_dropped_and_the_sweep_is_done() {
+    let queue = Arc::new(FakeQueue::default());
+    let fixture = budgeted_fixture(&queue, "desk");
+    fixture.heal_budget(&queue, "desk", 2);
+    for (heal, item) in [("h-1", "not-an-item"), ("h-2", "fixes#x"), ("h-3", "#4")] {
+        let mut row = toml::Table::new();
+        row.insert("item".into(), item.into());
+        row.insert("engine".into(), "desk".into());
+        row.insert("run".into(), "heal-claim-1".into());
+        fixture.store.rows.lock().unwrap().insert(
+            (HEAL_NAMESPACE.to_string(), format!("{BUDGET_PREFIX}{heal}")),
+            toml::Value::Table(row),
+        );
+    }
+    assert_eq!(fixture.budget_rows().len(), 3);
+
+    fixture.coordinator.sweep_claims().unwrap();
+
+    assert!(fixture.budget_rows().is_empty());
+    assert!(fixture.coordinator.claims_swept());
 }
 
 // A stale `budget/` row (its claim ended already, its drop lost) names an earlier claim of this

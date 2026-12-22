@@ -793,6 +793,95 @@ fn job_heal_appearing_one_poll_after_the_halt_is_waited_for() {
 }
 
 #[test]
+fn job_heal_seen_in_one_halt_gives_the_next_halt_its_own_start_grace() {
+    // A first halt with a heal, the lane back at work, then a second halt with no heal coming:
+    // the second halt waits the start grace again (the first halt's sighting is forgotten)
+    // instead of being given back at its first read.
+    let mut statuses = VecDeque::from([Ok(status("running", Some("run-1")))]);
+    for _ in 0..3 {
+        statuses.push_back(Ok(status("halted", None)));
+    }
+    for _ in 0..2 {
+        statuses.push_back(Ok(status("running", Some("run-1"))));
+    }
+    statuses.push_back(Ok(status("halted", None)));
+    let mut host = FakeHost {
+        statuses,
+        heal_wait_minutes: Some(45),
+        healing: VecDeque::from([Ok(true), Ok(true), Ok(true), Ok(false)]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    assert_eq!(
+        lane_states(&log),
+        ["working", "healing", "working", "healing", "halted"],
+        "{log:#?}"
+    );
+    // Three probes in the first halt, then one on every poll of the second halt's grace.
+    assert!(host.healing_calls >= 3 + 5, "{}", host.healing_calls);
+    assert!(host.calls.contains(&"give-back end halted".to_string()));
+}
+
+#[test]
+fn job_heal_marker_clearing_a_poll_before_the_lane_runs_does_not_give_the_lane_back() {
+    let mut statuses = VecDeque::from([Ok(status("running", Some("run-1")))]);
+    // Halted while the heal runs, one more halted read after its marker cleared.
+    for _ in 0..4 {
+        statuses.push_back(Ok(status("halted", None)));
+    }
+    for _ in 0..3 {
+        statuses.push_back(Ok(status("running", Some("run-1"))));
+    }
+    statuses.push_back(Ok(status("idle", None)));
+    let mut host = FakeHost {
+        statuses,
+        stopped_after_stop: Some(status("stopped", None)),
+        timing: Some((30, 210)),
+        healing: VecDeque::from([Ok(true), Ok(true), Ok(true), Ok(false)]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        lane_states(&log),
+        ["working", "healing", "working", "idle", "stopped"],
+        "{log:#?}"
+    );
+    assert!(host.calls.contains(&"give-back end at rest".to_string()));
+    assert!(!host.calls.iter().any(|call| call.contains("halted")));
+}
+
+#[test]
+fn job_heal_ended_for_good_gives_the_halt_back_after_the_end_grace() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([
+            Ok(status("running", Some("run-1"))),
+            Ok(status("halted", None)),
+        ]),
+        heal_wait_minutes: Some(45),
+        healing: VecDeque::from([Ok(true), Ok(false)]),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    assert!(
+        clock.now() >= crate::job::HEAL_END_GRACE,
+        "{:?}",
+        clock.now()
+    );
+    assert!(
+        clock.now() <= crate::job::HEAL_END_GRACE + Duration::from_secs(8),
+        "{:?}",
+        clock.now()
+    );
+    assert!(host.calls.contains(&"give-back end halted".to_string()));
+}
+
+#[test]
 fn job_heal_with_self_healing_off_never_probes_and_a_halt_exits_at_once() {
     let mut host = FakeHost {
         statuses: VecDeque::from([
