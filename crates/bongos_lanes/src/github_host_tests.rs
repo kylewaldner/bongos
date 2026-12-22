@@ -2566,3 +2566,51 @@ mod evidence_writes {
         );
     }
 }
+
+// Reading the evidence of a run from the remote: whatever engine wrote it, fresh, or none.
+mod evidence_reads {
+    use bongos_hosted::evidence::evidence_name;
+    use bongos_project_repo_model::authority::RecordKey;
+
+    use crate::github_host::read_evidence;
+    use crate::remote_claims_tests::FakeRemote;
+
+    const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0000000000e2";
+
+    #[test]
+    fn evidence_read_returns_the_record_another_engine_wrote() {
+        // The remote is shared: the writer's engine and this reader hold nothing else in common.
+        let remote = FakeRemote::default();
+        remote.put(
+            RecordKey::Hosted(evidence_name(RUN)),
+            "reason = \"node failed\"\n".to_string(),
+        );
+        let read = smol::block_on(read_evidence(&remote, RUN));
+        assert_eq!(read, Ok(Some("reason = \"node failed\"\n".to_string())));
+        // Fresh: a record changed after the first read is seen by the next one.
+        remote.put(RecordKey::Hosted(evidence_name(RUN)), "second".to_string());
+        assert_eq!(
+            smol::block_on(read_evidence(&remote, RUN)),
+            Ok(Some("second".to_string()))
+        );
+        assert_eq!(*remote.reads.lock(), 2);
+    }
+
+    #[test]
+    fn evidence_read_of_a_run_with_no_record_is_absent() {
+        let remote = FakeRemote::default();
+        assert_eq!(smol::block_on(read_evidence(&remote, RUN)), Ok(None));
+    }
+
+    #[test]
+    fn evidence_read_refuses_a_bad_run_id_without_reading() {
+        let remote = FakeRemote::default();
+        for bad in ["", "a/b", "..", "a..b", "a b", "a\nb"] {
+            assert!(
+                smol::block_on(read_evidence(&remote, bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(*remote.reads.lock(), 0);
+    }
+}
