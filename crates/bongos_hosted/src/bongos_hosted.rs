@@ -14,6 +14,7 @@
 //! - [`health`]: the dispatcher pass's health step, which gives back the claims of dead jobs.
 //! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
 //! - [`progress`]: the progress a hosted lane publishes for its live run, and the cancel record.
+//! - [`requirements_api`]: the requirements the API can tell, with retries ([`retry`]).
 //! - [`set_up`]: the logic of `github: set up`, UI-free.
 //! - [`triggers`]: the trigger sweep of the dispatcher pass and the trigger job.
 //! - [`watch`]: the dispatcher pass's watchers over the hosted lanes' progress.
@@ -32,6 +33,8 @@ pub mod health;
 pub mod job;
 pub mod progress;
 pub mod requirements;
+pub mod requirements_api;
+pub mod retry;
 pub mod set_up;
 pub mod triggers;
 pub mod verify_job;
@@ -63,6 +66,10 @@ mod job_tests;
 mod progress_tests;
 #[cfg(test)]
 mod requirements_tests;
+#[cfg(test)]
+mod requirements_api_tests;
+#[cfg(test)]
+mod retry_tests;
 #[cfg(test)]
 mod set_up_tests;
 #[cfg(test)]

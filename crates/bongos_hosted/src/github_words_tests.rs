@@ -195,16 +195,16 @@ fn requirements_text_has_one_block_per_requirement() {
 }
 
 #[test]
-fn the_timer_environment_is_not_checked_and_says_so() {
+fn the_timer_environment_is_read_and_fails_when_the_forge_cannot_tell() {
     let forge = FakeForge::new();
     let list = requirements_list(&loaded(), forge.as_ref());
     let environment = list
         .iter()
         .find(|requirement| requirement.kind == Kind::Environment)
         .expect("the fixture needs the timer environment");
-    assert_eq!(environment.presence, Presence::NotChecked);
+    assert!(matches!(environment.presence, Presence::Unknown { .. }));
     assert!(
-        environment
+        !environment
             .notes
             .iter()
             .any(|note| note == ENVIRONMENT_NOTE)
