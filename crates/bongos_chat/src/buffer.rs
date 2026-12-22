@@ -1,7 +1,6 @@
 //! Chat buffers: while the buffer model is on (`buffers.enabled`), a chat is an entry of the live
 //! buffer registry, keyed by its chat id, and `chat: new`, `chat: open` and opening a chat from
-//! the Chats list show it in the active window instead of the Chats panel. With the buffer model
-//! off the panel shows chats as before.
+//! the Chats list show it in the active window.
 //!
 //! The buffer holds no state of its own. The runtime owns the chat's terminal and process, and
 //! reads its bell, output and reports with no view, so a hidden chat still updates the Chats list.
@@ -391,12 +390,8 @@ fn recent_chat_buffer(workspace: &Workspace, cx: &App) -> Option<String> {
 }
 
 /// The chat the active window of `workspace` shows, as a chat buffer or as its prompts buffer,
-/// else the chat shown in the most recent window that has one. With buffers off, the chat the
-/// Chats panel shows.
+/// else the chat shown in the most recent window that has one.
 pub fn shown_chat(workspace: &Workspace, cx: &App) -> Option<String> {
-    if !buffers_enabled(cx) {
-        return crate::panel::panel_shown_chat(workspace, cx);
-    }
     if !ChatsSettings::get_global(cx).enabled {
         return None;
     }
@@ -404,29 +399,22 @@ pub fn shown_chat(workspace: &Workspace, cx: &App) -> Option<String> {
 }
 
 /// The prompts editor of the active window and its chat, when the active item is the prompts
-/// buffer of a chat. With buffers off, the editor of the Chats panel's prompts pane and its chat,
-/// while that pane has focus.
+/// buffer of a chat.
 pub fn focused_prompts(
     workspace: &Workspace,
-    window: &Window,
+    _window: &Window,
     cx: &App,
 ) -> Option<(Entity<editor::Editor>, String)> {
-    if !buffers_enabled(cx) {
-        return crate::panel::panel_focused_prompts(workspace, window, cx);
-    }
     active_prompts(workspace, cx)
 }
 
 /// The chat whose prompts buffer `editor` is, when it is the prompts editor the chat views show
-/// (the one of the active window while buffers are on, the panel's pane while they are off).
+/// (the one of the active window).
 pub fn prompts_chat(
     workspace: &Workspace,
     editor: &Entity<editor::Editor>,
     cx: &App,
 ) -> Option<String> {
-    if !buffers_enabled(cx) {
-        return crate::panel::panel_prompts_chat(workspace, editor, cx);
-    }
     active_prompts(workspace, cx)
         .and_then(|(active, chat_id)| (active == *editor).then_some(chat_id))
 }

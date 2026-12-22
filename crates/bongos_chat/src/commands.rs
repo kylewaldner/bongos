@@ -57,12 +57,12 @@ use crate::cleanup::{Cleanup, cleanup_verdict};
 use crate::health::agent_title;
 use crate::launch::extension_section;
 use crate::live_modes::is_open;
-use crate::panel::NO_CHAT;
+use crate::register::NO_CHAT;
 use crate::scope::{ChatScope, project_repositories, resolve_scope};
 use crate::send::show_toast;
 use crate::{
-    ChatHealth, ChatPanel, ChatRuntime, ChatStore, ChatsSettings, Health, HealthState,
-    LaunchRequest, PROBE_TIMEOUT, SendError, SendOptions, Sent, send, task_facts,
+    ChatHealth, ChatRuntime, ChatStore, ChatsSettings, Health, HealthState, LaunchRequest,
+    PROBE_TIMEOUT, SendError, SendOptions, Sent, send, task_facts,
 };
 
 /// How long a new chat waits for the index to list its record before the panel shows it.
@@ -921,26 +921,15 @@ pub fn open_chat(
     })
 }
 
-/// Shows `chat_id`: while the buffer model is on, as a chat buffer in the active window (see
-/// [`crate::buffer`]); otherwise in the workspace's Chats panel, opening its dock without moving
-/// focus. Returns whether it is shown.
+/// Shows `chat_id` as a chat buffer in the active window (see [`crate::buffer`]). Returns whether
+/// it is shown.
 pub(crate) fn reveal(
     chat_id: &str,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> bool {
-    if crate::buffer::buffers_enabled(cx) {
-        return crate::buffer::show_chat_buffer(chat_id, workspace, window, cx);
-    }
-    let Some(panel) = workspace.panel::<ChatPanel>(cx) else {
-        return false;
-    };
-    let shown = panel.update(cx, |panel, cx| panel.show_chat(chat_id, window, cx));
-    if shown {
-        workspace.open_panel::<ChatPanel>(window, cx);
-    }
-    shown
+    crate::buffer::show_chat_buffer(chat_id, workspace, window, cx)
 }
 
 /// Runs the registered chat start hooks for a chat that was just started or resumed and shown.
