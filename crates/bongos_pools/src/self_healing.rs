@@ -30,6 +30,9 @@ const STOP_DEPTH: u32 = 1;
 pub struct PoolsStopSink {
     queues: Queues,
     queue: String,
+    /// The hosted setting `approvals.unattended`: a question with no default is then not
+    /// person-only.
+    unattended_approvals: bool,
 }
 
 impl PoolsStopSink {
@@ -39,16 +42,30 @@ impl PoolsStopSink {
         PoolsStopSink {
             queues: queues.with_stops_kept(kept),
             queue: queue.into(),
+            unattended_approvals: false,
         }
     }
 
+    /// The same sink, told whether the hosted setting `approvals.unattended` is on.
+    pub fn with_unattended_approvals(mut self, unattended_approvals: bool) -> PoolsStopSink {
+        self.unattended_approvals = unattended_approvals;
+        self
+    }
+
     /// The sink of the settings `settings`: `None` while self-healing is off or names no queue.
-    pub fn from_settings(queues: Queues, settings: &SelfHealing) -> Option<PoolsStopSink> {
+    pub fn from_settings(
+        queues: Queues,
+        settings: &SelfHealing,
+        unattended_approvals: bool,
+    ) -> Option<PoolsStopSink> {
         if !settings.enabled {
             return None;
         }
         let queue = settings.queue.as_deref()?;
-        Some(PoolsStopSink::new(queues, queue, settings.stops_kept))
+        Some(
+            PoolsStopSink::new(queues, queue, settings.stops_kept)
+                .with_unattended_approvals(unattended_approvals),
+        )
     }
 
     /// The fields of the item a stop is filed as (D3): those the stop knows.
@@ -74,7 +91,10 @@ impl PoolsStopSink {
     /// remote authority the push is one swap, so a loser of the swap folds into the winner's item.
     pub async fn file_stop(&self, stop: &StopFacts) -> Result<Filed, String> {
         let pushed = self.push(stop, None).await?;
-        Ok(self.filed(&pushed, stop.person_must_act().is_some()))
+        Ok(self.filed(
+            &pushed,
+            stop.person_must_act(self.unattended_approvals).is_some(),
+        ))
     }
 
     /// The push that files `stop`, beginning the heal `heal` in its write when given.
@@ -86,7 +106,7 @@ impl PoolsStopSink {
         if declared.as_deref() != Some(DEDUPE_FIELD) {
             return Err(DEDUPE_REQUIRED.to_string());
         }
-        let person = stop.person_must_act();
+        let person = stop.person_must_act(self.unattended_approvals);
         let links = Links {
             before: stop.task.iter().cloned().collect(),
             after: Vec::new(),
@@ -136,12 +156,13 @@ impl StopSink for PoolsStopSink {
 /// give-back running on a thread of its own can file through it.
 pub fn stop_sink_for(
     settings: &SelfHealing,
+    unattended_approvals: bool,
     queues: impl FnOnce() -> Option<Queues>,
 ) -> Option<Box<dyn StopSink + Send>> {
     if !settings.enabled {
         return None;
     }
-    PoolsStopSink::from_settings(queues()?, settings)
+    PoolsStopSink::from_settings(queues()?, settings, unattended_approvals)
         .map(|sink| Box::new(sink) as Box<dyn StopSink + Send>)
 }
 
@@ -163,12 +184,23 @@ pub type QueuesSource = Arc<dyn Fn() -> Option<Queues> + Send + Sync>;
 pub struct PoolsHealBudget {
     queues: QueuesSource,
     settings: SelfHealing,
+    unattended_approvals: bool,
 }
 
 impl PoolsHealBudget {
     /// A budget under `settings` over the queues `queues` gives.
     pub fn new(queues: QueuesSource, settings: SelfHealing) -> PoolsHealBudget {
-        PoolsHealBudget { queues, settings }
+        PoolsHealBudget {
+            queues,
+            settings,
+            unattended_approvals: false,
+        }
+    }
+
+    /// The same budget, told whether the hosted setting `approvals.unattended` is on.
+    pub fn with_unattended_approvals(mut self, unattended_approvals: bool) -> PoolsHealBudget {
+        self.unattended_approvals = unattended_approvals;
+        self
     }
 
     fn queues(&self) -> Result<Queues, String> {
@@ -185,7 +217,8 @@ impl PoolsHealBudget {
         };
         let queues = self.queues()?;
         let engine = heal_engine(&queues);
-        let sink = PoolsStopSink::new(queues, queue, self.settings.stops_kept);
+        let sink = PoolsStopSink::new(queues, queue, self.settings.stops_kept)
+            .with_unattended_approvals(self.unattended_approvals);
         let run = format!("heal-{}", bongos_work_model::new_id());
         let bid = HealBid {
             engine: &engine,

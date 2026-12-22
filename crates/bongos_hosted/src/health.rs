@@ -118,7 +118,7 @@ pub trait HealthSeams {
     /// Whether only a person can answer the stop `facts`, as a filing of it answers
     /// `Filed::person`.
     fn person_must_act(&self, facts: &StopFacts) -> bool {
-        facts.person_must_act().is_some()
+        facts.person_must_act(false).is_some()
     }
     /// The items of the fix queue `queue` that ended (`Done` or `Closed`), read from `body`, the
     /// queue's record as the pass read it; `Err` when it cannot be read.

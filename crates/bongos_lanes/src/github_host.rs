@@ -384,6 +384,7 @@ pub type StopSinkFactory = Rc<
     dyn Fn(
         &str,
         &bongos_hosted_model::SelfHealing,
+        bool,
         &mut App,
     ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
 >;
@@ -399,6 +400,7 @@ pub type HealBudgetFactory = Rc<
     dyn Fn(
         &str,
         &bongos_hosted_model::SelfHealing,
+        bool,
         &mut App,
     ) -> Option<Box<dyn bongos_hosted_model::healing::HealBudget + Send>>,
 >;
@@ -485,14 +487,15 @@ pub fn set_stop_sink(factory: StopSinkFactory, cx: &mut App) {
 }
 
 /// The sink to file stops of `project` through, or `None` when none is set, self-healing is off
-/// or the queue is not ready.
+/// or the queue is not ready. `unattended_approvals` is the hosted setting `approvals.unattended`.
 pub fn stop_sink(
     project: &str,
     settings: &bongos_hosted_model::SelfHealing,
+    unattended_approvals: bool,
     cx: &mut App,
 ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>> {
     let factory = cx.default_global::<HostedHooks>().stop_sink.clone()?;
-    factory(project, settings, cx)
+    factory(project, settings, unattended_approvals, cx)
 }
 
 /// Sets what builds the triggers fired for a stop (the pools crate, which sits above this one,
@@ -518,13 +521,15 @@ pub fn set_heal_budget(factory: HealBudgetFactory, cx: &mut App) {
 
 /// The bound on the heals of `project`'s stops under `settings`, on or off (see
 /// [`HealBudgetFactory`]), or `None` when none is set or the queues cannot be reached.
+/// `unattended_approvals` is the hosted setting `approvals.unattended`.
 pub fn heal_budget(
     project: &str,
     settings: &bongos_hosted_model::SelfHealing,
+    unattended_approvals: bool,
     cx: &mut App,
 ) -> Option<Box<dyn bongos_hosted_model::healing::HealBudget + Send>> {
     let factory = cx.default_global::<HostedHooks>().heal_budget.clone()?;
-    factory(project, settings, cx)
+    factory(project, settings, unattended_approvals, cx)
 }
 
 /// Sets what `github healing` asks whether a heal is in flight (the supervision crate, which sits
@@ -1451,7 +1456,14 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         let last_runs = cx.update(|cx| last_runs_of(&tasks, cx));
         // Stops are filed only with self-healing on; off, no sink is even asked for.
         let sink = if settings.self_healing.enabled {
-            cx.update(|cx| stop_sink(&project, &settings.self_healing, cx))
+            cx.update(|cx| {
+                stop_sink(
+                    &project,
+                    &settings.self_healing,
+                    settings.approvals.unattended,
+                    cx,
+                )
+            })
         } else {
             None
         };
@@ -3354,7 +3366,14 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         // The health step files its stops only with self-healing on; off, no sink is even asked
         // for.
         let health_sink = if loaded.hosted.self_healing.enabled {
-            cx.update(|cx| stop_sink(&project, &loaded.hosted.self_healing, cx))
+            cx.update(|cx| {
+                stop_sink(
+                    &project,
+                    &loaded.hosted.self_healing,
+                    loaded.hosted.approvals.unattended,
+                    cx,
+                )
+            })
         } else {
             None
         };

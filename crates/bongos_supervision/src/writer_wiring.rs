@@ -624,12 +624,18 @@ pub struct HostedFixQueue {
 impl HostedFixQueue {
     /// Remakes the sink of `project` from its hosted `settings` (`None`: no hosted settings).
     pub fn refresh(&self, project: &str, settings: Option<&HostedSettings>, cx: &mut App) {
+        let unattended_approvals = settings.is_some_and(|settings| settings.approvals.unattended);
         let made = settings
             .map(|settings| &settings.self_healing)
             .filter(|self_healing| self_healing.enabled)
             .and_then(|self_healing| {
                 let queue = self_healing.queue.clone()?;
-                let sink = bongos_lanes::github_host::stop_sink(project, self_healing, cx)?;
+                let sink = bongos_lanes::github_host::stop_sink(
+                    project,
+                    self_healing,
+                    unattended_approvals,
+                    cx,
+                )?;
                 Some(ProjectSink {
                     queue,
                     sink: Arc::new(Mutex::new(sink)),

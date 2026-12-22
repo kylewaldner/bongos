@@ -224,6 +224,70 @@ async fn a_person_only_stop_is_marked_and_not_takeable(_cx: &mut TestAppContext)
     assert!(stored[0].before[0].stopped, "its task is still held");
 }
 
+fn deferred(stop_item: &str) -> StopFacts {
+    StopFacts {
+        source: StopSource::Deferred {
+            stop_item: Some(stop_item.to_string()),
+        },
+        ..stop("run-1", Some("t1"), "deferred")
+    }
+}
+
+// With unattended approvals on, a question with no default is filed with no marking and is
+// takeable; off, it stays person-only.
+#[gpui::test]
+async fn unattended_approvals_file_a_question_with_no_default_takeable(_cx: &mut TestAppContext) {
+    let on_bench = bench();
+    let mut on = sink(&on_bench.writer).with_unattended_approvals(true);
+    let filed = file(&mut on, &deferred("question-with-no-default"));
+    assert!(!filed.person);
+    let stored = items(&on_bench.writer);
+    assert_eq!(stored[0].healing.as_ref().unwrap().person, None);
+    assert!(stored[0].is_takeable());
+
+    let other = bench();
+    let mut off = sink(&other.writer);
+    let filed = file(&mut off, &deferred("question-with-no-default"));
+    assert!(filed.person);
+    let stored = items(&other.writer);
+    assert_eq!(
+        stored[0].healing.as_ref().unwrap().person.as_deref(),
+        Some("an approval, a gate or a question with no default")
+    );
+    assert!(!stored[0].is_takeable());
+}
+
+// With unattended approvals on, a secret, a protected path, a hosted declaration and a gate wait
+// stay person-only; a third fix round is never person-only, on or off.
+#[gpui::test]
+async fn unattended_approvals_keep_the_other_person_only_stops(_cx: &mut TestAppContext) {
+    let cases = [
+        deferred("secret"),
+        stop("run-1", Some("t1"), "missing_secret"),
+        stop("run-1", Some("t1"), "protected_path"),
+        stop("run-1", Some("t1"), "gate_cancelled"),
+        stop("run-1", Some("t1"), "gate wait"),
+    ];
+    for facts in cases {
+        for unattended in [true, false] {
+            let bench = bench();
+            let mut sink = sink(&bench.writer).with_unattended_approvals(unattended);
+            let filed = file(&mut sink, &facts);
+            assert!(filed.person, "{} unattended={unattended}", facts.reason);
+            let stored = items(&bench.writer);
+            assert!(stored[0].healing.as_ref().unwrap().person.is_some());
+            assert!(!stored[0].is_takeable());
+        }
+    }
+    for unattended in [true, false] {
+        let bench = bench();
+        let mut sink = sink(&bench.writer).with_unattended_approvals(unattended);
+        let filed = file(&mut sink, &deferred("fix-rounds"));
+        assert!(!filed.person, "unattended={unattended}");
+        assert!(items(&bench.writer)[0].is_takeable());
+    }
+}
+
 // A stop about the whole project has no task and links nothing.
 #[gpui::test]
 async fn a_stop_with_no_task_links_nothing(_cx: &mut TestAppContext) {
@@ -282,10 +346,10 @@ async fn a_queue_without_dedupe_signature_is_refused(_cx: &mut TestAppContext) {
 #[test]
 fn off_gives_no_sink() {
     let off = SelfHealing::default();
-    assert!(stop_sink_for(&off, || panic!("the queues are not asked for")).is_none());
+    assert!(stop_sink_for(&off, false, || panic!("the queues are not asked for")).is_none());
     let mut named_but_off = SelfHealing::on_for_tests("fixes");
     named_but_off.enabled = false;
-    assert!(stop_sink_for(&named_but_off, || panic!("not asked")).is_none());
+    assert!(stop_sink_for(&named_but_off, false, || panic!("not asked")).is_none());
 }
 
 // On, with the queues ready, there is a sink; with the queues not ready, none.
@@ -293,13 +357,13 @@ fn off_gives_no_sink() {
 async fn on_gives_a_sink_over_the_named_queue(_cx: &mut TestAppContext) {
     let bench = bench();
     let on = SelfHealing::on_for_tests("fixes");
-    let mut sink = stop_sink_for(&on, || Some(local_queues(&bench.writer, FIXES)))
+    let mut sink = stop_sink_for(&on, false, || Some(local_queues(&bench.writer, FIXES)))
         .expect("a sink while self-healing is on");
     let filed = sink
         .file(&stop("run-1", Some("t1"), "build failed"))
         .unwrap();
     assert_eq!(filed.item, "fixes#1");
-    assert!(stop_sink_for(&on, || None).is_none());
+    assert!(stop_sink_for(&on, false, || None).is_none());
 }
 
 fn remote_queues(
