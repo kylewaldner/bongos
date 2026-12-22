@@ -7,6 +7,7 @@ use crate::evidence::{
     Stale, StartedBy, TreeKind, Variant, freshness, or_accepted, records_of_task, row_status,
     satisfied,
 };
+use crate::flaky::{FlakyOutcome, TestOutcome, TestVerdict};
 use crate::verdict::{NoVerdictReason, Verdict};
 
 pub(crate) fn row(extra: &str) -> Row {
@@ -372,7 +373,8 @@ fn accepted_by_b_on_the_same_tree_only() {
         row_status(&rows[0], &records, &cur, &rows, "t1"),
         RowStatus::Satisfied {
             record_id: "2".into(),
-            accepted_by: Some("flake".into())
+            accepted_by: Some("flake".into()),
+            flaky: None,
         }
     );
     assert!(satisfied(&rows, &records, &cur, "t1").is_satisfied());
@@ -627,4 +629,173 @@ fn flaky_and_at_are_optional_and_absent_when_unset() {
     let back: EvidenceRecord =
         serde_json::from_str(&serde_json::to_string(&with).unwrap()).unwrap();
     assert_eq!(back, with);
+}
+
+pub(crate) fn flaky_test(key: &str, verdict: TestVerdict) -> TestOutcome {
+    TestOutcome {
+        check: "tests".to_string(),
+        key: key.to_string(),
+        signature: "sig".to_string(),
+        verdict,
+    }
+}
+
+pub(crate) fn known(key: &str, reruns: &[&str]) -> TestOutcome {
+    flaky_test(
+        key,
+        TestVerdict::Known {
+            reruns: reruns.iter().map(|id| id.to_string()).collect(),
+        },
+    )
+}
+
+/// A failed record naming `failing`, with a flaky outcome of `tests`.
+pub(crate) fn flaky_fail(id: &str, failing: &[&str], tests: Vec<TestOutcome>) -> EvidenceRecord {
+    let mut rec = record("tests", id, Scope::Unscoped);
+    rec.verdict = Verdict::Fail;
+    rec.failing = failing.iter().map(|key| key.to_string()).collect();
+    rec.flaky = Some(FlakyOutcome {
+        pin_commit: "c".to_string(),
+        tests,
+        skipped: None,
+    });
+    rec
+}
+
+#[test]
+fn flaky_a_cleared_fail_satisfies_with_its_note() {
+    let row = row("");
+    let rec = flaky_fail(
+        "1",
+        &["t::a", "t::b"],
+        vec![known("t::a", &["r1"]), known("t::b", &["r2"])],
+    );
+    assert_eq!(
+        status(&row, std::slice::from_ref(&rec)),
+        RowStatus::Satisfied {
+            record_id: "1".into(),
+            accepted_by: None,
+            flaky: Some("pass, 2 flaky (rerun and passed)".into()),
+        }
+    );
+    // The record's verdict stays a fail.
+    assert_eq!(rec.verdict, Verdict::Fail);
+    assert!(
+        satisfied(
+            std::slice::from_ref(&row),
+            &[rec],
+            &current(&["tests"]),
+            "t1"
+        )
+        .is_satisfied()
+    );
+}
+
+#[test]
+fn flaky_a_partly_cleared_fail_is_failing() {
+    let row = row("");
+    let rec = flaky_fail("1", &["t::a", "t::b"], vec![known("t::a", &["r1"])]);
+    assert_eq!(status(&row, &[rec]), RowStatus::Failing);
+}
+
+#[test]
+fn flaky_a_regression_is_failing_even_with_a_passing_accepting_check() {
+    let rows = accepted_rows();
+    let cur = current(&["tests", "flake"]);
+    let rec = flaky_fail(
+        "1",
+        &["t::a", "t::b"],
+        vec![
+            known("t::a", &["r1"]),
+            flaky_test("t::b", TestVerdict::Regression { rerun: "r2".into() }),
+        ],
+    );
+    let records = [rec, record("flake", "2", Scope::Unscoped)];
+    assert!(or_accepted(&rows[0], &records, &cur, &rows).is_some());
+    assert_eq!(
+        row_status(&rows[0], &records, &cur, &rows, "t1"),
+        RowStatus::Failing
+    );
+}
+
+#[test]
+fn flaky_a_fail_with_no_outcome_is_still_accepted() {
+    let rows = accepted_rows();
+    let cur = current(&["tests", "flake"]);
+    let mut fail = record("tests", "1", Scope::Unscoped);
+    fail.verdict = Verdict::Fail;
+    fail.failing = vec!["t::a".into()];
+    assert_eq!(
+        status(&rows[0], std::slice::from_ref(&fail)),
+        RowStatus::Failing
+    );
+    let records = [fail, record("flake", "2", Scope::Unscoped)];
+    assert_eq!(
+        row_status(&rows[0], &records, &cur, &rows, "t1"),
+        RowStatus::Satisfied {
+            record_id: "2".into(),
+            accepted_by: Some("flake".into()),
+            flaky: None,
+        }
+    );
+}
+
+#[test]
+fn flaky_a_cleared_fail_on_an_earlier_tree_is_stale() {
+    let row = row("");
+    let mut rec = flaky_fail("1", &["t::a"], vec![known("t::a", &["r1"])]);
+    rec.tree_key = "tree0".into();
+    assert_eq!(status(&row, &[rec]), RowStatus::Stale(Stale::EarlierTree));
+}
+
+#[test]
+fn flaky_an_empty_failing_list_or_no_outcome_is_not_cleared() {
+    let row = row("");
+    let empty = flaky_fail("1", &[], vec![known("t::a", &["r1"])]);
+    assert_eq!(status(&row, &[empty]), RowStatus::Failing);
+    let mut none = flaky_fail("2", &["t::a"], Vec::new());
+    none.flaky = None;
+    assert_eq!(status(&row, &[none]), RowStatus::Failing);
+}
+
+#[test]
+fn flaky_a_newer_plain_fail_defeats_an_earlier_cleared_fail() {
+    let row = row("");
+    let cleared = flaky_fail("1", &["t::a"], vec![known("t::a", &["r1"])]);
+    let mut plain = record("tests", "2", Scope::Unscoped);
+    plain.verdict = Verdict::Fail;
+    plain.failing = vec!["t::a".into()];
+    assert_eq!(
+        status(&row, &[plain.clone(), cleared.clone()]),
+        RowStatus::Failing
+    );
+    let mut none = plain;
+    none.verdict = Verdict::NoVerdict(NoVerdictReason::Cancelled);
+    assert_eq!(status(&row, &[cleared, none]), RowStatus::NoVerdict);
+}
+
+#[test]
+fn flaky_a_cleared_fail_with_missing_parts_or_narrow_scope_does_not_satisfy() {
+    let row = row("parts = 3\n");
+    let mut rec = flaky_fail("1", &["t::a"], vec![known("t::a", &["r1"])]);
+    rec.variant.parts = 3;
+    rec.parts = vec![
+        part(1, Verdict::Pass),
+        part(2, Verdict::Fail),
+        part(3, Verdict::Pass),
+    ];
+    assert!(matches!(
+        status(&row, std::slice::from_ref(&rec)),
+        RowStatus::Satisfied { flaky: Some(_), .. }
+    ));
+    let mut missing = rec.clone();
+    missing.parts.pop();
+    assert_eq!(status(&row, &[missing]), RowStatus::Failing);
+    let mut open = rec;
+    open.parts[1].ended = None;
+    assert_eq!(status(&row, &[open]), RowStatus::Failing);
+
+    let scoped = row_named("tests", "scope = \"all\"\n");
+    let narrow = flaky_fail("2", &["t::a"], vec![known("t::a", &["r1"])]);
+    assert_eq!(status(&scoped, &[narrow]), RowStatus::Failing);
 }
