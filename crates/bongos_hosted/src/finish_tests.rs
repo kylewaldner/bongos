@@ -61,7 +61,7 @@ impl FakeQueue {
             id: format!("fixes#{seq}.{}", self.stops[seq - 1]),
             item: format!("fixes#{seq}"),
             new,
-            person: facts.person_must_act().is_some(),
+            person: facts.person_must_act(false).is_some(),
             stops: self.stops[seq - 1],
         })
     }
