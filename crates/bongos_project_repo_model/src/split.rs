@@ -1,5 +1,5 @@
 use bongos_work_model::{
-    CrossEdge, Edge, Extra, HistoryEntry, Kind, LinearState, ProposalRecord, SCHEMA,
+    CrossEdge, Edge, Extra, GroupBranch, HistoryEntry, Kind, LinearState, ProposalRecord, SCHEMA,
     ShipOverridden, StackedOn, Status, TaskFile, TaskResult, Timestamp, Todo, TodoRole, TodoState,
     Visibility, read_depends_on, read_not_a_dependency, write_depends_on, write_not_a_dependency,
 };
@@ -57,6 +57,8 @@ pub struct TaskDefinition {
     pub after: Vec<Edge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stacked_on: Option<StackedOn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_branch: Option<GroupBranch>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<TodoDefinition>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -211,6 +213,7 @@ pub fn split(file: &TaskFile) -> (TaskDefinition, TaskStateRecord) {
         ship_overridden,
         after,
         stacked_on,
+        group_branch,
         todos,
         result,
         planned_result,
@@ -261,6 +264,7 @@ pub fn split(file: &TaskFile) -> (TaskDefinition, TaskStateRecord) {
         activity,
         after,
         stacked_on,
+        group_branch,
         todos: todo_definitions,
         planned_result,
         extra,
@@ -303,6 +307,7 @@ pub fn join(definition: TaskDefinition, state: TaskStateRecord) -> TaskFile {
         activity,
         after,
         stacked_on,
+        group_branch,
         todos,
         planned_result,
         extra,
@@ -372,6 +377,7 @@ pub fn join(definition: TaskDefinition, state: TaskStateRecord) -> TaskFile {
         ship_overridden,
         after,
         stacked_on,
+        group_branch,
         todos,
         result,
         planned_result,
