@@ -2687,14 +2687,14 @@ fn github_evidence_refuses_a_bad_run_id_without_asking_the_remote() {
 }
 
 #[test]
-fn github_help_does_not_list_the_evidence_command() {
+fn github_help_lists_the_evidence_command() {
     let help = LanesCli::command()
         .find_subcommand_mut("github")
         .unwrap()
         .render_help()
         .to_string();
     assert!(help.contains("requirements"), "{help}");
-    assert!(!help.contains("evidence"), "{help}");
+    assert!(help.contains("evidence"), "{help}");
     let outcome = Fake::new().run("github --help");
-    assert!(!outcome.stdout.contains("evidence"), "{outcome:?}");
+    assert!(outcome.stdout.contains("evidence"), "{outcome:?}");
 }
