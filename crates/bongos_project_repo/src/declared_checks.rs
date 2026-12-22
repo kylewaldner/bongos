@@ -7,9 +7,10 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bongos_project_repo_model::checks::{
-    CANNOT_DISABLE, CheckOutcome, CheckPhase, DECLARATIONS_VALID_CHECK, HOSTED_PROTECTED_CHECK,
-    NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK, REFERENCES_CHECK, RELEASE_PIN_CHECK,
-    SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, Stamp,
+    CANNOT_DISABLE, CheckOutcome, CheckPhase, DECLARATIONS_VALID_CHECK, GROUP_BRANCHES_CHECK,
+    HOSTED_PROTECTED_CHECK, NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK,
+    REFERENCES_CHECK, RELEASE_PIN_CHECK, SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK,
+    STARTED_UNCHANGED_CHECK, Stamp,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_project_repo_model::{ChangeSummary, Problem};
@@ -23,12 +24,13 @@ use crate::landing_checks::{AmendingCheck, CheckInput, CheckRegistry, LandingChe
 /// The built-in checks this crate runs, in their order (check 9, approval, is not here).
 /// The built-ins run at once before the queue (and again in it), and `hosted-protected` cannot be
 /// disabled, so it is never skipped.
-pub(crate) const BUILTIN_CHECKS: [&str; 11] = [
+pub(crate) const BUILTIN_CHECKS: [&str; 12] = [
     SCHEMA_CHECK,
     NO_STATE_CHECK,
     NO_CYCLE_CHECK,
     REFERENCES_CHECK,
     STARTED_UNCHANGED_CHECK,
+    GROUP_BRANCHES_CHECK,
     SIZE_AND_KIND_CHECK,
     SECRETS_CHECK,
     PROTECTED_CHANGES_CHECK,

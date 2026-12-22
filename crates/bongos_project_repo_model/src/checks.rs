@@ -8,6 +8,7 @@ mod amendment;
 mod amendment_split;
 mod approval;
 mod declared;
+mod groups;
 mod live;
 mod no_cycle;
 mod no_state;
@@ -24,9 +25,14 @@ pub use approval::{
     person_line, rollback_opinion,
 };
 pub use declared::{
-    APPROVAL_CHECK, CANNOT_DISABLE, DECLARATIONS_VALID_CHECK, HOSTED_PROTECTED_CHECK,
-    NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK, REFERENCES_CHECK, RELEASE_PIN_CHECK,
-    SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, landing_declaration_problems,
+    APPROVAL_CHECK, CANNOT_DISABLE, DECLARATIONS_VALID_CHECK, GROUP_BRANCHES_CHECK,
+    HOSTED_PROTECTED_CHECK, NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK,
+    REFERENCES_CHECK, RELEASE_PIN_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK,
+    STARTED_UNCHANGED_CHECK, landing_declaration_problems,
+};
+pub use groups::{
+    GROUP_BRANCHES_PHASE, GroupsInput, group_branches, group_finish_has_started,
+    group_started_child,
 };
 pub use live::{HoldReason, LiveFacts, LiveSource, MoveHold, state_is_started};
 pub use no_cycle::dep_graph;
@@ -48,6 +54,8 @@ mod amendment_tests;
 mod approval_tests;
 #[cfg(test)]
 mod declared_tests;
+#[cfg(test)]
+mod groups_tests;
 #[cfg(test)]
 mod pure_checks_tests;
 #[cfg(test)]
