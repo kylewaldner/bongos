@@ -5,9 +5,7 @@
 use gpui::Keymap;
 use settings::BaseKeymap;
 
-use super::keybinding_profile_tests::{
-    EDITOR, TERMINAL, WORKSPACE, first, load_profile, resolve,
-};
+use super::keybinding_profile_tests::{EDITOR, TERMINAL, WORKSPACE, first, load_profile, resolve};
 use super::tests::init_keymap_test;
 
 const KILL_BUFFER: &str = "buffer::KillBuffer";
@@ -94,7 +92,11 @@ async fn describe_mode_has_a_key_in_the_emacs_vscode_and_vim_profiles(
             "macos={macos}"
         );
         let vscode = Keymap::new(load_profile(BaseKeymap::VSCode, false, macos, cx));
-        let chord = if macos { "cmd-k cmd-h" } else { "ctrl-k ctrl-h" };
+        let chord = if macos {
+            "cmd-k cmd-h"
+        } else {
+            "ctrl-k ctrl-h"
+        };
         assert_eq!(
             first(&vscode, chord, &EDITOR),
             Some(DESCRIBE_MODE),
