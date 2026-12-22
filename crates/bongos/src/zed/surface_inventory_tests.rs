@@ -1,0 +1,515 @@
+//! The surface inventory guard. It reads the workspace sources and fails when a new item or panel
+//! shows up that the buffer model does not know about:
+//!
+//! 1. Every `impl Item for <Type>` outside tests has its type in `SURFACES` (with its major mode
+//!    and show rule) or in `EXCEPTIONS`.
+//! 2. Every named mode in `SURFACES` is registered in the sources.
+//! 3. A violation names the file it is in.
+//! 4. No `impl Panel for` appears outside tests except the `FORMER_PANELS` still to be removed.
+//! 5. A by-type dock lookup (`panel::<T>`, `focus_panel::<T>`, ...) of a migrated panel type fails
+//!    outside the panel's own file, except the `TEMPORARY_LOOKUPS` still to be moved.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+};
+
+/// `(type, major mode or "derived", show rule)`. `derived` is an item that takes the default major
+/// mode, made from its type name. The show rule of an `impl Item` buffer is `twice` when the item
+/// can split and `moves` when it cannot, unless the row says otherwise.
+const SURFACES: &[(&str, &str, &str)] = &[
+    ("ReviewView", "review-mode", "item-default"),
+    ("DiagramView", "diagram-mode", "item-default"),
+    ("FocusBanner", "focus-banner-mode", "item-default"),
+    ("LedgerView", "ledger-mode", "item-default"),
+    ("SupervisionView", "supervision-mode", "item-default"),
+    ("McpLogView", "mcp-log-mode", "item-default"),
+    // Not on this branch yet: listed so the guard holds them when they land.
+    ("SetupFlowView", "derived", "item-default"),
+    ("GeneralSettingsView", "derived", "item-default"),
+    ("TaskDetailView", "task-detail-mode", "item-default"),
+    ("TreesView", "graph-mode", "item-default"),
+    ("EditsView", "graph-edits-mode", "item-default"),
+    ("RunView", "run-mode", "item-default"),
+    ("ProjectSearchView", "search-results-mode", "item-default"),
+    ("LanesView", "lanes-mode", "item-default"),
+    ("QueueView", "derived", "item-default"),
+    ("ProfileInstallView", "profile-install-mode", "item-default"),
+    ("ProjectProfileView", "project-profile-mode", "item-default"),
+    ("ProblemsView", "profile-problems-mode", "item-default"),
+    (
+        "ProfileInstalledView",
+        "profile-installed-mode",
+        "item-default",
+    ),
+    ("HelpView", "help-mode", "twice"),
+    ("InboxView", "inbox-mode", "item-default"),
+    ("TerminalView", "terminal-mode", "moves"),
+    ("ProposalView", "builder-proposal-mode", "item-default"),
+    ("ChatBufferView", "chat-mode", "moves"),
+    ("NoteView", "notes-mode", "item-default"),
+    ("ScratchListView", "scratch-list-mode", "item-default"),
+    ("UndoTreePanel", "undo-tree-mode", "item-default"),
+    // The surface wrapper: its mode and show rule come from its `SurfaceSpec`.
+    ("SurfaceItem", "derived", "spec"),
+    ("Editor", "derived", "item-default"),
+    ("SplittableEditor", "derived", "item-default"),
+    ("KeymapEditor", "derived", "item-default"),
+    ("AgentRegistryPage", "derived", "item-default"),
+    ("CsvPreviewView", "derived", "item-default"),
+    ("ThemePreview", "derived", "item-default"),
+    ("InvalidItemView", "derived", "item-default"),
+    ("DebugSession", "derived", "item-default"),
+    ("SubView", "derived", "item-default"),
+    ("ComponentPreview", "derived", "item-default"),
+    ("EditPredictionContextView", "derived", "item-default"),
+    ("KeyContextView", "derived", "item-default"),
+    ("SyntaxTreeView", "derived", "item-default"),
+    ("HighlightsTreeView", "derived", "item-default"),
+    ("LspLogView", "derived", "item-default"),
+    ("DapLogView", "derived", "item-default"),
+    ("ImageView", "derived", "item-default"),
+    ("ExtensionsPage", "derived", "item-default"),
+    ("FailedToSpawnTerminal", "derived", "item-default"),
+    ("SvgPreviewView", "derived", "item-default"),
+    ("MarkdownPreviewView", "derived", "item-default"),
+    ("MultiDiffView", "derived", "item-default"),
+    ("FileDiffView", "derived", "item-default"),
+    ("SoloDiffView", "derived", "item-default"),
+    ("TextDiffView", "derived", "item-default"),
+    ("ProjectDiff", "derived", "item-default"),
+    ("CommitView", "derived", "item-default"),
+    ("GitGraph", "derived", "item-default"),
+    ("BufferDiagnosticsEditor", "derived", "item-default"),
+    ("ProjectDiagnosticsEditor", "derived", "item-default"),
+    ("ReplSessionsPage", "derived", "item-default"),
+    ("NotebookEditor", "derived", "item-default"),
+];
+
+/// `(type, reason)`: item types that are not surfaces. Test items are skipped by the scan, so this
+/// holds only helper types that sit outside test files and modules.
+const EXCEPTIONS: &[(&str, &str)] = &[];
+
+/// `(type, step that removes it)`: the panels that are still docked panels. Each is removed when
+/// its surface replaces it, in steps 47 and 48.
+const FORMER_PANELS: &[(&str, u32)] = &[
+    ("WorkPanel", 47),
+    ("RunsPanel", 47),
+    ("ProjectPanel", 47),
+    ("DebugPanel", 47),
+    ("OutlinePanel", 47),
+    ("ChatPanel", 47),
+    ("TerminalPanel", 48),
+    ("GitPanel", 48),
+    ("InboxSidebar", 48),
+];
+
+/// `(panel type, file that defines it)`: the types whose by-type dock lookup is gone outside the
+/// file of the panel itself. Callers go through `workspace::buffers::surface`.
+const MIGRATED_PANELS: &[(&str, &str)] = &[
+    ("GitPanel", "git_ui/src/git_panel.rs"),
+    ("ProjectPanel", "project_panel/src/project_panel.rs"),
+    ("OutlinePanel", "outline_panel/src/outline_panel.rs"),
+    ("DebugPanel", "debugger_ui/src/debugger_panel.rs"),
+    ("ChatPanel", "bongos_chat/src/panel.rs"),
+    ("WorkPanel", "bongos_work/src/panel.rs"),
+    ("RunsPanel", "bongos_workflow/src/runs_panel.rs"),
+    ("TerminalPanel", "terminal_view/src/terminal_panel.rs"),
+];
+
+/// `(file, panel type)`: by-type lookups of a migrated panel that are still in the code and move to
+/// `workspace::buffers::surface` with steps 47 and 48. Temporary: each row goes with its panel.
+const TEMPORARY_LOOKUPS: &[(&str, &str)] = &[
+    ("git_ui/src/git_ui.rs", "GitPanel"),
+    ("git_ui/src/commit_modal.rs", "GitPanel"),
+    ("git_ui/src/project_diff.rs", "GitPanel"),
+    ("git_ui/src/commit_view.rs", "GitPanel"),
+    ("git_ui/src/git_graph.rs", "GitPanel"),
+    ("debugger_ui/src/debugger_ui.rs", "DebugPanel"),
+    ("bongos_chat/src/commands.rs", "ChatPanel"),
+    ("terminal_view/src/terminals.rs", "TerminalPanel"),
+];
+
+const LOOKUP_FUNCTIONS: &[&str] = &[
+    "toggle_panel_focus",
+    "focus_panel",
+    "open_panel",
+    "close_panel",
+    "panel",
+];
+
+/// A source with every `#[cfg(...test...)]` item and every line comment blanked out.
+fn strip_tests(source: &str) -> String {
+    let source: String = source
+        .lines()
+        .map(|line| match line.find("//") {
+            Some(at) => &line[..at],
+            None => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut out = String::with_capacity(source.len());
+    let mut rest = source.as_str();
+    while let Some(at) = rest.find("#[cfg(") {
+        let after = &rest[at..];
+        let Some(close) = after.find(']') else { break };
+        let attribute = &after[..close];
+        out.push_str(&rest[..at]);
+        if !attribute.contains("test") || attribute.contains("not(") {
+            out.push_str(&after[..=close]);
+            rest = &after[close + 1..];
+            continue;
+        }
+        let item = &after[close + 1..];
+        let brace = item.find('{');
+        let semicolon = item.find(';');
+        let end = match (brace, semicolon) {
+            (Some(open), Some(semi)) if semi < open => semi + 1,
+            (None, Some(semi)) => semi + 1,
+            (Some(open), _) => {
+                let mut depth = 0usize;
+                let mut end = item.len();
+                for (index, ch) in item[open..].char_indices() {
+                    match ch {
+                        '{' => depth += 1,
+                        '}' => {
+                            depth -= 1;
+                            if depth == 0 {
+                                end = open + index + 1;
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                end
+            }
+            (None, None) => item.len(),
+        };
+        rest = &item[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Whether the file is a test file by name or place.
+fn is_test_file(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    name.ends_with("_tests.rs")
+        || name == "tests.rs"
+        || name == "test_support.rs"
+        || path.split('/').any(|part| part == "tests")
+}
+
+/// One `impl <Trait> for <Type>` found in a source: the trait path, then the type's bare name.
+struct Impl {
+    trait_path: String,
+    type_name: String,
+}
+
+/// Every `impl Trait for Type` in `source`, with or without generics and path prefixes.
+fn impls(source: &str) -> Vec<Impl> {
+    let mut found = Vec::new();
+    for line in source.lines() {
+        let line = line.trim_start();
+        let Some(mut rest) = line.strip_prefix("impl") else {
+            continue;
+        };
+        if !rest.starts_with(|c: char| c == '<' || c.is_whitespace()) {
+            continue;
+        }
+        rest = rest.trim_start();
+        if rest.starts_with('<') {
+            let mut depth = 0usize;
+            let mut end = None;
+            for (index, ch) in rest.char_indices() {
+                match ch {
+                    '<' => depth += 1,
+                    '>' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(index + 1);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(end) = end else { continue };
+            rest = rest[end..].trim_start();
+        }
+        let Some((trait_path, type_part)) = rest.split_once(" for ") else {
+            continue;
+        };
+        let type_part = type_part.trim_start();
+        let type_name: String = type_part
+            .chars()
+            .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+            .collect();
+        let type_name = type_name.rsplit("::").next().unwrap_or("").to_string();
+        if type_name.is_empty() || trait_path.contains(' ') {
+            continue;
+        }
+        found.push(Impl {
+            trait_path: trait_path.trim().to_string(),
+            type_name,
+        });
+    }
+    found
+}
+
+/// Whether the source imports `Item` from `sum_tree`, so a bare `impl Item for` is its trait.
+fn imports_sum_tree_item(source: &str) -> bool {
+    source.split(';').any(|statement| {
+        let statement = statement.trim_start();
+        statement.contains("use sum_tree")
+            && statement
+                .split(|c: char| !(c.is_alphanumeric() || c == '_'))
+                .any(|word| word == "Item")
+    })
+}
+
+/// The by-type dock lookups in `source`: `(function, type name)`.
+fn lookups(source: &str) -> Vec<(&'static str, String)> {
+    let mut found = Vec::new();
+    for function in LOOKUP_FUNCTIONS {
+        let needle = format!("{function}::<");
+        let mut from = 0;
+        while let Some(at) = source[from..].find(&needle) {
+            let start = from + at;
+            from = start + needle.len();
+            let boundary = source[..start]
+                .chars()
+                .next_back()
+                .is_none_or(|c| !(c.is_alphanumeric() || c == '_'));
+            if !boundary {
+                continue;
+            }
+            let name: String = source[from..]
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_' || *c == ':')
+                .collect();
+            let name = name.rsplit("::").next().unwrap_or("").to_string();
+            found.push((*function, name));
+        }
+    }
+    found
+}
+
+/// The violations in `sources`, `(path, text)` pairs, each naming its file.
+fn scan(sources: &[(String, String)]) -> Vec<String> {
+    let mut violations = Vec::new();
+    for (path, text) in sources {
+        if is_test_file(path) {
+            continue;
+        }
+        let source = strip_tests(text);
+        let sum_tree_item = imports_sum_tree_item(&source) || path.contains("crates/sum_tree/");
+        for found in impls(&source) {
+            let last = found.trait_path.rsplit("::").next().unwrap_or("");
+            let is_item = matches!(last, "Item" | "WorkspaceItem")
+                && !found.trait_path.starts_with("sum_tree::")
+                && !(found.trait_path == "Item" && sum_tree_item);
+            if is_item {
+                let listed = SURFACES.iter().any(|row| row.0 == found.type_name)
+                    || EXCEPTIONS.iter().any(|row| row.0 == found.type_name);
+                if !listed {
+                    violations.push(format!(
+                        "{path}: `impl Item for {}` is not in SURFACES or EXCEPTIONS of surface_inventory_tests.rs",
+                        found.type_name
+                    ));
+                }
+            } else if last == "Panel" && found.trait_path != "sum_tree::Panel" {
+                if !FORMER_PANELS.iter().any(|row| row.0 == found.type_name) {
+                    violations.push(format!(
+                        "{path}: `impl Panel for {}`: new docked panels are not allowed, make it a surface buffer",
+                        found.type_name
+                    ));
+                }
+            }
+        }
+        for (function, name) in lookups(&source) {
+            let Some((_, own_file)) = MIGRATED_PANELS.iter().find(|row| row.0 == name) else {
+                continue;
+            };
+            let allowed = path.ends_with(own_file)
+                || TEMPORARY_LOOKUPS
+                    .iter()
+                    .any(|row| row.1 == name && path.ends_with(row.0));
+            if !allowed {
+                violations.push(format!(
+                    "{path}: `{function}::<{name}>` looks a migrated panel up by type, use workspace::buffers::surface"
+                ));
+            }
+        }
+    }
+    violations
+}
+
+fn collect(dir: &Path, root: &Path, out: &mut Vec<(String, String)>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<PathBuf> = entries.flatten().map(|entry| entry.path()).collect();
+    entries.sort();
+    for path in entries {
+        if path.is_dir() {
+            if path.file_name().is_some_and(|name| name == "target") {
+                continue;
+            }
+            collect(&path, root, out);
+        } else if path.extension().is_some_and(|ext| ext == "rs") {
+            let Ok(text) = fs::read_to_string(&path) else {
+                continue;
+            };
+            let relative = path.strip_prefix(root).unwrap_or(&path);
+            out.push((relative.to_string_lossy().replace('\\', "/"), text));
+        }
+    }
+}
+
+/// Every Rust source under the workspace's `crates/`, as `(path from the root, text)`.
+fn workspace_sources() -> Vec<(String, String)> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .expect("the crate sits two levels under the workspace root");
+    let mut out = Vec::new();
+    collect(&root.join("crates"), root, &mut out);
+    assert!(!out.is_empty(), "no sources found under {root:?}");
+    out
+}
+
+#[test]
+fn every_item_impl_is_listed() {
+    let violations = scan(&workspace_sources());
+    assert!(
+        violations.is_empty(),
+        "surface inventory violations:\n{}",
+        violations.join("\n")
+    );
+    for name in [
+        "ReviewView",
+        "DiagramView",
+        "FocusBanner",
+        "LedgerView",
+        "SupervisionView",
+        "McpLogView",
+        "SetupFlowView",
+        "GeneralSettingsView",
+    ] {
+        assert!(
+            SURFACES.iter().any(|row| row.0 == name),
+            "{name} is missing from SURFACES"
+        );
+    }
+    for (name, reason) in EXCEPTIONS {
+        assert!(!reason.is_empty(), "exception {name} has no reason");
+    }
+}
+
+#[test]
+fn listed_modes_are_registered() {
+    let sources: Vec<String> = workspace_sources()
+        .into_iter()
+        .filter(|(path, _)| !is_test_file(path))
+        .map(|(_, text)| strip_tests(&text))
+        .collect();
+    for (name, mode, _) in SURFACES {
+        if *mode == "derived" {
+            continue;
+        }
+        let literal = format!("\"{mode}\"");
+        assert!(
+            sources.iter().any(|source| source.contains(&literal)),
+            "{name}: mode {mode} is not named in any source"
+        );
+    }
+}
+
+#[test]
+fn unlisted_item_type_fails_with_its_file() {
+    let sources = vec![
+        (
+            "crates/demo/src/new_view.rs".to_string(),
+            "impl Item for BrandNewView {\n}\nimpl<'a> workspace::Item for GenericView<'a> {\n}\n"
+                .to_string(),
+        ),
+        (
+            "crates/demo/src/listed.rs".to_string(),
+            "impl Item for ReviewView {\n}\n".to_string(),
+        ),
+        (
+            "crates/demo/src/tree.rs".to_string(),
+            "use sum_tree::Item;\nimpl Item for Chunk {\n}\nimpl sum_tree::Item for Other {\n}\n"
+                .to_string(),
+        ),
+        (
+            "crates/demo/src/inline.rs".to_string(),
+            "#[cfg(test)]\nmod tests {\n    impl Item for TestOnly {\n    }\n}\n".to_string(),
+        ),
+        (
+            "crates/demo/src/x_tests.rs".to_string(),
+            "impl Item for InTestFile {\n}\n".to_string(),
+        ),
+    ];
+    let violations = scan(&sources);
+    assert_eq!(violations.len(), 2, "{violations:#?}");
+    assert!(
+        violations[0].contains("crates/demo/src/new_view.rs")
+            && violations[0].contains("BrandNewView"),
+        "{violations:#?}"
+    );
+    assert!(
+        violations[1].contains("crates/demo/src/new_view.rs")
+            && violations[1].contains("GenericView"),
+        "{violations:#?}"
+    );
+}
+
+#[test]
+fn new_panel_impl_fails() {
+    let sources = vec![
+        (
+            "crates/demo/src/fresh_panel.rs".to_string(),
+            "impl Panel for FreshPanel {\n}\n".to_string(),
+        ),
+        (
+            "crates/demo/src/old.rs".to_string(),
+            "impl workspace::dock::Panel for GitPanel {\n}\n".to_string(),
+        ),
+    ];
+    let violations = scan(&sources);
+    assert_eq!(violations.len(), 1, "{violations:#?}");
+    assert!(
+        violations[0].contains("crates/demo/src/fresh_panel.rs")
+            && violations[0].contains("FreshPanel"),
+        "{violations:#?}"
+    );
+    for (name, step) in FORMER_PANELS {
+        assert!(matches!(step, 47 | 48), "{name} has no removal step");
+    }
+}
+
+#[test]
+fn by_type_lookup_of_migrated_panel_fails() {
+    let sources = vec![
+        (
+            "crates/demo/src/other.rs".to_string(),
+            "let p = workspace.panel::<GitPanel>(cx);\nworkspace.focus_panel::<crate::git_panel::GitPanel>(window, cx);\nlet q = workspace.panel::<TestPanel>(cx);\n"
+                .to_string(),
+        ),
+        (
+            "crates/git_ui/src/git_panel.rs".to_string(),
+            "let p = workspace.panel::<GitPanel>(cx);\n".to_string(),
+        ),
+    ];
+    let violations = scan(&sources);
+    assert_eq!(violations.len(), 2, "{violations:#?}");
+    assert!(
+        violations
+            .iter()
+            .all(|line| line.contains("crates/demo/src/other.rs") && line.contains("GitPanel")),
+        "{violations:#?}"
+    );
+}
