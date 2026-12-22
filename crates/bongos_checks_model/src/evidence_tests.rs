@@ -781,7 +781,7 @@ fn flaky_a_cleared_fail_with_missing_parts_or_narrow_scope_does_not_satisfy() {
     rec.variant.parts = 3;
     rec.parts = vec![
         part(1, Verdict::Pass),
-        part(2, Verdict::Fail),
+        failed_part(2, &["t::a"]),
         part(3, Verdict::Pass),
     ];
     assert!(matches!(
@@ -798,4 +798,117 @@ fn flaky_a_cleared_fail_with_missing_parts_or_narrow_scope_does_not_satisfy() {
     let scoped = row_named("tests", "scope = \"all\"\n");
     let narrow = flaky_fail("2", &["t::a"], vec![known("t::a", &["r1"])]);
     assert_eq!(status(&scoped, &[narrow]), RowStatus::Failing);
+}
+
+fn failed_part(n: u32, failing: &[&str]) -> PartRecord {
+    let mut part = part(n, Verdict::Fail);
+    part.failing = failing.iter().map(|key| key.to_string()).collect();
+    part
+}
+
+/// A three-part failed record naming `t::a` and `t::b`, both cleared, with `parts`.
+fn flaky_parts(parts: Vec<PartRecord>) -> EvidenceRecord {
+    let mut rec = flaky_fail(
+        "1",
+        &["t::a", "t::b"],
+        vec![known("t::a", &["r1"]), known("t::b", &["r2"])],
+    );
+    rec.variant.parts = 3;
+    rec.parts = parts;
+    rec
+}
+
+#[test]
+fn flaky_every_failed_part_cleared_satisfies() {
+    let row = row("parts = 3\n");
+    let rec = flaky_parts(vec![
+        failed_part(1, &["t::a"]),
+        failed_part(2, &["t::b"]),
+        part(3, Verdict::Pass),
+    ]);
+    assert_eq!(
+        status(&row, &[rec]),
+        RowStatus::Satisfied {
+            record_id: "1".into(),
+            accepted_by: None,
+            flaky: Some("pass, 2 flaky (rerun and passed)".into()),
+        }
+    );
+}
+
+#[test]
+fn flaky_a_no_verdict_part_never_clears() {
+    let row = row("parts = 3\n");
+    let rec = flaky_parts(vec![
+        failed_part(1, &["t::a", "t::b"]),
+        part(2, Verdict::NoVerdict(NoVerdictReason::Cancelled)),
+        part(3, Verdict::Pass),
+    ]);
+    assert_eq!(status(&row, &[rec]), RowStatus::Failing);
+}
+
+#[test]
+fn flaky_a_failed_part_naming_no_key_never_clears() {
+    let row = row("parts = 3\n");
+    let rec = flaky_parts(vec![
+        failed_part(1, &["t::a", "t::b"]),
+        failed_part(2, &[]),
+        part(3, Verdict::Pass),
+    ]);
+    assert_eq!(status(&row, &[rec]), RowStatus::Failing);
+    let uncleared = flaky_parts(vec![
+        failed_part(1, &["t::a", "t::b"]),
+        failed_part(2, &["t::c"]),
+        part(3, Verdict::Pass),
+    ]);
+    assert_eq!(status(&row, &[uncleared]), RowStatus::Failing);
+}
+
+#[test]
+fn flaky_a_skipped_or_mismatched_outcome_never_clears() {
+    let row = row("");
+    let cleared = flaky_fail("1", &["t::a"], vec![known("t::a", &["r1"])]);
+    assert!(matches!(
+        status(&row, std::slice::from_ref(&cleared)),
+        RowStatus::Satisfied { .. }
+    ));
+    let mut skipped = cleared.clone();
+    skipped.flaky.as_mut().unwrap().skipped = Some("no budget".into());
+    assert_eq!(status(&row, &[skipped]), RowStatus::Failing);
+    let mut other_pin = cleared.clone();
+    other_pin.flaky.as_mut().unwrap().pin_commit = "c2".into();
+    assert_eq!(status(&row, &[other_pin]), RowStatus::Failing);
+    let mut other_check = cleared;
+    other_check.flaky.as_mut().unwrap().tests[0].check = "flake".into();
+    assert_eq!(status(&row, &[other_check]), RowStatus::Failing);
+}
+
+#[test]
+fn flaky_a_newer_narrow_pass_does_not_hide_a_regression_from_the_accepting_check() {
+    let mut rows = accepted_rows();
+    let cur = current(&["tests", "flake"]);
+    rows[0] = row_named("tests", "or_accepted = \"flake\"\nscope = \"all\"\n");
+    let mut regression = flaky_fail(
+        "1",
+        &["t::a"],
+        vec![flaky_test(
+            "t::a",
+            TestVerdict::Regression { rerun: "r1".into() },
+        )],
+    );
+    regression.variant.scope = Scope::All;
+    let narrow = record(
+        "tests",
+        "2",
+        Scope::Items {
+            digest: "x".into(),
+            count: 1,
+        },
+    );
+    let records = [regression, narrow, record("flake", "3", Scope::Unscoped)];
+    assert!(or_accepted(&rows[0], &records, &cur, &rows).is_some());
+    assert_eq!(
+        row_status(&rows[0], &records, &cur, &rows, "t1"),
+        RowStatus::Failing
+    );
 }

@@ -273,31 +273,39 @@ fn whole_pass(decl: &CheckDecl, record: &EvidenceRecord) -> bool {
     record.verdict == Verdict::Pass && whole(decl, record, true)
 }
 
-/// A whole failed run whose flaky outcome clears every failing key and blocks nothing. Its
-/// verdict stays a fail; only the row counts it as satisfied. A fail naming no failing key
-/// never clears.
+/// A whole failed run whose flaky outcome, made for this check at the record's pin and not
+/// skipped, clears every failing key and blocks nothing. Every part passed or failed naming
+/// only cleared keys; a no-verdict part, or a failed part (or record) naming no failing key,
+/// never clears. Its verdict stays a fail; only the row counts it as satisfied.
 fn cleared_fail(decl: &CheckDecl, record: &EvidenceRecord) -> bool {
     let Some(outcome) = &record.flaky else {
         return false;
     };
+    let part_cleared = |part: &PartRecord| match part.verdict {
+        Verdict::Pass => true,
+        Verdict::Fail => !part.failing.is_empty() && outcome.clears(&part.failing),
+        Verdict::NoVerdict(_) => false,
+    };
     record.verdict == Verdict::Fail
+        && outcome.skipped.is_none()
+        && outcome.pin_commit == record.pin_commit
+        && outcome.tests.iter().all(|test| test.check == record.check)
         && !record.failing.is_empty()
         && outcome.clears(&record.failing)
         && !outcome.blocks_accepting()
+        && record.parts.iter().all(part_cleared)
         && whole(decl, record, false)
 }
 
-/// The fresh pass of `decl`'s check that satisfies it, on `required_tree` when given. The
-/// newest (by id, which orders by time) fresh finished whole-check record decides, so a later
-/// fail or no verdict on the same tree means no pass (fail closed). A newer narrow or
-/// parameterized pass is no verdict either way and is skipped. With `allow_cleared`, a fail
-/// whose flaky reruns cleared it (`cleared_fail`) satisfies as well.
-fn satisfying<'a>(
+/// The record of `decl`'s check that decides it, on `required_tree` when given: the newest
+/// (by id, which orders by time) fresh finished whole-check record, so a later fail or no
+/// verdict on the same tree means no pass (fail closed). A narrow or parameterized pass is
+/// no verdict either way and is skipped.
+fn deciding<'a>(
     decl: &CheckDecl,
     records: &'a [EvidenceRecord],
     current: &Current,
     required_tree: Option<&str>,
-    allow_cleared: bool,
 ) -> Option<&'a EvidenceRecord> {
     let state = current.checks.get(&decl.name);
     records
@@ -311,9 +319,21 @@ fn satisfying<'a>(
                 && (record.verdict != Verdict::Pass || whole_pass(decl, record))
         })
         .max_by(|a, b| a.id.cmp(&b.id))
-        .filter(|record| {
-            record.verdict == Verdict::Pass || (allow_cleared && cleared_fail(decl, record))
-        })
+}
+
+/// The fresh pass of `decl`'s check that satisfies it, on `required_tree` when given: the
+/// `deciding` record when it passed. With `allow_cleared`, a fail whose flaky reruns cleared
+/// it (`cleared_fail`) satisfies as well.
+fn satisfying<'a>(
+    decl: &CheckDecl,
+    records: &'a [EvidenceRecord],
+    current: &Current,
+    required_tree: Option<&str>,
+    allow_cleared: bool,
+) -> Option<&'a EvidenceRecord> {
+    deciding(decl, records, current, required_tree).filter(|record| {
+        record.verdict == Verdict::Pass || (allow_cleared && cleared_fail(decl, record))
+    })
 }
 
 /// The fresh real pass of `decl`'s check, as `satisfying` without cleared fails.
@@ -427,8 +447,9 @@ pub fn row_status(
         .collect();
     let latest_fresh = fresh.iter().max_by(|a, b| a.id.cmp(&b.id));
     // A rerun that found a regression, or could not clear a test, is not overruled by the
-    // accepting check.
-    if latest_fresh
+    // accepting check. The record that decides is chosen as `satisfying` chooses it, so a
+    // newer narrow pass does not hide the blocking fail.
+    if deciding(&row.decl, records, current, None)
         .filter(|record| record.verdict == Verdict::Fail)
         .and_then(|record| record.flaky.as_ref())
         .is_some_and(|outcome| outcome.blocks_accepting())
