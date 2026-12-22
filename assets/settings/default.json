@@ -2880,9 +2880,7 @@
     // chat records nor seeds the session types, and the chat commands are hidden.
     // Chats also need the Work view ("work.enabled").
     "enabled": true,
-    // Where the chat panel docks: "left", "bottom" or "right".
-    "dock": "right",
-    // Default width of the chat panel, in pixels.
+    // Default width of the Chats list window, in pixels.
     "default_width": 720,
     // Whether a dual-layout chat shows the prompts pane beside its terminal.
     "prompt_pane": true,

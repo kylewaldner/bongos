@@ -1565,51 +1565,18 @@ async fn task_mode_chat_reaches_the_real_chat_new(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A workspace in a default configuration (nothing sets `chats.enabled`) has the Chats panel.
+/// The Chats panel is gone: its toggle action no longer exists, so a keymap that names it binds
+/// nothing, while the Chats list action stays.
 #[gpui::test]
-async fn default_workspace_has_the_chats_panel(cx: &mut TestAppContext) {
-    use std::sync::Arc;
-
-    use gpui::VisualTestContext;
-    use project::Project;
-    use workspace::MultiWorkspace;
-
-    let app_state = super::tests::init_test(cx);
-    cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!(
-        "bongos-default-chats-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
+async fn chat_toggle_panel_action_is_not_registered(cx: &mut TestAppContext) {
+    super::tests::init_test(cx);
     cx.update(|cx| {
-        let fs = Arc::new(fs::RealFs::new(None, cx.background_executor().clone()));
-        bongos_work::init(fs, bongos_work::WorkDirs::for_test(dir.join("work")), cx);
-        bongos_chat::init(
-            bongos_chat::ChatDirs {
-                types_root: dir.join("chat-types"),
-                runtime: dir.join("runtime"),
-            },
-            bongos_chat::ChannelConfig {
-                reporter: vec!["true".to_string()],
-            },
-            cx,
+        assert!(
+            cx.build_action("chat::TogglePanel", None).is_err(),
+            "chat::TogglePanel is not an action"
         );
+        assert!(cx.build_action("chat::ShowList", None).is_ok());
     });
-
-    let project = Project::test(app_state.fs.clone(), [], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi, _| multi.workspace().clone())
-        .unwrap();
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    cx.run_until_parked();
-    assert!(
-        workspace.read_with(cx, |workspace, cx| workspace
-            .panel::<bongos_chat::ChatPanel>(cx)
-            .is_some()),
-        "the Chats panel is in a workspace with default settings"
-    );
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// C-g in an idle full editor runs no other action: the quit propagates, and with Zed's

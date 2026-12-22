@@ -299,14 +299,17 @@ impl ChatListView {
         }));
     }
 
+    #[cfg(test)]
     pub fn all_tasks(&self) -> bool {
         self.all_tasks
     }
 
+    #[cfg(test)]
     pub fn filter(&self) -> &str {
         &self.filter
     }
 
+    #[cfg(test)]
     pub fn archived_expanded(&self) -> bool {
         self.archived_expanded
     }

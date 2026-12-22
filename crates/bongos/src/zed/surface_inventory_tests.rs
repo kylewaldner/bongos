@@ -98,7 +98,6 @@ const FORMER_PANELS: &[(&str, u32)] = &[
     ("ProjectPanel", 47),
     ("DebugPanel", 47),
     ("OutlinePanel", 47),
-    ("ChatPanel", 47),
     ("TerminalPanel", 48),
     ("GitPanel", 48),
     ("InboxSidebar", 48),
@@ -111,7 +110,6 @@ const MIGRATED_PANELS: &[(&str, &str)] = &[
     ("ProjectPanel", "project_panel/src/project_panel.rs"),
     ("OutlinePanel", "outline_panel/src/outline_panel.rs"),
     ("DebugPanel", "debugger_ui/src/debugger_panel.rs"),
-    ("ChatPanel", "bongos_chat/src/panel.rs"),
     ("WorkPanel", "bongos_work/src/panel.rs"),
     ("RunsPanel", "bongos_workflow/src/runs_panel.rs"),
     ("TerminalPanel", "terminal_view/src/terminal_panel.rs"),
@@ -121,7 +119,6 @@ const MIGRATED_PANELS: &[(&str, &str)] = &[
 /// `workspace::buffers::surface` with steps 47 and 48. Temporary: each row goes with its panel.
 const TEMPORARY_LOOKUPS: &[(&str, &str)] = &[
     ("debugger_ui/src/debugger_ui.rs", "DebugPanel"),
-    ("bongos_chat/src/commands.rs", "ChatPanel"),
     ("terminal_view/src/terminals.rs", "TerminalPanel"),
 ];
 

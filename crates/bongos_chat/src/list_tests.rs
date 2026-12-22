@@ -1,6 +1,6 @@
-//! The list view of the Chats panel in a real window: rows sorted by last activity with every field
+//! The list view of the Chats list in a real window: rows sorted by last activity with every field
 //! and label, Archived collapsed, the filter, the all-tasks toggle, the health header, the keys as
-//! actions, the saved state a new panel comes back to, the row note, the dump text, and the two
+//! actions, the saved state a new list comes back to, the row note, the dump text, and the two
 //! things the list made real (`chats.enabled` off ends running chats, the last agent is saved).
 
 #![cfg(unix)]
@@ -16,13 +16,13 @@ use workspace::Workspace;
 
 use crate::artifacts_tests::{EXTRA_DESCRIPTION, EXTRA_PATH, no_human_only, ready, write_manifest};
 use crate::commands_tests::{answer, command_window, dispatch, has_modal, toast_shown};
-use crate::list_view::{ALL_TASKS, Listing, Row, short_path};
+use crate::list_view::{ALL_TASKS, ChatListView, Listing, Row, short_path};
 use crate::runtime_tests::{
     Harness, STARTUP, WITHIN, harness, harness_focused, process_alive, set_chat_settings, wait_for,
     write,
 };
-use crate::view_state::{self, ALL_TASKS_KEY, FILTER_KEY, LAST_AGENT_KEY, VIEW_KEY};
-use crate::{ChatHealth, ChatPanel, ChatRuntime, ChatState, HealthState, ROW_NOTE, fix_not_found};
+use crate::view_state::{self, ALL_TASKS_KEY, FILTER_KEY, LAST_AGENT_KEY};
+use crate::{ChatHealth, ChatRuntime, ChatState, HealthState, ROW_NOTE, fix_not_found};
 
 /// A record of `agent` in `scope`, written to disk and not running. `change` edits it first.
 fn write_chat(
@@ -51,26 +51,23 @@ async fn wait_indexed(h: &Harness, ids: &[&str], cx: &mut TestAppContext) {
     .await;
 }
 
-fn panel(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<ChatPanel> {
+/// The Chats list surface of `workspace`.
+fn panel(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<ChatListView> {
     workspace.read_with(cx, |workspace, cx| {
-        workspace::buffers::surface::<ChatPanel>(workspace, cx).expect("the chats panel")
+        workspace::buffers::surface::<ChatListView>(workspace, cx).expect("the Chats list")
     })
 }
 
-fn list_of(
-    panel: &Entity<ChatPanel>,
-    cx: &mut VisualTestContext,
-) -> Entity<crate::list_view::ChatListView> {
-    panel.read_with(cx, |panel, _| panel.list().clone())
+fn list_of(list: &Entity<ChatListView>, _: &mut VisualTestContext) -> Entity<ChatListView> {
+    list.clone()
 }
 
-fn listing(panel: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> Listing {
-    let list = list_of(panel, cx);
+fn listing(list: &Entity<ChatListView>, cx: &mut VisualTestContext) -> Listing {
     list.read_with(cx, |list, cx| list.listing(cx))
 }
 
-fn view_text(panel: &Entity<ChatPanel>, cx: &mut VisualTestContext) -> String {
-    panel.read_with(cx, |panel, cx| panel.view_text(cx))
+fn view_text(list: &Entity<ChatListView>, cx: &mut VisualTestContext) -> String {
+    list.read_with(cx, |list, cx| list.view_text(cx))
 }
 
 fn titles(rows: &[Row]) -> Vec<&str> {
@@ -87,11 +84,11 @@ fn on_disk(scope: &Path, id: &str) -> ChatRecord {
     read_record(&record_path(scope, id)).unwrap()
 }
 
-/// Opens the dock with the panel focused (so the keys of the list reach it).
+/// Shows the list with focus (so the keys of the list reach it).
 fn focus_list(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    dispatch(cx, "chat::TogglePanel");
+    dispatch(cx, "chat::ShowList");
     assert!(workspace.read_with(cx, |workspace, cx| {
-        workspace.right_dock().read(cx).is_open()
+        workspace::buffers::surface::<ChatListView>(workspace, cx).is_some()
     }));
 }
 
@@ -231,9 +228,6 @@ async fn test_archived_chats_are_collapsed_until_opened(cx: &mut TestAppContext)
 
     // `chat: show archive` opens the list with Archived expanded.
     dispatch(cx, "chat::ShowArchive");
-    assert!(workspace.read_with(cx, |workspace, cx| {
-        workspace.right_dock().read(cx).is_open()
-    }));
     let text = view_text(&panel, cx);
     assert!(text.contains("Archived (2)\n"), "{text}");
     assert!(!text.contains("collapsed"), "{text}");
@@ -460,9 +454,7 @@ async fn test_the_keys_act_on_the_selected_row(cx: &mut TestAppContext) {
     })
     .await;
     wait_for(cx, "the index to see it", STARTUP, |cx| {
-        panel.read_with(cx, |panel, cx| {
-            panel.list().read(cx).listing(cx).archived.len() == 1
-        })
+        panel.read_with(cx, |list, cx| list.listing(cx).archived.len() == 1)
     })
     .await;
     assert!(!on_disk(&h.scope, &first.id).archived);
@@ -492,121 +484,30 @@ async fn test_the_keys_act_on_the_selected_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn test_enter_shows_the_selected_chat_and_the_chats_link_goes_back_and_is_saved(
-    cx: &mut TestAppContext,
-) {
-    let h = harness(cx, true, 60, &[]).await;
-    let id = h.start(Agent::Claude, cx).await;
-    wait_indexed(&h, &[&id], cx).await;
-    let (workspace, cx) = command_window(&h, cx).await;
-    let panel = panel(&workspace, cx);
-    focus_list(&workspace, cx);
-    assert_eq!(
-        panel.read_with(cx, |panel, _| panel.shown_chat().map(str::to_string)),
-        None
-    );
-    assert!(
-        view_text(&panel, cx).contains("state: "),
-        "a running chat's row"
-    );
-
-    dispatch(cx, "menu::Confirm");
-    assert_eq!(
-        panel.read_with(cx, |panel, _| panel.shown_chat().map(str::to_string)),
-        Some(id.clone())
-    );
-    saved(VIEW_KEY, Some(&id), cx).await;
-    // Showing it did not move focus into its terminal.
-    let session = panel.read_with(cx, |panel, _| panel.session().unwrap());
-    let terminal = session
-        .read_with(cx, |session, _| session.terminal_view().cloned())
-        .unwrap();
-    assert!(!terminal.update_in(cx, |view, window, cx| {
-        view.focus_handle(cx).is_focused(window)
-    }));
-
-    // The "Chats" link clears the shown chat for real: the list shows and it is saved.
-    session.update(cx, |_, cx| cx.emit(crate::SessionViewEvent::ShowList));
-    cx.run_until_parked();
-    assert_eq!(
-        panel.read_with(cx, |panel, _| panel.shown_chat().map(str::to_string)),
-        None
-    );
-    saved(VIEW_KEY, Some(view_state::LIST_VIEW), cx).await;
-}
-
-#[gpui::test]
-async fn test_the_state_survives_a_new_panel(cx: &mut TestAppContext) {
+async fn test_the_list_state_survives_a_new_list(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
     let id = h.start(Agent::Claude, cx).await;
     wait_indexed(&h, &[&id], cx).await;
     let (workspace, cx) = command_window(&h, cx).await;
     let first = panel(&workspace, cx);
-    let list = list_of(&first, cx);
-    list.update(cx, |list, cx| {
+    first.update(cx, |list, cx| {
         list.set_filter("chat".to_string(), cx);
         list.toggle_all_tasks(cx);
         list.set_archived_expanded(true, cx);
     });
-    assert!(first.update_in(cx, |panel, window, cx| panel.show_chat(&id, window, cx)));
-    saved(VIEW_KEY, Some(&id), cx).await;
     saved(FILTER_KEY, Some("chat"), cx).await;
     saved(ALL_TASKS_KEY, Some("true"), cx).await;
     saved(view_state::ARCHIVED_EXPANDED_KEY, Some("true"), cx).await;
 
-    // A new panel (a new window, a restart) comes back showing the same chat and list state.
-    let second = new_panel(&workspace, cx);
+    // A new list (a new window, a restart) comes back with the same state.
+    let weak = workspace.read_with(cx, |workspace, _| workspace.weak_handle());
+    let second = cx.update(|_, cx| cx.new(|cx| crate::list_view::ChatListView::new(weak, cx)));
     cx.run_until_parked();
-    assert_eq!(
-        second.read_with(cx, |panel, _| panel.shown_chat().map(str::to_string)),
-        Some(id.clone())
-    );
-    let list = list_of(&second, cx);
-    list.read_with(cx, |list, _| {
+    second.read_with(cx, |list, _| {
         assert_eq!(list.filter(), "chat");
         assert!(list.all_tasks());
         assert!(list.archived_expanded());
     });
-
-    // Back to the list, and a newer panel shows the list.
-    second.update(cx, |panel, cx| panel.show_list(cx));
-    saved(VIEW_KEY, Some(view_state::LIST_VIEW), cx).await;
-    let third = new_panel(&workspace, cx);
-    cx.run_until_parked();
-    assert_eq!(
-        third.read_with(cx, |panel, _| panel.shown_chat().map(str::to_string)),
-        None
-    );
-
-    // A chat the index does not list yet is shown once it is listed, and not before.
-    let late = write_chat(
-        &h.scope,
-        &h.cwd,
-        "Late chat",
-        "2026-02-01T10:00:00Z",
-        |_| {},
-    );
-    cx.update(|_, cx| view_state::write(VIEW_KEY, Some(late.id.clone()), cx));
-    saved(VIEW_KEY, Some(&late.id), cx).await;
-    let fourth = new_panel(&workspace, cx);
-    wait_indexed(&h, &[&late.id], cx).await;
-    cx.run_until_parked();
-    assert_eq!(
-        fourth.read_with(cx, |panel, _| panel.shown_chat().map(str::to_string)),
-        Some(late.id.clone())
-    );
-}
-
-fn new_panel(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<ChatPanel> {
-    workspace.update_in(cx, |workspace, window, cx| {
-        let (weak, project, fs, clock) = (
-            workspace.weak_handle(),
-            workspace.project().clone(),
-            workspace.app_state().fs.clone(),
-            workspace.pane_history_timestamp(),
-        );
-        cx.new(|cx| ChatPanel::new(weak, project, fs, clock, window, cx))
-    })
 }
 
 #[gpui::test]
@@ -690,7 +591,7 @@ async fn test_a_running_chat_with_a_stale_list_says_so_and_no_row_names_a_hidden
     // next resume, and nothing on the row names the artifact or its description.
     write_manifest(&h, false, EXTRA_DESCRIPTION);
     wait_for(cx, "the row note", STARTUP, |cx| {
-        panel.read_with(cx, |panel, cx| panel.view_text(cx).contains(ROW_NOTE))
+        panel.read_with(cx, |list, cx| list.view_text(cx).contains(ROW_NOTE))
     })
     .await;
     let text = view_text(&panel, cx);
@@ -725,7 +626,7 @@ async fn test_a_missing_skill_and_a_fallback_are_labels_of_a_running_chat(cx: &m
 #[test]
 fn test_the_dump_view_file_holds_the_text() {
     let dir = tempfile::tempdir().unwrap();
-    let path = crate::panel::write_view("Chats\nScope: all tasks\n", dir.path()).unwrap();
+    let path = crate::register::write_view("Chats\nScope: all tasks\n", dir.path()).unwrap();
     assert_eq!(path, dir.path().join("chat-view.txt"));
     assert_eq!(
         std::fs::read_to_string(path).unwrap(),
