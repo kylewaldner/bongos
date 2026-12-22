@@ -492,6 +492,7 @@ impl PoolsParticipant {
         let book = wiring.book.clone();
         let queues = self.queues.as_ref().map(|(queue_book, _)| {
             let pulls = self.pulls.clone();
+            let repair_pulls = self.pulls.clone();
             TriggerQueues {
                 book: queue_book.clone(),
                 limits: Rc::new(move || {
@@ -499,6 +500,9 @@ impl PoolsParticipant {
                         .as_ref()
                         .map(|pulls| pulls.limits())
                         .unwrap_or_default()
+                }),
+                repair: Rc::new(move || {
+                    repair_pulls.as_ref().and_then(|pulls| pulls.repair_rule())
                 }),
                 now: crate::queues::system_clock(),
             }

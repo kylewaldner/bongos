@@ -50,6 +50,7 @@ fn with_fixes_and_reports(bench: &Bench) {
     bench.triggers.set_queues(TriggerQueues {
         book,
         limits: Rc::new(QueueLimits::default),
+        repair: Rc::new(|| None),
         now: Arc::new(|| "2026-03-01T00:00:00Z".to_string()),
     });
 }
@@ -684,4 +685,62 @@ fn a_consumer_waits_while_its_failed_run_still_holds_the_item(cx: &mut TestAppCo
     change(&bench, &run, RunStatus::Cancelled, cx);
     assert_eq!(items(&bench)[0].attempts, 1);
     assert_eq!(failing_inputs(&bench), ["parser::nested", "parser::nested"]);
+}
+
+// A consumer's job end follows self-healing's repair rule as a lane's does: the trigger-claimed
+// fix exhausted at depth 1 files its depth 2 repair and owes no notice.
+#[gpui::test]
+fn a_consumer_follows_the_repair_rule_and_files_a_repair_without_a_notice(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &consumer(""), cx);
+    let book = QueueBook::default();
+    book.set_text(
+        bench.triggers.project(),
+        "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { type = \"text\" } }\n\
+         max_attempts = 1\n",
+    );
+    bench.triggers.set_queues(TriggerQueues {
+        book,
+        limits: Rc::new(QueueLimits::default),
+        repair: Rc::new(|| {
+            Some(crate::queues::RepairRule {
+                queue: "fixes".to_string(),
+                depth: 2,
+                dedupe: None,
+            })
+        }),
+        now: Arc::new(|| "2026-03-01T00:00:00Z".to_string()),
+    });
+    let _book = start(&bench, cx);
+    let fix = push(&bench, "parser::nested");
+    cx.run_until_parked();
+    let mut claimed = items(&bench)[0].clone();
+    assert_eq!(claimed.state, ItemState::Claimed);
+    claimed.healing = Some(bongos_pools_model::Healing {
+        depth: 1,
+        ..Default::default()
+    });
+    bench
+        .writer
+        .transact(|tx| {
+            tx.kv(QUEUES_NAMESPACE)
+                .put(&claimed.key(), toml::Value::try_from(&claimed)?)
+        })
+        .unwrap();
+    let run = bench.engine.requests()[0].run_id.clone().unwrap();
+
+    change(&bench, &run, RunStatus::Failed, cx);
+
+    let after = items(&bench);
+    assert_eq!(after[0].state, ItemState::Exhausted);
+    let repair = after.iter().find(|item| item.seq == 2).expect("the repair");
+    let healing = repair.healing.as_ref().unwrap();
+    assert_eq!(
+        (healing.depth, healing.subject.as_deref()),
+        (2, Some(fix.id.as_str()))
+    );
+    assert_eq!(
+        crate::queues::take_exhausted_notices(&bench.writer).unwrap(),
+        [],
+        "no notice below the repair depth"
+    );
 }

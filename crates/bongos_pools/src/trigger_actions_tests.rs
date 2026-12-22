@@ -25,6 +25,7 @@ pub(crate) fn with_fixes(bench: &Bench) -> QueueBook {
     bench.triggers.set_queues(TriggerQueues {
         book: book.clone(),
         limits: Rc::new(QueueLimits::default),
+        repair: Rc::new(|| None),
         now: Arc::new(|| "2026-03-01T00:00:00Z".to_string()),
     });
     book

@@ -370,8 +370,10 @@ pub(crate) enum TriggerRunEnd {
 /// Settles in `tx` the item a trigger claimed for run `run`, as a lane job's end settles its
 /// item: a success makes it `Done`; a closed run that had failed counts an attempt with its
 /// failure and reopens the item, or exhausts it (the notice owed) once its attempts ran out; a
-/// closed run that had not failed reopens it with no attempt. The item settled, `None` when no
-/// item is claimed by that run (settled already), so each end settles it once.
+/// closed run that had not failed reopens it with no attempt. An exhausted or done self-healing
+/// item follows `repair` as a lane's does, so a trigger's claim and a lane's settle alike. The
+/// item settled, `None` when no item is claimed by that run (settled already), so each end
+/// settles it once.
 pub(crate) fn settle_trigger_claim(
     tx: &mut StateTx,
     run: &str,
@@ -379,11 +381,9 @@ pub(crate) fn settle_trigger_claim(
     limits: QueueLimits,
     max_attempts: impl Fn(&str) -> u32,
     now: &str,
+    repair: Repair<'_>,
 ) -> Result<Option<Item>> {
     let holds = |item: &Item| held_task_names(item, None);
-    // A trigger's claim keeps the queue's own `on_exhausted`: self-healing repairs only what a
-    // lane works on (the remote settle swap still files a repair for a remote fix queue).
-    let repair = Repair::default();
     settle_claim(
         tx,
         run,
@@ -862,11 +862,15 @@ pub struct RepairRule {
     pub queue: String,
     /// `[self_healing] repair_depth`, at least 1.
     pub depth: u32,
+    /// The field the fix queue de-duplicates on (its `dedupe`), which a repair sets apart from its
+    /// subject's; `None` for a queue that de-duplicates on nothing.
+    pub dedupe: Option<String>,
 }
 
 impl RepairRule {
     /// The rule of `settings`: `None` while self-healing is off or names no queue, so every queue
-    /// is told as before.
+    /// is told as before. It de-duplicates on the field a fix queue must declare
+    /// ([`RepairRule::declared_by`] follows the queue's own declaration).
     pub fn from_settings(settings: &bongos_hosted_model::SelfHealing) -> Option<RepairRule> {
         if !settings.enabled {
             return None;
@@ -874,7 +878,16 @@ impl RepairRule {
         Some(RepairRule {
             queue: settings.queue.clone()?,
             depth: settings.repair_depth.max(1),
+            dedupe: Some(SIGNATURE_FIELD.to_string()),
         })
+    }
+
+    /// This rule with the `dedupe` field the fix queue declares in `decl`, when it is declared.
+    pub fn declared_by(mut self, decl: Option<&QueueDecl>) -> RepairRule {
+        if let Some(decl) = decl.filter(|decl| decl.name == self.queue) {
+            self.dedupe = decl.dedupe.clone();
+        }
+        self
     }
 
     /// Whether the rule decides what becomes of `item`: an item of the fix queue with a
@@ -908,12 +921,13 @@ pub fn exhausted_action(decl: &QueueDecl, rule: Option<&RepairRule>) -> Exhauste
     }
 }
 
-/// The field a fix-queue push de-duplicates on; a repair's own is set apart from its subject's.
+/// The field a fix queue must de-duplicate on for self-healing to file stops in it.
 const SIGNATURE_FIELD: &str = "signature";
 
 /// The fields of the repair of `exhausted`: its own fields, naming the stopped work, with its
-/// `reason` naming the exhausted item too, and a signature of its own so no stop folds into it.
-pub(crate) fn repair_fields(exhausted: &Item) -> BTreeMap<String, String> {
+/// `reason` naming the exhausted item too, and its `dedupe` field (the fix queue's) a value of its
+/// own, so no stop with the subject's value folds into it.
+pub(crate) fn repair_fields(exhausted: &Item, dedupe: Option<&str>) -> BTreeMap<String, String> {
     let name = bongos_pools_model::links::item_name(exhausted);
     let mut fields = exhausted.fields.clone();
     let reason = match exhausted.fields.get("reason") {
@@ -921,11 +935,10 @@ pub(crate) fn repair_fields(exhausted: &Item) -> BTreeMap<String, String> {
         None => format!("repair of {name}, which exhausted its attempts"),
     };
     fields.insert("reason".to_string(), reason);
-    if fields.contains_key(SIGNATURE_FIELD) {
-        fields.insert(
-            SIGNATURE_FIELD.to_string(),
-            format!("repair-of-{}", exhausted.id),
-        );
+    if let Some(field) = dedupe
+        && fields.contains_key(field)
+    {
+        fields.insert(field.to_string(), format!("repair-of-{}", exhausted.id));
     }
     fields
 }
@@ -975,7 +988,7 @@ pub(crate) fn exhaust_in(
             let pushed = push_in(
                 tx,
                 &item.queue,
-                repair_fields(item),
+                repair_fields(item, rule.dedupe.as_deref()),
                 item.unattended,
                 &Links::default(),
                 &LinkTasks::default(),
@@ -2181,11 +2194,18 @@ impl QueuePulls {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = rule;
     }
 
-    fn repair_rule(&self) -> Option<RepairRule> {
+    pub(crate) fn repair_rule(&self) -> Option<RepairRule> {
         self.repair
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
+    }
+
+    /// [`QueuePulls::repair_rule`] de-duplicating on the field the fix queue of `project` declares.
+    fn repair_rule_of(&self, project: Option<&str>) -> Option<RepairRule> {
+        let rule = self.repair_rule()?;
+        let decl = project.and_then(|project| self.book.queue(project, &rule.queue));
+        Some(rule.declared_by(decl.as_ref()))
     }
 
     /// Whether the queues of `project` live on the remote authority.
@@ -2353,7 +2373,7 @@ impl QueuePulls {
         item: &Item,
         now: &str,
     ) -> Result<()> {
-        let rule = self.repair_rule();
+        let rule = self.repair_rule_of(project);
         let decided = exhaust_in(
             tx,
             item,
@@ -3326,7 +3346,7 @@ impl QueuePulls {
     ) -> Result<Option<Item>> {
         let now = (self.now)();
         let end = TriggerRunEnd::Cancelled { failure };
-        let rule = self.repair_rule();
+        let rule = self.repair_rule_of(Some(project));
         let repair = Repair {
             rule: rule.as_ref(),
             remote: self.is_remote(Some(project)),

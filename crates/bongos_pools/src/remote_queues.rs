@@ -665,7 +665,7 @@ impl RemoteQueueStore {
                                 id: bongos_work_model::new_id(),
                                 queue: item.queue.clone(),
                                 seq: sequence,
-                                fields: repair_fields(item),
+                                fields: repair_fields(item, rule.dedupe.as_deref()),
                                 state: ItemState::Open,
                                 attempts: 0,
                                 claim: None,

@@ -1030,6 +1030,7 @@ fn repair_rule() -> crate::queues::RepairRule {
     crate::queues::RepairRule {
         queue: QUEUE.to_string(),
         depth: 2,
+        dedupe: Some("signature".to_string()),
     }
 }
 
