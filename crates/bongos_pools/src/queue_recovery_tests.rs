@@ -712,6 +712,64 @@ async fn export_and_import_round_trip_items_and_a_restored_claim_is_reconciled(
     );
 }
 
+// A remote authority's cache imports the queue's record as the remote writes it (`sequence`, and
+// `items` each holding its `item`): the items and the sequence land, and a claim held on the
+// remote is not marked for a reconcile against this engine's runs.
+#[gpui::test]
+async fn import_reads_a_queue_record_as_the_remote_keeps_it(_cx: &mut TestAppContext) {
+    let source = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    put_item(&source.writer, 1, &[("test", "first")]);
+    put_claimed(&source.writer, 2, "0190held", 0);
+    let exported = items(&source.writer);
+    let record = crate::remote_queues::QueueRecord {
+        sequence: 4,
+        items: exported
+            .iter()
+            .map(|item| crate::remote_queues::RemoteItem {
+                holder: None,
+                item: item.clone(),
+            })
+            .collect(),
+        needs_you: Vec::new(),
+    };
+    let path = util::rel_path::RelPath::unix("queues/fixes.toml")
+        .unwrap()
+        .to_rel_path_buf();
+    let files = [(path.clone(), toml::to_string(&record).unwrap())];
+
+    let cache = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    cache
+        .writer
+        .transact(|tx| QueuesExporter.import(tx, &files))
+        .unwrap();
+    assert_eq!(items(&cache.writer), exported);
+    let (seq, marker) = cache
+        .writer
+        .read(|read| {
+            let kv = read.kv(QUEUES_NAMESPACE);
+            Ok((kv.get(&seq_key("fixes"))?, kv.get(RECONCILE_KEY)?))
+        })
+        .unwrap();
+    assert_eq!(seq, Some(toml::Value::Integer(4)));
+    assert_eq!(marker, None);
+
+    // An item past the record's sequence is not a record the remote wrote.
+    let behind = crate::remote_queues::QueueRecord {
+        sequence: 1,
+        ..record
+    };
+    assert!(
+        cache
+            .writer
+            .transact(|tx| QueuesExporter.import(
+                tx,
+                &[(path.clone(), toml::to_string(&behind).unwrap())]
+            ))
+            .is_err()
+    );
+    assert_eq!(items(&cache.writer), exported, "a bad record leaves the cache alone");
+}
+
 // Dry run: each free lane names the item it would pull before the picker (with its fields), each
 // queue pulled after the picker its open items, a lane of a `stop` queue holding an exhausted
 // item its stop; and a project's lines never name another project's items.

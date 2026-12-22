@@ -4,7 +4,9 @@
 //! every file before it replaces anything, so a malformed snapshot leaves the state alone. A
 //! restored claimed item is not trusted as it is: the import marks the store, and the writer's
 //! queue watch then settles the claims against the run records (`QueuePulls::reconcile_claims`).
-//! Items hold no secret (a push refuses one), so nothing is withheld.
+//! Items hold no secret (a push refuses one), so nothing is withheld. The cache of a remote
+//! authority imports each queue's record as the remote keeps it (its `sequence` and `items`,
+//! [`QueueRecord`]) through the same import.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use bongos_project_repo::{StateExporter, StateExporters, StateRead, StateTx};
 use util::rel_path::{RelPath, RelPathBuf};
 
 use crate::queues::{RECONCILE_KEY, read_all_items};
+use crate::remote_queues::QueueRecord;
 
 /// The namespace of the exporter, and the folder of the snapshot it owns.
 pub const QUEUES_EXPORT_NAMESPACE: &str = "queues";
@@ -30,6 +33,38 @@ impl QueuesExporter {
     pub fn register() {
         StateExporters::global().register(Arc::new(QueuesExporter));
     }
+}
+
+/// The field only a queue's record on a remote authority has ([`QueueRecord`]): its commit
+/// position.
+const REMOTE_SEQUENCE_FIELD: &str = "sequence";
+
+/// The sequence and the items of `table`, the record of queue `queue` as a remote authority keeps
+/// it ([`QueueRecord`]: `sequence`, and `items` each holding its `item` and the engine holding
+/// it), read from the file `shown`. An item's `seq` is the sequence of the swap that added it, so
+/// the record's sequence is never below its items'. The holders stay on the remote: the remote
+/// is the record of truth for its claims, so they are not settled against this engine's runs.
+fn remote_record(shown: &str, queue: &str, table: toml::Table) -> Result<(i64, Vec<Item>)> {
+    let record: QueueRecord = toml::Value::Table(table)
+        .try_into()
+        .with_context(|| format!("{shown}: the queue's record cannot be read"))?;
+    let mut items = Vec::new();
+    for remote in record.items {
+        let item = remote.item;
+        if item.queue != queue {
+            bail!("{shown}: item {} is of queue `{}`", item.seq, item.queue);
+        }
+        if item.seq > record.sequence {
+            bail!(
+                "{shown}: item {} is past the record's sequence {}",
+                item.seq,
+                record.sequence
+            );
+        }
+        items.push(item);
+    }
+    let seq = i64::try_from(record.sequence).context("the sequence of the queue ran out")?;
+    Ok((seq, items))
 }
 
 fn file_path(queue: &str) -> Result<RelPathBuf> {
@@ -63,7 +98,8 @@ impl StateExporter for QueuesExporter {
     }
 
     fn import(&self, tx: &mut StateTx, files: &[(RelPathBuf, String)]) -> Result<()> {
-        let mut queues: Vec<(String, i64, Vec<Item>)> = Vec::new();
+        // Each queue with whether it was read from a remote authority's record.
+        let mut queues: Vec<(String, i64, Vec<Item>, bool)> = Vec::new();
         for (path, text) in files {
             let shown = path.as_unix_str();
             let queue = shown
@@ -73,6 +109,12 @@ impl StateExporter for QueuesExporter {
                 .with_context(|| format!("{shown} is not a file of the queues state"))?;
             let mut table: toml::Table =
                 toml::from_str(text).with_context(|| format!("reading {shown}"))?;
+            // A remote authority's cache imports the queue's record as the remote keeps it.
+            if table.contains_key(REMOTE_SEQUENCE_FIELD) {
+                let (seq, items) = remote_record(shown, queue, table)?;
+                queues.push((queue.to_string(), seq, items, true));
+                continue;
+            }
             let items = match table.remove(ITEMS_FIELD) {
                 None => Vec::new(),
                 Some(toml::Value::Array(items)) => items
@@ -102,16 +144,16 @@ impl StateExporter for QueuesExporter {
             if let Some(unknown) = table.keys().next() {
                 bail!("{shown} has the unknown key `{unknown}`");
             }
-            queues.push((queue.to_string(), seq, items));
+            queues.push((queue.to_string(), seq, items, false));
         }
         // The restored state is exactly the snapshot's: no notice owed by the replaced state.
         tx.kv(QUEUES_NAMESPACE).clear()?;
         let mut claimed = false;
-        for (queue, seq, items) in queues {
+        for (queue, seq, items, remote) in queues {
             tx.kv(QUEUES_NAMESPACE)
                 .put(&seq_key(&queue), toml::Value::Integer(seq))?;
             for item in items {
-                claimed |= item.is_claimed();
+                claimed |= !remote && item.is_claimed();
                 let value = toml::Value::try_from(&item).context("serializing a queue item")?;
                 tx.kv(QUEUES_NAMESPACE).put(&item.key(), value)?;
             }

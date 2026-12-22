@@ -18,7 +18,8 @@
 #      person's commit, a second failing task files an item of the fix queue: one stop, linked before
 #      the task as stopped, naming the run, workflow, reason and class, and the run's evidence is
 #      pushed (`hosted/evidence-<run>`); the task's record stays kept halted, held by the item. The
-#      watcher that sees the halted run files the same stop, so it folds into that item (two stops).
+#      watcher that sees the halted run files the same stop, and so does the heal it begins, so
+#      both fold into that item with the give-back's (three stops of the one run).
 #   3. evidence: another runner (a home of its own) reads the evidence with `github evidence <run>`;
 #      the record holds none of the secrets of the job, and with the workflow host named it holds
 #      neither the project repository's name nor the code repository's key, slug or name, while the
@@ -563,8 +564,8 @@ esac
 ITEM=$(queue_facts "$TASK_TWO")
 [ "$(printf '%s\n' "$ITEM" | grep -c .)" = 1 ] || fail "the fix queue does not hold exactly one item naming the second task: $(queue_facts)"
 case "$ITEM" in
-  "fixes#"*" open 2 $TASK_TWO "*" stopped hosted/evidence-"*) ;;
-  *) fail "the item is not an open item of two stops (the give-back's and the halt alert's) naming the second task, linked before it as stopped, with evidence: $ITEM ($(queue_facts))" ;;
+  "fixes#"*" open 3 $TASK_TWO "*" stopped hosted/evidence-"*) ;;
+  *) fail "the item is not an open item of three stops (the halt alert's, its heal's and the give-back's) naming the second task, linked before it as stopped, with evidence: $ITEM ($(queue_facts))" ;;
 esac
 EVIDENCE=$(evidence_refs)
 [ "$(printf '%s\n' "$EVIDENCE" | grep -c .)" = 1 ] || fail "there is not exactly one evidence record: $EVIDENCE"
