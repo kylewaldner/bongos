@@ -114,6 +114,10 @@ fn every_ref_round_trips_and_has_the_documented_layout() {
             RecordKey::Hosted("pass".into()),
             "refs/bongos/state/v1/hosted/pass",
         ),
+        (
+            RecordKey::Group("01890a5d-group".into()),
+            "refs/bongos/state/v1/group/01890a5d-group",
+        ),
     ];
     for (key, name) in keys {
         assert_eq!(key.ref_name(), name);
@@ -141,6 +145,9 @@ fn refs_outside_the_layout_do_not_parse() {
         "refs/bongos/state/v1/hosted/a/b",
         "refs/bongos/state/v1/hosted/..",
         "refs/bongos/state/v1/hosted/-x",
+        "refs/bongos/state/v1/group/",
+        "refs/bongos/state/v1/group/a/b",
+        "refs/bongos/state/v1/group/..",
         "refs/heads/main",
     ] {
         assert_eq!(RecordKey::parse_ref(name), None, "{name}");
@@ -159,6 +166,7 @@ fn bad_segments_are_rejected() {
             RecordKey::Hosted(bad.into()).validated().is_err(),
             "{bad:?}"
         );
+        assert!(RecordKey::Group(bad.into()).validated().is_err(), "{bad:?}");
         assert!(EngineId::new(bad).is_err(), "{bad:?}");
         let lane = RecordKey::Lane {
             engine: engine("e"),
