@@ -510,14 +510,12 @@ fn an_alert_names_its_watcher() {
 }
 
 #[test]
-fn halt_and_alert_are_not_yet_available_without_the_allowance() {
+fn halt_and_alert_are_accepted_without_the_test_allowance() {
     for on in ["\"halt\"", "\"alert\""] {
         let text = STOP_PUSH.replace("\"halt\"", on);
         let parsed = parse_triggers(&text).unwrap();
-        assert_eq!(parsed.diagnostics.len(), 1);
-        assert_eq!(parsed.diagnostics[0].line, 4);
-        assert!(parsed.diagnostics[0].message.contains("not yet available"));
-        assert!(parsed.decls.is_empty());
+        assert_eq!(parsed.diagnostics, vec![]);
+        assert_eq!(parsed.decls.len(), 1);
     }
 }
 

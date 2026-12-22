@@ -1834,6 +1834,39 @@ mod held_by_fix {
         sink: Option<Sink>,
         cx: &TestAppContext,
     ) -> bongos_hosted::finish::GaveBack {
+        give_back_firing(
+            remote,
+            reason,
+            sink,
+            Box::new(bongos_hosted_model::healing::NoStopTriggers),
+            cx,
+        )
+    }
+
+    /// Triggers that record every stop they are asked to fire for.
+    struct Recording(Arc<Mutex<Vec<StopFacts>>>);
+
+    impl bongos_hosted_model::healing::StopTriggers for Recording {
+        fn fire(
+            &mut self,
+            stop: &StopFacts,
+        ) -> Result<Vec<bongos_hosted_model::healing::StopFired>, String> {
+            self.0.lock().unwrap().push(stop.clone());
+            Ok(vec![bongos_hosted_model::healing::StopFired {
+                trigger: "on-stop".to_string(),
+                item: "alerts#1".to_string(),
+                folded: false,
+            }])
+        }
+    }
+
+    fn give_back_firing(
+        remote: &Arc<FakeRemote>,
+        reason: FailureReason,
+        sink: Option<Sink>,
+        triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
+        cx: &TestAppContext,
+    ) -> bongos_hosted::finish::GaveBack {
         let authority = RemoteAuthority {
             engine: engine(),
             state: remote.clone(),
@@ -1856,6 +1889,7 @@ mod held_by_fix {
             kept(),
             last_run(reason),
             sink.map(|sink| Box::new(sink) as Box<dyn StopSink + Send>),
+            triggers,
             None,
             ExecutorWaiter::new(cx.executor()),
             &GiveBackRequest {
@@ -1958,6 +1992,47 @@ mod held_by_fix {
                 done.notes
             );
         }
+    }
+
+    #[gpui::test]
+    fn a_halt_fires_the_stop_triggers_with_self_healing_on_or_off(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        for sink in [
+            Some(Sink {
+                filed: Arc::default(),
+                fails: false,
+            }),
+            None,
+        ] {
+            let remote = holding(None);
+            let fired = Arc::new(Mutex::new(Vec::new()));
+            let done = give_back_firing(
+                &remote,
+                FailureReason::NodeOutputInvalid,
+                sink,
+                Box::new(Recording(fired.clone())),
+                cx,
+            );
+            let fired = fired.lock().unwrap();
+            assert_eq!(fired.len(), 1, "fired once");
+            assert_eq!(fired[0].task.as_deref(), Some(TASK));
+            assert!(done.notes.iter().any(|note| note.contains("alerts#1")));
+        }
+    }
+
+    #[gpui::test]
+    fn an_automatic_end_fires_no_stop_trigger(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(None);
+        let fired = Arc::new(Mutex::new(Vec::new()));
+        give_back_firing(
+            &remote,
+            FailureReason::RunnerLost,
+            None,
+            Box::new(Recording(fired.clone())),
+            cx,
+        );
+        assert!(fired.lock().unwrap().is_empty());
     }
 
     #[gpui::test]
@@ -2333,6 +2408,7 @@ mod evidence_writes {
             kept,
             BTreeMap::new(),
             None,
+            Box::new(bongos_hosted_model::healing::NoStopTriggers),
             evidence,
             ExecutorWaiter::new(cx.executor()),
             &GiveBackRequest {

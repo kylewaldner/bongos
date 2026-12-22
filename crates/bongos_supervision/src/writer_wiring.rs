@@ -16,7 +16,7 @@ use std::time::UNIX_EPOCH;
 
 use bongos_engine_host::WriterParticipant as _;
 use bongos_hosted_model::HostedSettings;
-use bongos_hosted_model::healing::{Filed, StopFacts, StopSink};
+use bongos_hosted_model::healing::{Filed, StopFacts, StopFired, StopSink, StopTriggers};
 use bongos_inbox_model::format::{Item, SUPPORTED_VERSION};
 use bongos_inbox_model::maildir;
 use bongos_lanes::status_from_read;
@@ -616,6 +616,9 @@ struct ProjectSink {
 #[derive(Default)]
 pub struct HostedFixQueue {
     sinks: Mutex<BTreeMap<String, ProjectSink>>,
+    /// The halt and alert triggers of each project, made on every refresh whether or not
+    /// self-healing is on.
+    triggers: Mutex<BTreeMap<String, Arc<Mutex<Box<dyn StopTriggers + Send>>>>>,
 }
 
 impl HostedFixQueue {
@@ -632,6 +635,11 @@ impl HostedFixQueue {
                     sink: Arc::new(Mutex::new(sink)),
                 })
             });
+        let triggers = bongos_lanes::github_host::stop_triggers(project, cx);
+        self.triggers
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(project.to_string(), Arc::new(Mutex::new(triggers)));
         let mut sinks = self.sinks.lock().unwrap_or_else(|error| error.into_inner());
         match made {
             Some(sink) => {
@@ -672,6 +680,21 @@ impl FixQueueFiler for HostedFixQueue {
         };
         let mut sink = sink.lock().unwrap_or_else(|error| error.into_inner());
         sink.file(stop)
+    }
+
+    fn fire_triggers(&self, project: &str, stop: &StopFacts) -> Result<Vec<StopFired>, String> {
+        let triggers = {
+            let triggers = self
+                .triggers
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            triggers.get(project).cloned()
+        };
+        let Some(triggers) = triggers else {
+            return Ok(Vec::new());
+        };
+        let mut triggers = triggers.lock().unwrap_or_else(|error| error.into_inner());
+        triggers.fire(stop)
     }
 }
 

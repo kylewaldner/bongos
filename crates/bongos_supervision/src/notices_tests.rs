@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, Weak};
 
-use bongos_hosted_model::healing::{Filed, StopFacts, StopSource};
+use bongos_hosted_model::healing::{Filed, StopFacts, StopFired, StopSource};
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::router::{
     AlertRow, AlertState, RoutedTo, WakeMode, alert_key, fix_queue_owed, synthetic_alert_key,
@@ -211,6 +211,8 @@ struct FakeQueue {
     /// The router lock each filing checks; whether it was free at each filing.
     router: Mutex<Option<Weak<Mutex<Router>>>>,
     lock_free: Mutex<Vec<bool>>,
+    /// The stops the alert triggers were fired for.
+    fired: Mutex<Vec<StopFacts>>,
 }
 
 impl FakeQueue {
@@ -233,6 +235,11 @@ impl FakeQueue {
 impl FixQueueFiler for FakeQueue {
     fn fix_queue(&self, _project: &str) -> Option<String> {
         self.queue.clone()
+    }
+
+    fn fire_triggers(&self, _project: &str, stop: &StopFacts) -> Result<Vec<StopFired>, String> {
+        self.fired.lock().unwrap().push(stop.clone());
+        Ok(Vec::new())
     }
 
     fn file(&self, _project: &str, stop: &StopFacts) -> Result<Filed, String> {
@@ -984,4 +991,31 @@ fn a_sealed_or_stale_pass_does_not_write_the_notices() {
             "sealed: {sealed}"
         );
     }
+}
+
+// The alert triggers fire for every watcher alert a pass routes, once, and whether or not
+// self-healing is on.
+#[test]
+fn an_alert_fires_the_triggers_with_self_healing_on_or_off() {
+    for queue in [FakeQueue::on(), Arc::new(FakeQueue::default())] {
+        let engine = Engine::new(queue);
+        engine.append(&[watcher_line(1, "starved", "starved:task:t9", run("r1"))]);
+        let (mut router, epoch) = engine.router(WakeMode::Alerts);
+        router.pass(epoch, T0 + 1000, false).unwrap();
+        // A later pass finds nothing new: the same alert does not fire again.
+        router.pass(epoch, T0 + 2000, false).unwrap();
+        let fired = engine.queue.fired.lock().unwrap();
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].source, StopSource::Watcher("starved".into()));
+        assert_eq!(fired[0].run.as_deref(), Some("r1"));
+    }
+}
+
+#[test]
+fn an_automatic_end_fires_no_alert_trigger() {
+    let engine = Engine::new(Arc::new(FakeQueue::default()));
+    engine.append(&[watcher_line(1, "halt", "runner lost", run("r1"))]);
+    let (mut router, epoch) = engine.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + 1000, false).unwrap();
+    assert!(engine.queue.fired.lock().unwrap().is_empty());
 }
