@@ -1,17 +1,17 @@
 //! The item of the Chats list's prompts pane (design D22). Installed once at init and kept for
 //! the process; it reads `prompts.enabled` on each call. The editor it builds gets the mode the way
 //! every editor does (it attaches only while the setting is on), so while off the pane holds a
-//! plain editor with no addon, and the header shows no mode line.
+//! plain editor with no addon.
 
 use bongos_chat::PromptPaneProvider;
 use editor::Editor;
-use gpui::{App, AppContext as _, Entity, SharedString, Window};
+use gpui::{App, AppContext as _, Entity, Window};
 use language::Buffer;
 use project::Project;
 use settings::Settings as _;
 use workspace::ItemHandle;
 
-use crate::{PromptsSettings, mode_line};
+use crate::PromptsSettings;
 
 /// The prompts pane provider of the prompts mode.
 pub struct PromptsPaneProvider;
@@ -30,14 +30,6 @@ impl PromptPaneProvider for PromptsPaneProvider {
             crate::language::apply(&project, &buffer, cx);
         }
         Box::new(cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx)))
-    }
-
-    fn mode_line(&self, item: &dyn ItemHandle, cx: &App) -> Option<SharedString> {
-        if !PromptsSettings::get_global(cx).enabled {
-            return None;
-        }
-        let editor = item.act_as::<Editor>(cx)?;
-        mode_line::mode_line(editor.read(cx), cx)
     }
 }
 
