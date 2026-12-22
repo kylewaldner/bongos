@@ -96,7 +96,6 @@ const FORMER_PANELS: &[(&str, u32)] = &[
     ("ProjectPanel", 47),
     ("DebugPanel", 47),
     ("OutlinePanel", 47),
-    ("TerminalPanel", 48),
     ("GitPanel", 48),
 ];
 
@@ -107,7 +106,6 @@ const MIGRATED_PANELS: &[(&str, &str)] = &[
     ("ProjectPanel", "project_panel/src/project_panel.rs"),
     ("OutlinePanel", "outline_panel/src/outline_panel.rs"),
     ("DebugPanel", "debugger_ui/src/debugger_panel.rs"),
-    ("TerminalPanel", "terminal_view/src/terminal_panel.rs"),
 ];
 
 /// `(file, panel type)`: by-type lookups of a migrated panel that are still in the code and move to
@@ -536,18 +534,17 @@ fn by_type_lookup_of_migrated_panel_fails() {
     );
 }
 
-/// The type name of the terminal panel appears in no source outside its own file: terminals are
-/// buffers, and nothing else reaches for the panel. A keymap context string (`"TerminalPanel"`
+/// The type name of the terminal panel appears in no source: terminals are buffers, and the panel
+/// is gone. A keymap context string (`"TerminalPanel"`
 /// in quotes) is no use of the type, and this file names the type to scan for it.
 #[test]
-fn no_source_outside_the_panel_file_names_the_terminal_panel_type() {
-    let own_file = "crates/terminal_view/src/terminal_panel.rs";
+fn no_source_names_the_terminal_panel_type() {
     let this_file = "crates/bongos/src/zed/surface_inventory_tests.rs";
     let needle = ["Terminal", "Panel"].concat();
     let quoted = format!("\"{needle}\"");
     let violations: Vec<String> = workspace_sources()
         .into_iter()
-        .filter(|(path, _)| path != own_file && path != this_file)
+        .filter(|(path, _)| path != this_file)
         .filter(|(_, text)| text.replace(&quoted, "").contains(&needle))
         .map(|(path, _)| path)
         .collect();
@@ -556,6 +553,14 @@ fn no_source_outside_the_panel_file_names_the_terminal_panel_type() {
         "these sources name the terminal panel type:\n{}",
         violations.join("\n")
     );
+}
+
+/// The terminal panel is in no list of the guard: it is neither a former nor a migrated panel.
+#[test]
+fn the_terminal_panel_is_in_no_list_of_the_guard() {
+    let name = ["Terminal", "Panel"].concat();
+    assert!(!FORMER_PANELS.iter().any(|row| row.0 == name));
+    assert!(!MIGRATED_PANELS.iter().any(|row| row.0 == name));
 }
 
 /// The scan of the test above sees a use of the type and ignores a keymap context string.

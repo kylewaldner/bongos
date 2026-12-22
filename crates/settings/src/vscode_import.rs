@@ -920,7 +920,6 @@ impl VsCodeSettings {
                         TerminalBlink::Off
                     }
                 }),
-            button: None,
             copy_on_select: self.read_bool("terminal.integrated.copyOnSelection"),
             cursor_shape: self.read_enum("terminal.integrated.cursorStyle", |s| match s {
                 "block" => Some(CursorShapeContent::Block),
@@ -928,9 +927,6 @@ impl VsCodeSettings {
                 "underline" => Some(CursorShapeContent::Underline),
                 _ => None,
             }),
-            default_height: None,
-            default_width: None,
-            dock: None,
             font_fallbacks,
             font_family,
             font_features: None,
@@ -964,8 +960,6 @@ impl VsCodeSettings {
             scrollbar: None,
             scroll_multiplier: None,
             toolbar: None,
-            show_count_badge: None,
-            flexible: None,
         })
     }
 

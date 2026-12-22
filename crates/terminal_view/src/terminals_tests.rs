@@ -5,13 +5,14 @@ use std::process::ExitStatus;
 
 use anyhow::Result;
 use bongos_buffers_core::live;
+use collections::HashMap;
 use gpui::{BorrowAppContext as _, Entity, Task, TestAppContext, VisualTestContext};
 use settings::SettingsStore;
-use task::{RevealStrategy, RevealTarget, SpawnInTerminal, TaskId};
+use task::{RevealStrategy, RevealTarget, Shell, SpawnInTerminal, TaskId};
 use terminal::Terminal;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
-use crate::{TerminalView, terminals};
+use crate::{TerminalView, terminals, terminals::prepare_task_for_spawn};
 
 struct World {
     workspace: Entity<Workspace>,
@@ -427,4 +428,62 @@ async fn a_task_makes_a_terminal_buffer_in_a_workspace_with_no_terminal_panel(
     world.exit(&terminal);
     let status = run.await.expect("the spawn was not cancelled");
     assert!(status.expect("the task ran").success());
+}
+
+#[test]
+fn test_prepare_empty_task() {
+    let input = SpawnInTerminal::default();
+    let shell = Shell::System;
+
+    let result = prepare_task_for_spawn(&input, &shell, false);
+
+    let expected_shell = util::get_system_shell();
+    assert_eq!(result.env, HashMap::default());
+    assert_eq!(result.cwd, None);
+    assert_eq!(result.shell, Shell::System);
+    assert_eq!(
+        result.command,
+        Some(expected_shell.clone()),
+        "Empty tasks should spawn a -i shell"
+    );
+    assert_eq!(result.args, Vec::<String>::new());
+    assert_eq!(
+        result.command_label, expected_shell,
+        "We show the shell launch for empty commands"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn test_prepare_script_like_task() {
+    let user_command = r#"REPO_URL=$(git remote get-url origin | sed -e \"s/^git@\\(.*\\):\\(.*\\)\\.git$/https:\\/\\/\\1\\/\\2/\"); COMMIT_SHA=$(git log -1 --format=\"%H\" -- \"${ZED_RELATIVE_FILE}\"); echo \"${REPO_URL}/blob/${COMMIT_SHA}/${ZED_RELATIVE_FILE}#L${ZED_ROW}-$(echo $(($(wc -l <<< \"$ZED_SELECTED_TEXT\") + $ZED_ROW - 1)))\" | xclip -selection clipboard"#.to_string();
+    let expected_cwd = std::path::PathBuf::from("/some/work");
+
+    let input = SpawnInTerminal {
+        command: Some(user_command.clone()),
+        cwd: Some(expected_cwd.clone()),
+        ..SpawnInTerminal::default()
+    };
+    let shell = Shell::System;
+
+    let result = prepare_task_for_spawn(&input, &shell, false);
+
+    let system_shell = util::get_system_shell();
+    assert_eq!(result.env, HashMap::default());
+    assert_eq!(result.cwd, Some(expected_cwd));
+    assert_eq!(result.shell, Shell::System);
+    assert_eq!(result.command, Some(system_shell.clone()));
+    assert_eq!(
+        result.args,
+        vec!["-i".to_string(), "-c".to_string(), user_command.clone()],
+        "User command should have been moved into the arguments, as we're spawning a new -i shell",
+    );
+    assert_eq!(
+        result.command_label,
+        format!(
+            "{system_shell} {interactive}-c '{user_command}'",
+            interactive = if cfg!(windows) { "" } else { "-i " }
+        ),
+        "We want to show to the user the entire command spawned"
+    );
 }

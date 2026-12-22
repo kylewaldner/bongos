@@ -29,19 +29,10 @@ async fn new_workspace(app_state: &AppState, cx: &mut TestAppContext) -> Entity<
         .expect("the window holds a workspace")
 }
 
-/// Whether a dock of `workspace` holds the terminal panel, by its persistent name.
-fn holds_terminal_panel(workspace: &Workspace, cx: &gpui::App) -> bool {
-    workspace.all_docks().iter().any(|dock| {
-        dock.read(cx)
-            .panels()
-            .any(|panel| panel.persistent_name() == "TerminalPanel")
-    })
-}
-
 /// A fresh profile has no terminal until one is opened, whatever `buffers.enabled` says: the
 /// terminal panel is gone, so a new workspace has neither it nor a terminal buffer.
 #[gpui::test]
-async fn a_new_workspace_has_no_terminal_panel_or_terminal(cx: &mut TestAppContext) {
+async fn a_new_workspace_has_no_terminal(cx: &mut TestAppContext) {
     let app_state = init_test(cx);
     cx.update(bongos_buffers_core::init);
 
@@ -49,8 +40,8 @@ async fn a_new_workspace_has_no_terminal_panel_or_terminal(cx: &mut TestAppConte
     let off = new_workspace(&app_state, cx).await;
     off.read_with(cx, |workspace, cx| {
         assert!(
-            !holds_terminal_panel(workspace, cx),
-            "with buffers off a workspace gets no terminal panel"
+            terminals::terminal_views(workspace, cx).is_empty(),
+            "with buffers off a workspace has no terminal"
         );
     });
 
@@ -60,10 +51,6 @@ async fn a_new_workspace_has_no_terminal_panel_or_terminal(cx: &mut TestAppConte
         assert!(
             workspace::buffers::surface::<ProjectPanel>(workspace, cx).is_some(),
             "the other panels load"
-        );
-        assert!(
-            !holds_terminal_panel(workspace, cx),
-            "with buffers enabled a workspace gets no terminal panel"
         );
         assert!(
             terminals::terminal_views(workspace, cx).is_empty(),
