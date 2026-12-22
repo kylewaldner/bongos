@@ -337,7 +337,7 @@
       "ctrl-c x h": "emacs::XrefHistoryList", // xref-history-list
       // Work panel (C-c w): tasks, todos, projects and artifacts. The unbound commands are in
       // the command palette.
-      "ctrl-c w w": "work::TogglePanel",
+      "ctrl-c w w": "work::Show",
       "ctrl-c w G": "work::Graph",
       "ctrl-c w g e": "project::Edit",
       "ctrl-c w g w": "project::OpenWorkingCopy",
@@ -418,7 +418,7 @@
       "ctrl-c w L s": "task::ShowLinearSuggestions",
       // Chats (C-c c): chat sessions. The unbound commands are in the command palette.
       "ctrl-c c n": "chat::New",
-      "ctrl-c c P": "chat::TogglePanel",
+      "ctrl-c c P": "chat::ShowList",
       "ctrl-c c o": "chat::Open",
       "ctrl-c c ]": "chat::Next",
       "ctrl-c c [": "chat::Previous",
@@ -798,7 +798,7 @@
     "context": "ChatPanel > Terminal",
     "bindings": {
       "ctrl-c c n": "chat::New",
-      "ctrl-c c P": "chat::TogglePanel",
+      "ctrl-c c P": "chat::ShowList",
       "ctrl-c c o": "chat::Open",
       "ctrl-c c ]": "chat::Next",
       "ctrl-c c [": "chat::Previous",
@@ -825,7 +825,7 @@
     "context": "ChatBuffer > Terminal",
     "bindings": {
       "ctrl-c c n": "chat::New",
-      "ctrl-c c P": "chat::TogglePanel",
+      "ctrl-c c P": "chat::ShowList",
       "ctrl-c c o": "chat::Open",
       "ctrl-c c ]": "chat::Next",
       "ctrl-c c [": "chat::Previous",
