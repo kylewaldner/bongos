@@ -156,6 +156,7 @@ pub(super) fn changed_fields(a: &TaskDefinition, b: &TaskDefinition) -> Vec<Stri
         activity,
         after,
         stacked_on,
+        group_branch,
         todos,
         planned_result,
         extra,
@@ -180,6 +181,7 @@ pub(super) fn changed_fields(a: &TaskDefinition, b: &TaskDefinition) -> Vec<Stri
     note(*activity != b.activity, "activity");
     note(*after != b.after, "after");
     note(*stacked_on != b.stacked_on, "stacked_on");
+    note(*group_branch != b.group_branch, "group_branch");
     note(*todos != b.todos, "todos");
     note(*planned_result != b.planned_result, "planned_result");
     let keys: BTreeSet<&String> = extra.keys().chain(b.extra.keys()).collect();
