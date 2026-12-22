@@ -47,12 +47,17 @@ pub fn record_body(record: &GroupRecord) -> Result<String> {
     toml::to_string(record).context("writing a group run record")
 }
 
+/// A local record is kept as its TOML body, as the remote holds it: the `kv` values do not keep
+/// TOML datetimes.
 fn from_value(value: toml::Value) -> Result<GroupRecord> {
-    value.try_into().context("reading a group run record")
+    match value {
+        toml::Value::String(body) => parse_record(&body),
+        _ => Err(anyhow!("a group run record is not a TOML body")),
+    }
 }
 
 fn to_value(record: &GroupRecord) -> Result<toml::Value> {
-    toml::Value::try_from(record).context("writing a group run record")
+    Ok(toml::Value::String(record_body(record)?))
 }
 
 /// Where the records live.
