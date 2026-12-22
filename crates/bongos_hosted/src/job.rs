@@ -566,9 +566,9 @@ fn watch(
                     LaneView::Healing
                 } else if !heal_seen && waited < HEAL_START_GRACE.min(timing.heal_wait) {
                     LaneView::Healing
-                } else if heal_last_seen.is_some_and(|at| {
-                    now.saturating_sub(at) < HEAL_END_GRACE.min(timing.heal_wait)
-                }) {
+                } else if heal_last_seen
+                    .is_some_and(|at| now.saturating_sub(at) < HEAL_END_GRACE.min(timing.heal_wait))
+                {
                     // The heal ended a moment ago: the lane flips to running in a poll or two.
                     LaneView::Healing
                 } else {

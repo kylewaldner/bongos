@@ -868,7 +868,11 @@ fn job_heal_ended_for_good_gives_the_halt_back_after_the_end_grace() {
     let clock = FakeClock::new();
     let (code, log) = run(&mut host, &clock);
     assert_eq!(code, EXIT_FAILED, "{log:#?}");
-    assert!(clock.now() >= crate::job::HEAL_END_GRACE, "{:?}", clock.now());
+    assert!(
+        clock.now() >= crate::job::HEAL_END_GRACE,
+        "{:?}",
+        clock.now()
+    );
     assert!(
         clock.now() <= crate::job::HEAL_END_GRACE + Duration::from_secs(8),
         "{:?}",

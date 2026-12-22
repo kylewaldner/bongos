@@ -1142,7 +1142,9 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
             let read_first = match repo.verified_commit() {
                 Ok(Some(verified)) => match read(verified.0).await {
                     Ok(texts) => {
-                        cx.update(|cx| queues.commit(&texts.queues, texts.hosted.as_deref(), false, cx));
+                        cx.update(|cx| {
+                            queues.commit(&texts.queues, texts.hosted.as_deref(), false, cx)
+                        });
                         true
                     }
                     Err(error) => {

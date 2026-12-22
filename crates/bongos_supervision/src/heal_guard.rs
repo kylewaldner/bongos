@@ -137,10 +137,9 @@ pub struct QueueRepairClaims;
 
 impl RepairClaims for QueueRepairClaims {
     fn claim_of(&self, run_id: &str, cx: &App) -> RepairClaim {
-        bongos_pools::queue_claims(cx)
-            .map_or(RepairClaim::NoClaim, |claims| {
-                repair_claim_of(claims.run_claim(run_id))
-            })
+        bongos_pools::queue_claims(cx).map_or(RepairClaim::NoClaim, |claims| {
+            repair_claim_of(claims.run_claim(run_id))
+        })
     }
 }
 

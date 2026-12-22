@@ -137,9 +137,9 @@ pub use queues::{
     CLAIMS_SOURCE, Clock, EXHAUSTED_PREFIX, ExhaustedNotice, HealSeed, NEEDS_YOU_PREFIX,
     PushRefused, Pushed, QUEUE_WORK, QueueBook, QueueClaims, QueueClaimsSource, QueueEvent,
     QueueEvents, QueueLimits, QueuePulls, Queues, QueuesParts, RECONCILE_KEY, Reconciled,
-    RemoteQueues, RepairRule, RunItemClaim, clear_refused, clear_refused_in, exhausted_action, exhausted_text,
-    item_unattended, needs_you_text, owed_needs_you, read_all_items, read_items, repair_depth_of,
-    system_clock, take_exhausted_notices, unattended_source,
+    RemoteQueues, RepairRule, RunItemClaim, clear_refused, clear_refused_in, exhausted_action,
+    exhausted_text, item_unattended, needs_you_text, owed_needs_you, read_all_items, read_items,
+    repair_depth_of, system_clock, take_exhausted_notices, unattended_source,
 };
 pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
 pub use references::{

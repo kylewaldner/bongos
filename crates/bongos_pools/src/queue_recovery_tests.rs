@@ -1991,7 +1991,11 @@ async fn a_run_claim_reads_by_the_item_the_run_claims(_cx: &mut TestAppContext) 
         .writer
         .read(|read| claims.refresh("p", read, &book))
         .unwrap();
-    assert_eq!(claims.run_claim("0190repair"), RunItemClaim::None, "not following");
+    assert_eq!(
+        claims.run_claim("0190repair"),
+        RunItemClaim::None,
+        "not following"
+    );
 
     claims.set_following_repair("p", true);
     assert_eq!(claims.run_claim("0190repair"), RunItemClaim::Healing);
@@ -2005,7 +2009,11 @@ async fn a_run_claim_reads_by_the_item_the_run_claims(_cx: &mut TestAppContext) 
         .writer
         .read(|read| claims.refresh("p", read, &book))
         .unwrap();
-    assert_eq!(claims.run_claim("0190other"), RunItemClaim::None, "read again");
+    assert_eq!(
+        claims.run_claim("0190other"),
+        RunItemClaim::None,
+        "read again"
+    );
 }
 
 // A repair whose run succeeds requeues its exhausted subject: open, with no attempt.

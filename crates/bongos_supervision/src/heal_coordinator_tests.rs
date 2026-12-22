@@ -898,7 +898,15 @@ fn a_heal_queued_behind_another_counts_as_in_flight_for_its_run() {
     let second = alert(2, "halt", "task:b", "r2", To::Healer);
     assert_eq!(fixture.offer(&second), Outcome::Queued);
     let queued = ["r2".to_string()];
-    assert!(fixture.coordinator.active_heal("build").unwrap().unwrap().run == "r1");
+    assert!(
+        fixture
+            .coordinator
+            .active_heal("build")
+            .unwrap()
+            .unwrap()
+            .run
+            == "r1"
+    );
     assert!(
         fixture.coordinator.heal_in_flight(&queued),
         "queued, not active"
