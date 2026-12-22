@@ -754,6 +754,9 @@ enum Ask {
     Nothing,
     /// A person must approve this exact text first.
     Question(String),
+    /// A person must approve this exact text first because an earlier try was interrupted and
+    /// may already have posted it.
+    Retry(String),
     /// The post would ask, but the run's project has unattended approvals on and nobody can
     /// answer: no gate opens and the start fails with this detail.
     Refuse(String),
@@ -778,6 +781,14 @@ impl SlackPostNode {
                     .unwrap_or_default();
                 Ask::Refuse(format!(
                     "unattended approvals is on for this project and nobody can approve a post to {conversation}, which is not on the project's allowed list: allow it in the project's Slack settings, or turn unattended approvals off"
+                ))
+            }
+            Ask::Retry(_) if start.unattended_approvals && !attended(start) => {
+                let conversation = PostJob::read(start)
+                    .map(|job| job.channel.label())
+                    .unwrap_or_default();
+                Ask::Refuse(format!(
+                    "unattended approvals is on for this project and nobody can confirm that a previous try did not already post to {conversation}: check the conversation, then post by hand or turn unattended approvals off"
                 ))
             }
             other => other,
@@ -813,7 +824,7 @@ impl SlackPostNode {
                 .interrupted
                 .contains(&(job.run.clone(), job.key.clone()))
         {
-            return Ask::Question(format!("{warning}\n\n{question}"));
+            return Ask::Retry(format!("{warning}\n\n{question}"));
         }
         if job.origin == Origin::AttendedRun {
             return Ask::Send;
@@ -847,15 +858,17 @@ impl SlackPostNode {
 impl BuiltinNode for SlackPostNode {
     fn start_gate(&self, start: &BuiltinStart<'_>) -> Option<String> {
         match self.ask(start) {
-            Ask::Question(question) => Some(question),
+            Ask::Question(question) | Ask::Retry(question) => Some(question),
             Ask::Nothing | Ask::Refuse(_) | Ask::Send => None,
         }
     }
 
     /// A gate that asked about a conversation since allowed for the run's project no longer
-    /// needs a person. One that asked after an interruption always does.
+    /// needs a person. One that asked after an interruption always does. A gate left open when
+    /// unattended approvals turned on is lifted too, so the key fails at its start instead of
+    /// waiting for a person nobody can ask.
     fn start_gate_lifted(&self, start: &BuiltinStart<'_>) -> bool {
-        matches!(self.ask(start), Ask::Send)
+        matches!(self.ask(start), Ask::Send | Ask::Refuse(_))
     }
 
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {

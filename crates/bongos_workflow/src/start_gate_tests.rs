@@ -13,6 +13,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
+use crate::gate_policy::{FixedGateRules, GateRules};
 use crate::lifecycle::BY_PERSON;
 use crate::runtime::fake::FakeRunner;
 use crate::runtime::{EVENTS_FILE, Finish, RunSpec, Runtime, RuntimeError};
@@ -39,6 +40,8 @@ const QUESTION: &str = "Post this to #team?\n\nThe build is green.";
 pub(crate) struct FakePost {
     question: Mutex<Option<String>>,
     lifted: Mutex<bool>,
+    /// Refuses where it would ask when the project's switch is on, as the Slack post does.
+    refuses: Mutex<bool>,
     started: Mutex<Vec<(String, NodeKey, u32)>>,
     finishes: Mutex<Vec<Finish>>,
 }
@@ -75,15 +78,28 @@ impl FakePost {
 }
 
 impl BuiltinNode for FakePost {
-    fn start_gate(&self, _start: &BuiltinStart<'_>) -> Option<String> {
+    fn start_gate(&self, start: &BuiltinStart<'_>) -> Option<String> {
+        if start.unattended_approvals && *self.refuses.lock().unwrap() {
+            return None;
+        }
         self.question.lock().unwrap().clone()
     }
 
-    fn start_gate_lifted(&self, _start: &BuiltinStart<'_>) -> bool {
-        *self.lifted.lock().unwrap()
+    fn start_gate_lifted(&self, start: &BuiltinStart<'_>) -> bool {
+        *self.lifted.lock().unwrap() || (start.unattended_approvals && *self.refuses.lock().unwrap())
     }
 
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
+        if start.unattended_approvals
+            && *self.refuses.lock().unwrap()
+            && self.question.lock().unwrap().is_some()
+        {
+            return Err(Failure::new(
+                FailureReason::PostNotSent,
+                Some(start.key.clone()),
+                "refused by the switch",
+            ));
+        }
         self.started.lock().unwrap().push((
             start.run.to_string(),
             start.key.clone(),
@@ -180,6 +196,69 @@ fn a_start_gate_builtin_without_a_question_starts_at_once() {
 
     assert_eq!(node.starts(), 1);
     assert!(gates_opened(&runtime).is_empty());
+}
+
+fn refusing_runtime(node: &Arc<FakePost>, switch_on: bool) -> Runtime<FakeRunner> {
+    *node.refuses.lock().unwrap() = true;
+    let mut runtime = runtime(node);
+    let source = FixedGateRules::new(GateRules::Read(Vec::new()));
+    source.set_unattended(switch_on.then_some("c0ffee"));
+    runtime.set_gate_rules(Box::new(source));
+    runtime
+}
+
+#[test]
+fn a_start_gate_a_person_approved_still_starts_when_the_switch_is_on() {
+    let temp = TempDir::new().unwrap();
+    let node = FakePost::asking(QUESTION);
+    let mut runtime = refusing_runtime(&node, false);
+    runtime.add(spec(temp.path())).unwrap();
+    runtime.tick();
+    approve(&mut runtime).unwrap();
+    // The switch turns on between the approval and the start.
+    let source = FixedGateRules::new(GateRules::Read(Vec::new()));
+    source.set_unattended(Some("c0ffee"));
+    runtime.set_gate_rules(Box::new(source));
+    runtime.tick();
+    assert_eq!(node.starts(), 1);
+    assert_eq!(gates_opened(&runtime).len(), 1);
+}
+
+#[test]
+fn a_start_gate_nobody_approved_with_the_switch_on_fails_with_no_gate() {
+    let temp = TempDir::new().unwrap();
+    let node = FakePost::asking(QUESTION);
+    let mut runtime = refusing_runtime(&node, true);
+    runtime.add(spec(temp.path())).unwrap();
+    runtime.tick();
+    runtime.tick();
+    assert_eq!(node.starts(), 0);
+    assert!(gates_opened(&runtime).is_empty());
+    let (end, failure) = runtime.state(&run_id()).unwrap().ended.unwrap();
+    assert_eq!(end, EndState::Failed);
+    assert_eq!(failure.unwrap().reason, FailureReason::PostNotSent);
+}
+
+#[test]
+fn an_open_start_gate_is_lifted_when_the_switch_turns_on_and_the_key_fails() {
+    let temp = TempDir::new().unwrap();
+    let node = FakePost::asking(QUESTION);
+    let mut runtime = refusing_runtime(&node, false);
+    runtime.add(spec(temp.path())).unwrap();
+    runtime.tick();
+    assert_eq!(gates_opened(&runtime).len(), 1);
+    let source = FixedGateRules::new(GateRules::Read(Vec::new()));
+    source.set_unattended(Some("c0ffee"));
+    runtime.set_gate_rules(Box::new(source));
+    for _ in 0..4 {
+        runtime.tick();
+    }
+    assert_eq!(node.starts(), 0);
+    let state = runtime.state(&run_id()).unwrap();
+    assert!(state.open_gates.is_empty());
+    let (end, failure) = state.ended.unwrap();
+    assert_eq!(end, EndState::Failed);
+    assert_eq!(failure.unwrap().reason, FailureReason::PostNotSent);
 }
 
 #[test]

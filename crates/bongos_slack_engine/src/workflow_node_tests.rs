@@ -619,7 +619,11 @@ async fn with_unattended_approvals_on_a_post_to_a_conversation_not_allowed_fails
         post.start_gate(&switch_start(&definition, &state, &key, true, true)),
         None
     );
-    assert!(!post.start_gate_lifted(&switch_start(&definition, &state, &key, true, true)));
+    assert!(
+        post.start_gate_lifted(&switch_start(&definition, &state, &key, true, true)),
+        "a gate left open when the switch turned on is lifted so the key fails at its start"
+    );
+    assert!(!post.start_gate_lifted(&switch_start(&definition, &state, &key, true, false)));
     let failure = post
         .start(switch_start(&definition, &state, &key, true, true))
         .unwrap_err();
@@ -633,6 +637,43 @@ async fn with_unattended_approvals_on_a_post_to_a_conversation_not_allowed_fails
     cx.run_until_parked();
     assert!(posts(world.fake()).is_empty());
     assert!(post.poll().is_empty());
+}
+
+#[gpui::test]
+async fn with_unattended_approvals_on_an_interrupted_retry_fails_with_an_accurate_detail(
+    cx: &mut TestAppContext,
+) {
+    let world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();
+    push_posted(world.fake());
+    let definition = parse(&post_only("C0REL", GREEN)).unwrap();
+    let state = RunState::default();
+    let key = NodeKey::new("post", 1);
+    let post = &world.nodes.post;
+    post.recover(RUN, std::slice::from_ref(&key));
+    let on = || switch_start(&definition, &state, &key, true, true);
+    assert_eq!(post.start_gate(&on()), None);
+    assert!(post.start_gate_lifted(&on()));
+    let failure = post.start(on()).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PostNotSent);
+    assert!(failure.detail.contains("C0REL"), "{}", failure.detail);
+    assert!(
+        failure.detail.contains("previous try"),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        !failure.detail.contains("allowed list"),
+        "{}",
+        failure.detail
+    );
+    cx.run_until_parked();
+    assert!(posts(world.fake()).is_empty());
+    // With the switch off the retry still asks.
+    assert!(
+        post.start_gate(&switch_start(&definition, &state, &key, true, false))
+            .is_some()
+    );
 }
 
 #[gpui::test]
