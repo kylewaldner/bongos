@@ -36,7 +36,7 @@ const STARTERS: &[(&str, &str)] = &[
 const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
 const SESSION: [&str; 3] = ["Workspace", "Isearch", "Editor mode=full"];
 const STRIP_SESSION: [&str; 4] = ["Workspace", "Minibuffer", "Isearch", "Editor mode=full"];
-const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
+const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
 const SEARCH_BAR: [&str; 4] = [
     "Workspace",
     "Pane",
