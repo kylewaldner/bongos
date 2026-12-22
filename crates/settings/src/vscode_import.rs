@@ -234,6 +234,7 @@ impl VsCodeSettings {
             notion: None,
             workflows: None,
             lanes: None,
+            task_groups: None,
             server: None,
             scratch: None,
             notes: None,
