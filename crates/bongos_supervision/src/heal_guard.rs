@@ -15,11 +15,27 @@
 //!
 //! A heal run whose working copy is not known yet gets rules that refuse every edit (fail
 //! closed).
+//!
+//! A repair run is a run whose claimed queue item is a repair (the item says what it heals).
+//! Every node of a repair run, not only `fix`, gets two rules, and its policy is forced to
+//! `enforce`:
+//!
+//! - `repair-protected` refuses an edit of the protected section, built as `healer-protected` is.
+//! - `repair-hosted-declarations` refuses an edit of the hosted lanes' declarations: the
+//!   `definitions/github/` folder, the generated `.github/workflows/bongos-<name>.yml` files and
+//!   the lane table's `runner` keys.
+//!
+//! Ordinary edits and the shell stay open to a repair run. Whether a run's claim is a repair is
+//! read from the [`RepairClaimSource`] global, which the host that owns the queues registers;
+//! with no source registered no run is a repair. A claim that cannot be read counts as a repair
+//! (fail closed). A repair run whose working copy is not known gets rules that refuse every edit.
 
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use bongos_project_repo_model::layout::DEFINITIONS_DIR;
+use bongos_project_repo_model::layout::{
+    DEFINITIONS_DIR, GITHUB_DIR, HOSTED_WORKFLOW_PREFIX, HOSTED_WORKFLOW_SUFFIX, LANES_TABLE_FILE,
+};
 use bongos_supervision_model::protected::{
     PROJECT_ADDITIONS_FILE, ProtectedRule, ProtectedSection, baked_in,
 };
@@ -27,7 +43,7 @@ use bongos_unattended_model::edit_match::EditKeys;
 use bongos_unattended_model::policy::{Action, Match, Mode, Rule};
 use bongos_workflow::tool_policy::{ExtraPolicyRules, ExtraRuleSource, PolicyRun};
 use bongos_workflow_model::record::StartedBy;
-use gpui::App;
+use gpui::{App, Global};
 
 /// The node of a heal run that edits.
 pub const FIX_NODE: &str = "fix";
@@ -46,18 +62,90 @@ pub const REPO_CONFIG_MESSAGE: &str =
 pub const PROTECTED_MESSAGE: &str = "caps are in the protected section; file a proposal instead";
 /// The source the guard's rules are shown with.
 pub const GUARD_SOURCE: &str = "supervision";
+/// The rule that refuses a repair run's edit of the protected section.
+pub const REPAIR_PROTECTED: &str = "repair-protected";
+/// What `repair-protected` tells the agent.
+pub const REPAIR_PROTECTED_MESSAGE: &str =
+    "the protected section is outside what a repair may edit; file a proposal instead";
+/// The rule that refuses a repair run's edit of the hosted lanes' declarations.
+pub const REPAIR_HOSTED_DECLARATIONS: &str = "repair-hosted-declarations";
+/// What `repair-hosted-declarations` tells the agent.
+pub const HOSTED_DECLARATIONS_MESSAGE: &str = "hosted lane declarations (definitions/github, the generated .github/workflows/bongos-*.yml files, the lane table's runner keys) are outside what a repair may edit; file a proposal instead";
+/// The key paths of the lane table that `repair-hosted-declarations` keeps: every lane kind's
+/// `runner`.
+pub const LANE_RUNNER_KEYS: [&str; 1] = ["kind.*.runner"];
 
-/// The [`ExtraRuleSource`] of heal runs.
+/// The paths, from the working copy, `repair-hosted-declarations` refuses: the hosted lanes'
+/// settings folder under `definitions/` and the generated workflows directly in
+/// `.github/workflows/` (`*` stays inside one path segment).
+pub fn hosted_declaration_globs() -> [String; 3] {
+    [
+        format!("{DEFINITIONS_DIR}/{GITHUB_DIR}"),
+        format!("{DEFINITIONS_DIR}/{GITHUB_DIR}/**"),
+        format!("{HOSTED_WORKFLOW_PREFIX}*{HOSTED_WORKFLOW_SUFFIX}"),
+    ]
+}
+
+/// What a run's claimed queue item says about the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepairClaim {
+    /// The run claims no queue item.
+    NoClaim,
+    /// The run claims an item that is not a repair.
+    Plain,
+    /// The run claims a repair item.
+    Repair,
+    /// The run's claim cannot be read; treated as a repair (fail closed).
+    Unreadable,
+}
+
+impl RepairClaim {
+    /// Whether the repair rules apply to a run with this claim.
+    pub fn is_guarded(self) -> bool {
+        matches!(self, Self::Repair | Self::Unreadable)
+    }
+}
+
+/// Reads the claim of a run by its id; implemented by the host that owns the queues.
+pub trait RepairClaims {
+    fn claim_of(&self, run_id: &str, cx: &App) -> RepairClaim;
+}
+
+/// The registered [`RepairClaims`] the guard asks; none registered means no run is a repair.
+pub struct RepairClaimSource(Rc<dyn RepairClaims>);
+
+impl Global for RepairClaimSource {}
+
+impl RepairClaimSource {
+    /// Makes `source` the one the guard asks, replacing any registered before.
+    pub fn register(source: Rc<dyn RepairClaims>, cx: &mut App) {
+        cx.set_global(Self(source));
+    }
+
+    /// The claim of run `run_id`: [`RepairClaim::NoClaim`] when no source is registered.
+    pub fn claim_of(run_id: &str, cx: &App) -> RepairClaim {
+        cx.try_global::<Self>()
+            .map_or(RepairClaim::NoClaim, |source| source.0.claim_of(run_id, cx))
+    }
+}
+
+/// The [`ExtraRuleSource`] of heal and repair runs.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct HealGuard;
 
 impl ExtraRuleSource for HealGuard {
-    fn rules(&self, run: &PolicyRun, node: &str, _cx: &App) -> Vec<Rule> {
-        heal_rules(run, node)
+    fn rules(&self, run: &PolicyRun, node: &str, cx: &App) -> Vec<Rule> {
+        if is_heal(run) {
+            return heal_rules(run, node);
+        }
+        repair_rules(run, node, RepairClaimSource::claim_of(&run.id, cx))
     }
 
-    fn forced_mode(&self, run: &PolicyRun, _cx: &App) -> Option<Mode> {
-        heal_mode(run)
+    fn forced_mode(&self, run: &PolicyRun, cx: &App) -> Option<Mode> {
+        if is_heal(run) {
+            return heal_mode(run);
+        }
+        repair_mode(run, RepairClaimSource::claim_of(&run.id, cx))
     }
 }
 
@@ -87,7 +175,7 @@ pub fn heal_rules(run: &PolicyRun, node: &str) -> Vec<Rule> {
         .as_deref()
         .filter(|copy| copy.is_absolute());
     vec![
-        protected_rule(copy),
+        protected_rule(copy, HEALER_PROTECTED, PROTECTED_MESSAGE),
         repo_config_rule(copy),
         outside_rule(copy),
         rule(
@@ -100,6 +188,55 @@ pub fn heal_rules(run: &PolicyRun, node: &str) -> Vec<Rule> {
             GUARD_SOURCE.to_string(),
         ),
     ]
+}
+
+/// The mode a repair run (a run the healer did not start, whose claim is a repair or cannot be
+/// read) is forced into: `enforce`; no other run is forced here.
+pub fn repair_mode(run: &PolicyRun, claim: RepairClaim) -> Option<Mode> {
+    (!is_heal(run) && claim.is_guarded()).then_some(Mode::Enforce)
+}
+
+/// The rules the guard adds to node `node` of a run the healer did not start whose claim is
+/// `claim`: `repair-protected` and `repair-hosted-declarations` on every node of a repair run
+/// (or one whose claim cannot be read), none otherwise. A heal run keeps only [`heal_rules`].
+pub fn repair_rules(run: &PolicyRun, _node: &str, claim: RepairClaim) -> Vec<Rule> {
+    if is_heal(run) || !claim.is_guarded() {
+        return Vec::new();
+    }
+    let copy = run
+        .working_copy
+        .as_deref()
+        .filter(|copy| copy.is_absolute());
+    vec![
+        protected_rule(copy, REPAIR_PROTECTED, REPAIR_PROTECTED_MESSAGE),
+        hosted_declarations_rule(copy),
+    ]
+}
+
+/// `repair-hosted-declarations`: the hosted lanes' settings and generated workflows, and every
+/// lane kind's `runner` in the lane table, under each form of the copy.
+fn hosted_declarations_rule(copy: Option<&Path>) -> Rule {
+    let matcher = match copy {
+        Some(copy) => {
+            let forms = copy_forms(copy);
+            Match {
+                edit_paths: anchored(&forms, &hosted_declaration_globs()),
+                edit_keys: vec![EditKeys {
+                    files: anchored(&forms, &[format!("{DEFINITIONS_DIR}/{LANES_TABLE_FILE}")]),
+                    keys: LANE_RUNNER_KEYS.map(str::to_string).to_vec(),
+                    why: "runner: a lane kind's runner makes it hosted".to_string(),
+                }],
+                ..Match::default()
+            }
+        }
+        None => every_edit(),
+    };
+    rule(
+        REPAIR_HOSTED_DECLARATIONS,
+        matcher,
+        HOSTED_DECLARATIONS_MESSAGE.to_string(),
+        GUARD_SOURCE.to_string(),
+    )
 }
 
 fn rule(id: &str, matcher: Match, message: String, source: String) -> Rule {
@@ -162,13 +299,15 @@ fn section(anchors: &[PathBuf]) -> ProtectedSection {
     ProtectedSection::new(additions.as_deref()).unwrap_or_else(|_| baked_in())
 }
 
-/// `healer-protected`: the protected section's files and keys under the working copy.
-fn protected_rule(copy: Option<&Path>) -> Rule {
+/// `healer-protected` or `repair-protected` (rule `id` telling the agent `message`): the protected
+/// section's files and keys under the working copy.
+fn protected_rule(copy: Option<&Path>, id: &str, message: &str) -> Rule {
+    let rule_id = id;
     let Some(copy) = copy else {
         return rule(
-            HEALER_PROTECTED,
+            rule_id,
             every_edit(),
-            PROTECTED_MESSAGE.to_string(),
+            message.to_string(),
             format!("{GUARD_SOURCE}: the protected section (no working copy is known)"),
         );
     };
@@ -199,9 +338,9 @@ fn protected_rule(copy: Option<&Path>) -> Rule {
         }
     }
     rule(
-        HEALER_PROTECTED,
+        rule_id,
         matcher,
-        PROTECTED_MESSAGE.to_string(),
+        message.to_string(),
         format!("{GUARD_SOURCE}: the protected section ({})", ids.join(", ")),
     )
 }
