@@ -167,9 +167,32 @@ impl BufferKind for ChatBuffer {
     }
 
     fn restore_record(&self, _cx: &App) -> Option<RestoreRecord> {
-        // Chats come back through the Chats list and `chat: open`, which resume them.
-        None
+        Some(RestoreRecord::Chat {
+            chat_id: self.chat_id.clone(),
+        })
     }
+}
+
+/// Registers how chat buffers come back at the next start: see [`restore_chat`].
+pub(crate) fn register_restorer(cx: &mut App) {
+    live::register_restorer("chat", restore_chat, cx);
+}
+
+/// Brings a chat buffer back hidden and ended: its process ended with the last run, so the
+/// runtime has no live chat for it until `chat: open` or the Chats list resumes it, which then
+/// shows this buffer. The chat's record may not be indexed yet this early in the start, so the
+/// buffer is registered by id either way and takes its name from the record once it is.
+pub fn restore_chat(
+    record: RestoreRecord,
+    workspace: &Entity<Workspace>,
+    _window: &mut Window,
+    cx: &mut App,
+) -> gpui::Task<Result<Option<BufferId>>> {
+    let RestoreRecord::Chat { chat_id } = record else {
+        return gpui::Task::ready(Err(anyhow!("not a chat record")));
+    };
+    let project = workspace.read(cx).project().downgrade();
+    gpui::Task::ready(Ok(chat_buffer(&chat_id, Some(project), cx)))
 }
 
 /// Closes `chat_id` through the runtime, keeping its record. A chat that is not live has nothing

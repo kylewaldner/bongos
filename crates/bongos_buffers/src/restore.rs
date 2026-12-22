@@ -20,7 +20,9 @@
 //! buffer comes back empty, as scratch text is never kept. An item buffer comes back through its
 //! kind's restorer, or empty from its constructor (see [`crate::kinds::item`]); one that cannot be
 //! rebuilt (a note whose id is gone) is skipped with a log line. A surface comes back hidden in the
-//! restoring workspace (see [`bongos_buffers_core::surface::restore_surface`]). A row that does not
+//! restoring workspace (see [`bongos_buffers_core::surface::restore_surface`]). A terminal or a
+//! chat comes back through the restorer its crate registers ([`live::register_restorer`]): a
+//! terminal as a new shell in its recorded directory, a chat hidden and ended until it resumes. A row that does not
 //! parse or has an unknown kind is skipped with a warning and the others still come back. The
 //! rows come back oldest first, so the registry's recency is the saved one.
 //!
@@ -414,6 +416,8 @@ fn parse(row: StoredRow) -> Result<Parsed> {
         ) | ("scratch", RestoreRecord::Scratch { .. })
             | ("item", RestoreRecord::Item { .. })
             | (surface::SURFACE_KIND, RestoreRecord::Item { .. })
+            | ("terminal", RestoreRecord::Terminal { .. })
+            | ("chat", RestoreRecord::Chat { .. })
     );
     anyhow::ensure!(fits, "a row of unknown kind {}", row.kind);
     Ok(Parsed {
@@ -564,8 +568,13 @@ async fn restore_row(
             cx.update(|_, cx| kinds::item::register_hidden(workspace, item, cx))
                 .map_err(|error| anyhow!("{error:#}"))
         }
-        RestoreRecord::Terminal { .. } | RestoreRecord::Chat { .. } => {
-            Err(anyhow!("a {} row has no restore", parsed.kind))
+        record @ (RestoreRecord::Terminal { .. } | RestoreRecord::Chat { .. }) => {
+            let restoring = cx.update(|window, cx| {
+                let restorer = live::restorer(&parsed.kind, cx)
+                    .with_context(|| format!("no restorer for {} buffers", parsed.kind))?;
+                anyhow::Ok(restorer(record, workspace, window, cx))
+            })??;
+            restoring.await
         }
     }
 }

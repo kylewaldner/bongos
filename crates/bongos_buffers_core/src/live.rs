@@ -183,6 +183,9 @@ pub struct LiveBuffers {
     /// The number of show requests made of each pane, so a show that waited on a load runs only
     /// when no later show for its pane came first.
     show_requests: HashMap<EntityId, u64>,
+    /// How many shows moved a `Moves` buffer out of another OS window.
+    #[cfg(test)]
+    cross_window_moves: usize,
 }
 
 impl EventEmitter<LiveBuffersEvent> for LiveBuffers {}
@@ -220,6 +223,12 @@ impl LiveBuffers {
     /// The buffer's kind.
     pub fn kind(&self, id: BufferId) -> Option<Rc<dyn BufferKind>> {
         self.entries.get(&id).map(|entry| entry.kind.clone())
+    }
+
+    /// How many shows moved a `Moves` buffer out of another OS window.
+    #[cfg(test)]
+    pub(crate) fn cross_window_moves(&self) -> usize {
+        self.cross_window_moves
     }
 
     /// The strong views kept of the buffer, one per OS window.
@@ -276,6 +285,46 @@ impl LiveBuffers {
     }
 }
 
+/// Brings a buffer back at the start from its [`RestoreRecord`], hidden, in the given workspace.
+/// Resolves with the new buffer's id, or `None` when the record has nothing to bring back.
+pub type KindRestorer = Rc<
+    dyn Fn(
+        RestoreRecord,
+        &Entity<Workspace>,
+        &mut Window,
+        &mut App,
+    ) -> Task<Result<Option<BufferId>>>,
+>;
+
+/// The restorers of kinds whose crates sit above the restore, by kind name.
+#[derive(Default)]
+struct KindRestorers(HashMap<&'static str, KindRestorer>);
+
+impl Global for KindRestorers {}
+
+/// Registers how buffers of kind `kind_name` ([`BufferKind::kind_name`]) come back at the next
+/// start. Replaces a restorer registered before for that kind.
+pub fn register_restorer(
+    kind_name: &'static str,
+    restorer: impl Fn(
+        RestoreRecord,
+        &Entity<Workspace>,
+        &mut Window,
+        &mut App,
+    ) -> Task<Result<Option<BufferId>>>
+    + 'static,
+    cx: &mut App,
+) {
+    cx.default_global::<KindRestorers>()
+        .0
+        .insert(kind_name, Rc::new(restorer));
+}
+
+/// The restorer registered for kind `kind_name`.
+pub fn restorer(kind_name: &str, cx: &App) -> Option<KindRestorer> {
+    cx.try_global::<KindRestorers>()?.0.get(kind_name).cloned()
+}
+
 /// Installs the registry and the hidden dirty items hook, follows window closes and keeps the
 /// hide hook in step with `buffers.enabled`.
 pub fn init(cx: &mut App) {
@@ -289,6 +338,8 @@ pub fn init(cx: &mut App) {
         hook_installed: false,
         killing: HashMap::new(),
         show_requests: HashMap::new(),
+        #[cfg(test)]
+        cross_window_moves: 0,
     });
     cx.set_global(GlobalLiveBuffers(registry));
     cx.on_window_closed(|cx, window_id| window_closed(window_id, cx))
@@ -616,7 +667,19 @@ pub fn show(
         return;
     }
     let window_id = window_handle.window_id();
-    let (kind, held, older) = {
+    let Some(kind) = registry.read(cx).kind(id) else {
+        echo(workspace, NO_SUCH_BUFFER, cx);
+        return;
+    };
+    let rule = kind.show_rule();
+    // A `Moves` buffer has one view in the app: the views of other OS windows go before this
+    // window's view is made or added, in this same turn.
+    let left = if rule == ShowRule::Moves {
+        leave_other_windows(&registry, id, window_id, cx)
+    } else {
+        Vec::new()
+    };
+    let (held, older) = {
         let this = registry.read(cx);
         let Some(entry) = this.entries.get(&id) else {
             echo(workspace, NO_SUCH_BUFFER, cx);
@@ -631,9 +694,8 @@ pub fn show(
             .filter(|older| older.window.window_id() == window_id)
             .filter_map(|older| older.item.upgrade())
             .collect();
-        (entry.kind.clone(), held, older)
+        (held, older)
     };
-    let rule = kind.show_rule();
     let shown = held
         .as_ref()
         .and_then(|(item, hint)| pane_showing(workspace, hint.as_ref(), item.item_id(), cx));
@@ -681,60 +743,141 @@ pub fn show(
         }
     };
 
-    // A `Moves` buffer is shown in one place: other windows hide their views.
-    let hide_elsewhere: Vec<(AnyWindowHandle, Entity<Pane>, EntityId)> = if rule == ShowRule::Moves
-    {
-        registry
-            .read(cx)
-            .entries
-            .get(&id)
-            .map(|entry| {
-                entry
-                    .views
-                    .iter()
-                    .filter(|view| view.window.window_id() != window_id)
-                    .filter_map(|view| {
-                        let workspace = view.workspace.upgrade()?;
-                        let pane =
-                            pane_showing(&workspace, view.pane.as_ref(), view.item.item_id(), cx)?;
-                        Some((view.window, pane, view.item.item_id()))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-
     watch_pane(&registry, pane, cx);
     let workspace_weak = workspace.downgrade();
     let pane_weak = pane.downgrade();
     registry.update(cx, |this, cx| {
         this.set_held(id, window_handle, workspace_weak, Some(pane_weak), item);
+        this.touch(id);
+        cx.emit(LiveBuffersEvent::Changed(id));
+    });
+    touched_panes.extend(left.iter().map(|left| left.pane.clone()));
+    note_active(&registry, &touched_panes, cx);
+    for left in left {
+        fill_left_pane(&registry, id, left, cx);
+    }
+}
+
+/// A pane of another OS window that a `Moves` buffer's view left.
+struct LeftPane {
+    window: AnyWindowHandle,
+    workspace: Entity<Workspace>,
+    pane: Entity<Pane>,
+}
+
+/// Removes the views of `Moves` buffer `id` from the panes of OS windows other than `window_id`,
+/// then drops them, and returns the panes they left. With one OS window there is nothing to do.
+fn leave_other_windows(
+    registry: &Entity<LiveBuffers>,
+    id: BufferId,
+    window_id: WindowId,
+    cx: &mut App,
+) -> Vec<LeftPane> {
+    let (shown, any_other): (Vec<(LeftPane, EntityId)>, bool) = {
+        let this = registry.read(cx);
+        let Some(entry) = this.entries.get(&id) else {
+            return Vec::new();
+        };
+        let any_other = entry
+            .views
+            .iter()
+            .map(|view| view.window)
+            .chain(entry.older_views.iter().map(|older| older.window))
+            .any(|window| window.window_id() != window_id);
+        let shown = entry
+            .views
+            .iter()
+            .filter(|view| view.window.window_id() != window_id)
+            .filter_map(|view| {
+                let workspace = view.workspace.upgrade()?;
+                let pane = pane_showing(&workspace, view.pane.as_ref(), view.item.item_id(), cx)?;
+                Some((
+                    LeftPane {
+                        window: view.window,
+                        workspace,
+                        pane,
+                    },
+                    view.item.item_id(),
+                ))
+            })
+            .collect();
+        (shown, any_other)
+    };
+    if !any_other {
+        return Vec::new();
+    }
+    registry.update(cx, |this, _| {
+        #[cfg(test)]
+        {
+            this.cross_window_moves += 1;
+        }
+        // Marked hidden first, so the removals below are not taken for hides.
         if let Some(entry) = this.entries.get_mut(&id) {
             for view in &mut entry.views {
-                if hide_elsewhere
-                    .iter()
-                    .any(|(window, _, _)| window.window_id() == view.window.window_id())
-                {
+                if view.window.window_id() != window_id {
                     view.pane = None;
                 }
             }
         }
-        this.touch(id);
-        cx.emit(LiveBuffersEvent::Changed(id));
     });
-    for (other_window, other_pane, item_id) in hide_elsewhere {
-        other_window
+    for (left, item_id) in &shown {
+        left.window
             .update(cx, |_, window, cx| {
-                other_pane.update(cx, |other_pane, cx| {
-                    other_pane.remove_item(item_id, false, false, window, cx)
+                left.pane.update(cx, |pane, cx| {
+                    pane.remove_item(*item_id, false, false, window, cx)
                 })
             })
             .ok();
-        touched_panes.push(other_pane);
     }
-    note_active(&registry, &touched_panes, cx);
+    let dropped = registry.update(cx, |this, _| {
+        let entry = this.entries.get_mut(&id)?;
+        entry
+            .older_views
+            .retain(|older| older.window.window_id() == window_id);
+        let (gone, kept): (Vec<HeldView>, Vec<HeldView>) = entry
+            .views
+            .drain(..)
+            .partition(|view| view.window.window_id() != window_id);
+        entry.views = kept;
+        Some(gone)
+    });
+    // The old views are dropped here, after the registry update and before the new view exists.
+    drop(dropped);
+    shown.into_iter().map(|(left, _)| left).collect()
+}
+
+/// Fills a pane a `Moves` buffer `moved` left without tabs, while `buffers.enabled` is on: with
+/// the most recent other buffer no pane of its OS window shows (one shown elsewhere only when it
+/// can be shown twice, so it is not pulled out of another window), else the empty window
+/// fallback.
+fn fill_left_pane(registry: &Entity<LiveBuffers>, moved: BufferId, left: LeftPane, cx: &mut App) {
+    if !enabled(cx) || left.pane.read(cx).items_len() > 0 {
+        return;
+    }
+    let other = list(cx).into_iter().find(|row| {
+        row.id != moved
+            && !row.shown_in.contains(&left.window)
+            && (row.shown_in.is_empty()
+                || registry
+                    .read(cx)
+                    .kind(row.id)
+                    .is_some_and(|kind| kind.show_rule() == ShowRule::Twice))
+    });
+    match other {
+        Some(row) => {
+            left.window
+                .update(cx, |_, window, cx| {
+                    show(row.id, &left.workspace, &left.pane, window, cx)
+                })
+                .ok();
+        }
+        None => run_empty_window_fallback(
+            registry,
+            &left.pane,
+            Some((left.window, left.workspace.downgrade())),
+            cx,
+        ),
+    }
 }
 
 fn activate_in(pane: &Entity<Pane>, item: &dyn ItemHandle, window: &mut Window, cx: &mut App) {
