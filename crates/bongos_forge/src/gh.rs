@@ -13,8 +13,9 @@ use base64::Engine as _;
 use serde::Deserialize;
 
 use crate::{
-    CallOptions, FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo,
-    RepoRef, RunInfo, SecretScope, WorkflowInfo, WorkflowState, classify,
+    ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError,
+    JobInfo, PrInfo, PrRequest, PrState, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions,
+    WorkflowInfo, WorkflowState, classify,
 };
 
 const PR_FIELDS: &str = "number,url,state,headRefName";
@@ -213,6 +214,49 @@ pub fn file_view_args(repo: &RepoRef, path: &str, git_ref: &str) -> Vec<String> 
             encode(path),
             encode(git_ref)
         ),
+    ]
+}
+
+pub fn environment_view_args(repo: &RepoRef, environment: &str) -> Vec<String> {
+    vec![
+        s("api"),
+        format!("repos/{repo}/environments/{}", encode(environment)),
+    ]
+}
+
+pub fn environment_secret_names_args(repo: &RepoRef, environment: &str) -> Vec<String> {
+    secret_names_args(repo, &SecretScope::Environment(s(environment)))
+}
+
+pub fn repo_organization_secret_names_args(repo: &RepoRef) -> Vec<String> {
+    vec![
+        s("api"),
+        format!("repos/{repo}/actions/organization-secrets"),
+    ]
+}
+
+pub fn branch_required_checks_args(repo: &RepoRef, branch: &str) -> Vec<String> {
+    vec![
+        s("api"),
+        format!("repos/{repo}/branches/{}/protection", encode(branch)),
+    ]
+}
+
+pub fn branch_rules_args(repo: &RepoRef, branch: &str) -> Vec<String> {
+    vec![
+        s("api"),
+        format!("repos/{repo}/rules/branches/{}", encode(branch)),
+    ]
+}
+
+pub fn actions_permissions_args(repo: &RepoRef) -> Vec<String> {
+    vec![s("api"), format!("repos/{repo}/actions/permissions")]
+}
+
+pub fn selected_actions_args(repo: &RepoRef) -> Vec<String> {
+    vec![
+        s("api"),
+        format!("repos/{repo}/actions/permissions/selected-actions"),
     ]
 }
 
@@ -487,6 +531,70 @@ struct RawName {
     name: String,
 }
 
+#[derive(Deserialize)]
+struct RawEnvironment {
+    #[serde(default)]
+    protection_rules: Vec<RawProtectionRule>,
+}
+
+#[derive(Deserialize)]
+struct RawProtectionRule {
+    #[serde(rename = "type", default)]
+    kind: String,
+    #[serde(default)]
+    wait_timer: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct RawOrgSecrets {
+    #[serde(default)]
+    secrets: Vec<RawName>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawProtection {
+    #[serde(default)]
+    required_status_checks: Option<RawStatusChecks>,
+}
+
+#[derive(Deserialize, Default)]
+struct RawStatusChecks {
+    #[serde(default)]
+    contexts: Vec<String>,
+    #[serde(default)]
+    checks: Vec<RawCheck>,
+}
+
+#[derive(Deserialize)]
+struct RawCheck {
+    context: String,
+}
+
+#[derive(Deserialize)]
+struct RawRule {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    ruleset_id: Option<u64>,
+}
+
+#[derive(Deserialize)]
+struct RawActionsPermissions {
+    enabled: bool,
+    #[serde(default)]
+    allowed_actions: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawSelectedActions {
+    #[serde(default)]
+    github_owned_allowed: bool,
+    #[serde(default)]
+    verified_allowed: bool,
+    #[serde(default)]
+    patterns_allowed: Vec<String>,
+}
+
 /// The number at the end of a pull request URL, as `gh pr create` prints it.
 fn pr_number_from_output(output: &str) -> Option<u64> {
     output
@@ -708,5 +816,114 @@ impl Forge for GhForge {
         let text = String::from_utf8(bytes)
             .map_err(|_| ForgeError::Other("file is not valid UTF-8 text".into()))?;
         Ok(FileContent { text, sha: raw.sha })
+    }
+
+    fn environment_view(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        environment: &str,
+    ) -> Result<EnvironmentInfo, ForgeError> {
+        match self.json::<RawEnvironment>(opts, &environment_view_args(repo, environment)) {
+            Ok(raw) => Ok(EnvironmentInfo {
+                exists: true,
+                wait_timer: raw
+                    .protection_rules
+                    .into_iter()
+                    .find(|rule| rule.kind == "wait_timer")
+                    .and_then(|rule| rule.wait_timer),
+            }),
+            Err(ForgeError::NotFound) => Ok(EnvironmentInfo {
+                exists: false,
+                wait_timer: None,
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    fn environment_secret_names(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        environment: &str,
+    ) -> Result<Vec<String>, ForgeError> {
+        let raw: Vec<RawName> =
+            self.json(opts, &environment_secret_names_args(repo, environment))?;
+        Ok(raw.into_iter().map(|item| item.name).collect())
+    }
+
+    fn repo_organization_secret_names(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+    ) -> Result<Vec<String>, ForgeError> {
+        let raw: RawOrgSecrets = self.json(opts, &repo_organization_secret_names_args(repo))?;
+        Ok(raw.secrets.into_iter().map(|item| item.name).collect())
+    }
+
+    fn branch_required_checks(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        branch: &str,
+    ) -> Result<Vec<String>, ForgeError> {
+        let raw: RawProtection = match self.json(opts, &branch_required_checks_args(repo, branch)) {
+            Ok(raw) => raw,
+            Err(ForgeError::NotFound) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
+        let checks = raw.required_status_checks.unwrap_or_default();
+        let mut out: Vec<String> = Vec::new();
+        for context in checks
+            .contexts
+            .into_iter()
+            .chain(checks.checks.into_iter().map(|check| check.context))
+        {
+            if !out.contains(&context) {
+                out.push(context);
+            }
+        }
+        Ok(out)
+    }
+
+    fn branch_rules(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        branch: &str,
+    ) -> Result<Vec<BranchRule>, ForgeError> {
+        let raw: Vec<RawRule> = self.json(opts, &branch_rules_args(repo, branch))?;
+        Ok(raw
+            .into_iter()
+            .map(|rule| BranchRule {
+                kind: rule.kind,
+                ruleset_id: rule.ruleset_id,
+            })
+            .collect())
+    }
+
+    fn actions_permissions(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+    ) -> Result<ActionsPermissions, ForgeError> {
+        let raw: RawActionsPermissions = self.json(opts, &actions_permissions_args(repo))?;
+        Ok(ActionsPermissions {
+            enabled: raw.enabled,
+            allowed_actions: raw.allowed_actions,
+        })
+    }
+
+    fn selected_actions(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+    ) -> Result<SelectedActions, ForgeError> {
+        let raw: RawSelectedActions = self.json(opts, &selected_actions_args(repo))?;
+        Ok(SelectedActions {
+            github_owned_allowed: raw.github_owned_allowed,
+            verified_allowed: raw.verified_allowed,
+            patterns_allowed: raw.patterns_allowed,
+        })
     }
 }
