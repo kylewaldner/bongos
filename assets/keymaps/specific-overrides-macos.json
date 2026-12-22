@@ -201,14 +201,14 @@
     },
   },
   {
-    "context": "WorkPanel",
+    "context": "major_mode == work-mode",
     "bindings": {
       "tab": "work::ToggleRow",
       "^": "work::Up",
     },
   },
   {
-    "context": "RunsPanel",
+    "context": "major_mode == runs-mode",
     "bindings": {
       "enter": "workflow::OpenLogs",
       "a": "workflow::Approve",
