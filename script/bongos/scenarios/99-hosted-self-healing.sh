@@ -17,20 +17,13 @@
 #   2. on: with `[self_healing] enabled = true` and `[approvals] unattended = true` pushed as a
 #      person's commit, a second failing task files an item of the fix queue: one stop, linked before
 #      the task as stopped, naming the run, workflow, reason and class, and the run's evidence is
-#      pushed (`hosted/evidence-<run>`); the task's record stays kept halted. The watcher that sees
-#      the halted run files its alert in the same queue.
+#      pushed (`hosted/evidence-<run>`); the task's record stays kept halted, held by the item. The
+#      watcher that sees the halted run files the same stop, so it folds into that item (two stops).
 #   3. evidence: another runner (a home of its own) reads the evidence with `github evidence <run>`;
 #      the record holds none of the secrets of the job, and with the workflow host named it holds
 #      neither the project repository's name nor the code repository's key, slug or name, while the
 #      ordinary word that holds the key (apply) is as written.
 # Not shown, because this build cannot drive it:
-# - a halt trigger with the run's fields: the pool-references check refuses `run.*` sources
-#   (crates/bongos_pools/src/references.rs `check_trigger_sources`), so a project that declares one cannot
-#   be handed over;
-# - a task held by its fix item, released on settle and retaken: the give-back of a halted job finds the
-#   claim already kept halted by the lane ("no claim to release"), so the task's record never gets
-#   `held_by` and closing the item has nothing to release;
-# - two stops folding (a halt files the alert row's item, whose signature differs from the give-back's);
 # - a definition failure healing before exit, a repair of a repair, a secret stop, and the unattended
 #   approvals (a landing, gates, Slack posts, questions): no runner of this scenario reaches them.
 # The scenario leaves the app quit and restores settings.json.
@@ -344,11 +337,12 @@ reason = "could not apply the note"
 kind = "failure"
 reason = "merge conflict needs a hand"
 TOML
-  cat >"$SEED/definitions/workflows/fake-job/job.py" <<'PY'
+  cat >"$SEED/definitions/workflows/fake-job/job.py" <<PY
 import json
 import os
 import subprocess
 import time
+import tomllib
 
 with open(os.environ["BONGOS_STATE"]) as state_file:
     goal = json.load(state_file)["inputs"].get("goal", "")
@@ -358,9 +352,19 @@ with open("note.txt", "w") as note:
 for args in (["add", "note.txt"], ["-c", "user.name=bongos", "-c", "user.email=bongos@example.invalid",
                                    "commit", "-qm", goal]):
     subprocess.run(["git"] + args, capture_output=True)
-# Work that lasts: the host publishes the live run's progress on its first tick, and a run that
-# ended inside that tick would meet its give-back at the same shared record.
-time.sleep(6)
+# Work that lasts until the host published the live run's progress (its first tick writes a
+# progress table into the lane's record): a run that ended inside that tick would meet its
+# give-back at the same shared record. The deadline only guards against a hang.
+lane_ref = "$STATE/lane/$ENGINE_ID/build-1:record.toml"
+deadline = time.monotonic() + 120
+while time.monotonic() < deadline:
+    shown = subprocess.run(["git", "-C", "$BARE", "show", lane_ref], capture_output=True, text=True)
+    if shown.returncode == 0:
+        body = tomllib.loads(shown.stdout).get("body", "")
+        claim = tomllib.loads(body) if isinstance(body, str) else body
+        if isinstance(claim.get("progress"), dict):
+            break
+    time.sleep(0.2)
 with open(os.environ["BONGOS_RESULT"], "w") as out:
     json.dump({"result": "fail" if goal.startswith("Fail") else "ok"}, out)
 PY
@@ -553,23 +557,26 @@ push_edit "turn self-healing and unattended approvals on and add a second failin
 job "$HOME_ON" 9902 "$RUN/checkout-99-on"
 FACTS=$(task_facts "$TASK_TWO")
 case "$FACTS" in
-  "released halted "*) ;;
-  *) fail "the second task's record is not kept halted: $FACTS ($(cat "$RUN/job-99-9902.out"))" ;;
+  "released halted fixes#"*) ;;
+  *) fail "the second task's record is not kept halted and held by its fix item: $FACTS ($(cat "$RUN/job-99-9902.out"))" ;;
 esac
 ITEM=$(queue_facts "$TASK_TWO")
 [ "$(printf '%s\n' "$ITEM" | grep -c .)" = 1 ] || fail "the fix queue does not hold exactly one item naming the second task: $(queue_facts)"
 case "$ITEM" in
-  "fixes#"*" open 1 $TASK_TWO "*" stopped hosted/evidence-"*) ;;
-  *) fail "the item is not an open item of one stop naming the second task, linked before it as stopped, with evidence: $ITEM ($(queue_facts))" ;;
+  "fixes#"*" open 2 $TASK_TWO "*" stopped hosted/evidence-"*) ;;
+  *) fail "the item is not an open item of two stops (the give-back's and the halt alert's) naming the second task, linked before it as stopped, with evidence: $ITEM ($(queue_facts))" ;;
 esac
 EVIDENCE=$(evidence_refs)
 [ "$(printf '%s\n' "$EVIDENCE" | grep -c .)" = 1 ] || fail "there is not exactly one evidence record: $EVIDENCE"
 read -r ITEM_REF _ _ _ RUN_OF_STOP _ ITEM_EVIDENCE <<<"$ITEM"
 [ "$EVIDENCE" = "hosted/evidence-$RUN_OF_STOP" ] && [ "$ITEM_EVIDENCE" = "$EVIDENCE" ] || fail "the evidence record $EVIDENCE is not the item's run ($RUN_OF_STOP): $ITEM"
-# The watcher that sees the halted run files its alert in the fix queue too (no "needs you" item).
+# The watcher that sees the halted run files the give-back's stop, folded into the same item: no
+# item of its own.
 ALERTS=$(alert_items)
-[ -n "$ALERTS" ] || fail "no watcher alert was filed in the fix queue for the halted run: $(queue_facts)"
-say "smoke: the watcher alert of the halted run is filed in the fix queue: $(printf '%s' "$ALERTS" | tr '\n' '|')"
+[ -z "$ALERTS" ] || fail "the halt alert was filed as an item of its own: $ALERTS ($(queue_facts))"
+[ "${FACTS#released halted }" != "$FACTS" ] && [ "$(printf '%s' "$FACTS" | cut -d' ' -f3)" = "$ITEM_REF" ] ||
+  fail "the second task is not held by its fix item $ITEM_REF: $FACTS"
+say "smoke: the halt alert of the run folded into $ITEM_REF, which holds the second task: $FACTS"
 say "smoke: the stop of task two is filed as $ITEM_REF, linked before the task, with evidence $EVIDENCE: $ITEM"
 
 # ---------------------------------------------------------------------------------------------
