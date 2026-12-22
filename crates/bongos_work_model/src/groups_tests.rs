@@ -175,6 +175,109 @@ fn branch_group_of_finds_the_nearest_declaring_ancestor() {
     assert!(!is_branch_group(find(&t, "plain")));
 }
 
+mod policy_tests {
+    use crate::groups::{
+        GroupPolicy, ProjectGroupDefaults, UserGroupDefaults, policy, project_defaults,
+    };
+    use crate::*;
+
+    fn user() -> UserGroupDefaults {
+        UserGroupDefaults {
+            landing: LandingMode::Direct,
+            retries: 3,
+            behind: 50,
+        }
+    }
+
+    fn group() -> GroupBranch {
+        GroupBranch {
+            name: "topic/x".to_string(),
+            repository: None,
+            landing: None,
+            landing_retries: None,
+            update_when_behind: None,
+            design_workflow: None,
+            finish_workflow: None,
+            extra: Extra::new(),
+        }
+    }
+
+    fn project_with(table: &str) -> ProjectFile {
+        let mut project = ProjectFile::new("p");
+        project.extra = toml::from_str(table).unwrap();
+        project
+    }
+
+    #[test]
+    fn no_table_gives_empty_defaults() {
+        let defaults = project_defaults(&ProjectFile::new("p")).unwrap();
+        assert_eq!(defaults, ProjectGroupDefaults::default());
+    }
+
+    #[test]
+    fn user_values_apply_without_project_or_group_values() {
+        let resolved = policy(&group(), &ProjectGroupDefaults::default(), &user());
+        assert_eq!(
+            resolved,
+            GroupPolicy {
+                landing: LandingMode::Direct,
+                retries: 3,
+                behind: 50
+            }
+        );
+    }
+
+    #[test]
+    fn project_overrides_user_per_field() {
+        let project = project_defaults(&project_with(
+            "[task_groups]\nlanding = \"pull-request\"\nlanding_retries = 7",
+        ))
+        .unwrap();
+        let resolved = policy(&group(), &project, &user());
+        assert_eq!(resolved.landing, LandingMode::PullRequest);
+        assert_eq!(resolved.retries, 7);
+        assert_eq!(resolved.behind, 50);
+    }
+
+    #[test]
+    fn group_overrides_project_and_user() {
+        let project = project_defaults(&project_with(
+            "[task_groups]\nlanding = \"pull-request\"\nlanding_retries = 7\nupdate_when_behind = 9",
+        ))
+        .unwrap();
+        let mut own = group();
+        own.landing = Some(LandingMode::Direct);
+        own.landing_retries = Some(1);
+        assert_eq!(
+            policy(&own, &project, &user()),
+            GroupPolicy {
+                landing: LandingMode::Direct,
+                retries: 1,
+                behind: 9
+            }
+        );
+        own.update_when_behind = Some(false);
+        assert_eq!(policy(&own, &project, &user()).behind, 0);
+    }
+
+    #[test]
+    fn invalid_landing_is_an_error() {
+        let error =
+            project_defaults(&project_with("[task_groups]\nlanding = \"sideways\"")).unwrap_err();
+        assert!(error.to_string().contains("task_groups.landing"));
+        assert!(project_defaults(&project_with("[task_groups]\nlanding = 3")).is_err());
+    }
+
+    #[test]
+    fn wrong_typed_counts_are_errors() {
+        assert!(
+            project_defaults(&project_with("[task_groups]\nlanding_retries = \"many\"")).is_err()
+        );
+        assert!(project_defaults(&project_with("[task_groups]\nupdate_when_behind = -1")).is_err());
+        assert!(project_defaults(&project_with("task_groups = 5")).is_err());
+    }
+}
+
 mod record {
     use crate::Timestamp;
     use crate::groups::*;
