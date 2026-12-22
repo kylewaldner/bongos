@@ -531,6 +531,7 @@ async fn a_slack_post_interrupted_asks_on_its_next_try_even_when_allowed(cx: &mu
         },
         permit: Default::default(),
         mode: Default::default(),
+        unattended_approvals: false,
     };
     let post = &world.nodes.post;
     assert_eq!(
@@ -585,6 +586,137 @@ async fn a_slack_post_that_fails_fails_post_not_sent_and_is_not_retried(cx: &mut
     );
 }
 
+/// The start of try 1 of `key` with the run's unattended flag and its project's switch given.
+fn switch_start<'a>(
+    definition: &'a Definition,
+    state: &'a RunState,
+    key: &'a NodeKey,
+    unattended: bool,
+    unattended_approvals: bool,
+) -> BuiltinStart<'a> {
+    let mut start = attended_start(definition, state, key);
+    start.facts.unattended = unattended;
+    start.facts.started_by = Some(if unattended {
+        StartedBy::Lane
+    } else {
+        StartedBy::Person
+    });
+    start.unattended_approvals = unattended_approvals;
+    start
+}
+
+#[gpui::test]
+async fn with_unattended_approvals_on_a_post_to_a_conversation_not_allowed_fails_with_no_gate(
+    cx: &mut TestAppContext,
+) {
+    let world = world(Some(PROJECT), cx);
+    push_posted(world.fake());
+    let definition = parse(&post_only("C0REL", GREEN)).unwrap();
+    let state = RunState::default();
+    let key = NodeKey::new("post", 1);
+    let post = &world.nodes.post;
+    assert_eq!(
+        post.start_gate(&switch_start(&definition, &state, &key, true, true)),
+        None
+    );
+    assert!(
+        post.start_gate_lifted(&switch_start(&definition, &state, &key, true, true)),
+        "a gate left open when the switch turned on is lifted so the key fails at its start"
+    );
+    assert!(!post.start_gate_lifted(&switch_start(&definition, &state, &key, true, false)));
+    let failure = post
+        .start(switch_start(&definition, &state, &key, true, true))
+        .unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PostNotSent);
+    assert!(failure.detail.contains("C0REL"), "{}", failure.detail);
+    assert!(
+        failure.detail.contains("unattended approvals"),
+        "{}",
+        failure.detail
+    );
+    cx.run_until_parked();
+    assert!(posts(world.fake()).is_empty());
+    assert!(post.poll().is_empty());
+}
+
+#[gpui::test]
+async fn with_unattended_approvals_on_an_interrupted_retry_fails_with_an_accurate_detail(
+    cx: &mut TestAppContext,
+) {
+    let world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();
+    push_posted(world.fake());
+    let definition = parse(&post_only("C0REL", GREEN)).unwrap();
+    let state = RunState::default();
+    let key = NodeKey::new("post", 1);
+    let post = &world.nodes.post;
+    post.recover(RUN, std::slice::from_ref(&key));
+    let on = || switch_start(&definition, &state, &key, true, true);
+    assert_eq!(post.start_gate(&on()), None);
+    assert!(post.start_gate_lifted(&on()));
+    let failure = post.start(on()).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PostNotSent);
+    assert!(failure.detail.contains("C0REL"), "{}", failure.detail);
+    assert!(
+        failure.detail.contains("previous try"),
+        "{}",
+        failure.detail
+    );
+    assert!(
+        !failure.detail.contains("allowed list"),
+        "{}",
+        failure.detail
+    );
+    cx.run_until_parked();
+    assert!(posts(world.fake()).is_empty());
+    // With the switch off the retry still asks.
+    assert!(
+        post.start_gate(&switch_start(&definition, &state, &key, true, false))
+            .is_some()
+    );
+}
+
+#[gpui::test]
+async fn with_unattended_approvals_on_a_post_to_an_allowed_conversation_is_sent(
+    cx: &mut TestAppContext,
+) {
+    let world = world(Some(PROJECT), cx);
+    allowed::add_in(&world.fixture.dir, PROJECT, &id("C0REL"), None).unwrap();
+    push_posted(world.fake());
+    let definition = parse(&post_only("C0REL", GREEN)).unwrap();
+    let state = RunState::default();
+    let key = NodeKey::new("post", 1);
+    let post = &world.nodes.post;
+    post.start(switch_start(&definition, &state, &key, true, true))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(posts(world.fake()), [post_of(GREEN)]);
+}
+
+#[gpui::test]
+async fn with_unattended_approvals_on_an_attended_post_is_unaffected(cx: &mut TestAppContext) {
+    let world = world(Some(PROJECT), cx);
+    push_posted(world.fake());
+    let definition = parse(&post_only("C0REL", GREEN)).unwrap();
+    let state = RunState::default();
+    let key = NodeKey::new("post", 1);
+    let post = &world.nodes.post;
+    post.start(switch_start(&definition, &state, &key, false, true))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(posts(world.fake()), [post_of(GREEN)]);
+}
+
+#[gpui::test]
+async fn with_unattended_approvals_off_a_post_not_allowed_still_asks(cx: &mut TestAppContext) {
+    let world = world(Some(PROJECT), cx);
+    let definition = parse(&post_only("C0REL", GREEN)).unwrap();
+    let state = RunState::default();
+    let key = NodeKey::new("post", 1);
+    let start = switch_start(&definition, &state, &key, true, false);
+    assert!(world.nodes.post.start_gate(&start).is_some());
+}
+
 const ON: &str = r#"{ "slack": { "enabled": true } }"#;
 
 /// The start of try 1 of `key` in an attended run of `definition`.
@@ -607,6 +739,7 @@ fn attended_start<'a>(
         },
         permit: Default::default(),
         mode: Default::default(),
+        unattended_approvals: false,
     }
 }
 

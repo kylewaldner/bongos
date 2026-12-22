@@ -138,6 +138,11 @@ pub struct WorkflowEngine {
     /// Whether a node's gate reads the project's `[[gates]]` rules (`github_lanes.enabled`), set
     /// at every tick ([`crate::gate_policy`]).
     gate_policy_on: Arc<AtomicBool>,
+    /// Project id to the master commit its unattended approvals are on at.
+    unattended: crate::gate_policy::UnattendedProjects,
+    /// Project id to why every run start in it is refused, whatever started it
+    /// ([`Self::refuse_starts`]).
+    start_refusals: Arc<Mutex<BTreeMap<String, String>>>,
     /// The runs loaded from disk whose project is not known yet ([`Self::place_runs`]).
     unplaced: Arc<Mutex<BTreeSet<RunId>>>,
     /// The runs whose `runs.unsandboxed` was warned about as misread.
@@ -517,6 +522,7 @@ impl WorkflowEngine {
         let projects = RunProjects::default();
         let gate_rules = crate::gate_policy::VerifiedGateRules::new(projects.clone());
         let gate_policy_on = gate_rules.enabled();
+        let unattended = gate_rules.unattended_projects();
         lifecycle.runtime_mut().set_gate_rules(Box::new(gate_rules));
         Self {
             dirs,
@@ -525,6 +531,8 @@ impl WorkflowEngine {
             merger: git_merger(),
             projects,
             gate_policy_on,
+            unattended,
+            start_refusals: Arc::default(),
             unplaced: Arc::default(),
             misread: Arc::default(),
             lookup: ProjectLookup::default(),
@@ -541,6 +549,50 @@ impl WorkflowEngine {
             cancelling: Arc::default(),
             landing_ends: Arc::default(),
         }
+    }
+
+    /// Switches the unattended approvals of project `project_id` on at master commit `commit`
+    /// (`Some`) or off (`None`). Read at each gate that opens, so a change applies at the next one.
+    pub fn set_unattended_approvals(&self, project_id: &str, commit: Option<String>) {
+        let mut projects = self
+            .unattended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match commit {
+            Some(commit) => {
+                projects.insert(project_id.to_string(), commit);
+            }
+            None => {
+                projects.remove(project_id);
+            }
+        }
+    }
+
+    /// Refuses every run start in project `project_id`, whoever starts it (a hand start, a lane, a
+    /// trigger, the dispatcher, a landing check), with `reason`; `None` lifts the refusal.
+    pub fn refuse_starts(&self, project_id: &str, reason: Option<String>) {
+        let mut refusals = self
+            .start_refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match reason {
+            Some(reason) => {
+                refusals.insert(project_id.to_string(), reason);
+            }
+            None => {
+                refusals.remove(project_id);
+            }
+        }
+    }
+
+    /// The master commit project `project_id` has unattended approvals switched on at; `None`
+    /// while they are off.
+    pub fn unattended_approvals(&self, project_id: &str) -> Option<String> {
+        self.unattended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(project_id)
+            .cloned()
     }
 
     /// What the runner reads from the app (the [`AppRunner`]'s inputs for an engine made by
@@ -1489,6 +1541,19 @@ impl WorkflowEngine {
         let task_dirs = self.dirs_at(subject_task, request.definition_commit.clone(), cx)?;
         if let Some(repo) = &task_dirs.repo {
             self.refuse_held(repo)?;
+            let reason = self
+                .start_refusals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&repo.location().id)
+                .cloned();
+            if let Some(reason) = reason {
+                return Err(Refusal::new(
+                    RefusalKind::Held,
+                    reason,
+                    "Change the setting named above, then try again.",
+                ));
+            }
         }
         // A start that states no choice (a hand start) records the project's, whoever started it.
         if request.unattended.is_none() {

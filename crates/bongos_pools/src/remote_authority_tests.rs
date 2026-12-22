@@ -666,6 +666,7 @@ fn fix(queue: &str, seq: u64, at: &str, change: impl FnOnce(&mut Item)) -> Item 
         before: Vec::new(),
         after: Vec::new(),
         link_notes: Vec::new(),
+        healing: None,
     };
     change(&mut item);
     item
@@ -696,7 +697,11 @@ fn put_record(remote: &FakeRemote, queue: &str, items: Vec<RemoteItem>) {
     let sequence = remote.body(&key).map_or(0, |body| {
         toml::from_str::<QueueRecord>(&body).unwrap().sequence
     }) + 1;
-    let record = QueueRecord { sequence, items };
+    let record = QueueRecord {
+        sequence,
+        items,
+        ..QueueRecord::default()
+    };
     remote.put(key, &toml::to_string(&record).unwrap());
 }
 

@@ -559,6 +559,7 @@ fn fix(seq: u64, before: &[(&str, &str)], after: &[(&str, &str)]) -> bongos_pool
                 id: id.to_string(),
                 name: name.to_string(),
                 started: false,
+                stopped: false,
                 added: stamp(),
             })
             .collect()
@@ -579,6 +580,7 @@ fn fix(seq: u64, before: &[(&str, &str)], after: &[(&str, &str)]) -> bongos_pool
         before: links(before),
         after: links(after),
         link_notes: Vec::new(),
+        healing: None,
     }
 }
 
@@ -607,6 +609,105 @@ fn fixes_records(items: &[(Option<&str>, bongos_pools_model::Item)]) -> Records 
         },
     );
     records
+}
+
+// The health step's read of the fix queue: only its `Done` and `Closed` items ended, each named
+// as a held record's `held_by` names it, with the evidence its stops name.
+#[test]
+fn the_fix_queues_ended_items_are_its_done_and_closed_items_with_their_evidence() {
+    use bongos_pools_model::{Healing, ItemState, StopEntry};
+    let with = |seq: u64, state: ItemState, evidence: &[Option<&str>]| {
+        let mut item = fix(seq, &[], &[]);
+        item.state = state;
+        item.healing = (!evidence.is_empty()).then(|| Healing {
+            stops: evidence
+                .iter()
+                .map(|path| StopEntry {
+                    run: "r".to_string(),
+                    task: "t1".to_string(),
+                    at: "2026-12-21T00:00:00Z".to_string(),
+                    evidence: path.map(str::to_string),
+                })
+                .collect(),
+            ..Healing::default()
+        });
+        (None, item)
+    };
+    let records = fixes_records(&[
+        with(1, ItemState::Done, &[Some("hosted/evidence-r1"), None]),
+        with(2, ItemState::Open, &[Some("hosted/evidence-r2")]),
+        with(3, ItemState::Claimed, &[]),
+        with(4, ItemState::Closed, &[]),
+        with(5, ItemState::Exhausted, &[]),
+    ]);
+    let body = &records[&RecordKey::Queue("fixes".into())].body;
+
+    let ended = crate::github_host::ended_items_of(body).unwrap();
+
+    assert_eq!(
+        ended,
+        vec![
+            bongos_hosted::health::EndedItem {
+                name: "fixes#1".to_string(),
+                evidence: vec!["hosted/evidence-r1".to_string()],
+            },
+            bongos_hosted::health::EndedItem {
+                name: "fixes#4".to_string(),
+                evidence: Vec::new(),
+            },
+        ]
+    );
+    assert!(crate::github_host::ended_items_of("items = 3").is_err());
+}
+
+// Evidence an ended item names is not its to delete while an item of the same queue that has
+// not ended also names it.
+#[test]
+fn an_ended_items_evidence_that_an_open_item_also_names_is_kept() {
+    use bongos_pools_model::{Healing, ItemState, StopEntry};
+    let with = |seq: u64, state: ItemState, evidence: &[&str]| {
+        let mut item = fix(seq, &[], &[]);
+        item.state = state;
+        item.healing = Some(Healing {
+            stops: evidence
+                .iter()
+                .map(|path| StopEntry {
+                    run: "r".to_string(),
+                    task: "t1".to_string(),
+                    at: "2026-12-21T00:00:00Z".to_string(),
+                    evidence: Some(path.to_string()),
+                })
+                .collect(),
+            ..Healing::default()
+        });
+        (None, item)
+    };
+    let records = fixes_records(&[
+        with(
+            1,
+            ItemState::Done,
+            &["hosted/evidence-shared", "hosted/evidence-r1"],
+        ),
+        with(2, ItemState::Open, &["hosted/evidence-shared"]),
+        with(3, ItemState::Closed, &["hosted/evidence-r3"]),
+    ]);
+    let body = &records[&RecordKey::Queue("fixes".into())].body;
+
+    let ended = crate::github_host::ended_items_of(body).unwrap();
+
+    assert_eq!(
+        ended,
+        vec![
+            bongos_hosted::health::EndedItem {
+                name: "fixes#1".to_string(),
+                evidence: vec!["hosted/evidence-r1".to_string()],
+            },
+            bongos_hosted::health::EndedItem {
+                name: "fixes#3".to_string(),
+                evidence: vec!["hosted/evidence-r3".to_string()],
+            },
+        ]
+    );
 }
 
 /// The `explain` of a pass over `project` with the links of the queues `names` followed, and
@@ -1508,4 +1609,1421 @@ fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAp
             "a branch whose job is not listed links its round's run"
         );
     });
+}
+
+mod stop_facts {
+    use bongos_hosted_model::healing::StopSource;
+    use bongos_workflow_model::failure::{Failure, FailureReason};
+    use bongos_workflow_model::record::{EndState, NodeKey, RunState, StopItem};
+
+    use crate::github_host::{LastRunRead, stop_facts_of};
+
+    const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0123456789ab";
+
+    fn failed(reason: FailureReason) -> LastRunRead {
+        let failure = Failure::new(reason, Some(NodeKey::new("plan", 1)), "");
+        LastRunRead {
+            run: RUN.to_string(),
+            workflow: "ship".to_string(),
+            state: RunState {
+                ended: Some((EndState::Failed, Some(failure))),
+                ..RunState::default()
+            },
+        }
+    }
+
+    fn blocked(item: &str, reason: Option<FailureReason>) -> LastRunRead {
+        let mut last = reason.map_or_else(
+            || LastRunRead {
+                run: RUN.to_string(),
+                workflow: "ship".to_string(),
+                state: RunState::default(),
+            },
+            failed,
+        );
+        last.state.blocked.insert(
+            NodeKey::new("build", 3),
+            StopItem {
+                id: item.to_string(),
+                ..StopItem::default()
+            },
+        );
+        last
+    }
+
+    #[test]
+    fn a_definition_failure_gives_its_facts() {
+        let facts = stop_facts_of("task-1", &failed(FailureReason::NodeOutputInvalid)).unwrap();
+        assert_eq!(facts.run.as_deref(), Some(RUN));
+        assert_eq!(facts.workflow.as_deref(), Some("ship"));
+        assert_eq!(facts.task.as_deref(), Some("task-1"));
+        assert_eq!(facts.reason, "node output invalid");
+        assert_eq!(
+            facts.class,
+            FailureReason::NodeOutputInvalid.class().label()
+        );
+        assert_eq!(facts.source, StopSource::Halt);
+        assert_eq!(
+            facts.evidence.as_deref(),
+            Some(format!("hosted/evidence-{RUN}").as_str())
+        );
+        assert_eq!(facts.person_must_act(false), None);
+    }
+
+    #[test]
+    fn a_third_fix_round_gives_its_facts() {
+        let facts = stop_facts_of("task-1", &blocked("fix-rounds", None)).unwrap();
+        assert_eq!(
+            facts.source,
+            StopSource::Deferred {
+                stop_item: Some("fix-rounds".to_string())
+            }
+        );
+        assert_eq!(facts.reason, "blocked");
+        assert_eq!(facts.person_must_act(false), None);
+        assert!(facts.evidence.is_some());
+    }
+
+    #[test]
+    fn a_missing_secret_is_for_a_person() {
+        let facts = stop_facts_of("task-1", &blocked("secret", None)).unwrap();
+        assert_eq!(facts.person_must_act(false), Some("a secret or a purchase"));
+        let named = stop_facts_of("task-1", &failed(FailureReason::MissingSecret)).unwrap();
+        assert_eq!(named.person_must_act(false), Some("a secret or a purchase"));
+    }
+
+    #[test]
+    fn a_question_with_no_default_is_for_a_person() {
+        let facts = stop_facts_of("task-1", &blocked("question-with-no-default", None)).unwrap();
+        assert_eq!(
+            facts.person_must_act(false),
+            Some("an approval, a gate or a question with no default")
+        );
+    }
+
+    #[test]
+    fn a_runner_loss_gives_no_facts() {
+        for reason in [
+            FailureReason::RunnerLost,
+            FailureReason::JobTimeLimit,
+            FailureReason::UsageLimit,
+            FailureReason::Stalled,
+            FailureReason::Overrun,
+        ] {
+            assert_eq!(stop_facts_of("task-1", &failed(reason)), None, "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_did_not_stop_gives_no_facts() {
+        let last = LastRunRead {
+            run: RUN.to_string(),
+            workflow: "ship".to_string(),
+            state: RunState::default(),
+        };
+        assert_eq!(stop_facts_of("task-1", &last), None);
+    }
+}
+
+// The give-back of a halted job over this host's seams, with self-healing on or off: what the
+// released record on the remote holds.
+mod held_by_fix {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use bongos_hosted::finish::{Caller, GiveBackRequest, Held, JobOutcome, Release};
+    use bongos_hosted_model::healing::{Ending, Filed, StopFacts, StopSink};
+    use bongos_hosted_model::note::{EndClass, HostedNote};
+    use bongos_lanes_model::{LaneId, OwnerState, TaskId};
+    use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
+    use bongos_workflow_model::failure::{Failure, FailureReason};
+    use bongos_workflow_model::record::{EndState, NodeKey, RunState};
+    use gpui::TestAppContext;
+
+    use crate::github_host::{LastRunRead, give_back_over, kept_halted};
+    use crate::remote_claims::{
+        ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
+        task_key,
+    };
+    use crate::remote_claims_tests::{FakeRemote, task_claim};
+
+    const TASK: &str = "heal-t1";
+
+    fn engine() -> EngineId {
+        EngineId::new("hosted-heal-1").unwrap()
+    }
+
+    fn lane() -> LaneId {
+        LaneId::new("build", 1)
+    }
+
+    /// A fix queue that files every stop as `fixes#4`, or refuses.
+    struct Sink {
+        filed: Arc<Mutex<Vec<StopFacts>>>,
+        fails: bool,
+    }
+
+    impl StopSink for Sink {
+        fn file(&mut self, stop: &StopFacts) -> Result<Filed, String> {
+            if self.fails {
+                return Err("the fix queue cannot be reached".to_string());
+            }
+            let mut filed = self.filed.lock().unwrap();
+            filed.push(stop.clone());
+            Ok(Filed {
+                id: format!("fixes#4.{}", filed.len()),
+                item: "fixes#4".to_string(),
+                new: filed.len() == 1,
+                person: stop.person_must_act(false).is_some(),
+                stops: filed.len() as u32,
+            })
+        }
+    }
+
+    fn last_run(reason: FailureReason) -> BTreeMap<String, LastRunRead> {
+        let failure = Failure::new(reason, Some(NodeKey::new("build", 1)), "");
+        BTreeMap::from([(
+            TASK.to_string(),
+            LastRunRead {
+                run: "0193f2a4-7c1e-7b10-9f00-0123456789ab".to_string(),
+                workflow: "ship".to_string(),
+                state: RunState {
+                    ended: Some((EndState::Failed, Some(failure))),
+                    ..RunState::default()
+                },
+            },
+        )])
+    }
+
+    /// A remote where this engine's lane holds `TASK`, its record carrying `note`.
+    fn holding(note: Option<HostedNote>) -> Arc<FakeRemote> {
+        let remote = Arc::new(FakeRemote::default());
+        let task = TaskId::new(TASK.to_string());
+        let claim = TaskClaim {
+            note,
+            ..TaskClaim::owned(&engine(), &lane())
+        };
+        remote.put(task_key(&task).unwrap(), toml::to_string(&claim).unwrap());
+        let lane_claim = LaneClaim {
+            task,
+            runs_on: None,
+            progress: None,
+        };
+        remote.put(
+            lane_key(&engine(), &lane()),
+            toml::to_string(&lane_claim).unwrap(),
+        );
+        remote
+    }
+
+    fn kept() -> BTreeMap<String, KeptState> {
+        BTreeMap::from([(
+            TASK.to_string(),
+            KeptState {
+                state: OwnerState::Active,
+                prepared_commit: Some("c7".to_string()),
+                finished: Default::default(),
+                finished_todos: Default::default(),
+            },
+        )])
+    }
+
+    fn give_back(
+        remote: &Arc<FakeRemote>,
+        reason: FailureReason,
+        sink: Option<Sink>,
+        cx: &TestAppContext,
+    ) -> bongos_hosted::finish::GaveBack {
+        give_back_firing(
+            remote,
+            reason,
+            sink,
+            Box::new(bongos_hosted_model::healing::NoStopTriggers),
+            cx,
+        )
+    }
+
+    /// Triggers that record every stop they are asked to fire for.
+    struct Recording(Arc<Mutex<Vec<StopFacts>>>);
+
+    impl bongos_hosted_model::healing::StopTriggers for Recording {
+        fn fire(
+            &mut self,
+            stop: &StopFacts,
+        ) -> Result<Vec<bongos_hosted_model::healing::StopFired>, String> {
+            self.0.lock().unwrap().push(stop.clone());
+            Ok(vec![bongos_hosted_model::healing::StopFired {
+                trigger: "on-stop".to_string(),
+                item: "alerts#1".to_string(),
+                folded: false,
+            }])
+        }
+    }
+
+    fn give_back_firing(
+        remote: &Arc<FakeRemote>,
+        reason: FailureReason,
+        sink: Option<Sink>,
+        triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
+        cx: &TestAppContext,
+    ) -> bongos_hosted::finish::GaveBack {
+        let authority = RemoteAuthority {
+            engine: engine(),
+            state: remote.clone(),
+            retry: RetryPolicy {
+                max: 3,
+                base_delay: std::time::Duration::from_millis(10),
+                max_delay: std::time::Duration::from_millis(40),
+            },
+        };
+        let held = Held {
+            task: TASK.to_string(),
+            run: None,
+            this_run: true,
+            succeeded: false,
+        };
+        give_back_over(
+            authority,
+            lane(),
+            Ok(Some(held)),
+            kept(),
+            last_run(reason),
+            sink.map(|sink| Box::new(sink) as Box<dyn StopSink + Send>),
+            triggers,
+            None,
+            ExecutorWaiter::new(cx.executor()),
+            &GiveBackRequest {
+                caller: Caller::End,
+                outcome: JobOutcome::Halted,
+                pause_until: None,
+            },
+        )
+        .unwrap()
+    }
+
+    fn prev_note() -> HostedNote {
+        HostedNote {
+            attempts: 2,
+            class: EndClass::JobTimeLimit,
+            tree: "tree-a".to_string(),
+            cancels: 1,
+            held_by: None,
+            ending: None,
+        }
+    }
+
+    #[gpui::test]
+    fn a_halted_jobs_claim_is_kept_held_by_the_filed_item(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(Some(prev_note()));
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink {
+            filed: filed.clone(),
+            fails: false,
+        };
+        let done = give_back(&remote, FailureReason::NodeOutputInvalid, Some(sink), cx);
+        let item = "fixes#4".to_string();
+        assert_eq!(
+            done.released,
+            Some((TASK.to_string(), Release::HeldByFix { item: item.clone() }))
+        );
+        assert_eq!(filed.lock().unwrap().len(), 1);
+        let record = task_claim(&remote, TASK).unwrap();
+        assert_eq!(record.owner(), None);
+        assert_eq!(record.kept(), Some(kept_halted(kept().get(TASK))));
+        assert_eq!(record.kept().unwrap().state, OwnerState::Halted);
+        let note = record.note.unwrap();
+        assert_eq!(note.held_by, Some(item.clone()));
+        assert_eq!(note.ending, Some(Ending::FixQueued { item }));
+        assert_eq!(
+            (note.attempts, note.class, note.tree.as_str(), note.cancels),
+            (2, EndClass::JobTimeLimit, "tree-a", 1),
+            "the record's own note, as it held"
+        );
+        let task = TaskId::new(TASK.to_string());
+        assert_eq!(ClaimNotes::held_by(&engine(), &task), None, "forgotten");
+        assert!(done.text().contains("fix queued: fixes#4"));
+    }
+
+    #[gpui::test]
+    fn a_person_only_stop_holds_the_claim_by_its_marked_item(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(None);
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink {
+            filed: filed.clone(),
+            fails: false,
+        };
+        let done = give_back(&remote, FailureReason::MissingSecret, Some(sink), cx);
+        assert!(filed.lock().unwrap()[0].person_must_act(false).is_some());
+        assert!(matches!(
+            done.released,
+            Some((_, Release::HeldByFix { .. }))
+        ));
+        let record = task_claim(&remote, TASK).unwrap();
+        assert_eq!(record.owner(), None);
+        let note = record.note.unwrap();
+        assert_eq!(note.held_by.as_deref(), Some("fixes#4"));
+        assert_eq!(note.attempts, 0, "no note before: no tries counted");
+    }
+
+    #[gpui::test]
+    fn a_sink_error_or_self_healing_off_keeps_todays_halted_claim(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        for sink in [
+            Some(Sink {
+                filed: Arc::default(),
+                fails: true,
+            }),
+            None,
+        ] {
+            let off = sink.is_none();
+            let remote = holding(Some(prev_note()));
+            let done = give_back(&remote, FailureReason::NodeOutputInvalid, sink, cx);
+            assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+            let record = task_claim(&remote, TASK).unwrap();
+            assert_eq!(record.owner(), None);
+            assert_eq!(record.kept().unwrap().state, OwnerState::Halted);
+            assert_eq!(record.note, None, "as today, the note is cleared");
+            assert_eq!(
+                done.notes.iter().any(|note| note.contains("not filed")),
+                !off,
+                "{:?}",
+                done.notes
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_halt_fires_the_stop_triggers_with_self_healing_on_or_off(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        for sink in [
+            Some(Sink {
+                filed: Arc::default(),
+                fails: false,
+            }),
+            None,
+        ] {
+            let remote = holding(None);
+            let fired = Arc::new(Mutex::new(Vec::new()));
+            let done = give_back_firing(
+                &remote,
+                FailureReason::NodeOutputInvalid,
+                sink,
+                Box::new(Recording(fired.clone())),
+                cx,
+            );
+            let fired = fired.lock().unwrap();
+            assert_eq!(fired.len(), 1, "fired once");
+            assert_eq!(fired[0].task.as_deref(), Some(TASK));
+            assert!(done.notes.iter().any(|note| note.contains("alerts#1")));
+        }
+    }
+
+    #[gpui::test]
+    fn an_automatic_end_fires_no_stop_trigger(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(None);
+        let fired = Arc::new(Mutex::new(Vec::new()));
+        give_back_firing(
+            &remote,
+            FailureReason::RunnerLost,
+            None,
+            Box::new(Recording(fired.clone())),
+            cx,
+        );
+        assert!(fired.lock().unwrap().is_empty());
+    }
+
+    #[gpui::test]
+    fn an_automatic_end_files_nothing(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(None);
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink {
+            filed: filed.clone(),
+            fails: false,
+        };
+        let done = give_back(&remote, FailureReason::RunnerLost, Some(sink), cx);
+        assert!(filed.lock().unwrap().is_empty());
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    }
+}
+
+// The health step's release of a task held by a settled fix, over the remote's own records.
+mod host_release {
+    use std::sync::Arc;
+
+    use bongos_hosted::health::HealthSeams as _;
+    use bongos_lanes_model::OwnerState;
+    use bongos_project_repo_model::authority::RetryPolicy;
+    use gpui::TestAppContext;
+
+    use crate::github_host::HostHealth;
+    use crate::remote_claims::ClaimNotes;
+    use crate::remote_claims_tests::{FakeRemote, held_halted, task_claim};
+
+    fn health(remote: &Arc<FakeRemote>, cx: &TestAppContext) -> HostHealth {
+        HostHealth {
+            state: remote.clone(),
+            locks: None,
+            targets: Default::default(),
+            project: "p".to_string(),
+            unattended_approvals: false,
+            sink: None,
+            retry: RetryPolicy {
+                max: 3,
+                base_delay: std::time::Duration::from_millis(10),
+                max_delay: std::time::Duration::from_millis(40),
+            },
+            executor: cx.executor(),
+        }
+    }
+
+    #[gpui::test]
+    fn release_held_frees_only_a_halted_task_held_by_that_item(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = Arc::new(FakeRemote::default());
+        let before = held_halted(&remote, "t1", Some("fixes#1"));
+        let mut health = health(&remote, cx);
+
+        // Another item's release, and a task with no record, leave the record as it is.
+        assert_eq!(health.release_held("t1", "fixes#2"), Ok(false));
+        assert_eq!(health.release_held("nobody", "fixes#1"), Ok(false));
+        let kept = task_claim(&remote, "t1").unwrap();
+        assert_eq!(kept.note, before.note);
+        assert_eq!(kept.kept().unwrap().state, OwnerState::Halted);
+
+        assert_eq!(health.release_held("t1", "fixes#1"), Ok(true));
+        let released = task_claim(&remote, "t1").unwrap();
+        assert_eq!(released.state, None, "no kept halted state");
+        let note = released.note.clone().unwrap();
+        assert_eq!((note.held_by, note.attempts), (None, 0));
+        assert_eq!(released.result, before.result, "the result is kept");
+
+        // Released already: nothing is held by the item any more.
+        assert_eq!(health.release_held("t1", "fixes#1"), Ok(false));
+    }
+}
+
+// The evidence of a hosted run: written at the tick's interval by the caller's clock, only with
+// self-healing on and a run to write of, by one swap of its own key, and once more at the
+// give-back before the claim's release.
+mod evidence_writes {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use bongos_hosted::evidence::{Scrub, evidence_name};
+    use bongos_hosted::finish::{Caller, GiveBackRequest, Held, JobOutcome, Release};
+    use bongos_hosted::progress::WriteResult;
+    use bongos_hosted_model::plan::{HostedPlan, PlanRepository};
+    use bongos_hosted_model::{HostedSettings, JOB_TOKEN, SelfHealing, Tokens};
+    use bongos_lanes_model::{LaneId, OwnerState, TaskId};
+    use bongos_project_repo::RetryWaiter;
+    use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy};
+    use bongos_workflow_model::failure::{Failure, FailureReason};
+    use bongos_workflow_model::record::{EndState, NodeKey, RunState};
+    use gpui::{Task, TestAppContext};
+    use tempfile::TempDir;
+
+    use crate::github_host::{
+        EVIDENCE_OFF, EVIDENCE_UNSCRUBBED, EvidenceFlight, EvidenceScrubSource, EvidenceSource,
+        FORCED_EVIDENCE_WAITS, GiveBackEvidence, LastRunRead, SharedEvidence, begin_evidence,
+        evidence_now, give_back_over, scrub_of,
+    };
+    use crate::remote_claims::{
+        ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
+        task_key,
+    };
+    use crate::remote_claims_tests::{FakeRemote, task_claim};
+    use crate::test_support::InstantWaiter;
+
+    const TASK: &str = "evidence-t1";
+    const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0000000000e1";
+    /// A Unix time to start the injected clock at; never the wall clock.
+    const T0: u64 = 1_000_000;
+
+    fn engine() -> EngineId {
+        EngineId::new("hosted-evidence-1").unwrap()
+    }
+
+    fn lane() -> LaneId {
+        LaneId::new("build", 1)
+    }
+
+    fn key() -> RecordKey {
+        RecordKey::Hosted(evidence_name(RUN))
+    }
+
+    fn retry() -> RetryPolicy {
+        RetryPolicy {
+            max: 3,
+            base_delay: std::time::Duration::from_millis(10),
+            max_delay: std::time::Duration::from_millis(40),
+        }
+    }
+
+    /// Self-healing on, writing at most every ten minutes.
+    fn on() -> SelfHealing {
+        SelfHealing::on_for_tests("fixes")
+    }
+
+    /// A run that failed at `build#1`, its `run.toml` and events in `dir`, a fresh temp dir.
+    fn source(dir: &TempDir, events: &[&str]) -> EvidenceSource {
+        let run_toml = dir.path().join("run.toml");
+        std::fs::write(&run_toml, "workflow = \"ship\"\n").unwrap();
+        let events_file = dir.path().join("events.jsonl");
+        std::fs::write(&events_file, events.join("\n")).unwrap();
+        let failure = Failure::new(
+            FailureReason::NodeOutputInvalid,
+            Some(NodeKey::new("build", 1)),
+            "",
+        );
+        EvidenceSource {
+            task: TASK.to_string(),
+            last: LastRunRead {
+                run: RUN.to_string(),
+                workflow: "ship".to_string(),
+                state: RunState {
+                    ended: Some((EndState::Failed, Some(failure))),
+                    ..RunState::default()
+                },
+            },
+            run_toml: Some(run_toml),
+            events: Some(events_file),
+        }
+    }
+
+    fn add_event(source: &EvidenceSource, line: &str) {
+        let path = source.events.as_ref().unwrap();
+        let mut text = std::fs::read_to_string(path).unwrap();
+        text.push('\n');
+        text.push_str(line);
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn tick(
+        writer: &Arc<SharedEvidence>,
+        remote: &FakeRemote,
+        now: u64,
+        source: Option<&EvidenceSource>,
+        scrub: &Scrub,
+    ) -> Result<bool, String> {
+        evidence_now(
+            writer,
+            &on(),
+            now,
+            source,
+            scrub,
+            false,
+            remote,
+            retry(),
+            &InstantWaiter::default(),
+        )
+    }
+
+    fn swaps(remote: &FakeRemote) -> usize {
+        remote.swaps.lock().len()
+    }
+
+    #[test]
+    fn evidence_ticks_write_at_the_interval_by_the_injected_clock() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"started"}"#]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let scrub = Scrub::default();
+        assert_eq!(tick(&writer, &remote, T0, Some(&source), &scrub), Ok(true));
+        let first = remote.body(&key()).unwrap();
+        assert!(
+            first.contains("reason = \"node output invalid\""),
+            "{first}"
+        );
+        assert!(first.contains("failed_node = \"build#1\""), "{first}");
+        assert!(first.contains(&format!("task = \"{TASK}\"")), "{first}");
+        assert!(first.contains("workflow = \\\"ship\\\""), "{first}");
+        add_event(&source, r#"{"event":"node failed"}"#);
+        // Changed, but not due before ten minutes by the clock.
+        assert_eq!(
+            tick(&writer, &remote, T0 + 60, Some(&source), &scrub),
+            Ok(false)
+        );
+        assert_eq!(
+            tick(&writer, &remote, T0 + 599, Some(&source), &scrub),
+            Ok(false)
+        );
+        assert_eq!(swaps(&remote), 1);
+        assert_eq!(remote.body(&key()).unwrap(), first);
+        assert_eq!(
+            tick(&writer, &remote, T0 + 600, Some(&source), &scrub),
+            Ok(true)
+        );
+        let second = remote.body(&key()).unwrap();
+        assert!(second.contains("node failed"), "{second}");
+        // Unchanged: due, but nothing is written.
+        assert_eq!(
+            tick(&writer, &remote, T0 + 1200, Some(&source), &scrub),
+            Ok(false)
+        );
+        assert_eq!(swaps(&remote), 2);
+    }
+
+    #[test]
+    fn evidence_first_use_with_no_live_run_writes_nothing() {
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        assert_eq!(
+            tick(&writer, &remote, T0, None, &Scrub::default()),
+            Ok(false)
+        );
+        assert_eq!(swaps(&remote), 0);
+        assert_eq!(*remote.reads.lock(), 0);
+        let skipped = begin_evidence(&writer, &on(), T0, None, &Scrub::default(), true).err();
+        assert_eq!(
+            skipped.as_deref(),
+            Some("no live run: no evidence to write")
+        );
+    }
+
+    #[test]
+    fn evidence_off_reads_and_writes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &["{}"]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let off = SelfHealing::default();
+        for force in [false, true] {
+            let skipped =
+                begin_evidence(&writer, &off, T0, Some(&source), &Scrub::default(), force);
+            assert_eq!(skipped.err().as_deref(), Some(EVIDENCE_OFF));
+            let written = evidence_now(
+                &writer,
+                &off,
+                T0,
+                Some(&source),
+                &Scrub::default(),
+                force,
+                &remote,
+                retry(),
+                &InstantWaiter::default(),
+            );
+            assert_eq!(written, Ok(false));
+        }
+        assert_eq!(swaps(&remote), 0);
+        assert_eq!(*remote.reads.lock(), 0);
+        assert!(writer.lock().unwrap().is_none(), "no writer is even made");
+    }
+
+    #[test]
+    fn evidence_a_failed_write_is_dropped_and_retried_at_the_next_due_tick() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &["{}"]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let scrub = Scrub::default();
+        *remote.unreachable.lock() = true;
+        assert!(tick(&writer, &remote, T0, Some(&source), &scrub).is_err());
+        assert_eq!(remote.body(&key()), None);
+        *remote.unreachable.lock() = false;
+        // The failed attempt counts for the interval: the next due tick offers it again.
+        assert_eq!(
+            tick(&writer, &remote, T0 + 60, Some(&source), &scrub),
+            Ok(false)
+        );
+        assert_eq!(
+            tick(&writer, &remote, T0 + 600, Some(&source), &scrub),
+            Ok(true)
+        );
+        assert!(remote.body(&key()).is_some());
+    }
+
+    #[test]
+    fn evidence_a_lost_swap_reads_again_and_writes() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &["{}"]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        *remote.contend.lock() = 1;
+        assert_eq!(
+            tick(&writer, &remote, T0, Some(&source), &Scrub::default()),
+            Ok(true)
+        );
+        assert_eq!(swaps(&remote), 2, "the lost swap and the one that won");
+        assert_eq!(*remote.reads.lock(), 2, "read again after the lost swap");
+        assert!(remote.body(&key()).is_some());
+    }
+
+    #[test]
+    fn evidence_a_crash_between_writes_leaves_the_previous_record_whole() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"one"}"#]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let scrub = Scrub::default();
+        assert_eq!(tick(&writer, &remote, T0, Some(&source), &scrub), Ok(true));
+        let first = remote.body(&key()).unwrap();
+        add_event(&source, r#"{"event":"two"}"#);
+        // The next write begins and the process dies before its swap: nothing of it lands.
+        let flight =
+            begin_evidence(&writer, &on(), T0 + 600, Some(&source), &scrub, false).unwrap();
+        assert!(flight.record().contains("two"));
+        drop(flight);
+        assert_eq!(remote.body(&key()).unwrap(), first);
+        assert!(!writer.lock().unwrap().as_ref().unwrap().in_flight());
+        assert_eq!(
+            tick(&writer, &remote, T0 + 1200, Some(&source), &scrub),
+            Ok(true)
+        );
+        assert!(remote.body(&key()).unwrap().contains("two"));
+        // Every swap wrote the evidence key alone, whole.
+        for swap in remote.swaps.lock().iter() {
+            assert_eq!(swap.len(), 1);
+            assert_eq!(swap[0].key, key());
+            assert!(
+                swap[0]
+                    .body
+                    .as_deref()
+                    .is_some_and(|body| body.ends_with('\n'))
+            );
+        }
+    }
+
+    #[test]
+    fn evidence_the_record_is_scrubbed_of_the_jobs_secrets_and_repository_names() {
+        let dir = TempDir::new().unwrap();
+        let source = source(
+            &dir,
+            &[r#"{"event":"push","token":"tok-123-secret","repository":"app-code"}"#],
+        );
+        let scrub_source = EvidenceScrubSource {
+            secret_names: ["PROJECT_TOKEN".to_string(), "UNSET".to_string()].into(),
+            repositories: vec![
+                (
+                    "app-code".to_string(),
+                    "https://example.invalid/o/app-code".to_string(),
+                ),
+                (
+                    "workflows".to_string(),
+                    "https://example.invalid/o/workflows".to_string(),
+                ),
+            ],
+            workflow_host: Some("workflows".to_string()),
+            ..EvidenceScrubSource::default()
+        };
+        let scrub = scrub_source
+            .scrub(|name| (name == "PROJECT_TOKEN").then(|| "tok-123-secret".to_string()));
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        assert_eq!(tick(&writer, &remote, T0, Some(&source), &scrub), Ok(true));
+        let body = remote.body(&key()).unwrap();
+        assert!(!body.contains("tok-123-secret"), "{body}");
+        assert!(!body.contains("app-code"), "{body}");
+        assert!(body.contains("<secret>"), "{body}");
+        assert!(body.contains("<repository 1>"), "{body}");
+    }
+
+    /// A remote where this engine's lane holds `TASK`.
+    fn holding() -> Arc<FakeRemote> {
+        let remote = Arc::new(FakeRemote::default());
+        let task = TaskId::new(TASK.to_string());
+        remote.put(
+            task_key(&task).unwrap(),
+            toml::to_string(&TaskClaim::owned(&engine(), &lane())).unwrap(),
+        );
+        let lane_claim = LaneClaim {
+            task,
+            runs_on: None,
+            progress: None,
+        };
+        remote.put(
+            lane_key(&engine(), &lane()),
+            toml::to_string(&lane_claim).unwrap(),
+        );
+        remote
+    }
+
+    fn give_back(
+        remote: &Arc<FakeRemote>,
+        evidence: Option<GiveBackEvidence>,
+        cx: &TestAppContext,
+    ) -> bongos_hosted::finish::GaveBack {
+        let authority = RemoteAuthority {
+            engine: engine(),
+            state: remote.clone(),
+            retry: retry(),
+        };
+        let held = Held {
+            task: TASK.to_string(),
+            run: None,
+            this_run: true,
+            succeeded: false,
+        };
+        let kept = BTreeMap::from([(
+            TASK.to_string(),
+            KeptState {
+                state: OwnerState::Active,
+                prepared_commit: None,
+                finished: Default::default(),
+                finished_todos: Default::default(),
+            },
+        )]);
+        give_back_over(
+            authority,
+            lane(),
+            Ok(Some(held)),
+            kept,
+            BTreeMap::new(),
+            None,
+            Box::new(bongos_hosted_model::healing::NoStopTriggers),
+            evidence,
+            ExecutorWaiter::new(cx.executor()),
+            &GiveBackRequest {
+                caller: Caller::End,
+                outcome: JobOutcome::Halted,
+                pause_until: None,
+            },
+        )
+        .unwrap()
+    }
+
+    fn at_give_back(
+        writer: &Arc<SharedEvidence>,
+        source: EvidenceSource,
+        now: u64,
+    ) -> GiveBackEvidence {
+        GiveBackEvidence {
+            writer: writer.clone(),
+            healing: on(),
+            sources: BTreeMap::from([(TASK.to_string(), source)]),
+            scrub: Ok(Scrub::default()),
+            now,
+            waiter: Arc::new(InstantWaiter::default()),
+        }
+    }
+
+    #[gpui::test]
+    fn evidence_a_give_back_writes_the_final_record_before_the_release(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"one"}"#]);
+        let remote = holding();
+        let writer = Arc::<SharedEvidence>::default();
+        assert_eq!(
+            tick(&writer, &remote, T0, Some(&source), &Scrub::default()),
+            Ok(true)
+        );
+        add_event(&source, r#"{"event":"final"}"#);
+        // A second later: the give-back's write is forced past the interval.
+        let done = give_back(&remote, Some(at_give_back(&writer, source, T0 + 1)), cx);
+        assert!(done.evidence_written, "{}", done.text());
+        assert!(remote.body(&key()).unwrap().contains("final"));
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+        let swaps = remote.swaps.lock();
+        let evidence = swaps
+            .iter()
+            .rposition(|swap| swap.iter().any(|write| write.key == key()))
+            .unwrap();
+        let release = swaps
+            .iter()
+            .position(|swap| {
+                swap.iter()
+                    .any(|write| matches!(write.key, RecordKey::Task(_)))
+            })
+            .unwrap();
+        assert!(evidence < release, "{swaps:?}");
+    }
+
+    #[gpui::test]
+    fn evidence_a_failed_give_back_write_is_reported_and_the_release_goes_on(
+        cx: &mut TestAppContext,
+    ) {
+        let _notes = ClaimNotes::scoped();
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &["{}"]);
+        let remote = holding();
+        // Every try of the evidence swap is lost (one more than the retries allow).
+        *remote.contend.lock() = retry().max + 1;
+        let writer = Arc::<SharedEvidence>::default();
+        let done = give_back(&remote, Some(at_give_back(&writer, source, T0)), cx);
+        assert!(!done.evidence_written);
+        assert!(
+            done.notes
+                .iter()
+                .any(|note| note.starts_with("the evidence was not written")),
+            "{:?}",
+            done.notes
+        );
+        assert_eq!(remote.body(&key()), None);
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+        assert_eq!(task_claim(&remote, TASK).unwrap().owner(), None);
+    }
+
+    #[gpui::test]
+    fn evidence_off_a_give_back_writes_none(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding();
+        let done = give_back(&remote, None, cx);
+        assert!(!done.evidence_written);
+        assert_eq!(remote.body(&key()), None);
+        assert!(remote.swaps.lock().iter().all(|swap| {
+            swap.iter()
+                .all(|write| !matches!(write.key, RecordKey::Hosted(_)))
+        }),);
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    }
+
+    #[gpui::test]
+    fn evidence_a_give_back_before_the_scrub_is_set_writes_no_record(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"token":"tok-123-secret"}"#]);
+        let remote = holding();
+        let writer = Arc::<SharedEvidence>::default();
+        let mut evidence = at_give_back(&writer, source, T0);
+        evidence.scrub = scrub_of(None, |_| Some("tok-123-secret".to_string()));
+        let done = give_back(&remote, Some(evidence), cx);
+        assert!(!done.evidence_written);
+        assert_eq!(remote.body(&key()), None);
+        assert!(
+            done.notes
+                .iter()
+                .any(|note| note.contains(EVIDENCE_UNSCRUBBED)),
+            "{:?}",
+            done.notes
+        );
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    }
+
+    /// Whether `text` holds `word` as a whole token (no ASCII letter, digit, `-` or `_` beside
+    /// it), ASCII case-insensitively.
+    fn holds_token(text: &str, word: &str) -> bool {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .any(|token| token.eq_ignore_ascii_case(word))
+    }
+
+    /// The give-back of a run whose events name every repository of a private project with a
+    /// workflow host, in every form, scrubbed as `github prepare` sets it up.
+    fn private_give_back(
+        project_repository: Option<&str>,
+        environment: &[(&str, &str)],
+        cx: &TestAppContext,
+    ) -> String {
+        let fixture = bongos_hosted_model::plan::fixtures::private_with_host();
+        let plan = fixture.build().unwrap();
+        let origin = project_repository.map(|slug| bongos_forge::RepoRef::parse(slug).unwrap());
+        let scrub_source = EvidenceScrubSource::of(&fixture.hosted, &plan, origin.as_ref());
+        let scrub = scrub_source.scrub(|name| {
+            environment
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| value.to_string())
+        });
+        let dir = TempDir::new().unwrap();
+        let line = serde_json::json!({
+            "event": "push",
+            "keys": ["app", "APP", "(app)"],
+            "slugs": ["owner/app", "Owner/Project-Repo"],
+            "names": ["project-repo", "PROJECT-REPO"],
+            "urls": [
+                "https://example.com/owner/app.git",
+                "git@example.com:owner/app.git",
+                "https://github.com/owner/project-repo.git",
+                "git@github.com:owner/project-repo.git",
+            ],
+            "host": "actions-host at https://example.com/owner/actions-host.git",
+            "words": "apply happy my_app",
+        })
+        .to_string();
+        let source = source(&dir, &[&line]);
+        let remote = holding();
+        let writer = Arc::<SharedEvidence>::default();
+        let mut evidence = at_give_back(&writer, source, T0);
+        evidence.scrub = Ok(scrub);
+        let done = give_back(&remote, Some(evidence), cx);
+        assert!(done.evidence_written, "{}", done.text());
+        remote.body(&key()).unwrap()
+    }
+
+    #[gpui::test]
+    fn evidence_a_give_back_holds_no_private_repository_name(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let body = private_give_back(Some("owner/project-repo"), &[], cx);
+        for slug in ["owner/app", "owner/project-repo"] {
+            assert!(!body.to_ascii_lowercase().contains(slug), "{slug}: {body}");
+        }
+        for name in ["app", "project-repo"] {
+            assert!(!holds_token(&body, name), "{name}: {body}");
+        }
+        assert!(body.contains("<repository 1>"), "{body}");
+        assert!(body.contains("<repository 2>"), "{body}");
+        assert!(!body.contains("<repository 3>"), "{body}");
+        // The workflow host is kept whole, and so are words a key is part of.
+        assert!(body.contains("owner/actions-host"), "{body}");
+        assert!(body.contains("apply happy my_app"), "{body}");
+    }
+
+    #[gpui::test]
+    fn evidence_without_an_origin_the_project_repository_url_of_the_settings_is_scrubbed(
+        cx: &mut TestAppContext,
+    ) {
+        let _notes = ClaimNotes::scoped();
+        let url = "https://github.com/owner/project-repo.git";
+        let body = private_give_back(None, &[("PROJECT_REPOSITORY", url)], cx);
+        assert!(
+            !body.to_ascii_lowercase().contains("project-repo"),
+            "{body}"
+        );
+        assert!(!holds_token(&body, "app"), "{body}");
+        // With neither an origin nor the variable, only the code repositories are scrubbed.
+        let body = private_give_back(None, &[], cx);
+        assert!(!holds_token(&body, "app"), "{body}");
+        assert!(holds_token(&body, "project-repo"), "{body}");
+    }
+
+    #[test]
+    fn evidence_the_scrub_is_refused_without_a_source() {
+        assert_eq!(
+            scrub_of(None, |_| None).err().as_deref(),
+            Some(EVIDENCE_UNSCRUBBED)
+        );
+        let source = EvidenceScrubSource::default();
+        assert!(scrub_of(Some(&source), |_| None).is_ok());
+    }
+
+    /// A waiter whose first wait ends the tick's write still in flight, as its background task
+    /// would; it counts its waits.
+    #[derive(Default)]
+    struct FinishingWaiter {
+        flight: std::sync::Mutex<Option<EvidenceFlight>>,
+        waits: std::sync::Mutex<usize>,
+    }
+
+    impl RetryWaiter for FinishingWaiter {
+        fn jitter(&self) -> f64 {
+            1.0
+        }
+
+        fn wait(&self, _delay: std::time::Duration) -> Task<()> {
+            *self.waits.lock().unwrap() += 1;
+            if let Some(flight) = self.flight.lock().unwrap().take() {
+                flight.finish(&WriteResult::Written);
+            }
+            Task::ready(())
+        }
+    }
+
+    fn forced(
+        writer: &Arc<SharedEvidence>,
+        remote: &FakeRemote,
+        now: u64,
+        source: &EvidenceSource,
+        waiter: &dyn RetryWaiter,
+    ) -> Result<bool, String> {
+        evidence_now(
+            writer,
+            &on(),
+            now,
+            Some(source),
+            &Scrub::default(),
+            true,
+            remote,
+            retry(),
+            waiter,
+        )
+    }
+
+    #[test]
+    fn evidence_a_forced_write_waits_for_the_ticks_write_in_flight_and_then_writes() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"one"}"#]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let flight =
+            begin_evidence(&writer, &on(), T0, Some(&source), &Scrub::default(), false).unwrap();
+        add_event(&source, r#"{"event":"final"}"#);
+        let waiter = FinishingWaiter {
+            flight: std::sync::Mutex::new(Some(flight)),
+            ..FinishingWaiter::default()
+        };
+        assert_eq!(forced(&writer, &remote, T0 + 1, &source, &waiter), Ok(true));
+        assert_eq!(*waiter.waits.lock().unwrap(), 1);
+        assert!(remote.body(&key()).unwrap().contains("final"));
+    }
+
+    #[test]
+    fn evidence_a_forced_write_whose_wait_runs_out_is_reported_not_skipped() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"one"}"#]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let _flight =
+            begin_evidence(&writer, &on(), T0, Some(&source), &Scrub::default(), false).unwrap();
+        add_event(&source, r#"{"event":"final"}"#);
+        let waiter = InstantWaiter::default();
+        let written = forced(&writer, &remote, T0 + 1, &source, &waiter);
+        assert_eq!(
+            written.err(),
+            Some(bongos_hosted::evidence::Outcome::InFlight.text())
+        );
+        assert_eq!(
+            waiter.delays.lock().unwrap().len(),
+            FORCED_EVIDENCE_WAITS as usize
+        );
+        assert_eq!(swaps(&remote), 0);
+    }
+
+    fn repository(name: &str, token: &str, read_token: Option<&str>) -> PlanRepository {
+        PlanRepository {
+            name: name.to_string(),
+            url: format!("https://example.invalid/{name}"),
+            default_branch: None,
+            merge_method: "squash".to_string(),
+            merge_is_ship: false,
+            deployments: false,
+            token: token.to_string(),
+            read_token: read_token.map(str::to_string),
+            is_host: false,
+        }
+    }
+
+    fn names(names: &[&str]) -> std::collections::BTreeSet<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn evidence_the_scrub_source_collects_every_token_name() {
+        let mut hosted = HostedSettings::default();
+        hosted.workflow_host = Some("workflows".to_string());
+        hosted.tokens = Tokens {
+            project: Some("PROJECT_TOKEN".to_string()),
+            project_repository: Some("PROJECT_REPO_TOKEN".to_string()),
+            actions: Some("ACTIONS_SECRET".to_string()),
+            wake: Some("WAKE_TOKEN".to_string()),
+            agent: Some("AGENT_TOKEN".to_string()),
+        };
+        let plan = HostedPlan {
+            repositories: vec![
+                repository("app-code", "APP_TOKEN", Some("APP_READ_TOKEN")),
+                repository("workflows", "WF_TOKEN", None),
+            ],
+            ..HostedPlan::default()
+        };
+        let source = EvidenceScrubSource::of(&hosted, &plan, None);
+        assert_eq!(
+            source.secret_names,
+            names(&[
+                "GITHUB_TOKEN",
+                "ACTIONS_API_TOKEN",
+                "PROJECT_TOKEN",
+                "PROJECT_REPO_TOKEN",
+                "ACTIONS_SECRET",
+                "WAKE_TOKEN",
+                "AGENT_TOKEN",
+                "APP_TOKEN",
+                "APP_READ_TOKEN",
+                "WF_TOKEN",
+            ])
+        );
+        let keys: Vec<&str> = source
+            .repositories
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert_eq!(keys, ["app-code", "workflows"]);
+        assert_eq!(source.workflow_host.as_deref(), Some("workflows"));
+        assert_eq!(
+            source.project_repository_variable.as_deref(),
+            Some("PROJECT_REPO_TOKEN")
+        );
+
+        // The Actions credential as the job's own token is scrubbed as that token, not as a name.
+        hosted.tokens.actions = Some(JOB_TOKEN.to_string());
+        hosted.tokens.agent = Some(String::new());
+        let source = EvidenceScrubSource::of(&hosted, &plan, None);
+        assert!(!source.secret_names.contains(JOB_TOKEN));
+        assert!(!source.secret_names.contains(""));
+        assert!(source.secret_names.contains("GITHUB_TOKEN"));
+        assert!(!source.secret_names.contains("ACTIONS_SECRET"));
+
+        // With no tokens set, the job's token and the Actions variable are still scrubbed.
+        let source =
+            EvidenceScrubSource::of(&HostedSettings::default(), &HostedPlan::default(), None);
+        assert_eq!(
+            source.secret_names,
+            names(&["GITHUB_TOKEN", "ACTIONS_API_TOKEN"])
+        );
+    }
+}
+
+// Reading the evidence of a run from the remote: whatever engine wrote it, fresh, or none.
+mod evidence_reads {
+    use bongos_hosted::evidence::evidence_name;
+    use bongos_project_repo_model::authority::RecordKey;
+
+    use crate::github_host::read_evidence;
+    use crate::remote_claims_tests::FakeRemote;
+
+    const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0000000000e2";
+
+    #[test]
+    fn evidence_read_returns_the_record_another_engine_wrote() {
+        // The remote is shared: the writer's engine and this reader hold nothing else in common.
+        let remote = FakeRemote::default();
+        remote.put(
+            RecordKey::Hosted(evidence_name(RUN)),
+            "reason = \"node failed\"\n".to_string(),
+        );
+        let read = smol::block_on(read_evidence(&remote, RUN));
+        assert_eq!(read, Ok(Some("reason = \"node failed\"\n".to_string())));
+        // Fresh: a record changed after the first read is seen by the next one.
+        remote.put(RecordKey::Hosted(evidence_name(RUN)), "second".to_string());
+        assert_eq!(
+            smol::block_on(read_evidence(&remote, RUN)),
+            Ok(Some("second".to_string()))
+        );
+        assert_eq!(*remote.reads.lock(), 2);
+    }
+
+    #[test]
+    fn evidence_read_of_a_run_with_no_record_is_absent() {
+        let remote = FakeRemote::default();
+        assert_eq!(smol::block_on(read_evidence(&remote, RUN)), Ok(None));
+    }
+
+    #[test]
+    fn evidence_read_refuses_a_bad_run_id_without_reading() {
+        let remote = FakeRemote::default();
+        for bad in ["", "a/b", "..", "a..b", "a b", "a\nb"] {
+            assert!(
+                smol::block_on(read_evidence(&remote, bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(*remote.reads.lock(), 0);
+    }
+}
+
+mod endings_in_waits {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::HostedSettings;
+    use bongos_hosted_model::healing::Ending;
+    use bongos_project_repo_model::authority::RecordKey;
+
+    fn body(state: &str, note_extra: &str) -> String {
+        format!(
+            "{state}\n[note]\nattempts = 2\nclass = \"job-time-limit\"\ntree = \"tree-a\"\ncancels = 0\n{note_extra}"
+        )
+    }
+
+    fn settings(enabled: bool) -> HostedSettings {
+        let mut settings = HostedSettings::default();
+        settings.self_healing.enabled = enabled;
+        settings
+    }
+
+    fn waits(body: &str, enabled: bool) -> Vec<HostedWait> {
+        let key = RecordKey::Task("t1".to_string());
+        hosted_view_of([(&key, body)], &[], &settings(enabled), &[])
+            .waits
+            .into_iter()
+            .filter(|wait| {
+                !matches!(
+                    wait,
+                    HostedWait::CapFull { .. } | HostedWait::SwitchOff { .. }
+                )
+            })
+            .collect()
+    }
+
+    fn texts(waits: &[HostedWait]) -> Vec<String> {
+        waits.iter().map(HostedWait::text).collect()
+    }
+
+    #[test]
+    fn a_held_task_shows_its_fix_queued_instead_of_halted() {
+        let body = body("state = \"halted\"", "held_by = \"fixes#3\"\n");
+        assert_eq!(texts(&waits(&body, true)), ["fix queued: fixes#3"]);
+    }
+
+    #[test]
+    fn a_halted_task_with_an_ending_shows_the_ending() {
+        let body = body("state = \"halted\"", "[note.ending]\nkind = \"healing\"\n");
+        assert_eq!(waits(&body, true), [HostedWait::Ended(Ending::Healing)]);
+    }
+
+    #[test]
+    fn a_lane_held_task_with_an_ending_waits_on_the_claim_then_shows_the_ending() {
+        let held = body(
+            "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"",
+            "[note.ending]\nkind = \"healing\"\n",
+        );
+        assert_eq!(
+            waits(&held, true),
+            [
+                HostedWait::RemoteClaim {
+                    engine: "hosted-build-1".to_string()
+                },
+                HostedWait::Ended(Ending::Healing)
+            ]
+        );
+        assert_eq!(
+            waits(&held, false),
+            [HostedWait::RemoteClaim {
+                engine: "hosted-build-1".to_string()
+            }]
+        );
+    }
+
+    fn status_endings(self_healing: bool) -> Vec<(String, Ending)> {
+        use crate::github_host::{remote_records_with_status, status_task_keys};
+        use crate::remote_claims_tests::FakeRemote;
+        use bongos_lanes_model::TaskId;
+
+        let remote = FakeRemote::default();
+        remote.put(
+            RecordKey::Task("t1".to_string()),
+            body("state = \"halted\"", "[note.ending]\nkind = \"healing\"\n"),
+        );
+        let keys = status_task_keys(self_healing, [TaskId("t1".to_string())]);
+        let planned = [("build".to_string(), 1)];
+        let records =
+            futures::executor::block_on(remote_records_with_status(&remote, keys, &planned, 0))
+                .unwrap();
+        bongos_hosted::github_words::LiveCounts::from_records(&planned, 0, &records).endings
+    }
+
+    #[test]
+    fn the_status_read_carries_the_endings_with_self_healing_on() {
+        assert_eq!(status_endings(true), [("t1".to_string(), Ending::Healing)]);
+    }
+
+    #[test]
+    fn with_self_healing_off_the_status_reads_no_task_record() {
+        use crate::github_host::status_task_keys;
+        use bongos_lanes_model::TaskId;
+
+        assert!(status_task_keys(false, [TaskId("t1".to_string())]).is_empty());
+        assert!(status_endings(false).is_empty());
+    }
+
+    #[test]
+    fn a_retried_task_shows_its_ending() {
+        let body = body("", "[note.ending]\nkind = \"retried\"\nattempt = 2\n");
+        assert_eq!(texts(&waits(&body, true)), ["retried"]);
+    }
+
+    #[test]
+    fn a_halted_task_with_no_note_fields_reads_as_it_always_did() {
+        let body = body("state = \"halted\"", "");
+        assert_eq!(texts(&waits(&body, true)), ["halted, needs you"]);
+    }
+
+    #[test]
+    fn with_self_healing_off_a_halted_task_shows_todays_text() {
+        let held = body("state = \"halted\"", "held_by = \"fixes#3\"\n");
+        assert_eq!(texts(&waits(&held, false)), ["halted, needs you"]);
+        let retried = body("", "[note.ending]\nkind = \"retried\"\nattempt = 2\n");
+        assert!(waits(&retried, false).is_empty());
+    }
 }

@@ -788,7 +788,7 @@ pub fn restore_project(project: &str, cx: &mut App) {
 }
 
 /// [`system_of`], with a shared authority that cannot be opened logged (no halt is changed).
-fn system_or_log(repo: &ProjectRepo, cx: &App) -> Option<Arc<dyn AuthoritySystem>> {
+pub(crate) fn system_or_log(repo: &ProjectRepo, cx: &App) -> Option<Arc<dyn AuthoritySystem>> {
     system_of(repo, cx).unwrap_or_else(|error| {
         log::error!("deferred approvals: {error:#}");
         None

@@ -421,6 +421,7 @@ kind = "success"
         facts: crate::runtime::RunFacts::default(),
         permit,
         mode,
+        unattended_approvals: false,
     })
 }
 
@@ -637,6 +638,7 @@ kind = "success"
             facts: crate::runtime::RunFacts::default(),
             permit: Permit::Refuse,
             mode: Mode::Ask,
+            unattended_approvals: false,
         });
     }
     assert_eq!(

@@ -139,6 +139,7 @@ fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
         "give-back",
         "preflight",
         "progress",
+        "evidence-write",
         "cancel-check",
         "firing",
     ] {
@@ -400,9 +401,65 @@ fn without_a_fan_cap_nothing_about_fans_is_counted_or_shown() {
 }
 
 #[test]
+fn the_status_document_carries_the_heal_wait_the_job_reads() {
+    let mut loaded = loaded();
+    loaded.hosted.self_healing.heal_wait_minutes = 12;
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert_eq!(doc["self_healing"]["heal_wait_minutes"], 12);
+    let timing = crate::job::JobTiming::from_status(&doc);
+    assert_eq!(timing.heal_wait, std::time::Duration::from_secs(12 * 60));
+}
+
+#[test]
 fn a_status_without_a_read_shows_no_live_count() {
     let text = status_text(&loaded(), false);
     assert!(!text.contains("live:"), "{text}");
     let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded(), true)).unwrap();
     assert!(doc.get("live").is_none(), "{doc}");
+}
+
+fn task_record(note: &str) -> Records {
+    let mut records = Records::new();
+    records.insert(
+        bongos_project_repo_model::authority::RecordKey::Task("t1".to_string()),
+        stored(&format!(
+            "state = \"halted\"\n[note]\nattempts = 1\nclass = \"job-time-limit\"\ntree = \"a\"\ncancels = 0\n{note}"
+        )),
+    );
+    records
+}
+
+#[test]
+fn status_shows_each_tasks_ending_while_self_healing_is_on() {
+    let mut loaded = loaded();
+    loaded.hosted.self_healing.enabled = true;
+    let planned = planned(&loaded);
+    let held = task_record("held_by = \"fixes#3\"\n");
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &held));
+    assert!(status_text(&loaded, false).contains("ending: t1: fix queued: fixes#3\n"));
+    let healing = task_record("[note.ending]\nkind = \"healing\"\n");
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &healing));
+    assert!(status_text(&loaded, false).contains("ending: t1: healing\n"));
+    let retried = task_record("[note.ending]\nkind = \"retried\"\nattempt = 2\n");
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &retried));
+    assert!(status_text(&loaded, false).contains("ending: t1: retried\n"));
+    assert!(status_text(&loaded, true).contains("\"t1\": \"retried\""));
+}
+
+#[test]
+fn status_is_unchanged_with_self_healing_off_or_no_ending() {
+    let mut loaded = loaded();
+    let planned = planned(&loaded);
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &Records::new()));
+    let plain = status_text(&loaded, false);
+    loaded.hosted.self_healing.enabled = false;
+    loaded.live = Some(LiveCounts::from_records(
+        &planned,
+        0,
+        &task_record("held_by = \"fixes#3\"\n"),
+    ));
+    assert_eq!(status_text(&loaded, false), plain);
+    loaded.hosted.self_healing.enabled = true;
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &task_record("")));
+    assert!(!status_text(&loaded, false).contains("ending:"));
 }

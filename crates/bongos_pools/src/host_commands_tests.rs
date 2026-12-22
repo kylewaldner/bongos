@@ -938,3 +938,59 @@ async fn the_commands_are_served_under_the_singular_namespaces(cx: &mut TestAppC
         .unwrap();
     assert_eq!(items.len(), 1, "a refused push writes nothing");
 }
+
+fn healing_of(
+    count: u32,
+    depth: u32,
+    subject: Option<&str>,
+    person: Option<&str>,
+) -> bongos_pools_model::Healing {
+    use bongos_pools_model::{Healing, StopEntry};
+    Healing {
+        stops: (0..count)
+            .map(|n| StopEntry {
+                run: format!("run-{n}"),
+                task: "build".to_string(),
+                at: crate::queues_tests::NOW.to_string(),
+                evidence: Some("tests red".to_string()),
+            })
+            .collect(),
+        count,
+        depth,
+        subject: subject.map(str::to_string),
+        person: person.map(str::to_string),
+        heals: 1,
+    }
+}
+
+#[gpui::test]
+async fn a_list_shows_the_healing_of_an_item(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let on = queues("p", &bench.writer, &book("p", FIXES));
+    for text in ["plain", "folded", "repair", "person"] {
+        push_linked(&on, text, &[], &[]).unwrap();
+    }
+    let mut all = items(&bench.writer);
+    all[1].healing = Some(healing_of(3, 1, None, None));
+    all[2].healing = Some(healing_of(1, 2, Some("fixes#2"), None));
+    all[3].healing = Some(healing_of(0, 1, None, Some("the branch is protected")));
+    let doc = crate::host_commands::queue_items_doc("p", &all, None, None).unwrap();
+    let shown = doc["items"].as_array().unwrap();
+    assert!(shown[0].get("healing").is_none());
+    assert!(shown[0].get("text").is_none());
+    assert_eq!(shown[1]["healing"]["count"], 3);
+    assert_eq!(shown[1]["healing"]["stops"].as_array().unwrap().len(), 3);
+    assert_eq!(shown[1]["healing"]["depth"], 1);
+    assert_eq!(shown[1]["healing"]["heals"], 1);
+    assert_eq!(shown[1]["text"], "run run-2, tests red, 3 stops");
+    assert_eq!(shown[2]["healing"]["subject"], "fixes#2");
+    assert_eq!(
+        shown[2]["text"],
+        "run run-0, tests red, 1 stop; repair of fixes#2"
+    );
+    assert_eq!(shown[3]["healing"]["person"], "the branch is protected");
+    assert_eq!(
+        shown[3]["text"],
+        "a person must act: the branch is protected"
+    );
+}

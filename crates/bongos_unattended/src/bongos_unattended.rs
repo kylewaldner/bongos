@@ -51,10 +51,14 @@ mod wait_keeping_tests;
 mod wait_participant_tests;
 #[cfg(test)]
 mod waiting_tests;
+#[cfg(test)]
+mod wiring_tests;
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use bongos_workflow::{EngineRoots, OnRefusal, StartRefusalPolicy};
+use bongos_workflow::start_preflight::{ProjectId, StartPreflight, StartPreflights};
+use bongos_workflow::{EngineRoots, OnRefusal, StartRefusalPolicy, WorkflowsSettings};
 use bongos_workflow_model::Failure;
 use bongos_workflow_model::record::RunToml;
 
@@ -140,6 +144,12 @@ struct Registration {
     ledger: bool,
     /// Whether the wait graph's source of run facts is registered.
     wait_graph: bool,
+    /// The projects whose runs fail at start because `approvals.unattended` meets an `ask`
+    /// policy ([`ApprovalsSwitch::Refused`]).
+    refused: BTreeSet<String>,
+    /// Whether the start check of those projects is registered (only once one is refused, so a
+    /// process with the setting off gates no start).
+    refusing: bool,
 }
 
 impl Global for Registration {}
@@ -302,10 +312,134 @@ pub fn unattended_dir(cx: &App) -> std::path::PathBuf {
 
 /// A run the start preflight refused waits on the environment while unattended runs are on, so
 /// it goes on by itself once the environment is fixed; off, it ends as before.
-fn start_refusal(_run: &RunToml, _failure: &Failure, cx: &App) -> OnRefusal {
+fn start_refusal(_run: &RunToml, failure: &Failure, cx: &App) -> OnRefusal {
+    // Nothing fixes this by waiting: a person changes a setting.
+    if failure.detail == ASK_CONFLICT {
+        return OnRefusal::End;
+    }
     if UnattendedRunsSettings::get_global(cx).enabled {
         OnRefusal::Wait
     } else {
         OnRefusal::End
     }
+}
+
+/// Why a run of a project fails at start while its hosted setting `approvals.unattended` is on and
+/// the effective `unattended.policy` is `"ask"`: the policy holds every question for a person,
+/// which the setting would leave to no one.
+pub const ASK_CONFLICT: &str = "approvals.unattended is on but unattended.policy is \"ask\", \
+    which holds every question for a person: turn one of the two off";
+
+/// What one project's unattended approvals are in the engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalsSwitch {
+    /// On, at this master commit.
+    On(String),
+    /// Off: the engine asks as before.
+    Off,
+    /// Off, and the project's runs fail at start ([`ASK_CONFLICT`]).
+    Refused,
+}
+
+/// The switch of a project: on only while its authority defers approvals (`deferred`), its hosted
+/// setting is on (`hosted_on`) and a master commit is verified (`commit`); refused when the
+/// setting would be on and the effective `unattended.policy` is `"ask"` (`ask`), a setting hosted
+/// validation cannot see.
+pub fn approvals_switch(
+    deferred: bool,
+    hosted_on: bool,
+    ask: bool,
+    commit: Option<String>,
+) -> ApprovalsSwitch {
+    if !deferred || !hosted_on {
+        return ApprovalsSwitch::Off;
+    }
+    if ask {
+        return ApprovalsSwitch::Refused;
+    }
+    commit.map_or(ApprovalsSwitch::Off, ApprovalsSwitch::On)
+}
+
+/// Sets `switch` for `project` in `engine`, and in the projects whose runs fail at start.
+pub fn apply_approvals_switch(
+    engine: &bongos_workflow::WorkflowEngine,
+    project: &str,
+    switch: &ApprovalsSwitch,
+    cx: &mut App,
+) {
+    let commit = match switch {
+        ApprovalsSwitch::On(commit) => Some(commit.clone()),
+        ApprovalsSwitch::Off | ApprovalsSwitch::Refused => None,
+    };
+    engine.set_unattended_approvals(project, commit);
+    // Every start source is refused, not only the ones the start check gates.
+    engine.refuse_starts(
+        project,
+        matches!(switch, ApprovalsSwitch::Refused).then(|| ASK_CONFLICT.to_string()),
+    );
+    let refused = matches!(switch, ApprovalsSwitch::Refused);
+    let registration = cx.default_global::<Registration>();
+    if refused {
+        registration.refused.insert(project.to_string());
+    } else {
+        registration.refused.remove(project);
+    }
+    if refused && !registration.refusing {
+        registration.refusing = true;
+        StartPreflights::register(std::sync::Arc::new(AskConflictCheck), cx);
+    }
+}
+
+/// Refuses the start of a run of a project whose switch is [`ApprovalsSwitch::Refused`].
+struct AskConflictCheck;
+
+impl StartPreflight for AskConflictCheck {
+    fn check(
+        &self,
+        project: &ProjectId,
+        _run: &RunToml,
+        cx: &mut App,
+    ) -> gpui::Task<Result<(), String>> {
+        let refused = cx
+            .try_global::<Registration>()
+            .is_some_and(|registration| registration.refused.contains(project));
+        gpui::Task::ready(if refused {
+            Err(ASK_CONFLICT.to_string())
+        } else {
+            Ok(())
+        })
+    }
+}
+
+/// Clears the unattended approvals of `project` and its refused starts (its writer drained, or
+/// unattended runs are off).
+pub fn clear_unattended_approvals(project: &str, cx: &mut App) {
+    if let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>().cloned() {
+        apply_approvals_switch(&engine, project, &ApprovalsSwitch::Off, cx);
+    }
+}
+
+/// Whether the effective `unattended.policy` is `"ask"`.
+pub fn policy_asks(cx: &App) -> bool {
+    WorkflowsSettings::try_get(cx).is_some_and(|settings| settings.unattended_rules.ask)
+}
+
+/// Sets the engine's unattended approvals of `project` from its hosted setting `approvals.unattended`
+/// as last read, its authority (deferred approvals only) and the `ask` policy; run at each tick of
+/// the project's writer and as it starts, so a setting turned off or an authority changed clears it.
+pub fn sync_unattended_approvals(project: &str, cx: &mut App) {
+    let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>().cloned() else {
+        return;
+    };
+    let Some(repo) = engine_waits::repo_of(project, cx) else {
+        apply_approvals_switch(&engine, project, &ApprovalsSwitch::Off, cx);
+        return;
+    };
+    let deferred = deferred_approvals::system_or_log(&repo, cx)
+        .is_some_and(|system| deferred_approvals::deferred(system.as_ref()));
+    let hosted_on = bongos_lanes::github_host::last_hosted_settings(project, cx)
+        .is_some_and(|settings| settings.approvals.unattended);
+    let commit = repo.verified_commit().ok().flatten().map(|commit| commit.0);
+    let switch = approvals_switch(deferred, hosted_on, policy_asks(cx), commit);
+    apply_approvals_switch(&engine, project, &switch, cx);
 }

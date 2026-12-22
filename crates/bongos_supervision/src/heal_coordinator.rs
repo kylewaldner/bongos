@@ -19,7 +19,14 @@
 //! 5. the key a heal of the run is handling is muted by it; another key waits in the workflow's
 //!    queue while a heal of the workflow runs;
 //! 6. otherwise the bounds decide ([`admit`]): a refused trigger goes to the person with a log
-//!    row, an admitted one is counted and recorded as the workflow's heal.
+//!    row, an admitted one is counted and recorded as the workflow's heal. While self-healing is
+//!    on, the stop's fix-queue item bounds it too ([`HealBudgets`]): before anything here is
+//!    counted, the stop is filed and the heal counted and claimed on the item in one write; a
+//!    spent or held item, or a begin that fails, starts no heal. The heal's end settles the item
+//!    when it healed and releases it to the fix workflow otherwise, through the queue and engine
+//!    the claim was made with; an end that cannot reach the queue keeps the claim's row, tried
+//!    again at the next end or start, and a start releases the claims of this engine no row
+//!    names (a crash between the begin and the commit). `heal: now` is not bounded by the item.
 //!
 //! An `overrun` line is a healer trigger like any alert on a live run; before it is decided, it
 //! is recorded and may stop the overrunning try (see [`crate::heal_overrun`]).
@@ -29,8 +36,10 @@
 //! [`crate::heal_rerun`]); a heal past its wall time is cancelled.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use bongos_hosted_model::healing::{HealBegin, HealClaim, StopFacts};
 use bongos_supervision_model::bookkeeping::{Admission, JobRows, Limits, Reason, admit};
 use bongos_supervision_model::context::next_generation;
 use bongos_supervision_model::heal::{
@@ -45,8 +54,8 @@ use bongos_supervision_model::watchers::{Target, To};
 use bongos_workflow_model::FailureClass;
 
 use crate::heal_seams::{
-    DefinitionHeal, HealBoundsSource, HealStart, JobHeals, OverrunSeams, RunFacts, RunFactsSource,
-    StallStops,
+    DefinitionHeal, HealBoundsSource, HealBudgets, HealStart, JobHeals, OverrunSeams, RunFacts,
+    RunFactsSource, StallStops,
 };
 use crate::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
@@ -98,6 +107,9 @@ pub(crate) struct Input<'a> {
     heal_row: Option<String>,
     /// The text of the overrun line this trigger is, for an overrun heal.
     overrun_line: Option<String>,
+    /// The watcher of the alert a queued trigger came from, as its queue item recorded it (the
+    /// alert's row may be gone by the time it is released).
+    watcher: Option<String>,
 }
 
 /// What the coordinator calls out to, and its clock.
@@ -120,6 +132,8 @@ pub struct CoordinatorSeams {
     pub roll: Arc<dyn crate::heal_rerun::HealRoll>,
     /// Reruns a healed run's failed node on a fresh definition.
     pub rerun: Arc<dyn crate::heal_rerun::HealRerunEngine>,
+    /// The bound on the heals of a stop kept with its fix-queue item, while self-healing is on.
+    pub budgets: Arc<dyn HealBudgets>,
     /// Whether `supervision.enabled` is on.
     pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -217,6 +231,65 @@ fn int_value(n: i64) -> toml::Value {
     toml::Value::Table(table)
 }
 
+/// The prefix of the row that holds the claim a heal has on its fix-queue item:
+/// `budget/<heal id>`, with the item (`queue#seq`), the engine the claim was made for and the
+/// claim's run id, so the claim ends where it was made whatever the settings say by then, and
+/// never ends a later claim of the same engine on the same item.
+pub const BUDGET_PREFIX: &str = "budget/";
+
+pub(crate) fn budget_key(heal_id: &str) -> String {
+    format!("{BUDGET_PREFIX}{heal_id}")
+}
+
+fn budget_op(heal_id: &str, claim: &HealClaim) -> HealOp {
+    let mut table = toml::Table::new();
+    table.insert("item".into(), toml::Value::String(claim.item.clone()));
+    table.insert("engine".into(), toml::Value::String(claim.engine.clone()));
+    table.insert("run".into(), toml::Value::String(claim.run.clone()));
+    HealOp::Put {
+        namespace: HEAL_NAMESPACE,
+        key: budget_key(heal_id),
+        value: toml::Value::Table(table),
+    }
+}
+
+/// The claim a `budget/` row holds; `None` for a row that names no item, engine or run.
+fn claim_of(value: &toml::Value) -> Option<HealClaim> {
+    let item = value.get("item")?.as_str()?;
+    // An item the queue could never end (`queue#seq`) is no claim: its row would be swept for
+    // good.
+    let (queue, seq) = item.rsplit_once('#')?;
+    if queue.is_empty() || seq.parse::<u64>().is_err() {
+        return None;
+    }
+    Some(HealClaim {
+        item: item.to_string(),
+        engine: value.get("engine")?.as_str()?.to_string(),
+        run: value.get("run")?.as_str()?.to_string(),
+    })
+}
+
+/// What the budget said of a heal about to start.
+enum Budgeted {
+    /// No budget bounds it: the coordinator's own count does.
+    Unbounded,
+    /// Counted on the claim's fix item, which is claimed for it.
+    Allowed(HealClaim),
+    /// No heal starts; why.
+    Refused(String),
+}
+
+/// What [`Coordinator::sweep_claims`] ended.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SweptClaims {
+    /// Claims whose `budget/` row outlived its heal (an end that could not reach the queue), now
+    /// ended, by heal id.
+    pub ended: Vec<String>,
+    /// Heal claims of this engine no heal holds a row for (a crash between the begin and the
+    /// heal's record), now released, by item.
+    pub released: Vec<String>,
+}
+
 fn count_op(job: &str, n: u32) -> HealOp {
     HealOp::Put {
         namespace: HEAL_NAMESPACE,
@@ -239,6 +312,10 @@ pub struct Coordinator {
     pub(crate) overrun: OverrunSeams,
     /// Serializes the passes: the rows are read, decided on and written under it.
     pass: Mutex<()>,
+    /// Whether a sweep of the fix-queue claims ([`Self::sweep_claims`]) has reached the queue and
+    /// ended everything it found since the last claim end that failed; until it has, every pass
+    /// of the timer sweeps again ([`Self::sweep_claims_due`]).
+    claims_swept: AtomicBool,
 }
 
 impl Coordinator {
@@ -257,6 +334,7 @@ impl Coordinator {
             recovery: None,
             overrun: OverrunSeams::default(),
             pass: Mutex::new(()),
+            claims_swept: AtomicBool::new(false),
         }
     }
 
@@ -333,6 +411,7 @@ impl Coordinator {
             edit_by: None,
             heal_row: None,
             overrun_line,
+            watcher: None,
         })
     }
 
@@ -395,6 +474,7 @@ impl Coordinator {
             edit_by,
             heal_row: None,
             overrun_line,
+            watcher: None,
         })
     }
 
@@ -537,6 +617,10 @@ impl Coordinator {
                 trigger: input.trigger,
                 edit_by: input.edit_by.clone(),
                 overrun_line: input.overrun_line.clone(),
+                watcher: input
+                    .row
+                    .map(|row| row.line.watcher.clone())
+                    .or_else(|| input.watcher.clone()),
             };
             ops.push(HealOp::put_heal(queue_key(&workflow, n), item.to_json()));
             self.store.commit(&ops)?;
@@ -620,6 +704,19 @@ impl Coordinator {
             self.notify(notices);
             return Ok(Outcome::Refused { reason });
         }
+        // With self-healing on, the heals of the stop are counted on its fix-queue item before
+        // anything here is counted or started, so a crash from here on costs a heal and never
+        // adds one.
+        let claim = match self.begin_budget(input) {
+            Budgeted::Unbounded => None,
+            Budgeted::Allowed(item) => Some(item),
+            Budgeted::Refused(reason) => {
+                self.refuse(input, facts, &reason, now, &mut ops, &mut notices);
+                self.store.commit(&ops)?;
+                self.notify(notices);
+                return Ok(Outcome::Refused { reason });
+            }
+        };
         let counted = input.trigger != Trigger::Now;
         let count = rows.count + u32::from(counted);
         let heal_id = format!("heal-{}", state.next + 1);
@@ -671,7 +768,17 @@ impl Coordinator {
         if counted {
             ops.push(count_op(&facts.job, count));
         }
-        self.store.commit(&ops)?;
+        if let Some(claim) = &claim {
+            ops.push(budget_op(&heal_id, claim));
+        }
+        if let Err(error) = self.store.commit(&ops) {
+            // Nothing was recorded: the item goes back to the fix workflow. A release that fails
+            // leaves a claim no row holds, which the sweep at the next start releases.
+            if let Some(claim) = &claim {
+                self.end_budget_claim(&heal_id, claim, false);
+            }
+            return Err(error);
+        }
         if counted && let Err(error) = self.seams.jobs.set_heals(&self.project, &facts.job, count) {
             log::error!(
                 "supervision: setting the heal count of job {}: {error}",
@@ -689,6 +796,13 @@ impl Coordinator {
             let mut undo = vec![HealOp::delete_heal(active_key(&facts.workflow))];
             if counted {
                 undo.push(count_op(&facts.job, rows.count));
+            }
+            // The item's count keeps the heal (it began), and its claim goes back to the fix
+            // workflow; a release that fails keeps the claim's row for the next sweep.
+            if let Some(claim) = &claim
+                && self.end_budget_claim(&heal_id, claim, false)
+            {
+                undo.push(HealOp::delete_heal(budget_key(&heal_id)));
             }
             self.store.commit(&undo)?;
             if counted
@@ -856,6 +970,20 @@ impl Coordinator {
         Ok(State::load(self.store.as_ref())?.active.remove(workflow))
     }
 
+    /// Whether a heal of any of `runs` is in progress or queued behind another heal of its
+    /// workflow (it starts when that one ends); `false` while the rows cannot be read or the
+    /// project has none.
+    pub fn heal_in_flight(&self, runs: &[String]) -> bool {
+        State::load(self.store.as_ref()).is_ok_and(|state| {
+            state.active.values().any(|heal| runs.contains(&heal.run))
+                || state
+                    .queue
+                    .values()
+                    .flatten()
+                    .any(|(_, item)| runs.contains(&item.run))
+        })
+    }
+
     /// The fix of heal `heal_id` landed. The streak of the heal's job counts it, and a
     /// `heal: now` heal is counted now (its count and the ledger's with it).
     pub fn fix_landed(&self, heal_id: &str) -> Result<(), String> {
@@ -926,6 +1054,320 @@ impl Coordinator {
         Ok(Some(self.release_next(&state, &heal.workflow, now, ops)?))
     }
 
+    /// The stop a heal of `input` files: the stop the router files for the same alert
+    /// ([`crate::notices::watcher_stop`]), so a failure the router and a heal both file is one
+    /// fix-queue item. A trigger with no alert row (none was found for a queued one) is the stop
+    /// of its key, with the watcher its trigger names or its queue item recorded; `None` when
+    /// neither names one (an item queued before the watcher was recorded whose alert row is
+    /// gone): a stop under a guessed watcher would be another item than the router's.
+    fn stop_of(&self, input: &Input<'_>) -> Option<StopFacts> {
+        if let Some(row) = input.row {
+            return Some(crate::notices::watcher_stop(row));
+        }
+        let watcher = if input.trigger == Trigger::Failure {
+            bongos_supervision_model::router::HALT_WATCHER
+        } else if input.overrun_line.is_some() {
+            bongos_supervision_model::overrun::WATCHER
+        } else {
+            input
+                .watcher
+                .as_deref()
+                .filter(|watcher| !watcher.is_empty())?
+        };
+        Some(crate::notices::alert_stop(
+            Some(&input.run),
+            &input.key,
+            watcher,
+        ))
+    }
+
+    /// The stored alert row a queued `item` came from, found by its line's sequence, key and run.
+    fn queued_alert(&self, item: &QueueItem) -> Option<AlertRow> {
+        if item.alert_seq == 0 {
+            return None;
+        }
+        self.store
+            .scan(SUPERVISION_NAMESPACE, ALERT_PREFIX)
+            .ok()?
+            .into_iter()
+            .filter(|(key, _)| parse_alert_key(key).is_some())
+            .filter_map(|(_, value)| AlertRow::from_json(json_of(&value)?).ok())
+            .find(|row| {
+                row.line.seq == item.alert_seq
+                    && row.line.key == item.key
+                    && row.line.target == Target::Run(item.run.clone())
+            })
+    }
+
+    /// What the budget says of the heal `input` is about to start: unbounded while there is no
+    /// budget (self-healing off) or for `heal: now`, which a person asked for.
+    fn begin_budget(&self, input: &Input<'_>) -> Budgeted {
+        if input.trigger == Trigger::Now {
+            return Budgeted::Unbounded;
+        }
+        let Some(budget) = self.seams.budgets.budget(&self.project) else {
+            return Budgeted::Unbounded;
+        };
+        let Some(stop) = self.stop_of(input) else {
+            log::error!(
+                "supervision: no watcher is known for the queued heal of {} for {} (its alert row is gone): no stop is filed and no heal starts",
+                input.run,
+                input.key
+            );
+            return Budgeted::Refused(
+                "the alert it was queued for is gone, so its fix-queue item is not known".into(),
+            );
+        };
+        let begun = budget
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .begin_heal(&stop);
+        match begun {
+            Ok(HealBegin::Allowed {
+                item, engine, run, ..
+            }) => Budgeted::Allowed(HealClaim { item, engine, run }),
+            Ok(HealBegin::Spent { item, heals }) => Budgeted::Refused(format!(
+                "the heals of fix item {item} are spent ({heals} counted); the fix workflow takes it"
+            )),
+            Ok(HealBegin::Held { item, .. }) => Budgeted::Refused(format!(
+                "fix item {item} is held by another heal or the fix workflow"
+            )),
+            Err(error) => {
+                log::error!(
+                    "supervision: counting the heal of {} for {}: {error}",
+                    input.run,
+                    input.key
+                );
+                Budgeted::Refused(format!("the fix queue could not count the heal: {error}"))
+            }
+        }
+    }
+
+    /// Settles (when `healed`) or releases the claim heal `heal_id` holds, through the queue and
+    /// the engine the claim names; whether it ended. A failure is logged, the caller keeps the
+    /// claim's row (when it has one), and the next pass of the timer sweeps again
+    /// ([`Self::sweep_claims_due`]).
+    fn end_budget_claim(&self, heal_id: &str, claim: &HealClaim, healed: bool) -> bool {
+        let ended = self.try_end_budget_claim(heal_id, claim, healed);
+        if !ended {
+            self.claims_swept.store(false, Ordering::SeqCst);
+        }
+        ended
+    }
+
+    fn try_end_budget_claim(&self, heal_id: &str, claim: &HealClaim, healed: bool) -> bool {
+        let Some(budget) = self.seams.budgets.claims(&self.project) else {
+            log::error!(
+                "supervision: no fix queue to end the claim of {heal_id} on {} by {}: the queues cannot be reached; kept for the next sweep",
+                claim.item,
+                claim.engine
+            );
+            return false;
+        };
+        let ended = budget
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .end_heal(claim, healed);
+        match ended {
+            Ok(()) => true,
+            Err(error) => {
+                log::error!(
+                    "supervision: ending the claim of {heal_id} on {} by {}: {error}; kept for the next sweep",
+                    claim.item,
+                    claim.engine
+                );
+                false
+            }
+        }
+    }
+
+    /// Heal `heal_id`'s `budget/` row, if it has one: the claim it holds, `None` for a row that
+    /// names no item, engine and run. An error when the rows cannot be read.
+    fn budget_row(&self, heal_id: &str) -> Result<Option<Option<HealClaim>>, String> {
+        let key = budget_key(heal_id);
+        Ok(self
+            .store
+            .scan(HEAL_NAMESPACE, &key)?
+            .into_iter()
+            .find(|(found, _)| *found == key)
+            .map(|(_, value)| claim_of(&value)))
+    }
+
+    /// Whether a log row says heal `heal_id` healed (`heal_rerun` writes this outcome when the
+    /// rerun of the landed fix succeeded).
+    fn healed(&self, heal_id: &str) -> bool {
+        self.store
+            .scan(HEAL_NAMESPACE, bongos_supervision_model::heal::LOG_PREFIX)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|(_, value)| HealLogRow::from_json(json_of(value)?).ok())
+            .any(|row| row.heal_id.as_deref() == Some(heal_id) && row.outcome == "healed")
+    }
+
+    /// Ends the claim `heal` holds on its fix item, if it holds one: settled when the heal's last
+    /// row says it healed, released otherwise. The write that drops the claim's row, `None` when
+    /// it has none or the claim could not be ended (the row then stays for the next sweep).
+    fn end_claim_of(&self, heal: &ActiveHeal) -> Option<HealOp> {
+        let key = budget_key(&heal.heal_id);
+        let claim = match self.budget_row(&heal.heal_id) {
+            Ok(Some(Some(claim))) => claim,
+            Ok(Some(None)) => {
+                log::error!(
+                    "supervision: the claim row of {} names no item, engine and run; dropped",
+                    heal.heal_id
+                );
+                return Some(HealOp::delete_heal(key));
+            }
+            Ok(None) => return None,
+            Err(error) => {
+                log::error!(
+                    "supervision: reading the claim row of {}: {error}; kept for the next sweep",
+                    heal.heal_id
+                );
+                return None;
+            }
+        };
+        let healed = self.latest_log_row(heal).is_some_and(|row| {
+            row.heal_id.as_deref() == Some(heal.heal_id.as_str()) && row.outcome == "healed"
+        });
+        self.end_budget_claim(&heal.heal_id, &claim, healed)
+            .then(|| HealOp::delete_heal(key))
+    }
+
+    /// Ends the claim of each `budget/` row whose heal is not in progress in `state` (its end
+    /// could not reach the queue then), as the heal ended: settled when a log row says it healed.
+    /// The writes that drop the rows ended (and those that cannot be read), the heals they were
+    /// of, and the claims the rows that stay name.
+    fn end_orphan_rows(
+        &self,
+        state: &State,
+    ) -> Result<(Vec<HealOp>, Vec<String>, BTreeSet<HealClaim>), String> {
+        let live: BTreeSet<&str> = state
+            .active
+            .values()
+            .map(|heal| heal.heal_id.as_str())
+            .collect();
+        let mut named = BTreeSet::new();
+        let mut ended = Vec::new();
+        let mut ops = Vec::new();
+        for (key, value) in self.store.scan(HEAL_NAMESPACE, BUDGET_PREFIX)? {
+            let Some(heal_id) = key.strip_prefix(BUDGET_PREFIX) else {
+                continue;
+            };
+            let Some(claim) = claim_of(&value) else {
+                log::error!(
+                    "supervision: the claim row of {heal_id} names no item, engine and run; dropped"
+                );
+                ops.push(HealOp::delete_heal(key.clone()));
+                continue;
+            };
+            if !live.contains(heal_id)
+                && self.end_budget_claim(heal_id, &claim, self.healed(heal_id))
+            {
+                ops.push(HealOp::delete_heal(key.clone()));
+                ended.push(heal_id.to_string());
+            } else {
+                named.insert(claim);
+            }
+        }
+        Ok((ops, ended, named))
+    }
+
+    /// Ends what fix-queue claims no heal in progress owns, under the pass lock: each `budget/`
+    /// row whose heal is no longer in progress (its end could not reach the queue) is ended as
+    /// the heal ended (settled when a log row says it healed) and dropped; then each claim a heal
+    /// on this engine holds in the fix queue that no `budget/` row names (the process died
+    /// between the begin and the commit that records the heal) is released to the fix workflow.
+    /// A claim a heal in progress holds is never touched: its row is written with the heal's. Run
+    /// after a restart ([`Self::started`]) and then on every pass of the timer until one sweep
+    /// reached the queue and ended all it found ([`Self::sweep_claims_due`]); every heal's end
+    /// also tries the rows again (only the first half, which needs no read of the fix queue).
+    pub fn sweep_claims(&self) -> Result<SweptClaims, String> {
+        let _guard = self.lock();
+        self.sweep_claims_locked()
+    }
+
+    /// [`Self::sweep_claims`] while no sweep has done its work yet (the fix queue was not ready
+    /// at the start, say, or a claim end failed since): `None` when there is nothing to sweep, or
+    /// no fix queue to sweep with yet (asked again at the next pass).
+    pub fn sweep_claims_due(&self) -> Option<Result<SweptClaims, String>> {
+        if self.claims_swept.load(Ordering::SeqCst) {
+            return None;
+        }
+        self.seams.budgets.claims(&self.project)?;
+        Some(self.sweep_claims())
+    }
+
+    /// Whether the last sweep did all its work: no claim is left due ([`Self::sweep_claims_due`]).
+    pub fn claims_swept(&self) -> bool {
+        self.claims_swept.load(Ordering::SeqCst)
+    }
+
+    /// [`Self::sweep_claims`] with the pass lock held.
+    pub(crate) fn sweep_claims_locked(&self) -> Result<SweptClaims, String> {
+        // Done unless something below fails (a failed end clears it as well).
+        self.claims_swept.store(true, Ordering::SeqCst);
+        let swept = self.sweep_claims_once();
+        if !matches!(swept, Ok((_, true))) {
+            self.claims_swept.store(false, Ordering::SeqCst);
+        }
+        swept.map(|(swept, _)| swept)
+    }
+
+    /// One sweep, and whether it did all its work.
+    fn sweep_claims_once(&self) -> Result<(SweptClaims, bool), String> {
+        let state = State::load(self.store.as_ref())?;
+        let (ops, ended, named) = self.end_orphan_rows(&state)?;
+        if !ops.is_empty() {
+            self.store.commit(&ops)?;
+        }
+        let mut swept = SweptClaims {
+            ended,
+            released: Vec::new(),
+        };
+        let Some(budget) = self.seams.budgets.claims(&self.project) else {
+            return Ok((swept, false));
+        };
+        let mut budget = budget.lock().unwrap_or_else(|error| error.into_inner());
+        let held = match budget.heal_claims() {
+            Ok(held) => held,
+            Err(error) => {
+                log::error!(
+                    "supervision: reading the heal claims of {} in the fix queue: {error}; swept again at the next pass",
+                    self.project
+                );
+                return Ok((swept, false));
+            }
+        };
+        let mut complete = true;
+        for claim in held {
+            if named.contains(&claim) {
+                continue;
+            }
+            match budget.end_heal(&claim, false) {
+                Ok(()) => {
+                    log::info!(
+                        "supervision: released {} of {}, claimed by a heal on {} that no heal holds",
+                        claim.item,
+                        self.project,
+                        claim.engine
+                    );
+                    swept.released.push(claim.item);
+                }
+                Err(error) => {
+                    complete = false;
+                    log::error!(
+                        "supervision: releasing {} of {}, claimed by a heal on {} that no heal holds: {error}",
+                        claim.item,
+                        self.project,
+                        claim.engine
+                    )
+                }
+            }
+        }
+        Ok((swept, complete))
+    }
+
     /// The writes that end `heal`, whatever the end: its row goes (so its wall-time timer
     /// stops and its workflow's queue may move), its line becomes the next generation (no
     /// context used, no session; `notes_lines` is the size of the notes just filed) and records
@@ -938,6 +1380,17 @@ impl Coordinator {
         notes_lines: Option<u32>,
     ) -> Result<Vec<HealOp>, String> {
         let mut ops = vec![HealOp::delete_heal(active_key(&heal.workflow))];
+        if let Some(op) = self.end_claim_of(heal) {
+            ops.push(op);
+        }
+        // The claims earlier ends could not end are tried again with this one.
+        match self.end_orphan_rows(state) {
+            Ok((orphans, _, _)) => ops.extend(orphans),
+            Err(error) => log::error!(
+                "supervision: reading the claim rows of {}: {error}; kept for the next sweep",
+                self.project
+            ),
+        }
         let line = state.lines.get(&heal.workflow).cloned().unwrap_or_default();
         let mut line = next_generation(&line, now);
         line.last_heal = Some(now);
@@ -985,14 +1438,17 @@ impl Coordinator {
             self.store.commit(&ops)?;
             return Ok(Outcome::Ignored);
         };
+        // The alert row it came from, so its heal files the stop the router files for it.
+        let row = self.queued_alert(&item);
         let input = Input {
             trigger: item.trigger,
             run: item.run.clone(),
             key: item.key,
-            row: None,
+            row: row.as_ref(),
             edit_by: item.edit_by,
             heal_row: None,
             overrun_line: item.overrun_line,
+            watcher: item.watcher,
         };
         self.admit_and_start(&input, &facts, state, now, ops)
     }

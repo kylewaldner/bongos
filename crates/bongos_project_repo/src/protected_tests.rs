@@ -1,4 +1,6 @@
-use bongos_project_repo_model::checks::{PROTECTED_CHANGES_CHECK, RELEASE_PIN_CHECK};
+use bongos_project_repo_model::checks::{
+    HOSTED_PROTECTED_CHECK, PROTECTED_CHANGES_CHECK, RELEASE_PIN_CHECK,
+};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use futures::executor::block_on;
 use tempfile::TempDir;
@@ -320,6 +322,64 @@ fn the_release_pin_check_passes_a_good_pin_and_no_pin() {
         CheckOutcome::Pass
     );
     assert_eq!(pin_outcome(RELEASE), CheckOutcome::Pass);
+}
+
+/// The outcome of `hosted-protected` for `author` adding a `[self_healing]` table to the
+/// hosted settings file.
+fn self_healing_outcome(author: &Author) -> CheckOutcome {
+    let root = TempDir::new().unwrap();
+    let repo = project_with(&root, GITHUB_AT_1, true);
+    let copy = new_copy(&repo, "amber-otter-0001", author);
+    write_definition(
+        &copy,
+        "github/github.toml",
+        "schema = 1\n\n[self_healing]\nmax_heals = 3\n",
+    );
+    commit_in(&repo, &copy, "tune self-healing");
+    checked_check(&repo, &copy, author, HOSTED_PROTECTED_CHECK)
+}
+
+#[test]
+fn a_job_changing_the_self_healing_table_is_refused_by_hosted_protected() {
+    let message = refusal(self_healing_outcome(&Author::workflow("ship")));
+    assert!(
+        message.contains("definitions/github/github.toml"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_persons_change_to_the_self_healing_table_is_allowed() {
+    assert_eq!(self_healing_outcome(&person()), CheckOutcome::Pass);
+}
+
+/// The outcome of `hosted-protected` for `author` adding an `[approvals]` table to the hosted
+/// settings file.
+fn approvals_outcome(author: &Author) -> CheckOutcome {
+    let root = TempDir::new().unwrap();
+    let repo = project_with(&root, GITHUB_AT_1, true);
+    let copy = new_copy(&repo, "amber-otter-0001", author);
+    write_definition(
+        &copy,
+        "github/github.toml",
+        "schema = 1\n\n[approvals]\nunattended = true\n",
+    );
+    commit_in(&repo, &copy, "turn on unattended approvals");
+    checked_check(&repo, &copy, author, HOSTED_PROTECTED_CHECK)
+}
+
+#[test]
+fn a_job_changing_the_approvals_table_is_refused_by_hosted_protected() {
+    let message = refusal(approvals_outcome(&Author::workflow("ship")));
+    assert!(
+        message.contains("definitions/github/github.toml"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_persons_change_to_the_approvals_table_is_allowed() {
+    assert_eq!(approvals_outcome(&person()), CheckOutcome::Pass);
 }
 
 #[test]

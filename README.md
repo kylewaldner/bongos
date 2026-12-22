@@ -1767,6 +1767,136 @@ as if they had run in the run.
   authority, `switches.dispatch` off, `caps.fan_out` 0), a spread fan runs inside the run as any
   fan-out does.
 
+### Hosted self-healing
+
+With self-healing on, a hosted task that stops is never left waiting for a person's computer. Every
+stop ends one of three ways, shown on the task and on the run: `retried` (the automatic retries
+that were always there), `healing` (a heal is working on the run) or `fix queued: <queue>#<n>` (a
+link to the item of the project's fix queue that now holds the task). It is off by default; with it
+off every stop, watcher and trigger behaves as before.
+
+- **Turning it on.** In `definitions/github/github.toml`, which only a person can change (a job's
+  change to it is refused as a hosted declaration):
+
+  ```toml
+  [self_healing]
+  enabled = true
+  queue = "fixes"
+  ```
+
+  `queue` is required with `enabled`. The queue is declared in `definitions/queues/queues.toml` and
+  de-duplicates on the stop's signature; the stops it is filed with name the fields `run`,
+  `workflow`, `task`, `reason`, `class`, `evidence` and `signature`:
+
+  ```toml
+  [[queue]]
+  name = "fixes"
+  dedupe = "signature"
+  item = { run = { type = "text", optional = true }, workflow = { type = "text", optional = true }, task = { type = "text", optional = true }, reason = { type = "text" }, class = { type = "text" }, evidence = { type = "text", optional = true }, signature = { type = "text" } }
+  ```
+
+  The other keys of `[self_healing]`:
+
+  | Key | Default | Meaning |
+  |---|---|---|
+  | `enabled` | `false` | self-healing on |
+  | `queue` | none | the fix queue the stops are filed in; required with `enabled` |
+  | `max_heals` | `2` | heals of one failure signature before it goes to the fix workflow |
+  | `heal_wait_minutes` | `45` | how long a job waits for a heal, never past its own deadline |
+  | `repair_depth` | `2` | the last repair level (1 is a stop's repair, 2 a repair of a repair); at least 1 |
+  | `evidence_every_minutes` | `10` | how often a job pushes evidence while its run is live |
+  | `evidence_max_kib` | `256` | the most one evidence record holds |
+  | `stops_kept` | `20` | stop entries an item keeps; its count keeps counting |
+
+- **What is filed.** A halt, a deferred step, a watcher alert and each finding of the dispatcher's
+  health step (a claim naming no run, an unknown run past its grace, a lane ref gone or naming
+  another task, attempts reached) file an item in the fix queue instead of a "needs you" inbox
+  item. The item names the run, workflow, task, failure reason and class and where the evidence is.
+  It is linked before the stopped task, so the claim stays halted, held by the item, until the fix
+  is done. Two stops with the same signature (workflow, task, reason and class) fold into one open
+  item that shows its stop count. A killed job, a lost runner, the job time limit, a cancel, a usage
+  limit, a stall, an overrun and a lost swap keep their automatic handling and file nothing.
+- **Release on settle.** When the item is done or closed, the claim it held is released and the next
+  free hosted lane takes the task again, with nobody present. A swap lost to another engine is read
+  again, so two lanes never take it. The dispatcher's health step is the backstop of the release; it
+  then deletes the evidence records the item names.
+- **Healing.** A definition failure is healed by the job before it exits: while a heal is in
+  flight the lane shows `healing` and the job waits up to `heal_wait_minutes`. A repair that fails
+  files a repair of itself; a repair of a repair that is exhausted is the last level, and it is the
+  only case that sends a notification and a "needs you" inbox item to a person.
+- **Only a person can act.** A stop on a secret or a purchase, the protected section or a hosted
+  declaration, or a gate or a question with no default (while unattended approvals are off) is still
+  filed, marked "a person must act", and no repair run takes it. It also keeps today's note and
+  inbox item, so a person is still told.
+- **Triggers.** A trigger can fire `on = "halt"` or `on = "alert"`; it only pushes to a queue. Its
+  push can use the run's fields (`run.id`, `run.workflow`, `run.task`, `run.failure`, `run.class`,
+  `run.signature`, `run.evidence`) and set `before` and `after` links, and a queue can de-duplicate on
+  one of its fields with `dedupe`.
+- **Evidence.** A hosted job pushes the run's record and a tail of its events to the project
+  remote as `hosted/evidence-<run id>` while the run is live (every `evidence_every_minutes`) and
+  once more when it gives the task back, so a job cut off by the provider's limit still leaves
+  evidence. `bongos github evidence <run id>` prints the record as it is, read fresh from the remote
+  on any runner (the fix workflow's prompt uses it), or says that no evidence was pushed for the
+  run. What is private: every secret value the job holds is replaced with `<secret>` anywhere in the
+  text. With a `workflow_host` named, the project repository and every code repository except the
+  host are replaced by `<repository N>` in each form: the `owner/name` slug (so every URL form), the
+  bare name and, for a code repository, its key in `project.toml`. A slug is replaced anywhere, a key
+  or name only as a whole word (a key `app` stays in "apply", and a name joined to other words by `-`
+  or `_`, or percent-encoded, stays). The host keeps its own names. With no `workflow_host` only
+  secrets are replaced. Evidence is deleted when the item that names it settles.
+- **Host commands.** The words a job uses on its own host are hidden and not typed by hand;
+  `github healing` is one of them. It answers `{"healing": true|false}`: whether a heal for the run
+  of the lane of the given kind is in flight, which is how a halted job knows to wait before it
+  exits. The answer is `false` while self-healing is off, when no heal runs, and when the lane has
+  no run.
+- **Mixed versions.** A heal or repair takes a queue item with `ClaimBy::Heal`, which engines of
+  earlier releases do not know. Update every engine of a project's shared remote queue together:
+  the PCs and the `bongos-headless` release the hosted jobs install (`[release]` in `project.toml`,
+  `release_source` in `github.toml`). Do not let old and new versions of hosts share one queue.
+
+#### Unattended approvals
+
+`[approvals]` in `github.toml` turns off human approvals under GitHub authority:
+
+```toml
+[self_healing]
+enabled = true
+queue = "fixes"
+
+[approvals]
+unattended = true
+```
+
+It is off by default and, like `[self_healing]`, a hosted declaration only a person can change; it is
+read from the project's main branch, never from the change being judged. It needs self-healing on
+(without it the file does not validate, because the fix queue takes the questions with no default)
+and it is refused while `unattended.policy = "ask"` holds questions for a person. It decides:
+
+- A job's change (an agent's, a workflow's or the healer's) that waits only for a person's
+  approval. It lands with the line `approved automatically: unattended approvals (...)`, an
+  `automatic` evidence record and no person's approval row, grant or signature; it never reads as
+  approved by a person. `project: verify approvals` lists it in its own group, "unattended
+  approvals", and reports as failing one whose landing's main did not have the setting on.
+- A workflow node's gate that no `[[gates]]` rule answers. It closes by the unattended policy and
+  the run goes on, with a decision pending review.
+- The run-end gates `@merge` and `@todo`, closed the same way. A refused completion (`@refused`) or
+  an unconfirmed deploy (`@deploy`) ends the run failed instead, so self-healing takes the stop.
+- A Slack post that would ask a person fails (`post not sent`) instead of asking.
+- A question with no default, filed as an ordinary fix-queue item, not marked person-only, that a
+  repair run may take.
+
+Whatever the setting, these stay with a person: secrets and purchases, protected-section changes
+and the hosted declarations, `[authority]` and `[release]` changes, an overturned decision's change,
+a change an approval hook or automatic rule says needs a person, unattributed or outside commits, a
+graph edit that `graph-edits-scope` refuses, a gate an explicit rule says to ask, and the setting
+itself. Their stops are filed as items marked "a person must act".
+
+#### Known minors
+
+- A fix queue without `dedupe = "signature"` leaves a watcher row owed with nobody told.
+- Owed watcher rows are not surfaced after self-healing is turned off.
+- Overlapping passes can file one row twice.
+
 ## Headless binary
 
 `bongos-headless` runs a project's lanes with no display and no display libraries: the same engine as

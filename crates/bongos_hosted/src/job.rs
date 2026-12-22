@@ -7,12 +7,14 @@
 //! then verify), and starts the one lane of its kind (`lanes start --only-kind <kind>`). It then
 //! polls `lanes status --json` and sends `lanes stop` when the lane has been idle with no job for
 //! `idle_exit_seconds`, as soon as it is halted or paused, or once `stop_new_work_minutes` have
-//! passed since the job started. At `job_minutes - 20` (the deadline) it sets the class
+//! passed since the job started. A halted lane whose run has a heal in flight
+//! ([`JobHost::healing`]) counts as busy until the heal ends, `heal_wait_minutes` pass or the
+//! deadline comes; only then is the halt final. At `job_minutes - 20` (the deadline) it sets the class
 //! `JobTimeLimit` for the claim's release, cancels the lane's live run through the host and stops
 //! the lane; a run the status shows waiting on a usage limit ([`USAGE_LIMIT_KEY`]) is ended the
 //! same way with `UsageLimit`, and its reset time goes to the give-back, which pauses lane starts
 //! until then. At each tick the driver also asks the host to publish the live run's progress
-//! ([`crate::progress`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
+//! ([`crate::progress`]) and its evidence record ([`crate::evidence`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
 //! `hosted/cancel-<run id>`; when it is there the run is ended the same way with `Cancelled`, and
 //! the give-back that honors it deletes the record. When the lane is at rest it runs the give-back of [`crate::finish`] (the job's end)
 //! in the host, stops the host and exits.
@@ -41,6 +43,10 @@ use crate::finish::{Caller, JobOutcome};
 /// The key of a lane's entry in `lanes status --json` while its run waits on a usage limit:
 /// `{ "until": <unix seconds or null> }`.
 pub const USAGE_LIMIT_KEY: &str = "usage_limit";
+
+/// The key of the answer of `github healing`: `{ "healing": <bool> }`, whether a heal for the run
+/// of the lane is in flight.
+pub const HEALING_KEY: &str = "healing";
 
 /// The lane came to rest: it stopped (or paused) at a job boundary.
 pub const EXIT_AT_REST: i32 = 0;
@@ -83,7 +89,20 @@ pub struct JobTiming {
     /// `job_minutes - 20` (at least a minute): when the job's live run is cancelled and its task
     /// given back with `JobTimeLimit`.
     pub deadline: Duration,
+    /// `self_healing.heal_wait_minutes`: how long a halted lane whose run has a heal in flight is
+    /// waited for before it is given back as halted.
+    pub heal_wait: Duration,
+    /// `self_healing.enabled`: off, a halt is final at once and no heal is asked about.
+    pub self_healing: bool,
 }
+
+/// How long a halted lane is waited for after its first halted read, with self-healing on, for a
+/// heal of its run to appear (it starts a moment after the lane shows halted).
+pub const HEAL_START_GRACE: Duration = Duration::from_secs(10);
+
+/// How long a halted lane is still waited for after the probe stopped seeing its heal, with
+/// self-healing on: the heal's marker clears a moment before the lane shows running again.
+pub const HEAL_END_GRACE: Duration = Duration::from_secs(10);
 
 /// How long before `job_minutes` the deadline is.
 pub const DEADLINE_MARGIN_MINUTES: u64 = 20;
@@ -108,6 +127,14 @@ impl JobTiming {
                     .saturating_sub(DEADLINE_MARGIN_MINUTES)
                     .max(1),
             ),
+            heal_wait: Duration::from_secs(
+                60 * doc["self_healing"]["heal_wait_minutes"]
+                    .as_u64()
+                    .unwrap_or(u64::from(
+                        bongos_hosted_model::SelfHealing::default().heal_wait_minutes,
+                    )),
+            ),
+            self_healing: doc["self_healing"]["enabled"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -138,6 +165,14 @@ pub trait JobHost {
     /// ([`crate::progress`]): it writes at most every `progress_seconds`, only when the progress
     /// changed, and never waits for the write budget. Answers what it did, for the detail file.
     fn progress(&mut self, kind: &str) -> Result<String, String>;
+    /// Asks the host to write the evidence record of this engine's live or just-ended run for
+    /// `kind`'s lane ([`crate::evidence`]): only while self-healing is on, at most every
+    /// `evidence_every_minutes`, only when the record changed. A failed write is offered again at
+    /// a later tick. Answers what it did, for the detail file.
+    fn evidence(&mut self, kind: &str) -> Result<String, String>;
+    /// Whether a heal for the run of `kind`'s lane is in flight (always `false` while
+    /// self-healing is off). The driver counts a failed probe as no heal.
+    fn healing(&mut self, kind: &str) -> Result<bool, String>;
     /// Whether `hosted/cancel-<run id>` exists for the hosted run this job belongs to (a fresh
     /// read, not the mirror of the last pruning fetch). `false` for a job with no run identity.
     fn cancel_requested(&mut self) -> Result<bool, String>;
@@ -194,6 +229,9 @@ pub enum LaneView {
     Idle,
     Paused,
     Halted,
+    /// It halted, and a heal for its run is in flight: busy until the heal ends, the heal wait
+    /// passes or the job's deadline comes. The status document never shows it; the driver does.
+    Healing,
     Stopped,
     /// The status names no such lane, or the dispatcher's run ended.
     Gone,
@@ -236,6 +274,7 @@ impl LaneView {
             LaneView::Idle => "idle",
             LaneView::Paused => "paused",
             LaneView::Halted => "halted",
+            LaneView::Healing => "healing",
             LaneView::Stopped => "stopped",
             LaneView::Gone => "gone",
         }
@@ -431,6 +470,14 @@ fn watch(
     let mut cancel_read_at: Option<Duration> = None;
     // What the host last said of the progress, recorded when it changes.
     let mut last_progress: Option<String> = None;
+    // What the host last said of the evidence, recorded when it changes.
+    let mut last_evidence: Option<String> = None;
+    // When the lane was first read halted in its current halt.
+    let mut halted_since: Option<Duration> = None;
+    // Whether a probe said a heal is in flight in this halt.
+    let mut heal_seen = false;
+    // When a probe last said a heal is in flight in this halt.
+    let mut heal_last_seen: Option<Duration> = None;
     let outcome = |code: i32, halted: bool, ended: Option<(EndClass, Option<u64>)>| match ended {
         Some((class, until)) => (code, JobOutcome::Ended(class), until),
         None if halted => (code, JobOutcome::Halted, None),
@@ -453,11 +500,6 @@ fn watch(
                 continue;
             }
         };
-        if last != Some(view) {
-            host.record("lanes status", &doc.to_string());
-            log(&format!("github job: lane {lane} is {}", view.word()));
-            last = Some(view);
-        }
         let now = clock.now();
         // The progress of the live run, published by the host when it is due and changed. A
         // failure is recorded and dropped: the next tick publishes the newer state.
@@ -465,6 +507,16 @@ fn watch(
         if last_progress.as_deref() != Some(progress.as_str()) {
             host.record("progress", &progress);
             last_progress = Some(progress);
+        }
+        // The evidence of the live run, the same way: the host writes it when due and changed; a
+        // failed write is recorded and the loop goes on (the host offers it again later). Off,
+        // nothing is recorded.
+        let evidence = host.evidence(&options.kind).unwrap_or_else(|text| text);
+        if evidence.trim_end() != crate::evidence::OFF_TEXT
+            && last_evidence.as_deref() != Some(evidence.as_str())
+        {
+            host.record("evidence", &evidence);
+            last_evidence = Some(evidence);
         }
         let cancelled = ended.is_none()
             && cancel_read_at.is_none_or(|at| now.saturating_sub(at) >= CANCEL_READ_EVERY)
@@ -498,6 +550,44 @@ fn watch(
                 stop_sent = true;
             }
         }
+        // A halted lane whose run has a heal in flight stays busy until the heal ends, the heal
+        // wait (from the first halted read of this halt) passes or the job's work was ended (its
+        // deadline above); then the halt is final. Only a halted lane is asked about.
+        // A heal starts a moment after the lane shows halted, so with self-healing on a halt is
+        // not final for a short grace after its first read unless a probe already said no heal
+        // is coming after having said yes; the grace counts as busy.
+        let view = if view == LaneView::Halted {
+            let since = *halted_since.get_or_insert(now);
+            let waited = now.saturating_sub(since);
+            if timing.self_healing && ended.is_none() && waited < timing.heal_wait {
+                if heal_in_flight(host, options) {
+                    heal_seen = true;
+                    heal_last_seen = Some(now);
+                    LaneView::Healing
+                } else if !heal_seen && waited < HEAL_START_GRACE.min(timing.heal_wait) {
+                    LaneView::Healing
+                } else if heal_last_seen
+                    .is_some_and(|at| now.saturating_sub(at) < HEAL_END_GRACE.min(timing.heal_wait))
+                {
+                    // The heal ended a moment ago: the lane flips to running in a poll or two.
+                    LaneView::Healing
+                } else {
+                    LaneView::Halted
+                }
+            } else {
+                LaneView::Halted
+            }
+        } else {
+            halted_since = None;
+            heal_seen = false;
+            heal_last_seen = None;
+            view
+        };
+        if last != Some(view) {
+            host.record("lanes status", &doc.to_string());
+            log(&format!("github job: lane {lane} is {}", view.word()));
+            last = Some(view);
+        }
         let reason = match view {
             LaneView::Halted => {
                 halted = true;
@@ -516,13 +606,14 @@ fn watch(
                 let since = *idle_since.get_or_insert(now);
                 (now.saturating_sub(since) >= timing.idle_exit).then_some("the lane is idle")
             }
-            LaneView::Busy | LaneView::Starting => {
+            LaneView::Busy | LaneView::Starting | LaneView::Healing => {
                 idle_since = None;
                 None
             }
         };
+        // A heal in flight is the lane's own work, not new work: no stop while it lasts.
         let reason = reason.or_else(|| {
-            (now.saturating_sub(started) >= timing.stop_new_work)
+            (view != LaneView::Healing && now.saturating_sub(started) >= timing.stop_new_work)
                 .then_some("no new work after stop_new_work_minutes")
         });
         if let Some(reason) = reason
@@ -539,6 +630,18 @@ fn watch(
             return outcome(code, halted, ended);
         }
         clock.sleep(options.poll);
+    }
+}
+
+/// Whether the host says a heal for the run of the job's lane is in flight; a failed probe is
+/// recorded and counts as no heal, so the halt is given back.
+fn heal_in_flight(host: &mut dyn JobHost, options: &JobOptions) -> bool {
+    match host.healing(&options.kind) {
+        Ok(found) => found,
+        Err(text) => {
+            host.record("healing", &text);
+            false
+        }
     }
 }
 

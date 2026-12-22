@@ -10,6 +10,7 @@
 
 pub mod condition;
 pub mod decl;
+pub mod dedupe;
 pub mod grant;
 pub mod holder;
 pub mod links;
@@ -23,9 +24,10 @@ pub mod wait_for;
 pub use condition::{ConditionView, Edge, Observation, TaskFacts, edge, evaluate, observe};
 pub use decl::{
     Action, AllDone, ExhaustedAction, FieldType, Guard, GuardCheck, ItemField, LaneFields, On,
-    Parsed, PoolDecl, PoolKind, PoolScope, QueueDecl, RunResult, TriggerDecl, lane_fields,
-    parse_pools, parse_queues, parse_triggers,
+    Parsed, PoolDecl, PoolKind, PoolScope, QueueDecl, RUN_SOURCES, RunResult, TriggerDecl,
+    lane_fields, parse_pools, parse_queues, parse_triggers, parse_triggers_for_tests,
 };
+pub use dedupe::{STOPS_KEPT, fold, target};
 pub use grant::{
     Admit, Blocked, Blockers, Grant, GrantedPool, GuardReading, GuardReadings, GuardState,
     GuardValue, Hold, PoolState, PoolTable, PoolWait, QueueError, Request, RequestId, Satisfied,
@@ -39,10 +41,10 @@ pub use holder::{
 pub use links::{FixHold, FixPlan, FixWait, ItemStanding, check_links, plan};
 pub use needs::{Need, NeedMode, parse_need};
 pub use queue::{
-    Claim, ClaimBy, Ended, Failure, Item, ItemRefusal, ItemState, Link, LinkKind, LinkNote,
-    MAX_LINK_NOTES, NO_SECRET, Priority, PullsEntry, QUEUES_NAMESPACE, Stamp, Unattended,
-    UnattendedFrom, check_fields, item_inputs, item_key, item_prefix, oldest_takeable, parse_pulls,
-    parse_pulls_entry, queue_unattended, secret_field, seq_key, unattended_choice,
+    Claim, ClaimBy, Ended, Failure, Healing, Item, ItemRefusal, ItemState, Link, LinkKind,
+    LinkNote, MAX_LINK_NOTES, NO_SECRET, Priority, PullsEntry, QUEUES_NAMESPACE, Stamp, StopEntry,
+    Unattended, UnattendedFrom, check_fields, item_inputs, item_key, item_prefix, oldest_takeable,
+    parse_pulls, parse_pulls_entry, queue_unattended, secret_field, seq_key, unattended_choice,
 };
 pub use schedule::{
     EffectiveSchedule, GuardFigure, ProfileSchedule, Schedule, ScheduleLayer, SlotDecision,
@@ -60,6 +62,8 @@ pub use wait_for::{
 mod condition_tests;
 #[cfg(test)]
 mod decl_tests;
+#[cfg(test)]
+mod dedupe_tests;
 #[cfg(test)]
 mod grant_prop_tests;
 #[cfg(test)]

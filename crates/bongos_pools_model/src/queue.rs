@@ -51,6 +51,9 @@ pub enum ClaimBy {
     Lane(String),
     /// A trigger that consumes the queue, by name.
     Trigger(String),
+    /// A heal of the item's stop, by the engine that began it: the heal's own end settles the
+    /// item or gives it back, so no lane, trigger or reconcile settles this claim.
+    Heal(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +129,80 @@ pub struct Item {
     /// The latest notes about link changes, oldest first, at most `MAX_LINK_NOTES`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub link_notes: Vec<LinkNote>,
+    /// Self-healing state: the stops the item's work met and who must look at it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub healing: Option<Healing>,
+}
+
+/// The self-healing record of an item.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct Healing {
+    /// The stops, newest last.
+    #[serde(default)]
+    pub stops: Vec<StopEntry>,
+    #[serde(default)]
+    pub count: u32,
+    #[serde(default)]
+    pub depth: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<String>,
+    /// Set when only a person may take the item: no pull or repair run takes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub person: Option<String>,
+    #[serde(default)]
+    pub heals: u32,
+}
+
+impl Healing {
+    /// The text `queue list` and the queue view show for the record: the last stop's run and
+    /// evidence with the stop count, `repair of <subject>` for a repair item, and `a person must
+    /// act: <why>` for an item only a person may take. None for a record that says nothing.
+    pub fn text(&self) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if self.count > 0 || !self.stops.is_empty() {
+            let count = self.count.max(self.stops.len() as u32);
+            let stops = if count == 1 {
+                "1 stop".to_string()
+            } else {
+                format!("{count} stops")
+            };
+            let mut head = String::new();
+            if let Some(last) = self.stops.last() {
+                head.push_str(&format!("run {}", last.run));
+                if let Some(evidence) = last.evidence.as_deref().filter(|text| !text.is_empty()) {
+                    head.push_str(&format!(
+                        ", {}",
+                        evidence.lines().next().unwrap_or_default()
+                    ));
+                }
+                head.push_str(", ");
+            }
+            parts.push(format!("{head}{stops}"));
+        }
+        if self.depth >= 2
+            && let Some(subject) = &self.subject
+        {
+            parts.push(format!("repair of {subject}"));
+        }
+        if let Some(why) = &self.person {
+            parts.push(format!("a person must act: {why}"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join("; "))
+        }
+    }
+}
+
+/// One stop of an item's work.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopEntry {
+    pub run: String,
+    pub task: String,
+    pub at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
 }
 
 /// How many link notes an item keeps.
@@ -150,6 +227,9 @@ pub struct Link {
     /// A `before` task that had already started when it was linked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub started: bool,
+    /// Whether the linked work stopped.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
     /// Who linked it and when.
     pub added: Stamp,
 }
@@ -186,9 +266,37 @@ impl Item {
             .filter(|task| !task.is_empty())
     }
 
+    /// The text `queue list` and the queue view show for the item's self-healing record
+    /// ([`Healing::text`]), led by the class and reason of its stop when its fields carry them
+    /// (a filed stop's `class` and `reason`). `None` for an item with no record.
+    pub fn healing_text(&self) -> Option<String> {
+        let healing = self.healing.as_ref()?;
+        let field = |name: &str| {
+            self.fields
+                .get(name)
+                .map(String::as_str)
+                .filter(|text| !text.is_empty())
+        };
+        let stop = match (field("class"), field("reason")) {
+            (Some(class), Some(reason)) => Some(format!("{class}: {reason}")),
+            (Some(only), None) | (None, Some(only)) => Some(only.to_string()),
+            (None, None) => None,
+        };
+        match (stop, healing.text()) {
+            (Some(stop), Some(text)) => Some(format!("{stop}; {text}")),
+            (stop, text) => stop.or(text),
+        }
+    }
+
     /// Whether a pull may take it: open, with no claim and no refused start.
     pub fn is_takeable(&self) -> bool {
-        self.state == ItemState::Open && self.claim.is_none() && self.refused.is_none()
+        self.state == ItemState::Open
+            && self.claim.is_none()
+            && self.refused.is_none()
+            && self
+                .healing
+                .as_ref()
+                .is_none_or(|healing| healing.person.is_none())
     }
 
     /// Whether its claim is alive: claimed and holding a claim.

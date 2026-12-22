@@ -43,6 +43,9 @@ pub struct Links {
     pub before: Vec<String>,
     /// What the item comes after: these must be done before its job starts.
     pub after: Vec<String>,
+    /// Marks every task in `before` as stopped: the item is the fix of that task's stop, so the
+    /// task is held by it whether or not it has started. Set only by the fix-queue sink.
+    pub stopped: bool,
 }
 
 impl Links {
@@ -200,6 +203,7 @@ fn item_reference(reference: &str, queue: &str, items: &[Item]) -> Option<Result
                 id: item.id.clone(),
                 name: format!("{queue}#{seq}"),
                 started: false,
+                stopped: false,
                 added: Stamp {
                     by: String::new(),
                     at: String::new(),
@@ -229,6 +233,7 @@ fn resolve_one(
                 name: tasks.name(&id).unwrap_or_else(|| id.clone()),
                 id,
                 started: false,
+                stopped: false,
                 added: added.clone(),
             }
         }
@@ -261,7 +266,13 @@ pub fn resolve(
         }
         Ok(out)
     };
-    Ok((list(&links.before)?, list(&links.after)?))
+    let mut before = list(&links.before)?;
+    if links.stopped {
+        for link in before.iter_mut().filter(|link| link.kind == LinkKind::Task) {
+            link.stopped = true;
+        }
+    }
+    Ok((before, list(&links.after)?))
 }
 
 /// Adds `links` to `item`, an open or claimed item of its queue, `items` being every item of that

@@ -26,12 +26,30 @@
 //! claim still names, and breaks the locks the store reports expired whose holder is a `hosted-`
 //! engine with no live run (a lease on the record seen).
 //!
-//! With `health_actions` off, or under `--report`, the step writes nothing and only says what it
-//! would do. A remote error ends the step and leaves every claim that is still held.
+//! With self-healing on (`[self_healing] enabled`, and a sink to file through,
+//! [`HealthSeams::files_stops`]), what the step leaves for a person goes to the fix queue instead:
+//! each claim left for a person (no run, an unknown run past the grace, a lane ref gone, a lane ref
+//! naming another task) is filed as a `Health` stop, and a note that reaches `max_attempts` is
+//! filed as an `AttemptsReached` stop before the cede, which then writes the kept halted record
+//! held by the filed item (`held_by`, ending `FixQueued`), with no "needs you" item. A kept halted
+//! record of the read held by no item (its filing failed, or a crash came between the two) is
+//! filed and marked at the version read. Filing folds through the queue's dedupe, so every pass
+//! may file again and one stop is one item; each filed stop is noted once per pass. A stop only a
+//! person can answer (`Filed::person`) also keeps today's note and inbox item, and a filing that
+//! fails is noted and leaves today's behavior, for the next pass to file.
+//!
+//! With self-healing on, the step is also the backstop of the release on settle: every kept
+//! halted record held by an item that ended (`Done` or `Closed` in the fix queue's record of the
+//! read, [`HealthSeams::ended_items`]) is released ([`HealthSeams::release_held`]), and then the
+//! evidence records that item names are deleted.
+//!
+//! With `health_actions` off, or under `--report`, the step writes and files nothing and only
+//! says what it would do. A remote error ends the step and leaves every claim that is still held.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_forge::{ForgeError, RunInfo};
+use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopSource};
 use bongos_hosted_model::note::{self, EndClass, HostedNote, HostedRun, RunEnd};
 use bongos_inbox_model::format::{Item, SUPPORTED_VERSION, render};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
@@ -76,6 +94,8 @@ pub trait HealthSeams {
     fn delete(&mut self, key: &RecordKey, version: &str) -> Result<(), WriteError>;
     /// Writes `key`, expecting it absent; `Ok(false)` when it is there already.
     fn create(&mut self, key: &RecordKey, body: &str) -> Result<bool, String>;
+    /// Rewrites `key` as `body`, only while it is at `version` (one swap).
+    fn rewrite(&mut self, key: &RecordKey, version: &str, body: &str) -> Result<(), WriteError>;
     /// The locks the store judges expired, each with the record it holds.
     fn expired_locks(&mut self) -> Result<Vec<(String, LockRecord)>, String>;
     /// Breaks the lock `name` only while it holds `seen`.
@@ -85,6 +105,149 @@ pub trait HealthSeams {
     fn tree(&mut self, task: &str) -> Option<String>;
     /// The project's id, for the inbox items.
     fn project(&self) -> String;
+    /// Whether stops are filed in the fix queue (a sink to file through, made only with
+    /// `[self_healing] enabled`). By default they are not, and no stop is ever filed.
+    fn files_stops(&self) -> bool {
+        false
+    }
+    /// Files `facts` in the fix queue; a stop filed before with the same signature answers the
+    /// same item. Only called when [`HealthSeams::files_stops`] is true.
+    fn file_stop(&mut self, _facts: &StopFacts) -> Result<Filed, String> {
+        Err("no stop sink".to_string())
+    }
+    /// Whether only a person can answer the stop `facts`, as a filing of it answers
+    /// `Filed::person`. The default assumes unattended approvals are off.
+    fn person_must_act(&self, facts: &StopFacts) -> bool {
+        facts.person_must_act(false).is_some()
+    }
+    /// The items of the fix queue `queue` that ended (`Done` or `Closed`), read from `body`, the
+    /// queue's record as the pass read it; `Err` when it cannot be read.
+    fn ended_items(&mut self, _queue: &str, _body: &str) -> Result<Vec<EndedItem>, String> {
+        Err("no queue reader".to_string())
+    }
+    /// Releases `task`, kept halted and held by the fix item `item`, in one swap at the version
+    /// read (a lost swap reads again); `Ok(false)` when the record is not halted and held by
+    /// `item` (another release came first, or it was never held by it).
+    fn release_held(&mut self, _task: &str, _item: &str) -> Result<bool, String> {
+        Err("no release".to_string())
+    }
+}
+
+/// A fix-queue item that ended (`Done` or `Closed`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EndedItem {
+    /// `<queue>#<seq>`, as a held record's `held_by` names it.
+    pub name: String,
+    /// The evidence records its stops name, as `hosted/evidence-<run id>`.
+    pub evidence: Vec<String>,
+}
+
+/// The record an evidence path `hosted/evidence-<run id>` names; `None` for any other path, so
+/// the step never deletes a record that is not evidence.
+fn evidence_key(path: &str) -> Option<RecordKey> {
+    let name = path.strip_prefix("hosted/")?;
+    if !name.starts_with(crate::evidence::EVIDENCE_PREFIX) {
+        return None;
+    }
+    RecordKey::Hosted(name.to_string()).validated().ok()
+}
+
+/// The failure reason a health stop is filed with.
+pub fn health_reason(stop: HealthStop) -> &'static str {
+    match stop {
+        HealthStop::NoRun => "no run",
+        HealthStop::UnknownRun => "unknown run",
+        HealthStop::LaneRefGone => "lane ref gone",
+        HealthStop::LaneRefOther => "lane ref names another task",
+        HealthStop::AttemptsReached => "attempts reached",
+    }
+}
+
+/// The failure class of a claim left for a person (a stop of `AttemptsReached` has the class of
+/// its note's last end).
+pub const HEALTH_CLASS: &str = "health";
+
+/// The facts of the health stop `stop` of `task`, found on the run `run` (if known), with `class`.
+pub fn health_facts(task: &str, run: Option<&str>, stop: HealthStop, class: &str) -> StopFacts {
+    StopFacts {
+        run: run.map(str::to_string),
+        workflow: None,
+        task: Some(task.to_string()),
+        reason: health_reason(stop).to_string(),
+        class: class.to_string(),
+        source: StopSource::Health(stop),
+        evidence: None,
+    }
+}
+
+/// `note` held by the fix-queue item `item`: the stop ended as a queued fix.
+fn held_by_item(mut note: HostedNote, item: &str) -> HostedNote {
+    note.held_by = Some(item.to_string());
+    note.ending = Some(Ending::FixQueued {
+        item: item.to_string(),
+    });
+    note
+}
+
+/// The stops filed by one pass, by signature, so each is noted once.
+#[derive(Default)]
+struct Filings {
+    noted: BTreeSet<String>,
+}
+
+impl Filings {
+    /// Files `facts` of `task`; a filing is noted once per pass, a failure is noted and answers
+    /// `None` (the caller then keeps today's behavior and the next pass files again).
+    fn file(
+        &mut self,
+        seams: &mut dyn HealthSeams,
+        facts: &StopFacts,
+        task: &str,
+        notes: &mut Vec<String>,
+    ) -> Option<Filed> {
+        match seams.file_stop(facts) {
+            Ok(filed) => {
+                if self.noted.insert(facts.signature()) {
+                    notes.push(format!(
+                        "health: task {task}: {}: {} the fix queue as {}",
+                        facts.reason,
+                        if filed.new { "filed in" } else { "already in" },
+                        filed.item
+                    ));
+                }
+                Some(filed)
+            }
+            Err(error) => {
+                notes.push(format!(
+                    "health: the stop of task {task} ({}) was not filed in the fix queue ({error}); the next pass files it",
+                    facts.reason
+                ));
+                None
+            }
+        }
+    }
+
+    /// The claim of `task` (on `run`, if known) left for a person with the health stop `stop`:
+    /// filed while `healing`; today's note `today` is written as well when self-healing is off,
+    /// the filing failed, or only a person can answer the stop.
+    fn left_for_a_person(
+        &mut self,
+        healing: bool,
+        seams: &mut dyn HealthSeams,
+        report: &mut SeamReport,
+        (task, run, stop): (&str, Option<&str>, HealthStop),
+        today: String,
+    ) {
+        let filed = if healing {
+            let facts = health_facts(task, run, stop, HEALTH_CLASS);
+            self.file(seams, &facts, task, &mut report.notes)
+        } else {
+            None
+        };
+        if filed.is_none_or(|filed| filed.person) {
+            report.notes.push(today);
+        }
+    }
 }
 
 /// A task ref owned by a lane of a hosted engine.
@@ -165,9 +328,17 @@ fn hosted_claims(records: &Records) -> Vec<HostedClaim<'_>> {
     claims
 }
 
+/// A released record kept halted with a note that reached `max_attempts`.
+struct HaltedRecord {
+    task: String,
+    version: String,
+    table: toml::Table,
+    note: HostedNote,
+}
+
 /// The released records kept halted with a note that reached `max_attempts`, by task.
-fn halted_records(records: &Records, max_attempts: u32) -> Vec<(String, HostedNote)> {
-    let mut halted: Vec<(String, HostedNote)> = records
+fn halted_records(records: &Records, max_attempts: u32) -> Vec<HaltedRecord> {
+    let mut halted: Vec<HaltedRecord> = records
         .iter()
         .filter_map(|(key, stored)| {
             let RecordKey::Task(task) = key else {
@@ -178,11 +349,23 @@ fn halted_records(records: &Records, max_attempts: u32) -> Vec<(String, HostedNo
                 return None;
             }
             let note = note_of(&table)?;
-            note::reached(&note, max_attempts).then(|| (task.clone(), note))
+            note::reached(&note, max_attempts).then(|| HaltedRecord {
+                task: task.clone(),
+                version: stored.version.clone(),
+                table,
+                note,
+            })
         })
         .collect();
-    halted.sort_by(|a, b| a.0.cmp(&b.0));
+    halted.sort_by(|a, b| a.task.cmp(&b.task));
     halted
+}
+
+/// The body of a kept halted record `table` with `note` as its note.
+fn with_note(table: &toml::Table, note: &HostedNote) -> Option<String> {
+    let mut table = table.clone();
+    table.insert("note".into(), toml::Value::try_from(note).ok()?);
+    toml::to_string(&table).ok()
 }
 
 /// The released body of `claim` with `written` as its note: no owner, no run, the prepared
@@ -250,6 +433,133 @@ fn slot_of(engine: &str) -> Option<(&str, u32)> {
     (!kind.is_empty()).then_some((kind, slot))
 }
 
+/// The released records of the read kept halted and held by a fix item, as `(task, item)`, by
+/// task.
+fn held_records(records: &Records) -> Vec<(String, String)> {
+    let mut held: Vec<(String, String)> = records
+        .iter()
+        .filter_map(|(key, stored)| {
+            let RecordKey::Task(task) = key else {
+                return None;
+            };
+            let table: toml::Table = stored.body.parse().ok()?;
+            if table.contains_key("lane") || str_field(&table, "state") != Some("halted") {
+                return None;
+            }
+            Some((task.clone(), note_of(&table)?.held_by?))
+        })
+        .collect();
+    held.sort();
+    held
+}
+
+/// The fix queue's ended items, with the queue's name: `None` with self-healing off, no queue
+/// set or no queue record in the read; an `Err` inside when the record cannot be read.
+type Ended = Option<(String, Result<Vec<EndedItem>, String>)>;
+
+/// The items of the fix queue of the read that ended (see [`Ended`]).
+fn read_ended(seams: &mut dyn HealthSeams, input: &SeamInput) -> Ended {
+    let healing = &input.settings.self_healing;
+    if !healing.enabled {
+        return None;
+    }
+    let queue = healing.queue.as_deref()?;
+    let stored = input.records.get(&RecordKey::Queue(queue.to_string()))?;
+    Some((queue.to_string(), seams.ended_items(queue, &stored.body)))
+}
+
+/// The backstop of the release on settle: with self-healing on, every halted record of the read
+/// held by an item that ended (`Done` or `Closed` in the fix queue's record of the read) is
+/// released, and then the evidence records the item names are deleted at the version read. The
+/// release comes first, so a crash between the two leaves the evidence, which the next pass
+/// deletes (the item still ended, whether or not it still holds a record). A release that finds
+/// the record released already (the eager release won) is not an error. A missing queue record
+/// releases nothing; a queue record that cannot be read, or a release or delete that fails,
+/// leaves every hold still held for the next pass. Without `acting`, it only says what it would
+/// do.
+fn release_settled(
+    seams: &mut dyn HealthSeams,
+    input: &SeamInput,
+    ended: &Ended,
+    acting: bool,
+    why_not: &str,
+    report: &mut SeamReport,
+) {
+    let Some((queue, ended)) = ended else {
+        return;
+    };
+    let ended = match ended {
+        Ok(ended) => ended,
+        Err(error) => {
+            report.notes.push(format!(
+                "health: the fix queue {queue} could not be read ({error}); every hold stays for the next pass"
+            ));
+            return;
+        }
+    };
+    if ended.is_empty() {
+        return;
+    }
+    let held = held_records(input.records);
+    for item in ended {
+        for (task, _) in held.iter().filter(|(_, by)| *by == item.name) {
+            if !acting {
+                report.notes.push(format!(
+                    "health: would release task {task}: its fix {} ended ({why_not})",
+                    item.name
+                ));
+                continue;
+            }
+            match seams.release_held(task, &item.name) {
+                Ok(true) => report.notes.push(format!(
+                    "health: released task {task}: its fix {} ended",
+                    item.name
+                )),
+                Ok(false) => report.notes.push(format!(
+                    "health: task {task} was released from {} already",
+                    item.name
+                )),
+                Err(error) => {
+                    report.notes.push(format!(
+                        "health: task {task} could not be released from {} ({error}); every hold stays for the next pass",
+                        item.name
+                    ));
+                    return;
+                }
+            }
+        }
+        for (name, key) in item
+            .evidence
+            .iter()
+            .filter_map(|path| Some((path, evidence_key(path)?)))
+        {
+            let Some(stored) = input.records.get(&key) else {
+                continue;
+            };
+            if !acting {
+                report.notes.push(format!(
+                    "health: would delete {name}: its fix {} ended ({why_not})",
+                    item.name
+                ));
+                continue;
+            }
+            match seams.delete(&key, &stored.version) {
+                Ok(()) => report.notes.push(format!(
+                    "health: deleted {name}: its fix {} ended",
+                    item.name
+                )),
+                Err(WriteError::Lost(_)) => {}
+                Err(WriteError::Remote(error)) => {
+                    report.notes.push(format!(
+                        "health: {name} was not deleted ({error}); the next pass deletes it"
+                    ));
+                    return;
+                }
+            }
+        }
+    }
+}
+
 /// The health step (see the module documentation).
 pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
     let acting = input.settings.switches.health_actions && !input.report_only;
@@ -259,6 +569,9 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         "health_actions is off"
     };
     let timing = &input.settings.timing;
+    // Stops are filed only by a pass that acts, with self-healing on and a sink to file through.
+    let healing = acting && input.settings.self_healing.enabled && seams.files_stops();
+    let mut filings = Filings::default();
     let mut report = SeamReport::default();
     let previous_seen = input
         .records
@@ -290,10 +603,12 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
     let mut held_runs: BTreeSet<String> = BTreeSet::new();
     for claim in hosted_claims(input.records) {
         let Some(run) = claim.run.clone() else {
-            report.notes.push(format!(
+            let today = format!(
                 "health: task {} held by {} names no hosted run: left for a person",
                 claim.task, claim.engine
-            ));
+            );
+            let stop = (claim.task, None, HealthStop::NoRun);
+            filings.left_for_a_person(healing, seams, &mut report, stop, today);
             continue;
         };
         let answer = match run.run_id.parse::<u64>() {
@@ -329,10 +644,16 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
                 at,
             });
             if minutes_between(at, input.now) >= u64::from(timing.unknown_run_grace_minutes) {
-                report.notes.push(format!(
+                let today = format!(
                     "health: unknown: task {} held by {} for run {} ({error}): never given back on an unknown answer; a person decides",
                     claim.task, claim.engine, run.run_id
-                ));
+                );
+                let stop = (
+                    claim.task,
+                    Some(run.run_id.as_str()),
+                    HealthStop::UnknownRun,
+                );
+                filings.left_for_a_person(healing, seams, &mut report, stop, today);
             }
         }
     }
@@ -368,10 +689,16 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         let key = lane_key(&claim);
         let Some(lane) = input.records.get(&key).or_else(|| lanes.get(&key)) else {
             held_runs.insert(run.run_id.clone());
-            report.notes.push(format!(
+            let today = format!(
                 "health: task {} is held by {} whose lane ref is gone: a retained claim, left for a person",
                 claim.task, claim.engine
-            ));
+            );
+            let stop = (
+                claim.task,
+                Some(run.run_id.as_str()),
+                HealthStop::LaneRefGone,
+            );
+            filings.left_for_a_person(healing, seams, &mut report, stop, today);
             continue;
         };
         let names_task = lane
@@ -381,10 +708,16 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             .is_some_and(|table| str_field(&table, "task") == Some(claim.task));
         if !names_task {
             held_runs.insert(run.run_id.clone());
-            report.notes.push(format!(
+            let today = format!(
                 "health: task {} is held by {} whose lane ref names another task: left for a person",
                 claim.task, claim.engine
-            ));
+            );
+            let stop = (
+                claim.task,
+                Some(run.run_id.as_str()),
+                HealthStop::LaneRefOther,
+            );
+            filings.left_for_a_person(healing, seams, &mut report, stop, today);
             continue;
         }
         let cancel_recorded = input
@@ -409,6 +742,24 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             .unwrap_or_default();
         let written = note::after(prev.as_ref(), end, &tree);
         let halted = note::reached(&written, timing.max_attempts);
+        // With self-healing on, the stop is filed before the cede, which then writes the kept
+        // halted record held by the item: a crash between the two leaves the claim, and the next
+        // pass folds into the same item and cedes.
+        let filed = if healing && halted {
+            let facts = health_facts(
+                claim.task,
+                Some(&run.run_id),
+                HealthStop::AttemptsReached,
+                class_word(written.class),
+            );
+            filings.file(seams, &facts, claim.task, &mut report.notes)
+        } else {
+            None
+        };
+        let written = match &filed {
+            Some(filed) => held_by_item(written, &filed.item),
+            None => written,
+        };
         let line = format!(
             "task {} of {} (run {} attempt {}): {}, attempt {} of {}{}",
             claim.task,
@@ -418,7 +769,11 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             class_word(class),
             written.attempts,
             timing.max_attempts,
-            if halted { ", halted for a person" } else { "" }
+            match &filed {
+                Some(filed) => format!(", halted, fix queued: {}", filed.item),
+                None if halted => ", halted for a person".to_string(),
+                None => String::new(),
+            }
         );
         if !acting {
             report
@@ -452,7 +807,9 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         match seams.cede(writes) {
             Ok(()) => {
                 report.gave_back.push(line);
-                if halted {
+                // A record held by a filed item has no inbox item, unless only a person can
+                // answer its stop.
+                if halted && filed.is_none_or(|filed| filed.person) {
                     halted_now.push((claim.task.to_string(), written));
                 }
             }
@@ -475,11 +832,78 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
 
     // The needs-you items, after the cedes: of the tasks halted now and of every kept halted
     // record of the read, each written once.
+    // With self-healing on, a kept halted record is held by a fix-queue item instead: one held
+    // by none yet is filed and marked at the version read, and only a stop a person must answer
+    // keeps its inbox item.
+    let ended = read_ended(seams, input);
+    let ended_names: BTreeSet<&str> = match &ended {
+        Some((_, Ok(items))) => items.iter().map(|item| item.name.as_str()).collect(),
+        _ => BTreeSet::new(),
+    };
+    let mut kept: Vec<(String, HostedNote)> = Vec::new();
+    for record in halted_records(input.records, timing.max_attempts) {
+        if !healing || remote_error {
+            kept.push((record.task, record.note));
+            continue;
+        }
+        let facts = health_facts(
+            &record.task,
+            None,
+            HealthStop::AttemptsReached,
+            class_word(record.note.class),
+        );
+        // A record held already has its item (released by `release_settled` once it ends). Its
+        // inbox item, if only a person can answer its stop, is delivered every pass (a delivery
+        // that failed is made by the next), unless its item ended this pass and it is released.
+        if let Some(by) = &record.note.held_by {
+            if seams.person_must_act(&facts) && !ended_names.contains(by.as_str()) {
+                kept.push((record.task, record.note));
+            }
+            continue;
+        }
+        let Some(filed) = filings.file(seams, &facts, &record.task, &mut report.notes) else {
+            kept.push((record.task, record.note));
+            continue;
+        };
+        let held = held_by_item(record.note.clone(), &filed.item);
+        let Some(body) = with_note(&record.table, &held) else {
+            report.notes.push(format!(
+                "health: the held record of halted task {} cannot be written: left",
+                record.task
+            ));
+            continue;
+        };
+        let key = RecordKey::Task(record.task.clone());
+        match seams.rewrite(&key, &record.version, &body) {
+            Ok(()) => report.notes.push(format!(
+                "health: halted task {} is held by {}",
+                record.task, filed.item
+            )),
+            Err(WriteError::Lost(error)) => {
+                report.notes.push(format!(
+                    "health: halted task {} changed since it was read ({error}): left for the next pass",
+                    record.task
+                ));
+                continue;
+            }
+            Err(WriteError::Remote(error)) => {
+                report.notes.push(format!(
+                    "health: the shared state refused or could not be reached ({error}); halted task {} is marked by the next pass",
+                    record.task
+                ));
+                remote_error = true;
+                continue;
+            }
+        }
+        if filed.person {
+            kept.push((record.task, held));
+        }
+    }
+    if !remote_error {
+        release_settled(seams, input, &ended, acting, why_not, &mut report);
+    }
     let mut items: BTreeMap<String, (String, HostedNote)> = BTreeMap::new();
-    for (task, note) in halted_records(input.records, timing.max_attempts)
-        .into_iter()
-        .chain(halted_now)
-    {
+    for (task, note) in kept.into_iter().chain(halted_now) {
         let id = needs_you_id(&task, &note);
         // One item whose id is no valid record name is skipped and reported; it never ends the
         // step for the others.

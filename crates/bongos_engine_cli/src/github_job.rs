@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use bongos_hosted::finish::{Caller, JobOutcome, class_word};
-use bongos_hosted::job::{JobClock, JobHost, JobOptions, LanesStartError, run_job};
+use bongos_hosted::job::{HEALING_KEY, JobClock, JobHost, JobOptions, LanesStartError, run_job};
 use bongos_hosted_model::note::EndClass;
 use serde_json::{Value, json};
 
@@ -156,6 +156,15 @@ impl JobHost for CliJobHost<'_> {
 
     fn progress(&mut self, kind: &str) -> Result<String, String> {
         self.github("progress", json!({ "kind": kind }))
+    }
+
+    fn evidence(&mut self, kind: &str) -> Result<String, String> {
+        self.github("evidence-write", json!({ "kind": kind }))
+    }
+
+    fn healing(&mut self, kind: &str) -> Result<bool, String> {
+        let text = self.github("healing", json!({ "kind": kind }))?;
+        Ok(Self::json(&text)?[HEALING_KEY].as_bool().unwrap_or(false))
     }
 
     fn cancel_requested(&mut self) -> Result<bool, String> {

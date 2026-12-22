@@ -111,51 +111,58 @@ impl ApprovalHook for HealerProtected {
         if !self.switch.on() || input.meta.author.kind() != AuthorKind::Healer {
             return ApprovalOpinion::NoOpinion;
         }
-        let additions = std::fs::read_to_string(
-            input
-                .master_root
-                .join(DEFINITIONS_DIR)
-                .join(protected::PROJECT_ADDITIONS_FILE),
-        )
-        .ok();
-        let section = match ProtectedSection::new(additions.as_deref()) {
-            Ok(section) => section,
-            Err(error) => {
-                return ApprovalOpinion::NeedsPerson(format!(
-                    "the protected section cannot be read: {error}"
-                ));
-            }
-        };
-        let paths: BTreeSet<&str> = input
-            .summary
-            .files
-            .iter()
-            .map(|(path, _)| path.as_str())
-            .collect();
-        let master = read_files(input.master_root, paths.iter().copied());
-        let change = read_files(input.change_root, paths.iter().copied());
-        let found = violations(&master, &change, &section);
-        let mut shown: Vec<String> = paths
-            .iter()
-            .filter(|path| has_symlink(input.change_root, path))
-            .map(|path| format!("contains a symlink on a changed path: {path}"))
-            .collect();
-        shown.extend(found.iter().map(|violation| {
-            let mut text = format!(
-                "touches the protected section: {}: {}",
-                violation.rule, violation.path
-            );
-            if let Some(key) = &violation.key {
-                text.push_str(": ");
-                text.push_str(key);
-            }
-            text
-        }));
-        if shown.is_empty() {
-            return ApprovalOpinion::NoOpinion;
-        }
-        ApprovalOpinion::NeedsPerson(shown.join("; "))
+        protected_section_opinion(input)
     }
+}
+
+/// `NeedsPerson` naming what a change touches of the protected section (the built-in one with
+/// master's `supervision/protected.toml` additions), or a symlink on a changed path; no opinion
+/// for a change that touches none of it.
+pub(crate) fn protected_section_opinion(input: &ApprovalInput) -> ApprovalOpinion {
+    let additions = std::fs::read_to_string(
+        input
+            .master_root
+            .join(DEFINITIONS_DIR)
+            .join(protected::PROJECT_ADDITIONS_FILE),
+    )
+    .ok();
+    let section = match ProtectedSection::new(additions.as_deref()) {
+        Ok(section) => section,
+        Err(error) => {
+            return ApprovalOpinion::NeedsPerson(format!(
+                "the protected section cannot be read: {error}"
+            ));
+        }
+    };
+    let paths: BTreeSet<&str> = input
+        .summary
+        .files
+        .iter()
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let master = read_files(input.master_root, paths.iter().copied());
+    let change = read_files(input.change_root, paths.iter().copied());
+    let found = violations(&master, &change, &section);
+    let mut shown: Vec<String> = paths
+        .iter()
+        .filter(|path| has_symlink(input.change_root, path))
+        .map(|path| format!("contains a symlink on a changed path: {path}"))
+        .collect();
+    shown.extend(found.iter().map(|violation| {
+        let mut text = format!(
+            "touches the protected section: {}: {}",
+            violation.rule, violation.path
+        );
+        if let Some(key) = &violation.key {
+            text.push_str(": ");
+            text.push_str(key);
+        }
+        text
+    }));
+    if shown.is_empty() {
+        return ApprovalOpinion::NoOpinion;
+    }
+    ApprovalOpinion::NeedsPerson(shown.join("; "))
 }
 
 /// `healer-review`: a heal's fix is approved when its review row says ship, the review ran in a

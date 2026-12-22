@@ -39,7 +39,7 @@ use crate::queue_ends_tests::{
 };
 use crate::queues::{
     ExhaustedNotice, QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY,
-    Reconciled, take_exhausted_notices,
+    Reconciled, RunItemClaim, take_exhausted_notices,
 };
 use crate::queues_exporter::QueuesExporter;
 use crate::queues_tests::{
@@ -709,6 +709,66 @@ async fn export_and_import_round_trip_items_and_a_restored_claim_is_reconciled(
         items(&plain.writer),
         exported,
         "a bad snapshot leaves the state alone"
+    );
+}
+
+// A remote authority's cache imports the queue's record as the remote writes it (`sequence`, and
+// `items` each holding its `item`): the items and the sequence land, and a claim held on the
+// remote is not marked for a reconcile against this engine's runs.
+#[gpui::test]
+async fn import_reads_a_queue_record_as_the_remote_keeps_it(_cx: &mut TestAppContext) {
+    let source = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    put_item(&source.writer, 1, &[("test", "first")]);
+    put_claimed(&source.writer, 2, "0190held", 0);
+    let exported = items(&source.writer);
+    let record = crate::remote_queues::QueueRecord {
+        sequence: 4,
+        items: exported
+            .iter()
+            .map(|item| crate::remote_queues::RemoteItem {
+                holder: None,
+                item: item.clone(),
+            })
+            .collect(),
+        needs_you: Vec::new(),
+    };
+    let path = util::rel_path::RelPath::unix("queues/fixes.toml")
+        .unwrap()
+        .to_rel_path_buf();
+    let files = [(path.clone(), toml::to_string(&record).unwrap())];
+
+    let cache = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    cache
+        .writer
+        .transact(|tx| QueuesExporter.import(tx, &files))
+        .unwrap();
+    assert_eq!(items(&cache.writer), exported);
+    let (seq, marker) = cache
+        .writer
+        .read(|read| {
+            let kv = read.kv(QUEUES_NAMESPACE);
+            Ok((kv.get(&seq_key("fixes"))?, kv.get(RECONCILE_KEY)?))
+        })
+        .unwrap();
+    assert_eq!(seq, Some(toml::Value::Integer(4)));
+    assert_eq!(marker, None);
+
+    // An item past the record's sequence is not a record the remote wrote.
+    let behind = crate::remote_queues::QueueRecord {
+        sequence: 1,
+        ..record
+    };
+    assert!(
+        cache
+            .writer
+            .transact(|tx| QueuesExporter
+                .import(tx, &[(path.clone(), toml::to_string(&behind).unwrap())]))
+            .is_err()
+    );
+    assert_eq!(
+        items(&cache.writer),
+        exported,
+        "a bad record leaves the cache alone"
     );
 }
 
@@ -1548,4 +1608,1066 @@ async fn an_old_notice_record_without_held_tasks_still_parses(_cx: &mut TestAppC
         notices[0].text(),
         "queue fixes: item 1 exhausted its attempts"
     );
+}
+
+/// This engine's queues on `remote`, by the test's clock, never sleeping between lost swaps.
+fn remote_store(
+    remote: &Arc<crate::remote_test_support::FakeRemote>,
+) -> Arc<crate::remote_queues::RemoteQueueStore> {
+    let clock = crate::remote_test_support::Clock::new();
+    Arc::new(crate::remote_queues::RemoteQueueStore::new(
+        crate::remote_test_support::engine("desk"),
+        remote.clone(),
+        Arc::new(move || clock.seconds()),
+        bongos_project_repo_model::authority::RetryPolicy::default(),
+        Arc::new(crate::remote_test_support::InstantWaiter),
+        600,
+    ))
+}
+
+/// Gives `item` a self-healing record (or none) and a `before` link to the stopped task `t1`.
+fn healing_fix(item: &mut Item, healing: bool) {
+    item.healing = healing.then(bongos_pools_model::Healing::default);
+    item.before = vec![crate::remote_queues_tests::task_before(
+        "t1",
+        true,
+        &item.pushed,
+    )];
+}
+
+#[gpui::test]
+async fn a_lane_settling_its_fix_done_releases_the_task_the_fix_held(cx: &mut TestAppContext) {
+    use crate::remote_queues_tests::{held_for, put_halted_for, released_by_fix};
+
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let remote = Arc::new(crate::remote_test_support::FakeRemote::default());
+    let remotes = crate::queues::RemoteQueues::default();
+    let desk = remote_store(&remote);
+    remotes.set("p", Some(desk.clone()));
+    let pulls = Arc::new(QueuePulls::new(book.clone(), clock()).with_remotes(remotes.clone()));
+    cx.update(|cx| bongos_lanes::PickExtensions::register(pulls, cx));
+    let fields =
+        std::collections::BTreeMap::from([("test".to_string(), "crates/a::b".to_string())]);
+    desk.enqueue("fixes", "id-1", fields, "kim").await.unwrap();
+    desk.change_items("fixes", "linking", |items| {
+        healing_fix(&mut items[0], true);
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+    put_halted_for(&remote, "t1", "fixes#1");
+    let _started = bench.start(cx).await;
+    let run = job_run(&bench, 1);
+    assert_eq!(held_for(&remote, "t1"), Some("fixes#1".to_string()));
+
+    set(&bench, &run, RunStatus::Succeeded, cx);
+
+    assert_eq!(stored(&bench.writer, 1).state, ItemState::Done);
+    let view = desk.view("fixes").await.unwrap();
+    assert_eq!(view.items[0].item.state, ItemState::Done);
+    assert!(
+        released_by_fix(&remote, "t1"),
+        "the task is free for a lane"
+    );
+}
+
+/// The remote of a test whose queue swaps can be made to fail, and that notes the state of item 1
+/// of `fixes` on the record each time a task ref is swapped (a release).
+#[derive(Default)]
+struct ReleaseWatch {
+    remote: Arc<crate::remote_test_support::FakeRemote>,
+    queue_swaps_fail: std::sync::Mutex<bool>,
+    fix_at_release: std::sync::Mutex<Vec<Option<ItemState>>>,
+}
+
+impl ReleaseWatch {
+    fn fix_state(&self) -> Option<ItemState> {
+        let key = crate::remote_queues::queue_key("fixes").unwrap();
+        let body = self.remote.body(&key)?;
+        let record: crate::remote_queues::QueueRecord = toml::from_str(&body).unwrap();
+        record
+            .items
+            .iter()
+            .find(|remote| remote.item.seq == 1)
+            .map(|remote| remote.item.state)
+    }
+}
+
+impl bongos_project_repo::SharedState for ReleaseWatch {
+    fn read_fresh(
+        &self,
+        keys: &[bongos_project_repo_model::authority::RecordKey],
+    ) -> gpui::Task<anyhow::Result<bongos_project_repo::Fresh>> {
+        self.remote.read_fresh(keys)
+    }
+
+    fn swap(
+        &self,
+        writes: Vec<bongos_project_repo::RecordWrite>,
+    ) -> gpui::Task<Result<bongos_project_repo::Swapped, bongos_project_repo::StateError>> {
+        use bongos_project_repo_model::authority::RecordKey;
+        if writes
+            .iter()
+            .any(|write| matches!(write.key, RecordKey::Task(_)))
+        {
+            let state = self.fix_state();
+            self.fix_at_release.lock().unwrap().push(state);
+        }
+        if *self.queue_swaps_fail.lock().unwrap()
+            && writes
+                .iter()
+                .any(|write| matches!(write.key, RecordKey::Queue(_)))
+        {
+            return gpui::Task::ready(Err(bongos_project_repo::StateError::RemoteUnreachable(
+                "the remote did not answer".to_string(),
+            )));
+        }
+        self.remote.swap(writes)
+    }
+
+    fn append(
+        &self,
+        append: bongos_project_repo::LedgerAppend,
+    ) -> gpui::Task<Result<(), bongos_project_repo::StateError>> {
+        self.remote.append(append)
+    }
+}
+
+/// This engine's queues over `watch`, as [`remote_store`].
+fn watched_store(watch: &Arc<ReleaseWatch>) -> Arc<crate::remote_queues::RemoteQueueStore> {
+    let clock = crate::remote_test_support::Clock::new();
+    Arc::new(crate::remote_queues::RemoteQueueStore::new(
+        crate::remote_test_support::engine("desk"),
+        watch.clone(),
+        Arc::new(move || clock.seconds()),
+        bongos_project_repo_model::authority::RetryPolicy::default(),
+        Arc::new(crate::remote_test_support::InstantWaiter),
+        600,
+    ))
+}
+
+/// Pushes fixes 1 and 2 onto the remote `desk` (1 with a self-healing record, 2 without), each
+/// coming before the stopped task `t1`, with a local copy of fix 1 open in `writer`.
+async fn remote_fixes(desk: &crate::remote_queues::RemoteQueueStore, writer: &StateWriter) {
+    for seq in [1, 2] {
+        let fields = std::collections::BTreeMap::from([("test".to_string(), "t".to_string())]);
+        let pushed = desk
+            .enqueue("fixes", &format!("id-{seq}"), fields, "kim")
+            .await
+            .unwrap();
+        assert_eq!(pushed.seq, seq);
+    }
+    desk.change_items("fixes", "linking", |items| {
+        for item in items.iter_mut() {
+            let healing = item.seq == 1;
+            healing_fix(item, healing);
+        }
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+    put_item(writer, 1, &[("test", "t")]);
+}
+
+#[gpui::test]
+async fn closing_a_fix_by_hand_releases_the_task_it_held_only_under_a_remote_authority(
+    _cx: &mut TestAppContext,
+) {
+    use crate::remote_queues_tests::{held_for, put_halted_for, released_by_fix};
+
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    put_item(&bench.writer, 3, &[("test", "t")]);
+    let mut item = stored(&bench.writer, 3);
+    healing_fix(&mut item, true);
+    put(&bench.writer, &item);
+
+    // A purely local project has no remote to release on: the close goes through quietly.
+    let local = queues("p", &bench.writer, &book);
+    assert_eq!(
+        local.close("fixes", 3, "kim", "fixed").unwrap().state,
+        ItemState::Closed
+    );
+
+    let watch = Arc::new(ReleaseWatch::default());
+    let desk = watched_store(&watch);
+    remote_fixes(&desk, &bench.writer).await;
+    let shared = queues("p", &bench.writer, &book).with_remote(Some(desk.clone()));
+    // An item without a self-healing record releases nothing.
+    put_halted_for(&watch.remote, "t1", "fixes#2");
+    shared
+        .close_shared("fixes", 2, "kim", "fixed")
+        .await
+        .unwrap();
+    assert_eq!(held_for(&watch.remote, "t1"), Some("fixes#2".to_string()));
+    assert!(watch.fix_at_release.lock().unwrap().is_empty());
+
+    put_halted_for(&watch.remote, "t1", "fixes#1");
+    let closed = shared.close("fixes", 1, "kim", "fixed").unwrap();
+
+    assert_eq!(closed.state, ItemState::Closed);
+    let view = desk.view("fixes").await.unwrap();
+    assert_eq!(view.items[0].item, closed, "the record is closed");
+    assert_eq!(
+        *watch.fix_at_release.lock().unwrap(),
+        vec![Some(ItemState::Closed)],
+        "the record is closed before the task is released"
+    );
+    let copy = stored(&bench.writer, 1);
+    assert_eq!(
+        (copy.state, copy.ended),
+        (ItemState::Closed, closed.ended),
+        "this store's copy agrees"
+    );
+    assert!(released_by_fix(&watch.remote, "t1"));
+}
+
+#[gpui::test]
+async fn a_fix_whose_remote_close_fails_releases_nothing(_cx: &mut TestAppContext) {
+    use crate::remote_queues_tests::{held_for, put_halted_for};
+
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let watch = Arc::new(ReleaseWatch::default());
+    let desk = watched_store(&watch);
+    remote_fixes(&desk, &bench.writer).await;
+    let shared = queues("p", &bench.writer, &book).with_remote(Some(desk.clone()));
+    put_halted_for(&watch.remote, "t1", "fixes#1");
+    *watch.queue_swaps_fail.lock().unwrap() = true;
+
+    let error = shared
+        .close_shared("fixes", 1, "kim", "fixed")
+        .await
+        .unwrap_err();
+
+    assert!(format!("{error:#}").contains("did not answer"), "{error:#}");
+    assert!(
+        watch.fix_at_release.lock().unwrap().is_empty(),
+        "no task ref is written"
+    );
+    assert_eq!(held_for(&watch.remote, "t1"), Some("fixes#1".to_string()));
+    assert_eq!(watch.fix_state(), Some(ItemState::Open));
+    assert_eq!(stored(&bench.writer, 1).state, ItemState::Open);
+}
+
+/// Self-healing's repair rule over `fixes`, two repairs deep (the setting's default).
+fn repair_rule() -> crate::queues::RepairRule {
+    crate::queues::RepairRule {
+        queue: "fixes".to_string(),
+        depth: 2,
+        dedupe: Some("signature".to_string()),
+    }
+}
+
+/// The pulls of a repair test, following `rule`.
+fn repair_pulls(rule: Option<crate::queues::RepairRule>) -> QueuePulls {
+    let pulls = QueuePulls::new(book("p", FIXES), clock());
+    pulls.set_repair(rule);
+    pulls
+}
+
+/// Gives item `seq` of `fixes` as stored a self-healing record at `depth` repairing `subject`.
+fn heal(writer: &StateWriter, seq: u64, depth: u32, subject: Option<&str>) {
+    let mut item = stored(writer, seq);
+    item.healing = Some(bongos_pools_model::Healing {
+        depth,
+        subject: subject.map(str::to_string),
+        ..Default::default()
+    });
+    put(writer, &item);
+}
+
+/// Sets the last sequence number of `fixes` to `last`, as the pushes of items 1 to `last` would.
+fn set_last_seq(writer: &StateWriter, last: u64) {
+    let last = i64::try_from(last).unwrap();
+    writer
+        .transact(|tx| {
+            tx.kv(QUEUES_NAMESPACE)
+                .put(&seq_key("fixes"), toml::Value::Integer(last))
+        })
+        .unwrap();
+}
+
+/// Puts item `seq` of `fixes` exhausted after three attempts, a self-healing fix at `depth`.
+fn put_exhausted_fix(writer: &StateWriter, seq: u64, depth: u32) {
+    put_item(writer, seq, &[("test", "t")]);
+    let mut item = stored(writer, seq);
+    item.state = ItemState::Exhausted;
+    item.attempts = 3;
+    item.ended = Some(Ended {
+        by: "queues".to_string(),
+        at: NOW.to_string(),
+        why: "attempt 3 of 3 failed".to_string(),
+    });
+    put(writer, &item);
+    heal(writer, seq, depth, None);
+}
+
+/// Puts item `seq` claimed for run `run` on its last attempt, at `depth` repairing `subject`, and
+/// records the run as failed.
+fn put_failing_fix(bench: &LaneBench, seq: u64, run: &str, depth: u32, subject: Option<&str>) {
+    put_claimed(&bench.writer, seq, run, 2);
+    heal(&bench.writer, seq, depth, subject);
+    set_last_seq(&bench.writer, seq);
+    bench
+        .engine
+        .record(run, RunStatus::Failed, Some("node failed: last"));
+}
+
+// Under the repair rule a self-healing fix exhausted at depth 1 files its repair at depth 2,
+// linked before it, in the transaction that exhausts it, and owes no notice.
+#[gpui::test]
+async fn a_depth_1_fix_exhausted_files_a_depth_2_repair_and_owes_no_notice(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let pulls = repair_pulls(Some(repair_rule()));
+    put_failing_fix(&bench, 1, "0190last", 1, None);
+    let before = generation(&bench);
+
+    let reconciled = reconcile(&pulls, "p", &bench, cx);
+
+    assert_eq!(reconciled.counted, [1]);
+    assert_eq!(
+        generation(&bench),
+        before + 1,
+        "the exhaustion and the repair are one write"
+    );
+    assert_eq!(stored(&bench.writer, 1).state, ItemState::Exhausted);
+    let repair = stored(&bench.writer, 2);
+    assert_eq!(repair.state, ItemState::Open);
+    assert_eq!(repair.pushed.by, "self-healing");
+    let healing = repair.healing.as_ref().unwrap();
+    assert_eq!(
+        (healing.depth, healing.subject.as_deref()),
+        (2, Some("item-1"))
+    );
+    assert_eq!(
+        repair
+            .before
+            .iter()
+            .map(|link| (link.kind, link.id.as_str(), link.name.as_str()))
+            .collect::<Vec<_>>(),
+        [(bongos_pools_model::LinkKind::Item, "item-1", "fixes#1")]
+    );
+    assert_eq!(
+        repair.fields["test"], "t",
+        "the repair names the stopped work"
+    );
+    assert!(
+        repair.fields["reason"].contains("fixes#1"),
+        "and the item it repairs: {:?}",
+        repair.fields
+    );
+    assert_eq!(take_exhausted_notices(&bench.writer).unwrap(), []);
+    assert_eq!(crate::queues::owed_needs_you(&bench.writer).unwrap(), []);
+}
+
+// At the repair depth the exhausted repair owes one notice and one needs-you item naming it and
+// its subject, in the transaction that exhausts it; a second pass writes nothing more, and the
+// owed notice stays until it is taken.
+#[gpui::test]
+async fn a_depth_2_repair_exhausted_owes_one_notice_and_one_needs_you_item_naming_both(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let pulls = repair_pulls(Some(repair_rule()));
+    put_exhausted_fix(&bench.writer, 1, 1);
+    put_failing_fix(&bench, 2, "0190last", 2, Some("item-1"));
+    let before = generation(&bench);
+
+    reconcile(&pulls, "p", &bench, cx);
+
+    assert_eq!(generation(&bench), before + 1, "one write");
+    assert_eq!(stored(&bench.writer, 2).state, ItemState::Exhausted);
+    assert_eq!(items(&bench.writer).len(), 2, "no deeper repair is filed");
+    let needs_you = crate::queues::owed_needs_you(&bench.writer).unwrap();
+    assert_eq!(needs_you.len(), 1);
+    assert_eq!(needs_you[0].0, "item-2");
+    assert!(
+        needs_you[0].1.contains("fixes#2") && needs_you[0].1.contains("fixes#1"),
+        "{}",
+        needs_you[0].1
+    );
+
+    // A second pass writes nothing; the notice stays owed until it is taken.
+    let again = generation(&bench);
+    assert_eq!(reconcile(&pulls, "p", &bench, cx), Reconciled::default());
+    put_item(&bench.writer, 5, &[("test", "u")]);
+    assert_eq!(generation(&bench), again + 1, "only the unrelated write");
+    assert!(owed_notice(&bench.writer, "item-2").is_some());
+    assert_eq!(
+        take_exhausted_notices(&bench.writer).unwrap(),
+        [ExhaustedNotice {
+            queue: "fixes".to_string(),
+            item: 2,
+            holds: Vec::new(),
+        }]
+    );
+    assert_eq!(owed_notice(&bench.writer, "item-2"), None, "taken once");
+    assert_eq!(take_exhausted_notices(&bench.writer).unwrap(), []);
+    assert_eq!(
+        crate::queues::owed_needs_you(&bench.writer).unwrap(),
+        needs_you
+    );
+}
+
+// The needs-you item a depth-2 repair owes is delivered as a notice once, and its key is gone.
+#[gpui::test]
+async fn an_owed_needs_you_item_is_delivered_once_and_cleared(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let pulls = repair_pulls(Some(repair_rule()));
+    put_exhausted_fix(&bench.writer, 1, 1);
+    put_failing_fix(&bench, 2, "0190last", 2, Some("item-1"));
+    reconcile(&pulls, "p", &bench, cx);
+    let owed = crate::queues::owed_needs_you(&bench.writer).unwrap();
+    assert_eq!(owed.len(), 1);
+
+    let book = QueueBook::default();
+    let claims = QueueClaims::default();
+    let (watch, told) = queue_watch("p", &bench, &book, &claims, &Arc::new(pulls), None);
+    cx.update(|cx| watch.send_notices(&bench.writer, cx));
+    let texts: Vec<String> = told.notices().into_iter().map(|(_, text)| text).collect();
+    assert!(texts.contains(&owed[0].1), "{texts:?}");
+    assert_eq!(crate::queues::owed_needs_you(&bench.writer).unwrap(), []);
+
+    let before = told.notices().len();
+    cx.update(|cx| watch.send_notices(&bench.writer, cx));
+    assert_eq!(told.notices().len(), before, "delivered once");
+}
+
+// A run's claim reads as healing, plain or none by the item it claims, only over a project that
+// follows self-healing, and as unreadable for a run no item claims while a read failed.
+#[gpui::test]
+async fn a_run_claim_reads_by_the_item_the_run_claims(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    put_claimed(&bench.writer, 1, "0190plain", 2);
+    put_claimed(&bench.writer, 2, "0190repair", 2);
+    heal(&bench.writer, 2, 1, None);
+    let claims = QueueClaims::default();
+    let book = book("p", FIXES);
+    bench
+        .writer
+        .read(|read| claims.refresh("p", read, &book))
+        .unwrap();
+    assert_eq!(
+        claims.run_claim("0190repair"),
+        RunItemClaim::None,
+        "not following"
+    );
+
+    claims.set_following_repair("p", true);
+    assert_eq!(claims.run_claim("0190repair"), RunItemClaim::Healing);
+    assert_eq!(claims.run_claim("0190plain"), RunItemClaim::Plain);
+    assert_eq!(claims.run_claim("0190other"), RunItemClaim::None);
+
+    claims.mark_unreadable("p");
+    assert_eq!(claims.run_claim("0190other"), RunItemClaim::Unreadable);
+    assert_eq!(claims.run_claim("0190repair"), RunItemClaim::Healing);
+    bench
+        .writer
+        .read(|read| claims.refresh("p", read, &book))
+        .unwrap();
+    assert_eq!(
+        claims.run_claim("0190other"),
+        RunItemClaim::None,
+        "read again"
+    );
+}
+
+// A repair whose run succeeds requeues its exhausted subject: open, with no attempt.
+#[gpui::test]
+async fn a_depth_2_repair_done_requeues_its_depth_1_subject(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let pulls = repair_pulls(Some(repair_rule()));
+    put_exhausted_fix(&bench.writer, 1, 1);
+    put_claimed(&bench.writer, 2, "0190done", 0);
+    heal(&bench.writer, 2, 2, Some("item-1"));
+    bench.engine.record("0190done", RunStatus::Succeeded, None);
+
+    let reconciled = reconcile(&pulls, "p", &bench, cx);
+
+    assert_eq!(reconciled.done, [2]);
+    assert_eq!(stored(&bench.writer, 2).state, ItemState::Done);
+    let subject = stored(&bench.writer, 1);
+    assert_eq!(
+        (
+            subject.state,
+            subject.attempts,
+            subject.ended,
+            subject.claim
+        ),
+        (ItemState::Open, 0, None, None)
+    );
+}
+
+// An item without a self-healing record, a self-healing item of another queue than the fix
+// queue, and any item while self-healing is off keep the queue's own notice and file no repair.
+#[gpui::test]
+async fn items_the_repair_rule_does_not_cover_keep_the_queue_notice(cx: &mut TestAppContext) {
+    let other_queue = crate::queues::RepairRule {
+        queue: "heals".to_string(),
+        depth: 2,
+        dedupe: None,
+    };
+    for (rule, healing) in [
+        (Some(repair_rule()), false),
+        (Some(other_queue), true),
+        (None, true),
+    ] {
+        let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+        let pulls = repair_pulls(rule.clone());
+        put_failing_fix(&bench, 1, "0190last", 1, None);
+        if !healing {
+            let mut item = stored(&bench.writer, 1);
+            item.healing = None;
+            put(&bench.writer, &item);
+        }
+
+        reconcile(&pulls, "p", &bench, cx);
+
+        assert_eq!(stored(&bench.writer, 1).state, ItemState::Exhausted);
+        assert_eq!(items(&bench.writer).len(), 1, "{rule:?}: no repair");
+        assert_eq!(
+            take_exhausted_notices(&bench.writer).unwrap(),
+            [ExhaustedNotice {
+                queue: "fixes".to_string(),
+                item: 1,
+                holds: Vec::new(),
+            }],
+            "{rule:?}"
+        );
+        assert_eq!(crate::queues::owed_needs_you(&bench.writer).unwrap(), []);
+    }
+}
+
+#[gpui::test]
+async fn the_fix_queue_acts_as_repair_only_while_self_healing_is_on(_cx: &mut TestAppContext) {
+    use bongos_pools_model::ExhaustedAction;
+
+    let fixes = bongos_pools_model::parse_queues(FIXES).unwrap().decls[0].clone();
+    let decl = |name: &str, action: ExhaustedAction| bongos_pools_model::QueueDecl {
+        name: name.to_string(),
+        on_exhausted: action,
+        ..fixes.clone()
+    };
+    let rule = repair_rule();
+    let on = Some(&rule);
+    let action = crate::queues::exhausted_action;
+    assert_eq!(
+        action(&decl("fixes", ExhaustedAction::Notify), on),
+        ExhaustedAction::Repair
+    );
+    assert_eq!(
+        action(&decl("fixes", ExhaustedAction::Stop), on),
+        ExhaustedAction::Repair
+    );
+    assert_eq!(
+        action(&decl("fixes", ExhaustedAction::Repair), None),
+        ExhaustedAction::Notify,
+        "self-healing off"
+    );
+    assert_eq!(
+        action(&decl("other", ExhaustedAction::Repair), on),
+        ExhaustedAction::Notify,
+        "not the fix queue"
+    );
+    assert_eq!(
+        action(&decl("other", ExhaustedAction::Stop), on),
+        ExhaustedAction::Stop
+    );
+
+    let off = bongos_hosted_model::SelfHealing::default();
+    assert_eq!(crate::queues::RepairRule::from_settings(&off), None);
+    let mut settings = bongos_hosted_model::SelfHealing::on_for_tests("fixes");
+    assert_eq!(
+        crate::queues::RepairRule::from_settings(&settings),
+        Some(repair_rule())
+    );
+    settings.repair_depth = 0;
+    assert_eq!(
+        crate::queues::RepairRule::from_settings(&settings).map(|rule| rule.depth),
+        Some(1),
+        "at least one repair deep"
+    );
+}
+
+/// The remote of a repair test, this engine's store on it following the repair rule, and the
+/// pulls of a project `p` whose queues are on it.
+fn remote_repair_bench() -> (
+    Arc<crate::remote_test_support::FakeRemote>,
+    Arc<crate::remote_queues::RemoteQueueStore>,
+    QueuePulls,
+) {
+    let remote = Arc::new(crate::remote_test_support::FakeRemote::default());
+    let desk = remote_store(&remote);
+    desk.set_repair(Some(repair_rule()), "p");
+    let remotes = crate::queues::RemoteQueues::default();
+    remotes.set("p", Some(desk.clone()));
+    let pulls = QueuePulls::new(book("p", FIXES), clock()).with_remotes(remotes);
+    pulls.set_repair(Some(repair_rule()));
+    (remote, desk, pulls)
+}
+
+/// Pushes onto the remote `desk` an exhausted fix `id-1` at depth 1 and a fix `id-2` at `depth`
+/// repairing it, takes `id-2` for lane `build-1`'s run `run` on its last attempt and keeps its
+/// copy in `bench`'s store, with the run recorded as failed.
+async fn remote_failing_fix(
+    desk: &crate::remote_queues::RemoteQueueStore,
+    bench: &LaneBench,
+    run: &str,
+    depth: u32,
+) {
+    remote_failing_fix_by(
+        desk,
+        bench,
+        run,
+        depth,
+        ClaimBy::Lane("build-1".to_string()),
+    )
+    .await;
+}
+
+/// [`remote_failing_fix`], `id-2` taken by `by`.
+async fn remote_failing_fix_by(
+    desk: &crate::remote_queues::RemoteQueueStore,
+    bench: &LaneBench,
+    run: &str,
+    depth: u32,
+    by: ClaimBy,
+) {
+    for id in ["id-1", "id-2"] {
+        let fields = std::collections::BTreeMap::from([("test".to_string(), "t".to_string())]);
+        desk.enqueue("fixes", id, fields, "kim").await.unwrap();
+    }
+    desk.change_items("fixes", "healing", |items| {
+        items[0].state = ItemState::Exhausted;
+        items[0].attempts = 3;
+        items[0].healing = Some(bongos_pools_model::Healing {
+            depth: 1,
+            ..Default::default()
+        });
+        items[1].attempts = 2;
+        items[1].healing = Some(bongos_pools_model::Healing {
+            depth,
+            subject: Some("id-1".to_string()),
+            ..Default::default()
+        });
+        Ok(Some(()))
+    })
+    .await
+    .unwrap();
+    let taken = desk.take("fixes", by, run).await.unwrap().unwrap();
+    assert_eq!(taken.id, "id-2");
+    put(&bench.writer, &taken);
+    bench
+        .engine
+        .record(run, RunStatus::Failed, Some("node failed: last"));
+}
+
+/// The record of `fixes` on `remote`.
+fn fixes_record(
+    remote: &crate::remote_test_support::FakeRemote,
+) -> crate::remote_queues::QueueRecord {
+    let key = crate::remote_queues::queue_key("fixes").unwrap();
+    toml::from_str(&remote.body(&key).unwrap()).unwrap()
+}
+
+// Under a remote authority the copy's settling owes no notice below the repair depth and files no
+// local repair: the remote settle swap files it on the queue's record.
+#[gpui::test]
+async fn under_a_remote_authority_a_depth_1_fix_files_its_repair_on_the_record(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let (remote, desk, pulls) = remote_repair_bench();
+    remote_failing_fix(&desk, &bench, "0190last", 1).await;
+
+    reconcile(&pulls, "p", &bench, cx);
+
+    assert_eq!(stored(&bench.writer, 2).state, ItemState::Exhausted);
+    assert_eq!(items(&bench.writer).len(), 1, "no local repair");
+    assert_eq!(take_exhausted_notices(&bench.writer).unwrap(), []);
+    let record = fixes_record(&remote);
+    assert_eq!(record.items.len(), 3);
+    assert_eq!(record.items[1].item.state, ItemState::Exhausted);
+    let repair = &record.items[2].item;
+    let healing = repair.healing.as_ref().unwrap();
+    assert_eq!(
+        (healing.depth, healing.subject.as_deref()),
+        (2, Some("id-2"))
+    );
+    assert!(record.needs_you.is_empty());
+}
+
+// Under a remote authority a repair exhausted at the repair depth owes the copy's one notice and
+// writes one needs-you inbox item on the remote naming it and its subject; a second pass writes
+// nothing more.
+#[gpui::test]
+async fn under_a_remote_authority_a_depth_2_repair_owes_one_notice_and_one_inbox_item(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let (remote, desk, pulls) = remote_repair_bench();
+    remote_failing_fix(&desk, &bench, "0190last", 2).await;
+
+    reconcile(&pulls, "p", &bench, cx);
+
+    assert_eq!(fixes_record(&remote).items.len(), 2, "no deeper repair");
+    assert!(fixes_record(&remote).needs_you.is_empty(), "delivered");
+    let inbox = crate::remote_queues::needs_you_key("id-2").unwrap();
+    let body = remote.body(&inbox).expect("the needs-you item");
+    assert!(
+        body.contains("fixes#2") && body.contains("fixes#1"),
+        "{body}"
+    );
+    assert_eq!(crate::queues::owed_needs_you(&bench.writer).unwrap(), []);
+    assert_eq!(
+        take_exhausted_notices(&bench.writer).unwrap(),
+        [ExhaustedNotice {
+            queue: "fixes".to_string(),
+            item: 2,
+            holds: Vec::new(),
+        }]
+    );
+
+    let swaps = remote.swaps();
+    assert_eq!(reconcile(&pulls, "p", &bench, cx), Reconciled::default());
+    assert_eq!(desk.deliver_needs_you("fixes").await.unwrap(), 0);
+    assert_eq!(remote.swaps(), swaps, "the second pass writes nothing");
+    assert_eq!(take_exhausted_notices(&bench.writer).unwrap(), []);
+}
+
+/// `fixes` de-duplicating on its `key` field, which a repair sets apart from its subject's.
+const KEYED_FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { type = \"text\" }, key = { type = \"text\", optional = true } }\ndedupe = \"key\"\n";
+
+/// Settles, as a consumer's job end does, the item trigger `fixer` claimed for `run`, following
+/// `rule` (local or `remote`), and settles it on `desk` too; the item settled.
+fn settle_by_trigger(
+    writer: &StateWriter,
+    run: &str,
+    end: crate::queues::TriggerRunEnd,
+    rule: Option<&crate::queues::RepairRule>,
+    desk: Option<&crate::remote_queues::RemoteQueueStore>,
+) -> Option<Item> {
+    let repair = crate::queues::Repair {
+        rule,
+        remote: desk.is_some(),
+    };
+    let settled = writer
+        .transact(|tx| {
+            crate::queues::settle_trigger_claim(
+                tx,
+                run,
+                &end,
+                crate::queues::QueueLimits::default(),
+                |_| 3,
+                NOW,
+                repair,
+            )
+        })
+        .unwrap();
+    crate::queues::settle_remote_copies(desk, settled.as_slice());
+    settled
+}
+
+/// The end of a consumer's run closed after it failed.
+fn failed_end() -> crate::queues::TriggerRunEnd {
+    crate::queues::TriggerRunEnd::Cancelled {
+        failure: Some("node failed: last".to_string()),
+    }
+}
+
+/// Puts item `seq` with `pairs`, claimed by trigger `fixer` for `run` after `attempts` attempts,
+/// at `depth` repairing `subject`.
+fn put_trigger_claimed(
+    writer: &StateWriter,
+    seq: u64,
+    pairs: &[(&str, &str)],
+    run: &str,
+    attempts: u32,
+    depth: u32,
+    subject: Option<&str>,
+) {
+    put_item(writer, seq, pairs);
+    let mut item = stored(writer, seq);
+    item.state = ItemState::Claimed;
+    item.attempts = attempts;
+    item.claim = Some(Claim {
+        by: ClaimBy::Trigger("fixer".to_string()),
+        run: run.to_string(),
+        since: NOW.to_string(),
+    });
+    put(writer, &item);
+    heal(writer, seq, depth, subject);
+    set_last_seq(writer, seq);
+}
+
+// A self-healing fix a trigger claimed, exhausted at depth 1, files its depth 2 repair as a
+// lane's does and owes no notice.
+#[gpui::test]
+async fn a_trigger_claimed_depth_1_fix_exhausted_files_a_depth_2_repair_and_owes_no_notice(
+    _cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    put_trigger_claimed(&bench.writer, 1, &[("test", "t")], "0190last", 2, 1, None);
+    let rule = repair_rule();
+
+    let settled = settle_by_trigger(&bench.writer, "0190last", failed_end(), Some(&rule), None);
+
+    assert_eq!(settled.map(|item| item.state), Some(ItemState::Exhausted));
+    let repair = stored(&bench.writer, 2);
+    assert_eq!(repair.state, ItemState::Open);
+    let healing = repair.healing.as_ref().unwrap();
+    assert_eq!(
+        (healing.depth, healing.subject.as_deref()),
+        (2, Some("item-1"))
+    );
+    assert_eq!(take_exhausted_notices(&bench.writer).unwrap(), []);
+    assert_eq!(crate::queues::owed_needs_you(&bench.writer).unwrap(), []);
+}
+
+// A repair a trigger claimed, exhausted at the repair depth, owes one notice and one needs-you
+// item and files no deeper repair.
+#[gpui::test]
+async fn a_trigger_claimed_depth_2_repair_exhausted_owes_one_notice(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    put_exhausted_fix(&bench.writer, 1, 1);
+    put_trigger_claimed(
+        &bench.writer,
+        2,
+        &[("test", "t")],
+        "0190last",
+        2,
+        2,
+        Some("item-1"),
+    );
+    let rule = repair_rule();
+
+    settle_by_trigger(&bench.writer, "0190last", failed_end(), Some(&rule), None);
+
+    assert_eq!(stored(&bench.writer, 2).state, ItemState::Exhausted);
+    assert_eq!(items(&bench.writer).len(), 2, "no deeper repair is filed");
+    assert_eq!(
+        take_exhausted_notices(&bench.writer).unwrap(),
+        [ExhaustedNotice {
+            queue: "fixes".to_string(),
+            item: 2,
+            holds: Vec::new(),
+        }]
+    );
+    let needs_you = crate::queues::owed_needs_you(&bench.writer).unwrap();
+    assert_eq!(
+        needs_you
+            .iter()
+            .map(|(id, _)| id.as_str())
+            .collect::<Vec<_>>(),
+        ["item-2"]
+    );
+}
+
+// A repair a trigger claimed whose run succeeds requeues its exhausted subject.
+#[gpui::test]
+async fn a_trigger_claimed_repair_done_requeues_its_subject(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    put_exhausted_fix(&bench.writer, 1, 1);
+    put_trigger_claimed(
+        &bench.writer,
+        2,
+        &[("test", "t")],
+        "0190done",
+        0,
+        2,
+        Some("item-1"),
+    );
+    let rule = repair_rule();
+
+    settle_by_trigger(
+        &bench.writer,
+        "0190done",
+        crate::queues::TriggerRunEnd::Succeeded,
+        Some(&rule),
+        None,
+    );
+
+    assert_eq!(stored(&bench.writer, 2).state, ItemState::Done);
+    let subject = stored(&bench.writer, 1);
+    assert_eq!(
+        (subject.state, subject.attempts, subject.ended),
+        (ItemState::Open, 0, None)
+    );
+}
+
+// Under a remote authority a trigger-claimed depth 1 fix owes no notice and files no local
+// repair: the remote settle swap files the one repair.
+#[gpui::test]
+async fn under_a_remote_authority_a_trigger_claimed_depth_1_fix_files_one_repair(
+    _cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let (remote, desk, _pulls) = remote_repair_bench();
+    let fixer = ClaimBy::Trigger("fixer".to_string());
+    remote_failing_fix_by(&desk, &bench, "0190last", 1, fixer).await;
+    let rule = repair_rule();
+
+    settle_by_trigger(
+        &bench.writer,
+        "0190last",
+        failed_end(),
+        Some(&rule),
+        Some(&desk),
+    );
+
+    assert_eq!(stored(&bench.writer, 2).state, ItemState::Exhausted);
+    assert_eq!(items(&bench.writer).len(), 1, "no local repair");
+    assert_eq!(take_exhausted_notices(&bench.writer).unwrap(), []);
+    let record = fixes_record(&remote);
+    assert_eq!(record.items.len(), 3, "one repair, on the record");
+    let healing = record.items[2].item.healing.as_ref().unwrap();
+    assert_eq!(
+        (healing.depth, healing.subject.as_deref()),
+        (2, Some("id-2"))
+    );
+    assert!(record.needs_you.is_empty());
+}
+
+// Under a remote authority a trigger-claimed repair at the repair depth owes the copy's one
+// notice and the remote's one needs-you inbox item, and no local needs-you item.
+#[gpui::test]
+async fn under_a_remote_authority_a_trigger_claimed_depth_2_repair_owes_one_notice(
+    _cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let (remote, desk, _pulls) = remote_repair_bench();
+    let fixer = ClaimBy::Trigger("fixer".to_string());
+    remote_failing_fix_by(&desk, &bench, "0190last", 2, fixer).await;
+    let rule = repair_rule();
+
+    settle_by_trigger(
+        &bench.writer,
+        "0190last",
+        failed_end(),
+        Some(&rule),
+        Some(&desk),
+    );
+
+    assert_eq!(fixes_record(&remote).items.len(), 2, "no deeper repair");
+    let inbox = crate::remote_queues::needs_you_key("id-2").unwrap();
+    assert!(remote.body(&inbox).is_some(), "the needs-you item");
+    assert_eq!(crate::queues::owed_needs_you(&bench.writer).unwrap(), []);
+    assert_eq!(
+        take_exhausted_notices(&bench.writer).unwrap(),
+        [ExhaustedNotice {
+            queue: "fixes".to_string(),
+            item: 2,
+            holds: Vec::new(),
+        }]
+    );
+}
+
+// Under a remote authority a trigger-claimed repair whose run succeeds requeues its subject on
+// the remote's record.
+#[gpui::test]
+async fn under_a_remote_authority_a_trigger_claimed_repair_done_requeues_its_subject(
+    _cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let (remote, desk, _pulls) = remote_repair_bench();
+    let fixer = ClaimBy::Trigger("fixer".to_string());
+    remote_failing_fix_by(&desk, &bench, "0190done", 2, fixer).await;
+    let rule = repair_rule();
+
+    settle_by_trigger(
+        &bench.writer,
+        "0190done",
+        crate::queues::TriggerRunEnd::Succeeded,
+        Some(&rule),
+        Some(&desk),
+    );
+
+    let record = fixes_record(&remote);
+    assert_eq!(record.items[1].item.state, ItemState::Done);
+    let subject = &record.items[0].item;
+    assert_eq!(
+        (subject.state, subject.attempts, subject.ended.clone()),
+        (ItemState::Open, 0, None)
+    );
+    assert_eq!(items(&bench.writer).len(), 1, "nothing requeued locally");
+}
+
+// A repair sets apart the field its fix queue declares as `dedupe`, whatever it is named, so a
+// later stop with its subject's value does not fold into the repair.
+#[gpui::test]
+async fn a_repair_sets_apart_the_queues_declared_dedupe_field(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let keyed = book("p", KEYED_FIXES);
+    let rule = repair_rule().declared_by(keyed.queue("p", "fixes").as_ref());
+    assert_eq!(rule.dedupe.as_deref(), Some("key"));
+    put_trigger_claimed(
+        &bench.writer,
+        1,
+        &[("test", "t"), ("key", "k1")],
+        "0190last",
+        2,
+        1,
+        None,
+    );
+
+    settle_by_trigger(&bench.writer, "0190last", failed_end(), Some(&rule), None);
+
+    let repair = stored(&bench.writer, 2);
+    assert_eq!(repair.fields["key"], "repair-of-item-1");
+    let later = queues("p", &bench.writer, &keyed)
+        .push_folding(
+            "fixes",
+            std::collections::BTreeMap::from([
+                ("test".to_string(), "t".to_string()),
+                ("key".to_string(), "k1".to_string()),
+            ]),
+            None,
+            crate::queue_links::Links::default(),
+            "self-healing",
+        )
+        .unwrap();
+    assert_ne!(
+        later.item.id, repair.id,
+        "the stop does not fold into the repair"
+    );
+    assert_eq!(stored(&bench.writer, 2).fields, repair.fields);
+}
+
+// The repair rule follows the commit's `[self_healing]` settings: on with a queue it is the
+// rule of that queue at the repair depth, de-duplicating on what the queue declares; off, absent
+// or unreadable settings leave no rule, so every queue settles as before.
+#[gpui::test]
+async fn following_repair_sets_the_rule_from_the_hosted_settings_and_clears_it(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let claims = QueueClaims::default();
+    let pulls = register(cx, &book, &claims);
+    let (watch, _told) = queue_watch("p", &bench, &book, &claims, &pulls, None);
+    assert!(pulls.repair_rule().is_none(), "no rule before a commit");
+
+    let on = "schema = 1\n[self_healing]\nenabled = true\nqueue = \"fixes\"\nrepair_depth = 3\n";
+    cx.update(|cx| watch.follow_repair(Some(on), cx));
+    let rule = pulls.repair_rule().expect("self-healing on sets the rule");
+    assert_eq!((rule.queue.as_str(), rule.depth), ("fixes", 3));
+    assert_eq!(rule.dedupe, None, "the queue's own declaration decides");
+
+    for (what, hosted) in [
+        (
+            "off",
+            Some("schema = 1\n[self_healing]\nenabled = false\nqueue = \"fixes\"\n"),
+        ),
+        ("not read", Some("this is not toml [")),
+        ("absent", None),
+    ] {
+        cx.update(|cx| watch.follow_repair(Some(on), cx));
+        assert!(pulls.repair_rule().is_some(), "{what}: set again first");
+        cx.update(|cx| watch.follow_repair(hosted, cx));
+        assert!(pulls.repair_rule().is_none(), "{what}: the rule is cleared");
+    }
 }

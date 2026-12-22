@@ -128,6 +128,24 @@ pub fn closed_marker(body: &str) -> Option<u64> {
     u64::try_from(closed).ok()
 }
 
+/// The lock the fetches into the local repository at `directory` take, one per directory in
+/// this process. Two fetches at once into the same repository race on the locks of the copies
+/// they both update (`refs/bongos-remote/*`): git refuses the loser ("cannot lock ref"), which
+/// reads as a lost swap, so a plain read (a give-back's, a queue's) failed with state contention
+/// while nobody had changed the remote. Each fetch reads the remote whole, so waiting for the
+/// one in flight costs no more than racing it.
+pub(crate) fn fetch_lock(directory: &Path) -> Arc<futures::lock::Mutex<()>> {
+    static LOCKS: std::sync::Mutex<
+        std::collections::BTreeMap<PathBuf, Arc<futures::lock::Mutex<()>>>,
+    > = std::sync::Mutex::new(std::collections::BTreeMap::new());
+    LOCKS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .entry(directory.to_path_buf())
+        .or_default()
+        .clone()
+}
+
 /// What a [`RemoteStore`] works on.
 #[derive(Clone, Debug)]
 pub struct RemoteConfig {
@@ -261,8 +279,11 @@ impl Inner {
         &self.config.directory
     }
 
-    /// Fetches the remote's refs; nothing local changes when the remote cannot be reached.
+    /// Fetches the remote's refs; nothing local changes when the remote cannot be reached. One
+    /// fetch at a time runs into the local repository ([`fetch_lock`]).
     pub(crate) async fn fetch(&self) -> Result<RemoteRefs, StateError> {
+        let lock = fetch_lock(self.directory());
+        let _fetching = lock.lock().await;
         let listed = self
             .config
             .git

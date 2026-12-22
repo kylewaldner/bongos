@@ -7,11 +7,12 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bongos_approvals_model::{
-    ApprovalGrant, ApproverState, EVIDENCE_DIFFERS, GRANT_NOT_COVERING, GrantScope, LandedEvidence,
-    LandingState, Method, OUTSIDE_VERIFIED_PATH, RowState, WeakerReason, sign_grant_with,
-    trailer_text,
+    ApprovalGrant, ApproverState, EVIDENCE_DIFFERS, GRANT_NOT_COVERING, GrantScope, LandedApproval,
+    LandedEvidence, LandingState, Method, OUTSIDE_VERIFIED_PATH, RowState,
+    UNATTENDED_WITHOUT_SETTING, WeakerReason, sign_grant_with, trailer_text,
 };
 use bongos_project_repo_model::Author;
+use bongos_project_repo_model::hosted_approvals::unattended_line;
 use chrono::{DateTime, Duration, Utc};
 use futures::executor::block_on;
 use parking_lot::Mutex;
@@ -895,4 +896,118 @@ fn re_pinning_the_approvers_root_changes_only_a_project_pinned_to_the_previous_r
     assert_eq!(pin(&unpinned).as_deref(), Some(first.as_str()));
     assert!(unpinned.repin_approval_root(&first, "new-root").unwrap());
     assert_eq!(pin(&unpinned).as_deref(), Some("new-root"));
+}
+
+/// A project whose first landing is a normal one and whose second (not squashed, so its commit's
+/// first parent is the first landing's) has its evidence replaced by an automatic approval with
+/// `line`. `settings` is the text of `definitions/github/github.toml` on `main` under the second
+/// landing, when there is one. Returns the audit and the second landing's change id.
+fn audit_of_automatic_landing(settings: Option<&str>, line: &str) -> (ApprovalAudit, String) {
+    let root = TempDir::new().unwrap();
+    let repo = enforced_project(&root);
+    approved_and_landed(&repo, "amber-otter-0001", "alpha", start());
+    without_squash(&repo);
+    let later = approved_and_landed(
+        &repo,
+        "calm-heron-0002",
+        "beta",
+        start() + Duration::hours(1),
+    );
+    let mut evidence = record(&repo, &later).evidence().expect("the evidence");
+    evidence.approval = Some(LandedApproval::Automatic {
+        line: line.to_string(),
+    });
+    set_evidence(&repo, &later, Some(evidence));
+    if let Some(settings) = settings {
+        // The settings file lands on `main` under the second landing: an outside commit, then the
+        // landing's commit made again on top of it and its record pointed there.
+        let outside = block_on(crate::test_support::outside_commit(
+            repo.git().clone(),
+            repo.location().repository.clone(),
+            vec![(
+                "definitions/github/github.toml".to_string(),
+                settings.to_string(),
+            )],
+            "set the hosted settings".to_string(),
+        ));
+        let mut landing = record(&repo, &later);
+        let repository = &repo.location().repository;
+        let tree = block_on(
+            repo.git()
+                .rev_parse(repository, &format!("{outside}^{{tree}}")),
+        )
+        .unwrap();
+        let remade = block_on(repo.git().commit_tree(
+            repository,
+            &tree,
+            &[&outside],
+            "add beta\n",
+            &crate::Identity::default(),
+        ))
+        .unwrap();
+        run_git(&repo, &["update-ref", "refs/heads/main", &remade, &outside]);
+        landing.commit = remade;
+        let text = toml::to_string(&landing).unwrap();
+        repo.writer_or_error()
+            .unwrap()
+            .transact(|tx| tx.replace_landing(&later, &text))
+            .unwrap();
+    }
+    (audit(&repo), later)
+}
+
+#[test]
+fn an_unattended_approval_with_the_setting_on_at_its_parent_groups_apart_and_does_not_fail() {
+    let line = unattended_line("0123456789abcdef");
+    let (audit, later) =
+        audit_of_automatic_landing(Some("[approvals]\nunattended = true\n"), &line);
+    assert_eq!(state_of(&audit, &later), LandingState::Unattended);
+    assert_eq!(
+        (audit.checked, audit.unattended, audit.failing),
+        (2, 1, 0),
+        "{audit:?}"
+    );
+    assert_eq!(audit.summary(), "checked 2 approvals, 1 unattended");
+}
+
+#[test]
+fn an_unattended_approval_with_the_setting_off_or_no_file_at_its_parent_fails() {
+    let line = unattended_line("0123456789abcdef");
+    for settings in [Some("[approvals]\nunattended = false\n"), None] {
+        let (audit, later) = audit_of_automatic_landing(settings, &line);
+        assert_eq!(
+            state_of(&audit, &later),
+            LandingState::Failing {
+                claimed: "automatic".to_string(),
+                reason: UNATTENDED_WITHOUT_SETTING.to_string(),
+            },
+            "{settings:?}"
+        );
+        assert_eq!(
+            (audit.checked, audit.unattended, audit.failing),
+            (2, 0, 1),
+            "{audit:?}"
+        );
+        assert_eq!(audit.summary(), "checked 2 approvals, 1 failing");
+    }
+}
+
+#[test]
+fn another_automatic_approval_keeps_its_state_whatever_the_setting() {
+    let (audit, later) = audit_of_automatic_landing(
+        Some("[approvals]\nunattended = true\n"),
+        "approved automatically: rule=x",
+    );
+    assert_eq!(state_of(&audit, &later), LandingState::Automatic);
+    assert_eq!(
+        (
+            audit.checked,
+            audit.automatic,
+            audit.unattended,
+            audit.failing
+        ),
+        (2, 1, 0, 0),
+        "{audit:?}"
+    );
+    assert_eq!(audit.summary(), "checked 2 approvals, 1 automatic");
 }

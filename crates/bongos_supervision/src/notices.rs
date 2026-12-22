@@ -9,20 +9,37 @@
 //! `Woke`/`Person` alert row (what the view lists and `notices.md` is rendered from), shows a
 //! desktop notification when no client window is attached, rewrites `notices.md`, and passes the
 //! notice on to the inbox when there is one. [`InboxOff`] is the inbox's stand-in while it is off.
+//!
+//! # The fix queue (self-healing on)
+//!
+//! An alert the router routed to the fix queue ([`RoutedTo::FixQueue`]) is not a notice: the
+//! router hands its row to [`file_alert`], which files it through the [`FixQueueFiler`] as a
+//! [`StopSource::Watcher`] stop with the alert's run and the task its key names (none otherwise:
+//! a stop with no task links nothing), and [`row_after_filing`] says what the row becomes. No
+//! person row, inbox item or desktop notice is written, unless the filed item is person-only
+//! ([`Filed::person`]): then the row becomes today's person row and gets today's person delivery,
+//! as the person route would have under the wake mode. The stop's signature is made of the
+//! alert's key and watcher, so a repeat of the same alert, or the same alert from two engines,
+//! folds into one item. A halt alert of a run whose stop the engine read when the run failed
+//! ([`record_run_stop`]) files that stop instead, the one the hosted give-back files for the same
+//! halt, so the two fold into one item. A filing that fails leaves the row owed (`Shown`, `FixQueue`): it is not
+//! marked filed, and the router files it again on its next pass.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use bongos_hosted_model::healing::{Filed, StopFacts, StopFired, StopSource};
 use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::router::{
-    AlertKey, AlertRow, AlertState, RoutedTo, parse_alert_key, synthetic_alert_key,
+    AlertKey, AlertRow, AlertState, RoutedTo, WakeMode, fix_queue_filed, fix_queue_person,
+    parse_alert_key, synthetic_alert_key,
 };
 use bongos_supervision_model::router_delivery::render_notices;
 use bongos_supervision_model::snapshot::Timestamp;
 use bongos_supervision_model::watchers::{Severity, Target, To};
 
 use crate::alert_router::notices_path;
-use crate::router_seams::{ClientPresence, DesktopNotifier, InboxAlert, InboxSink};
+use crate::router_seams::{ClientPresence, DesktopNotifier, FixQueueFiler, InboxAlert, InboxSink};
 use crate::router_store::{RouterCommit, RouterStore};
 use crate::watcher_host::write_atomic;
 
@@ -155,5 +172,157 @@ impl InboxSink for NoticeFanout {
             Some(inbox) => inbox.deliver(project, item),
             None => Ok(()),
         }
+    }
+}
+
+/// The task an alert's key names: `stuck:<task>:<held>` (a stuck holder) and
+/// `waiting:check:<task>` (a check waiting in its pool). Other alerts name none.
+pub fn alert_task(line: &AlertLine) -> Option<String> {
+    key_task(&line.key)
+}
+
+/// The task an alert key names (see [`alert_task`]).
+fn key_task(key: &str) -> Option<String> {
+    let task = if let Some(rest) = key.strip_prefix("waiting:check:") {
+        rest
+    } else if let Some(rest) = key.strip_prefix("stuck:") {
+        rest.rsplit_once(':').map(|(task, _)| task)?
+    } else {
+        return None;
+    };
+    (!task.is_empty()).then(|| task.to_string())
+}
+
+/// How many runs' halt stops [`record_run_stop`] keeps; the oldest run ids go first.
+const RUN_STOPS_KEPT: usize = 256;
+
+/// The stop each failed run ended on, as the engine read it when the run failed, by run id.
+static RUN_STOPS: Mutex<std::collections::BTreeMap<String, StopFacts>> =
+    Mutex::new(std::collections::BTreeMap::new());
+
+/// Records `stop`, the stop run `run` failed on as the hosted give-back reads it, so the halt
+/// alert of that run files the same stop ([`watcher_stop`]) and the two fold into one item.
+pub fn record_run_stop(run: &str, stop: StopFacts) {
+    let mut stops = RUN_STOPS.lock().unwrap_or_else(|error| error.into_inner());
+    stops.insert(run.to_string(), stop);
+    while stops.len() > RUN_STOPS_KEPT {
+        stops.pop_first();
+    }
+}
+
+fn run_stop(run: &str) -> Option<StopFacts> {
+    RUN_STOPS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(run)
+        .cloned()
+}
+
+/// The stop a fix-queue row files. A halt alert of a run whose stop was recorded
+/// ([`record_run_stop`]) files that stop, the hosted give-back's for the same halt; any other
+/// alert files the stop of its watcher, about its run (if it targets one) and the task its key
+/// names, its reason the alert's key and its class the watcher, so the same alert always has the
+/// same signature.
+pub fn watcher_stop(row: &AlertRow) -> StopFacts {
+    let line = &row.line;
+    let run = match &line.target {
+        Target::Run(id) => Some(id.as_str()),
+        _ => None,
+    };
+    alert_stop(run, &line.key, &line.watcher)
+}
+
+/// The stop of an alert of `watcher` with key `key`, about run `run`, as [`watcher_stop`] files
+/// it: what a heal of the same failure files too, so the two fold into one fix-queue item.
+pub fn alert_stop(run: Option<&str>, key: &str, watcher: &str) -> StopFacts {
+    if watcher == bongos_supervision_model::router::HALT_WATCHER
+        && let Some(stop) = run.and_then(run_stop)
+    {
+        return stop;
+    }
+    StopFacts {
+        run: run.map(str::to_string),
+        workflow: None,
+        task: key_task(key),
+        reason: key.to_string(),
+        class: watcher.to_string(),
+        source: StopSource::Watcher(watcher.to_string()),
+        evidence: None,
+    }
+}
+
+/// Fires the project's halt and alert triggers for the alert `row`, whether or not self-healing is
+/// on and before the row's route is applied; what they pushed. An end that heals by itself is never
+/// a stop, so it fires nothing. A failure is logged and never fails the pass.
+pub fn fire_alert_triggers(
+    filer: &dyn FixQueueFiler,
+    project: &str,
+    row: &AlertRow,
+) -> Vec<StopFired> {
+    let stop = watcher_stop(row);
+    // A job's end notice is not a watcher's alert.
+    if row.line.watcher == bongos_supervision_model::router::JOBS_WATCHER
+        || StopFacts::is_automatic(&stop.reason)
+    {
+        return Vec::new();
+    }
+    filer.fire_triggers(project, &stop).unwrap_or_else(|error| {
+        log::warn!(
+            "supervision: the alert triggers of {project} for {}: {error}",
+            row.line.key
+        );
+        Vec::new()
+    })
+}
+
+/// What filing a fix-queue row gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FixQueueOutcome {
+    /// Filed (or folded into the item already filed for the same signature).
+    Filed(Filed),
+    /// The filing failed; the row stays owed and is filed again next pass.
+    Owed(String),
+    /// An end that heals by itself (a halt of a lost runner, say): never a stop, so never filed.
+    NotAStop,
+}
+
+/// Files the fix-queue row `row` of `project` through `filer`.
+pub fn file_alert(filer: &dyn FixQueueFiler, project: &str, row: &AlertRow) -> FixQueueOutcome {
+    let stop = watcher_stop(row);
+    if StopFacts::is_automatic(&stop.reason) {
+        return FixQueueOutcome::NotAStop;
+    }
+    match filer.file(project, &stop) {
+        Ok(filed) => FixQueueOutcome::Filed(filed),
+        Err(error) => FixQueueOutcome::Owed(error),
+    }
+}
+
+/// The row `row` becomes after `outcome` under the wake mode `wake`, and whether it gets today's
+/// person delivery (a person-only item while alerts wake the person). `None` while the row is
+/// still owed: nothing is written, so it stays owed. A filed row is `Woke`, `FixQueue`; a
+/// person-only one is today's person row (`Woke`, `Person`), or only shown in the wake modes that
+/// do not wake for alerts, as today's person route; a row that is not a stop is only shown.
+pub fn row_after_filing(
+    row: &AlertRow,
+    outcome: &FixQueueOutcome,
+    wake: WakeMode,
+) -> Option<(AlertRow, bool)> {
+    match outcome {
+        FixQueueOutcome::Owed(_) => None,
+        FixQueueOutcome::Filed(filed) if filed.person => Some(match wake {
+            WakeMode::Alerts => (fix_queue_person(row), true),
+            WakeMode::Jobs | WakeMode::Never => (shown(row), false),
+        }),
+        FixQueueOutcome::Filed(_) => Some((fix_queue_filed(row), false)),
+        FixQueueOutcome::NotAStop => Some((shown(row), false)),
+    }
+}
+
+fn shown(row: &AlertRow) -> AlertRow {
+    AlertRow {
+        state: AlertState::Shown,
+        routed_to: RoutedTo::Shown,
+        ..row.clone()
     }
 }

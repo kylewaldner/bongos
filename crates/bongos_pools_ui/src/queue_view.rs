@@ -179,6 +179,7 @@ pub fn item_text(
         let by = match &claim.by {
             ClaimBy::Lane(lane) => format!("lane {lane}"),
             ClaimBy::Trigger(trigger) => format!("trigger {trigger}"),
+            ClaimBy::Heal(engine) => format!("heal on {engine}"),
         };
         text.push_str(&format!("  claim {by}, run {}", short_run(&claim.run)));
         if let Some(since) = age_of(&claim.since, now) {
@@ -198,6 +199,9 @@ pub fn item_text(
     }
     if let Some(reasons) = reasons.and_then(ItemReasons::text) {
         text.push_str(&format!("  {reasons}"));
+    }
+    if let Some(healing) = item.healing_text() {
+        text.push_str(&format!("  {healing}"));
     }
     text
 }

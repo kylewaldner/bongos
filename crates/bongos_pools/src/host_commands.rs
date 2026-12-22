@@ -304,6 +304,13 @@ pub fn queue_items_doc_with(
                     value["text"] = json!(text);
                 }
             }
+            if let Some(healing) = item.healing_text() {
+                let text = match value.get("text").and_then(Value::as_str) {
+                    Some(text) => format!("{text}  {healing}"),
+                    None => healing,
+                };
+                value["text"] = json!(text);
+            }
             Ok(value)
         })
         .collect::<Result<Vec<_>>>()?;
@@ -411,7 +418,17 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
         } => {
             let by = by_of(person.as_deref(), may_attest);
             let item = queues
-                .push(&queue, fields, unattended, Links { before, after }, &by)
+                .push(
+                    &queue,
+                    fields,
+                    unattended,
+                    Links {
+                        before,
+                        after,
+                        stopped: false,
+                    },
+                    &by,
+                )
                 .map_err(|refused| anyhow!("{refused}"))?;
             pushed_reply(&item)
         }
@@ -423,7 +440,11 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
             person,
         } => {
             let by = by_of(person.as_deref(), may_attest);
-            let links = Links { before, after };
+            let links = Links {
+                before,
+                after,
+                stopped: false,
+            };
             let item = match link_target(reference, own)? {
                 LinkTarget::Reference(reference) => queues.link(&reference, links, &by),
                 LinkTarget::Own(run) => queues.link_own(&run, links, &by),
@@ -450,12 +471,15 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
                 bail!("say why the item is closed (--reason)");
             }
             let (queue, seq) = queues.find_item(&item)?;
-            let item = queues.close(&queue, seq, &by, &reason)?;
-            let mut reply = message(format!("item {queue}#{seq} is closed"));
-            reply["item"] = item_json(&item)?;
-            Ok(reply)
+            closed_reply(&queues.close(&queue, seq, &by, &reason)?)
         }
     }
+}
+
+fn closed_reply(item: &Item) -> Result<Value> {
+    let mut reply = message(format!("item {}#{} is closed", item.queue, item.seq));
+    reply["item"] = item_json(item)?;
+    Ok(reply)
 }
 
 /// The `pools-status 1` document of a project's pools: each pool of the two tables with its holds
@@ -586,6 +610,8 @@ fn on_json(on: &On) -> Value {
         On::Push { repository, branch } => {
             json!({ "kind": "push", "repository": repository, "branch": branch })
         }
+        On::Halt => json!({ "kind": "halt" }),
+        On::Alert { watcher } => json!({ "kind": "alert", "watcher": watcher }),
     }
 }
 
@@ -749,6 +775,79 @@ fn task_graph(project: &str, cx: &App) -> Option<Arc<PickGraph>> {
     from_work_tree(&tree, project, &bongos_lanes::live_facts(&tree, cx)).map(Arc::new)
 }
 
+/// The queues of `project` as this process writes them (its writer, its remote authority, the
+/// links setting and the task graph now), for the fix-queue sink; `None` while the pools are off
+/// or the queues are not read in yet.
+pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
+    let book = queue_book(cx)?;
+    let writer = writer_of(project, cx).ok()?;
+    if !book.is_set(project) {
+        return None;
+    }
+    let secret_patterns = ProjectRepositorySettings::try_get(cx)
+        .map(|settings| settings.secret_patterns.clone())
+        .unwrap_or_default();
+    let remote = cx
+        .try_global::<RemoteQueues>()
+        .and_then(|remotes| remotes.get(project));
+    let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+    let tasks = task_graph(project, cx);
+    Some(
+        Queues::new(QueuesParts {
+            project: project.to_string(),
+            writer,
+            book,
+            secret_patterns,
+            now: system_clock(),
+        })
+        .with_remote(remote)
+        .with_links(links_on)
+        .with_tasks(tasks.map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) })),
+    )
+}
+
+/// Where the heal budget of `project` reads its queues from, made now from this process's writer,
+/// the queue book, the secret patterns, the links setting and (when `tasks`) the task graph; on
+/// every call it looks the project's remote authority up again (so an authority opened or closed
+/// since is the one written to) and answers `None` while the queues are not read in yet. `None`
+/// now while the pools are off or this process does not hold the writer.
+pub(crate) fn queues_source(
+    project: &str,
+    tasks: bool,
+    cx: &App,
+) -> Option<crate::self_healing::QueuesSource> {
+    let book = queue_book(cx)?;
+    let writer = writer_of(project, cx).ok()?;
+    let secret_patterns = ProjectRepositorySettings::try_get(cx)
+        .map(|settings| settings.secret_patterns.clone())
+        .unwrap_or_default();
+    let remotes = cx.try_global::<RemoteQueues>().cloned();
+    let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+    let graph = tasks.then(|| task_graph(project, cx)).flatten();
+    let project = project.to_string();
+    Some(Arc::new(move || {
+        if !book.is_set(&project) {
+            return None;
+        }
+        let remote = remotes.as_ref().and_then(|remotes| remotes.get(&project));
+        let tasks = graph
+            .clone()
+            .map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) });
+        Some(
+            Queues::new(QueuesParts {
+                project: project.clone(),
+                writer: writer.clone(),
+                book: book.clone(),
+                secret_patterns: secret_patterns.clone(),
+                now: system_clock(),
+            })
+            .with_remote(remote)
+            .with_links(links_on)
+            .with_tasks(tasks),
+        )
+    }))
+}
+
 fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task<Result<Value>>> {
     pools_enabled(cx)?;
     let command: QueueCommand = parse(payload, "queue")?;
@@ -808,7 +907,17 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
             let by = by_of(person.as_deref(), may_attest);
             Ok(cx.foreground_executor().spawn(async move {
                 let item = queues
-                    .push_shared(&queue, fields, unattended, Links { before, after }, &by)
+                    .push_shared(
+                        &queue,
+                        fields,
+                        unattended,
+                        Links {
+                            before,
+                            after,
+                            stopped: false,
+                        },
+                        &by,
+                    )
                     .await
                     .map_err(|refused| anyhow!("{refused}"))?;
                 pushed_reply(&item)
@@ -824,7 +933,11 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
             let by = by_of(person.as_deref(), may_attest);
             let target = link_target(reference, own)?;
             Ok(cx.foreground_executor().spawn(async move {
-                let links = Links { before, after };
+                let links = Links {
+                    before,
+                    after,
+                    stopped: false,
+                };
                 let item = match target {
                     LinkTarget::Reference(reference) => {
                         queues.link_shared(&reference, links, &by).await
@@ -833,6 +946,21 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
                 }
                 .map_err(|refused| anyhow!("{refused}"))?;
                 linked_reply(&item)
+            }))
+        }
+        // Under a remote authority the item is closed on the record, a swap to wait for.
+        QueueCommand::Close {
+            item,
+            reason,
+            person,
+        } if remote.is_some() => {
+            let by = by_of(person.as_deref(), may_attest);
+            if reason.trim().is_empty() {
+                bail!("say why the item is closed (--reason)");
+            }
+            let (queue, seq) = queues.find_item(&item)?;
+            Ok(cx.foreground_executor().spawn(async move {
+                closed_reply(&queues.close_shared(&queue, seq, &by, &reason).await?)
             }))
         }
         // Under a remote authority the plan is read over the record: one view per queue, and with

@@ -31,6 +31,7 @@ pub(crate) fn links(before: &[&str], after: &[&str]) -> Links {
     Links {
         before: before.iter().map(|text| text.to_string()).collect(),
         after: after.iter().map(|text| text.to_string()).collect(),
+        stopped: false,
     }
 }
 
@@ -331,6 +332,7 @@ fn references_resolve_by_item_task_id_and_unique_slug() {
         before: Vec::new(),
         after: Vec::new(),
         link_notes: Vec::new(),
+        healing: None,
     };
     let items = vec![one.clone(), {
         one.id = "item-3".to_string();

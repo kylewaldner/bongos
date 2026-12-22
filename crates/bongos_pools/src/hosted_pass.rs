@@ -263,7 +263,7 @@ impl PassSweep {
     ) -> Result<TriggerAction, String> {
         match &decl.action {
             Action::Dispatcher => Ok(TriggerAction::Dispatcher),
-            Action::Push { queue, fields } => Ok(TriggerAction::QueuePush {
+            Action::Push { queue, fields, .. } => Ok(TriggerAction::QueuePush {
                 queue: queue.clone(),
                 fields: push_fields(&decl.name, fields, item, sha)?,
             }),
@@ -557,6 +557,8 @@ impl TriggerSweep for PassSweep {
                 },
                 On::TaskDone(_) | On::AllDone(_) => due.extend(self.due_condition(decl, now)),
                 On::Queue { queue, consume } => due.extend(self.due_items(decl, queue, *consume)),
+                // A stop trigger fires from a run stopping, never from a sweep.
+                On::Halt | On::Alert { .. } => {}
                 On::RunEnded { workflow, result } => {
                     due.extend(self.due_runs(decl, workflow.as_deref(), *result, input.runs));
                 }
@@ -766,10 +768,44 @@ pub fn install(cx: &mut App) {
         }),
         cx,
     );
+    bongos_lanes::github_host::set_stop_sink(
+        std::rc::Rc::new(|project, settings, unattended_approvals, cx| {
+            crate::self_healing::stop_sink_for(settings, unattended_approvals, || {
+                crate::host_commands::queues_of(project, cx)
+            })
+        }),
+        cx,
+    );
+    bongos_lanes::github_host::set_stop_triggers(
+        std::rc::Rc::new(|project, cx| {
+            let decls = crate::trigger_book(cx)
+                .and_then(|book| book.get(project))
+                .map(|triggers| triggers.decls().as_ref().clone())
+                .unwrap_or_default();
+            crate::self_healing::stop_triggers_for(decls, || {
+                crate::host_commands::queues_of(project, cx)
+            })
+        }),
+        cx,
+    );
+    bongos_lanes::github_host::set_heal_budget(
+        std::rc::Rc::new(|project, settings, unattended_approvals, cx| {
+            // The task graph is only needed to file a stop, which only a budget that is on does.
+            let source = crate::host_commands::queues_source(project, settings.enabled, cx)?;
+            Some(Box::new(
+                crate::self_healing::PoolsHealBudget::new(source, settings.clone())
+                    .with_unattended_approvals(unattended_approvals),
+            ))
+        }),
+        cx,
+    );
     bongos_lanes::github_host::set_pass_queues(
-        std::rc::Rc::new(|table, kinds, cx| {
+        std::rc::Rc::new(|table, kinds, healing, cx| {
             let links = crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
-            pass_queues(links, table, kinds)
+            bongos_lanes::github_host::PassQueueNames {
+                links: pass_queues(links, table, kinds),
+                fix: fix_pass_queue(healing),
+            }
         }),
         cx,
     );
@@ -792,4 +828,17 @@ pub fn pass_queues(
         .filter(|name| crate::remote_queues::queue_key(name).is_ok())
         .collect();
     names.into_iter().collect()
+}
+
+/// The fix queue the hosted dispatcher pass also reads while self-healing is on (`[self_healing]
+/// queue`), for its health step to release the records the queue's ended items hold; none while
+/// self-healing is off, or when the name cannot be a record.
+pub fn fix_pass_queue(healing: &bongos_hosted_model::SelfHealing) -> Option<String> {
+    if !healing.enabled {
+        return None;
+    }
+    healing
+        .queue
+        .clone()
+        .filter(|name| crate::remote_queues::queue_key(name).is_ok())
 }

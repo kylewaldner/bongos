@@ -18,12 +18,15 @@ pub mod actions;
 pub mod dispatch;
 pub mod fan;
 pub mod generate;
+pub mod healing;
 pub mod note;
 pub mod plan;
 pub mod requirements;
 
 #[cfg(test)]
 mod fan_tests;
+#[cfg(test)]
+mod healing_tests;
 #[cfg(test)]
 mod requirements_tests;
 
@@ -42,7 +45,10 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "tokens",
     "timing",
     "fan",
+    "self_healing",
+    "approvals",
 ];
+const APPROVALS_KEYS: &[&str] = &["unattended"];
 const SWITCH_KEYS: &[&str] = &[
     "dispatch",
     "health_actions",
@@ -58,6 +64,16 @@ const FAN_KEYS: &[&str] = &[
     "job_minutes",
     "poll_seconds",
     "cache",
+];
+const SELF_HEALING_KEYS: &[&str] = &[
+    "enabled",
+    "queue",
+    "max_heals",
+    "heal_wait_minutes",
+    "repair_depth",
+    "evidence_every_minutes",
+    "evidence_max_kib",
+    "stops_kept",
 ];
 const TOKEN_KEYS: &[&str] = &["project", "project_repository", "actions", "wake", "agent"];
 const TIMING_KEYS: &[&str] = &[
@@ -241,6 +257,60 @@ impl Default for FanSettings {
     }
 }
 
+/// The `[self_healing]` table: whether a stopped hosted run is healed, and how far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfHealing {
+    pub enabled: bool,
+    /// The queue heals are filed in; required when `enabled`.
+    pub queue: Option<String>,
+    /// The most heals one stop may start.
+    pub max_heals: u32,
+    /// How long a heal is waited for.
+    pub heal_wait_minutes: u32,
+    /// How many repairs deep a heal may go; at least 1.
+    pub repair_depth: u32,
+    /// How often evidence is gathered while a run is stopped.
+    pub evidence_every_minutes: u32,
+    /// The most evidence kept for one stop, in KiB.
+    pub evidence_max_kib: u32,
+    /// How many stops are kept.
+    pub stops_kept: u32,
+}
+
+impl Default for SelfHealing {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            queue: None,
+            max_heals: 2,
+            heal_wait_minutes: 45,
+            repair_depth: 2,
+            evidence_every_minutes: 10,
+            evidence_max_kib: 256,
+            stops_kept: 20,
+        }
+    }
+}
+
+impl SelfHealing {
+    /// Self-healing on, filing in `queue`, every other setting at its default. For the tests
+    /// of code that reads the table, since the file itself cannot turn it on yet.
+    pub fn on_for_tests(queue: &str) -> SelfHealing {
+        SelfHealing {
+            enabled: true,
+            queue: Some(queue.to_string()),
+            ..SelfHealing::default()
+        }
+    }
+}
+
+/// The `[approvals]` table: whether a hosted run answers its own questions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Approvals {
+    /// Whether questions are approved without a person; needs self-healing on.
+    pub unattended: bool,
+}
+
 /// Lines of the keys the file wrote, by path (`timing.job_minutes`). Never part of equality.
 #[derive(Debug, Clone, Default)]
 struct KeyLines(BTreeMap<String, usize>);
@@ -263,6 +333,8 @@ pub struct HostedSettings {
     pub tokens: Tokens,
     pub timing: Timing,
     pub fan: FanSettings,
+    pub self_healing: SelfHealing,
+    pub approvals: Approvals,
     lines: KeyLines,
 }
 
@@ -278,6 +350,8 @@ impl Default for HostedSettings {
             tokens: Tokens::default(),
             timing: Timing::default(),
             fan: FanSettings::default(),
+            self_healing: SelfHealing::default(),
+            approvals: Approvals::default(),
             lines: KeyLines::default(),
         }
     }
@@ -563,6 +637,46 @@ impl HostedSettings {
             }
         }
 
+        if let Some(table) = reader.section(root, "self_healing") {
+            reader.check_keys(table, SELF_HEALING_KEYS, "[self_healing]");
+            let healing = &mut settings.self_healing;
+            if let Some(item) = table.get("enabled") {
+                if let Some(value) = reader.boolean("self_healing.enabled", "enabled", item) {
+                    healing.enabled = value;
+                }
+            }
+            if let Some(item) = table.get("queue") {
+                healing.queue = reader.string("self_healing.queue", "queue", item);
+            }
+            for (key, slot) in [
+                ("max_heals", &mut healing.max_heals),
+                ("heal_wait_minutes", &mut healing.heal_wait_minutes),
+                ("repair_depth", &mut healing.repair_depth),
+                (
+                    "evidence_every_minutes",
+                    &mut healing.evidence_every_minutes,
+                ),
+                ("evidence_max_kib", &mut healing.evidence_max_kib),
+                ("stops_kept", &mut healing.stops_kept),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("self_healing.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = value;
+                    }
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "approvals") {
+            reader.check_keys(table, APPROVALS_KEYS, "[approvals]");
+            if let Some(item) = table.get("unattended") {
+                if let Some(value) = reader.boolean("approvals.unattended", "unattended", item) {
+                    settings.approvals.unattended = value;
+                }
+            }
+        }
+
         settings.lines = KeyLines(std::mem::take(&mut reader.positions));
         let mut diagnostics = std::mem::take(&mut reader.diagnostics);
         // Problems of the values themselves come first; judging values that failed to read
@@ -690,6 +804,26 @@ impl HostedSettings {
                 ),
             );
         }
+        let healing = &self.self_healing;
+        if healing.enabled && healing.queue.is_none() {
+            problem(
+                &["self_healing.enabled"],
+                "queue is required when self-healing is enabled".to_string(),
+            );
+        }
+        if healing.repair_depth == 0 {
+            problem(
+                &["self_healing.repair_depth"],
+                "repair_depth is out of range: it must be at least 1".to_string(),
+            );
+        }
+        if self.approvals.unattended && !healing.enabled {
+            problem(
+                &["approvals.unattended"],
+                "unattended approvals need self-healing on: its fix queue takes the questions with no default"
+                    .to_string(),
+            );
+        }
         out
     }
 
@@ -799,6 +933,8 @@ max_attempts = 3
             },
             timing: Timing::default(),
             fan: FanSettings::default(),
+            self_healing: SelfHealing::default(),
+            approvals: Approvals::default(),
             lines: KeyLines::default(),
         };
         assert_eq!(parsed, expected);
@@ -1043,6 +1179,139 @@ max_attempts = 3
             "above provider_job_limit_minutes",
         );
         assert_error_at("schema = 1\n[fan]\nmax_branches = 0\n", 3, "at least 1");
+    }
+
+    const HEALING_ALL: &str = "schema = 1\n[self_healing]\nqueue = \"heals\"\nmax_heals = 5\nheal_wait_minutes = 30\nrepair_depth = 3\nevidence_every_minutes = 15\nevidence_max_kib = 512\nstops_kept = 7\n";
+
+    #[test]
+    fn hosted_self_healing_is_off_with_defaults_when_absent() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        assert_eq!(parsed.self_healing, SelfHealing::default());
+        assert!(!parsed.self_healing.enabled);
+        assert_eq!(parsed.self_healing.queue, None);
+        assert_eq!(parsed.self_healing.max_heals, 2);
+        assert_eq!(parsed.self_healing.heal_wait_minutes, 45);
+        assert_eq!(parsed.self_healing.repair_depth, 2);
+        assert_eq!(parsed.self_healing.evidence_every_minutes, 10);
+        assert_eq!(parsed.self_healing.evidence_max_kib, 256);
+        assert_eq!(parsed.self_healing.stops_kept, 20);
+    }
+
+    #[test]
+    fn hosted_self_healing_keys_parse_to_their_values() {
+        let parsed = HostedSettings::parse(HEALING_ALL).unwrap();
+        assert_eq!(
+            parsed.self_healing,
+            SelfHealing {
+                enabled: false,
+                queue: Some("heals".into()),
+                max_heals: 5,
+                heal_wait_minutes: 30,
+                repair_depth: 3,
+                evidence_every_minutes: 15,
+                evidence_max_kib: 512,
+                stops_kept: 7,
+            }
+        );
+    }
+
+    #[test]
+    fn hosted_self_healing_enabled_parses_with_a_queue_and_is_refused_without() {
+        let text = "schema = 1\n[self_healing]\nqueue = \"heals\"\nenabled = true\n";
+        let parsed = HostedSettings::parse(text).unwrap();
+        assert!(parsed.self_healing.enabled);
+        assert_eq!(parsed.self_healing.queue.as_deref(), Some("heals"));
+        let found = errors("schema = 1\n[self_healing]\nenabled = true\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("queue is required"), "{found:?}");
+        assert!(HostedSettings::parse("schema = 1\n[self_healing]\nenabled = false\n").is_ok());
+    }
+
+    #[test]
+    fn hosted_self_healing_unknown_keys_and_wrong_types_name_their_line() {
+        let base = "schema = 1\n[self_healing]\n";
+        assert_error_at(&format!("{base}bogus = 1\n"), 3, "unknown key \"bogus\"");
+        assert_error_at(&format!("{base}enabled = 1\n"), 3, "wrong type");
+        assert_error_at(&format!("{base}queue = 3\n"), 3, "wrong type");
+        for key in [
+            "max_heals",
+            "heal_wait_minutes",
+            "repair_depth",
+            "evidence_every_minutes",
+            "evidence_max_kib",
+            "stops_kept",
+        ] {
+            assert_error_at(&format!("{base}{key} = \"x\"\n"), 3, "wrong type");
+            assert_error_at(&format!("{base}{key} = -1\n"), 3, "out of range");
+        }
+        assert_error_at(
+            "schema = 1\nself_healing = 3\n",
+            2,
+            "[self_healing] must be a table",
+        );
+    }
+
+    #[test]
+    fn hosted_self_healing_validation_refuses_on_without_queue_and_zero_depth() {
+        let mut settings = HostedSettings::default();
+        settings.self_healing = SelfHealing::on_for_tests("heals");
+        assert!(settings.validate().is_empty());
+        settings.self_healing.queue = None;
+        let found = settings.validate();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("queue is required"), "{found:?}");
+
+        let mut settings = HostedSettings::default();
+        settings.self_healing.repair_depth = 0;
+        assert!(settings.validate()[0].message.contains("at least 1"));
+        assert_error_at(
+            "schema = 1\n[self_healing]\nrepair_depth = 0\n",
+            3,
+            "at least 1",
+        );
+    }
+
+    #[test]
+    fn hosted_approvals_are_off_when_absent() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        assert_eq!(parsed.approvals, Approvals::default());
+        assert!(!parsed.approvals.unattended);
+        let parsed =
+            HostedSettings::parse("schema = 1\n[approvals]\nunattended = false\n").unwrap();
+        assert!(!parsed.approvals.unattended);
+    }
+
+    #[test]
+    fn hosted_approvals_unknown_keys_and_wrong_types_name_their_line() {
+        let base = "schema = 1\n[approvals]\n";
+        assert_error_at(&format!("{base}bogus = 1\n"), 3, "unknown key \"bogus\"");
+        assert_error_at(&format!("{base}unattended = 1\n"), 3, "wrong type");
+        assert_error_at(
+            "schema = 1\napprovals = 3\n",
+            2,
+            "[approvals] must be a table",
+        );
+    }
+
+    #[test]
+    fn hosted_unattended_approvals_need_self_healing_on() {
+        let mut settings = HostedSettings::default();
+        settings.approvals.unattended = true;
+        let found = settings.validate();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0]
+                .message
+                .contains("unattended approvals need self-healing on"),
+            "{found:?}"
+        );
+        settings.self_healing = SelfHealing::on_for_tests("heals");
+        assert!(settings.validate().is_empty());
+        assert_error_at(
+            "schema = 1\n[self_healing]\nenabled = false\n[approvals]\nunattended = true\n",
+            5,
+            "need self-healing on",
+        );
     }
 
     #[test]

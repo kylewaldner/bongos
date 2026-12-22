@@ -17,8 +17,8 @@ use bongos_workflow_model::{Event, Limits, NodeKey, RunState, parse, replay};
 use tempfile::TempDir;
 
 use crate::gate_policy::{
-    BY_POLICY, FixedGateRules, GateFacts, GateRule, GateRuleSource, GateRules, VerifiedGateRules,
-    closing_rule, describe,
+    BY_POLICY, FixedGateRules, GateClose, GateFacts, GateRule, GateRuleSource, GateRules,
+    UNATTENDED_REASON, VerifiedGateRules, closing_rule, describe,
 };
 use crate::lifecycle::BY_PERSON;
 use crate::project_sources::RunProjects;
@@ -306,7 +306,12 @@ fn a_rule_whose_hash_differs_from_the_runs_asks() {
     let mut asking = rule("first");
     asking.ask = true;
     assert_eq!(
-        closing_rule(&GateRules::Read(vec![asking]), &facts("gated"), "first"),
+        closing_rule(
+            &GateRules::Read(vec![asking]),
+            &facts("gated"),
+            "first",
+            None
+        ),
         None
     );
 }
@@ -343,7 +348,7 @@ fn with_the_setting_off_a_matching_rule_still_asks() {
     assert!(policy_closes(&runtime).is_empty());
     assert_eq!(open_nodes(&runtime.state(RUN).unwrap()), ["first"]);
     assert_eq!(
-        closing_rule(&GateRules::Off, &facts("gated"), "first"),
+        closing_rule(&GateRules::Off, &facts("gated"), "first", None),
         None
     );
 }
@@ -713,4 +718,231 @@ fn under_a_remote_authority_a_matching_rule_closes_the_gate_and_another_asks() {
             assert!(started(&runtime).is_empty());
         }
     }
+}
+
+const COMMIT: &str = "0123456789abcdef0123";
+
+fn line() -> String {
+    bongos_project_repo_model::hosted_approvals::unattended_line(COMMIT)
+}
+
+fn recorded(runtime: &Runtime<FakeRunner>) -> Vec<bongos_workflow_model::record::RecordedDecision> {
+    runtime.state(RUN).unwrap().decisions
+}
+
+/// Runs `GATED` with `rules` and unattended approvals on at [`COMMIT`], tries finishing at once.
+fn run_unattended(root: &Path, rules: GateRules) -> Runtime<FakeRunner> {
+    let source = FixedGateRules::new(rules);
+    source.set_unattended(Some(COMMIT));
+    let mut runtime = runtime_with(root, GATED, Box::new(source), Some(facts("gated")), false);
+    drive(&mut runtime);
+    runtime
+}
+
+#[test]
+fn unattended_approvals_close_a_gate_with_the_line_and_record_one_pending_decision() {
+    let temp = TempDir::new().unwrap();
+    let source = FixedGateRules::new(GateRules::Read(Vec::new()));
+    source.set_unattended(Some(COMMIT));
+    let mut runtime = runtime_with(
+        temp.path(),
+        GATED,
+        Box::new(source),
+        Some(facts("gated")),
+        true,
+    );
+    runtime.tick();
+    assert_eq!(
+        policy_closes(&runtime),
+        [("first".to_string(), Some(line()))]
+    );
+    assert_eq!(started(&runtime), ["first"]);
+    let decisions = recorded(&runtime);
+    assert_eq!(decisions.len(), 1);
+    assert_eq!(decisions[0].key, NodeKey::new("first", 1));
+    let decision = &decisions[0].decision;
+    assert_eq!(decision.question, "Start first?");
+    assert_eq!(decision.options, ["approve", "cancel"]);
+    assert_eq!(decision.default, "approve");
+    assert_eq!(decision.why, UNATTENDED_REASON);
+    // The open, the close and the decision are one write: the log replays to the same state.
+    assert_eq!(
+        replay(&log_events(temp.path())),
+        runtime.state(RUN).unwrap()
+    );
+}
+
+#[test]
+fn a_matching_rule_wins_over_unattended_approvals() {
+    let temp = TempDir::new().unwrap();
+    let runtime = run_unattended(temp.path(), GateRules::Read(vec![rule("first")]));
+    let closes = policy_closes(&runtime);
+    assert_eq!(
+        closes[0],
+        ("first".to_string(), Some(describe(&rule("first"))))
+    );
+    // `second` has no rule: the unattended line closes it, and only it records a decision.
+    assert_eq!(closes[1], ("second".to_string(), Some(line())));
+    assert_eq!(recorded(&runtime).len(), 1);
+    assert_eq!(recorded(&runtime)[0].key, NodeKey::new("second", 1));
+}
+
+#[test]
+fn an_ask_rule_still_asks_with_unattended_approvals_on() {
+    let mut asking = rule("first");
+    asking.ask = true;
+    let temp = TempDir::new().unwrap();
+    let runtime = run_unattended(temp.path(), GateRules::Read(vec![asking.clone()]));
+    assert!(policy_closes(&runtime).is_empty());
+    assert_eq!(open_nodes(&runtime.state(RUN).unwrap()), ["first"]);
+    assert!(recorded(&runtime).is_empty());
+    assert_eq!(
+        closing_rule(
+            &GateRules::Read(vec![asking]),
+            &facts("gated"),
+            "first",
+            Some(COMMIT)
+        ),
+        None
+    );
+}
+
+#[test]
+fn unreadable_or_off_rules_still_ask_with_unattended_approvals_on() {
+    for rules in [GateRules::Off, GateRules::Unread("broken".to_string())] {
+        let temp = TempDir::new().unwrap();
+        let runtime = run_unattended(temp.path(), rules);
+        assert!(policy_closes(&runtime).is_empty());
+        assert_eq!(open_nodes(&runtime.state(RUN).unwrap()), ["first"]);
+        assert!(recorded(&runtime).is_empty());
+    }
+}
+
+#[test]
+fn with_unattended_approvals_never_set_every_gate_behaves_as_before() {
+    let temp = TempDir::new().unwrap();
+    let runtime = run_gated(temp.path(), GateRules::Read(vec![rule("first")]));
+    assert_eq!(
+        policy_closes(&runtime),
+        [("first".to_string(), Some(describe(&rule("first"))))]
+    );
+    assert_eq!(open_nodes(&runtime.state(RUN).unwrap()), ["second"]);
+    assert!(recorded(&runtime).is_empty());
+    assert_eq!(
+        closing_rule(&GateRules::Read(Vec::new()), &facts("gated"), "first", None),
+        None
+    );
+    assert_eq!(
+        closing_rule(
+            &GateRules::Read(Vec::new()),
+            &facts("gated"),
+            "first",
+            Some(COMMIT)
+        ),
+        Some(GateClose {
+            comment: line(),
+            unattended: true
+        })
+    );
+}
+
+#[test]
+fn a_run_of_a_project_not_switched_on_asks_while_another_project_closes() {
+    for (switched, closes) in [("project-1", true), ("project-2", false)] {
+        let temp = TempDir::new().unwrap();
+        let (projects, _writer) = verified_project(temp.path(), PROJECT);
+        let source = VerifiedGateRules::new(projects);
+        source.enabled().store(true, Ordering::SeqCst);
+        source
+            .unattended_projects()
+            .lock()
+            .unwrap()
+            .insert(switched.to_string(), COMMIT.to_string());
+        assert_eq!(source.unattended("another-run"), None);
+        let mut runtime = runtime_with(
+            temp.path(),
+            GATED,
+            Box::new(source),
+            Some(facts("gated")),
+            true,
+        );
+        runtime.tick();
+        assert_eq!(
+            policy_closes(&runtime).len(),
+            usize::from(closes),
+            "{switched}"
+        );
+        assert_eq!(recorded(&runtime).len(), usize::from(closes), "{switched}");
+        let open = open_nodes(&runtime.state(RUN).unwrap());
+        assert_eq!(open.is_empty(), closes, "{switched}");
+    }
+}
+
+#[test]
+fn a_log_cut_after_the_open_of_an_unattended_close_replays_as_an_open_gate_that_asks() {
+    let temp = TempDir::new().unwrap();
+    let source = FixedGateRules::new(GateRules::Read(Vec::new()));
+    source.set_unattended(Some(COMMIT));
+    {
+        let mut runtime = runtime_with(
+            temp.path(),
+            GATED,
+            Box::new(source.clone()),
+            Some(facts("gated")),
+            true,
+        );
+        runtime.tick();
+        assert_eq!(policy_closes(&runtime).len(), 1);
+        runtime.quit();
+    }
+    // Cut the log inside the close, as a write torn by a crash would leave it.
+    let path = temp.path().join("attempt").join(EVENTS_FILE);
+    let text = fs::read_to_string(&path).unwrap();
+    let close = text.rfind("GateClosed").unwrap();
+    let line_start = text[..close].rfind('\n').map_or(0, |at| at + 1);
+    let line_len = text[line_start..].find('\n').unwrap();
+    fs::write(&path, &text[..line_start + line_len / 2]).unwrap();
+    assert!(matches!(
+        log_events(temp.path()).last(),
+        Some(Event::GateOpened { .. })
+    ));
+
+    let mut relaunched = Runtime::new(Limits::default(), FakeRunner::new());
+    relaunched.set_gate_rules(Box::new(source));
+    relaunched.load(spec(temp.path(), GATED)).unwrap();
+    relaunched.bind(RUN, binding(temp.path(), Some(facts("gated"))));
+    relaunched.tick();
+    relaunched.tick();
+    assert!(policy_closes(&relaunched).is_empty());
+    assert!(recorded(&relaunched).is_empty());
+    assert_eq!(open_nodes(&relaunched.state(RUN).unwrap()), ["first"]);
+}
+
+#[test]
+fn a_setting_changed_between_gates_applies_at_the_next_gate() {
+    let temp = TempDir::new().unwrap();
+    let source = FixedGateRules::new(GateRules::Read(Vec::new()));
+    let mut runtime = runtime_with(
+        temp.path(),
+        GATED,
+        Box::new(source.clone()),
+        Some(facts("gated")),
+        true,
+    );
+    runtime.tick();
+    // The first gate asked; a person closes it, and the setting goes on while `first` runs.
+    assert_eq!(open_nodes(&runtime.state(RUN).unwrap()), ["first"]);
+    source.set_unattended(Some(COMMIT));
+    runtime
+        .close_gate(RUN, NodeKey::new("first", 1), BY_PERSON, None, None)
+        .unwrap();
+    runtime.tick();
+    runtime.runner_mut().release_all();
+    runtime.tick();
+    runtime.runner_mut().release_all();
+    runtime.tick();
+    assert_eq!(started(&runtime), ["first", "second"]);
+    let closes = policy_closes(&runtime);
+    assert_eq!(closes, [("second".to_string(), Some(line()))]);
+    assert_eq!(recorded(&runtime).len(), 1);
 }

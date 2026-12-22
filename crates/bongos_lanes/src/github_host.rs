@@ -33,6 +33,10 @@ use bongos_hosted::checkouts::{self, Repository};
 use bongos_hosted::dispatch::{
     PassOptions, PassSeams, PassStore, PassWrite, Records, SeamInput, SeamReport, Stored, run_pass,
 };
+use bongos_hosted::evidence::{
+    Begin as EvidenceBegin, EvidenceInput, EvidenceWriter, Outcome as EvidenceOutcome, Scrub,
+    build as build_evidence, evidence_name,
+};
 use bongos_hosted::finish::{
     Caller, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release, parse_class,
 };
@@ -151,7 +155,44 @@ fn local_in_project_file(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{local_in_project_file, push_branches, validate_hosted_folder};
+    use super::{
+        heal_answer_found, heal_in_flight, healing_answer, local_in_project_file, push_branches,
+        set_healing_probe, validate_hosted_folder,
+    };
+
+    #[gpui::test]
+    fn the_healing_probe_answers_no_until_one_is_set(cx: &mut gpui::TestAppContext) {
+        let runs = vec!["run-1".to_string()];
+        cx.update(|cx| {
+            assert!(!heal_in_flight("p1", &runs, cx));
+            set_healing_probe(
+                std::rc::Rc::new(|project, runs, _| {
+                    project == "p1" && runs.iter().any(|run| run == "run-1")
+                }),
+                cx,
+            );
+            assert!(heal_in_flight("p1", &runs, cx));
+            assert!(!heal_in_flight("p2", &runs, cx));
+            assert!(!heal_in_flight("p1", &["run-2".to_string()], cx));
+        });
+        // The driver reads the answer under the shared key.
+        let answer = healing_answer(false);
+        let message: serde_json::Value =
+            serde_json::from_str(answer["message"].as_str().unwrap()).unwrap();
+        assert_eq!(message[bongos_hosted::job::HEALING_KEY], false);
+    }
+
+    #[gpui::test]
+    fn the_healing_answer_is_no_while_self_healing_is_off_even_with_a_probe_saying_yes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let runs = vec!["run-1".to_string()];
+        cx.update(|cx| {
+            set_healing_probe(std::rc::Rc::new(|_, _, _| true), cx);
+            assert!(heal_answer_found(true, "p1", &runs, cx));
+            assert!(!heal_answer_found(false, "p1", &runs, cx));
+        });
+    }
 
     #[test]
     fn the_hosted_settings_file_is_validated_with_its_lines() {
@@ -300,18 +341,104 @@ pub type PassWatchFactory =
 
 /// The queues whose records the dispatcher pass reads for the links of their fixes, given the
 /// lane table and the hosted kinds: the queues those kinds pull while `queues.links` is on, none
-/// while it is off (then the pass reads no queue record and plans as it did without links).
-pub type PassQueuesFactory =
-    Rc<dyn Fn(&bongos_lanes_model::LaneTable, &[String], &mut App) -> Vec<String>>;
+/// while it is off (then the pass reads no queue record and plans as it did without links); and,
+/// given the `[self_healing]` table, the fix queue while self-healing is on, for the health step
+/// to release the records its ended items hold.
+pub type PassQueuesFactory = Rc<
+    dyn Fn(
+        &bongos_lanes_model::LaneTable,
+        &[String],
+        &bongos_hosted_model::SelfHealing,
+        &mut App,
+    ) -> PassQueueNames,
+>;
+
+/// The queues the dispatcher pass reads.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PassQueueNames {
+    /// The queues whose fixes' links the plan follows; empty while `queues.links` is off.
+    pub links: Vec<String>,
+    /// The fix queue, read for the health step while self-healing is on; `None` while it is off.
+    pub fix: Option<String>,
+}
+
+impl PassQueueNames {
+    /// Every queue the pass reads, each once.
+    pub fn read(&self) -> Vec<String> {
+        let mut names = self.links.clone();
+        if let Some(fix) = &self.fix
+            && !names.contains(fix)
+        {
+            names.push(fix.clone());
+        }
+        names
+    }
+}
+
+/// Builds the sink a stopped hosted run is filed through, for the project with id `project`
+/// under its `[self_healing]` table (the pools crate, which sits above this one, owns the queues
+/// the stops are filed in); `None` while self-healing is off or the queue cannot be reached, and
+/// the caller then keeps today's behavior. The sink is `Send`: the give-back files through it on a
+/// thread of its own.
+pub type StopSinkFactory = Rc<
+    dyn Fn(
+        &str,
+        &bongos_hosted_model::SelfHealing,
+        bool,
+        &mut App,
+    ) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+>;
+
+/// Builds the bound on the heals of a stop, kept with the stop's fix-queue item, for the project
+/// with id `project` under its `[self_healing]` table (the pools crate, which sits above this one,
+/// owns the queues); `None` while the queues cannot be reached from this process. It is made
+/// whether or not self-healing is on, so a heal claim begun before it was turned off still ends;
+/// the heal coordinator begins heals through it only while self-healing is on, and otherwise
+/// bounds heals by its own count only. The budget is `Send`: the coordinator begins and ends
+/// heals through it on a thread of its own.
+pub type HealBudgetFactory = Rc<
+    dyn Fn(
+        &str,
+        &bongos_hosted_model::SelfHealing,
+        bool,
+        &mut App,
+    ) -> Option<Box<dyn bongos_hosted_model::healing::HealBudget + Send>>,
+>;
+
+/// Answers whether a heal is in flight for any of `runs` (the runs of one lane) of the project
+/// with id `project` (the supervision crate, which sits above this one, holds the heal
+/// coordinators). Asked only while self-healing is on.
+pub type HealingProbe = Rc<dyn Fn(&str, &[String], &mut App) -> bool>;
+
+/// Builds the triggers fired for a stop of `project` (the pools crate, which sits above this one,
+/// knows the project's halt and alert triggers). Made whether or not self-healing is on.
+pub type StopTriggersFactory =
+    Rc<dyn Fn(&str, &mut App) -> Box<dyn bongos_hosted_model::healing::StopTriggers + Send>>;
+
+/// The hook that builds a project's stop triggers: never absent, it fires nothing until the pools
+/// crate sets the real one.
+struct StopTriggersHook(StopTriggersFactory);
+
+impl Default for StopTriggersHook {
+    fn default() -> Self {
+        StopTriggersHook(Rc::new(|_, _| {
+            Box::new(bongos_hosted_model::healing::NoStopTriggers)
+        }))
+    }
+}
 
 #[derive(Default)]
 struct HostedHooks {
+    stop_triggers: StopTriggersHook,
     observers: Vec<HostedSettingsObserver>,
     preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
     pass_triggers: Option<PassTriggersFactory>,
     pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
+    stop_sink: Option<StopSinkFactory>,
+    heal_budget: Option<HealBudgetFactory>,
+    healing_probe: Option<HealingProbe>,
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
     /// The projects whose hosted settings are re-read on every repository event.
@@ -351,6 +478,84 @@ pub fn set_pass_queues(factory: PassQueuesFactory, cx: &mut App) {
 /// above this one, knows the shipped declarations and the watch settings).
 pub fn set_pass_watch(factory: PassWatchFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().pass_watch = Some(factory);
+}
+
+/// Sets what builds the sink stops are filed through (the pools crate, which sits above this one,
+/// files them in the fix queue).
+pub fn set_stop_sink(factory: StopSinkFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().stop_sink = Some(factory);
+}
+
+/// The sink to file stops of `project` through, or `None` when none is set, self-healing is off
+/// or the queue is not ready. `unattended_approvals` is the hosted setting `approvals.unattended`.
+pub fn stop_sink(
+    project: &str,
+    settings: &bongos_hosted_model::SelfHealing,
+    unattended_approvals: bool,
+    cx: &mut App,
+) -> Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>> {
+    let factory = cx.default_global::<HostedHooks>().stop_sink.clone()?;
+    factory(project, settings, unattended_approvals, cx)
+}
+
+/// Sets what builds the triggers fired for a stop (the pools crate, which sits above this one,
+/// fires the project's halt and alert triggers).
+pub fn set_stop_triggers(factory: StopTriggersFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().stop_triggers = StopTriggersHook(factory);
+}
+
+/// The triggers to fire for a stop of `project`, on or off; fires nothing when none are set.
+pub fn stop_triggers(
+    project: &str,
+    cx: &mut App,
+) -> Box<dyn bongos_hosted_model::healing::StopTriggers + Send> {
+    let factory = cx.default_global::<HostedHooks>().stop_triggers.0.clone();
+    factory(project, cx)
+}
+
+/// Sets what builds the bound on the heals of a stop (the pools crate, which sits above this one,
+/// keeps it on the stop's item of the fix queue).
+pub fn set_heal_budget(factory: HealBudgetFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().heal_budget = Some(factory);
+}
+
+/// The bound on the heals of `project`'s stops under `settings`, on or off (see
+/// [`HealBudgetFactory`]), or `None` when none is set or the queues cannot be reached.
+/// `unattended_approvals` is the hosted setting `approvals.unattended`.
+pub fn heal_budget(
+    project: &str,
+    settings: &bongos_hosted_model::SelfHealing,
+    unattended_approvals: bool,
+    cx: &mut App,
+) -> Option<Box<dyn bongos_hosted_model::healing::HealBudget + Send>> {
+    let factory = cx.default_global::<HostedHooks>().heal_budget.clone()?;
+    factory(project, settings, unattended_approvals, cx)
+}
+
+/// Sets what `github healing` asks whether a heal is in flight (the supervision crate, which sits
+/// above this one, answers from its heal coordinators).
+pub fn set_healing_probe(probe: HealingProbe, cx: &mut App) {
+    cx.default_global::<HostedHooks>().healing_probe = Some(probe);
+}
+
+/// Whether a heal is in flight for any of `runs` of `project`; `false` when no probe is set.
+pub fn heal_in_flight(project: &str, runs: &[String], cx: &mut App) -> bool {
+    let Some(probe) = cx.default_global::<HostedHooks>().healing_probe.clone() else {
+        return false;
+    };
+    probe(project, runs, cx)
+}
+
+/// The answer of `github healing` for a lane with `runs`: no while self-healing is off, whatever
+/// the probe says.
+fn heal_answer_found(enabled: bool, project: &str, runs: &[String], cx: &mut App) -> bool {
+    enabled && !runs.is_empty() && heal_in_flight(project, runs, cx)
+}
+
+/// The hosted settings of `project` as last told to the observers; `None` when they were never
+/// read in this process or the project has no hosted settings file.
+pub fn last_hosted_settings(project: &str, cx: &App) -> Option<HostedSettings> {
+    cx.try_global::<HostedHooks>()?.last.get(project)?.clone()
 }
 
 /// Tells the observers `settings` of `project` when they differ from the last told.
@@ -543,6 +748,13 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
         });
         let loaded = load(&repo, true).await?;
         cx.update(|cx| install_fan_seam(&repo, &loaded, cx));
+        // What the evidence of this job's runs is scrubbed of: the job's secrets and the
+        // private repositories' names.
+        set_process_scrub_source(EvidenceScrubSource::of(
+            &loaded.hosted,
+            &loaded.plan,
+            loaded.options.project_repository.as_ref(),
+        ));
         let headless = std::env::current_exe().context("finding this executable")?;
         let repositories: Vec<Repository> = loaded
             .plan
@@ -729,6 +941,126 @@ struct PushTarget {
     work: Option<bongos_work_engine::branch_sync::RunWork>,
 }
 
+/// The last run of a task as the give-back read it: what its stop facts are made of.
+pub(crate) struct LastRunRead {
+    pub run: String,
+    pub workflow: String,
+    pub state: bongos_workflow_model::record::RunState,
+}
+
+/// The facts of the stop a run ended on, from its replayed state: the failure of its end (or
+/// of a step it is held on), and the stop-list item of a blocked step. `None` when the run did
+/// not stop, or its end heals by itself (a lost runner, the job time limit, a cancel, a usage
+/// limit, a stall, an overrun).
+pub(crate) fn stop_facts_of(
+    task: &str,
+    last: &LastRunRead,
+) -> Option<bongos_hosted_model::healing::StopFacts> {
+    use bongos_hosted_model::healing::{StopFacts, StopSource};
+    let state = &last.state;
+    if state.cancelled {
+        return None;
+    }
+    let failure = match &state.ended {
+        Some((bongos_workflow_model::record::EndState::Failed, failure)) => failure.as_ref(),
+        _ => None,
+    }
+    .or_else(|| state.held.values().next());
+    let stop_item = state.blocked.values().next().map(|item| item.id.clone());
+    let (reason, class) = match (failure, &stop_item) {
+        (Some(failure), _) => (
+            failure.reason.label().to_string(),
+            failure.class.label().to_string(),
+        ),
+        (None, Some(_)) => ("blocked".to_string(), "task".to_string()),
+        (None, None) => return None,
+    };
+    if StopFacts::is_automatic(&reason) {
+        return None;
+    }
+    Some(StopFacts {
+        run: Some(last.run.clone()),
+        workflow: Some(last.workflow.clone()),
+        task: Some(task.to_string()),
+        reason,
+        class,
+        source: match stop_item {
+            Some(item) => StopSource::Deferred {
+                stop_item: Some(item),
+            },
+            None => StopSource::Halt,
+        },
+        evidence: Some(format!(
+            "hosted/{}",
+            bongos_hosted::evidence::evidence_name(&last.run)
+        )),
+    })
+}
+
+/// The facts of the stop run `run` of a task ended on, as the give-back of its lane reads them
+/// ([`stop_facts_of`]); `None` for a run of no task, an unknown run or one that did not stop.
+pub fn run_stop_facts(run: &str, cx: &App) -> Option<bongos_hosted_model::healing::StopFacts> {
+    let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
+    let lifecycle = engine.lifecycle();
+    let record = lifecycle.record(run)?;
+    let task = record.subject.task_id()?.to_string();
+    let last = LastRunRead {
+        run: run.to_string(),
+        workflow: record.workflow.clone(),
+        state: lifecycle.state(run)?,
+    };
+    stop_facts_of(&task, &last)
+}
+
+/// The newest run of each of `tasks` in the engine's lifecycle, read for the stop facts.
+fn last_runs_of(tasks: &[String], cx: &App) -> BTreeMap<String, LastRunRead> {
+    let mut reads = BTreeMap::new();
+    let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>() else {
+        return reads;
+    };
+    let lifecycle = engine.lifecycle();
+    for task in tasks {
+        let newest = lifecycle
+            .all_runs()
+            .into_iter()
+            .filter(|run| {
+                lifecycle
+                    .record(run)
+                    .is_some_and(|record| record.subject.task_id() == Some(task.as_str()))
+            })
+            .max();
+        let Some(run) = newest else { continue };
+        let (Some(record), Some(state)) = (lifecycle.record(&run), lifecycle.state(&run)) else {
+            continue;
+        };
+        let workflow = record.workflow.clone();
+        reads.insert(
+            task.clone(),
+            LastRunRead {
+                run,
+                workflow,
+                state,
+            },
+        );
+    }
+    reads
+}
+
+/// The state a halted or deferred job's release keeps: halted, with the owner's prepared commit
+/// and finished work as the engine kept them.
+pub(crate) fn kept_halted(
+    kept: Option<&crate::remote_claims::KeptState>,
+) -> crate::remote_claims::KeptState {
+    crate::remote_claims::KeptState {
+        state: bongos_lanes_model::OwnerState::Halted,
+        prepared_commit: kept.and_then(|kept| kept.prepared_commit.clone()),
+        finished: kept.map(|kept| kept.finished.clone()).unwrap_or_default(),
+        finished_todos: kept
+            .map(|kept| kept.finished_todos.clone())
+            .unwrap_or_default(),
+    }
+}
+
 /// The give-back's seams over this engine host: everything the app gives is read before the
 /// give-back runs on a thread of its own, where each call blocks on the store, git or the forge.
 /// The refresh and the dispatch of the dispatcher are asked for here and made after it, in order.
@@ -749,9 +1081,81 @@ struct HostGiveBack {
     /// The id of the hosted run this job belongs to, whose cancel record a cancel give-back
     /// deletes.
     run_id: Option<String>,
+    /// The last run of each task, for [`GiveBackSeams::stop_facts`].
+    last_runs: BTreeMap<String, LastRunRead>,
+    /// The sink a halted or deferred job's stop is filed through; `None` while self-healing is
+    /// off or no sink can be made, and then no stop is filed.
+    sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    /// The project's halt and alert triggers, fired for a stop whether or not self-healing is on.
+    triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
+    /// What the final evidence is written with; `None` while self-healing is off, and then no
+    /// evidence is written.
+    evidence: Option<GiveBackEvidence>,
 }
 
 impl GiveBackSeams for HostGiveBack {
+    fn fire_stop_triggers(
+        &mut self,
+        facts: &bongos_hosted_model::healing::StopFacts,
+    ) -> Result<Vec<bongos_hosted_model::healing::StopFired>, String> {
+        self.triggers.fire(facts)
+    }
+
+    fn push_evidence(&mut self, task: &str) -> Result<bool, String> {
+        let Some(evidence) = self.evidence.as_ref() else {
+            return Ok(false);
+        };
+        let scrub = evidence.scrub.as_ref().map_err(Clone::clone)?;
+        evidence_now(
+            &evidence.writer,
+            &evidence.healing,
+            evidence.now,
+            evidence.sources.get(task),
+            scrub,
+            true,
+            self.remote.state.as_ref(),
+            self.remote.retry,
+            evidence.waiter.as_ref(),
+        )
+    }
+
+    fn stop_facts(&mut self, task: &str) -> Option<bongos_hosted_model::healing::StopFacts> {
+        stop_facts_of(task, self.last_runs.get(task)?)
+    }
+
+    fn files_stops(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    fn file_stop(
+        &mut self,
+        facts: &bongos_hosted_model::healing::StopFacts,
+    ) -> Result<bongos_hosted_model::healing::Filed, String> {
+        match self.sink.as_mut() {
+            Some(sink) => sink.file(facts),
+            None => Err("no stop sink".to_string()),
+        }
+    }
+
+    fn halted_unheld(&mut self, task: &str) -> Result<bool, String> {
+        smol::block_on(crate::remote_claims::halted_unheld(
+            self.remote.state.as_ref(),
+            &bongos_lanes_model::TaskId::new(task.to_string()),
+        ))
+        .map_err(|error| error.to_string())
+    }
+
+    fn hold(&mut self, task: &str, item: &str) -> Result<bool, String> {
+        smol::block_on(crate::remote_claims::hold_halted(
+            self.remote.state.as_ref(),
+            &bongos_lanes_model::TaskId::new(task.to_string()),
+            item,
+            self.remote.retry,
+            &self.waiter,
+        ))
+        .map_err(|error| error.to_string())
+    }
+
     fn local_tasks(&mut self) -> Vec<String> {
         self.local.clone()
     }
@@ -815,6 +1219,7 @@ impl GiveBackSeams for HostGiveBack {
                             .flatten()
                     })
                 });
+                ClaimNotes::clear_held_by(engine, &task_id);
                 ClaimNotes::set_class(
                     engine,
                     &task_id,
@@ -828,6 +1233,13 @@ impl GiveBackSeams for HostGiveBack {
             Release::KeepHalted | Release::Plain => {
                 ClaimNotes::clear_class(engine, &task_id);
                 ClaimNotes::clear(engine, &task_id);
+                ClaimNotes::clear_held_by(engine, &task_id);
+            }
+            // The record's own note, read in the release's swap, names the item.
+            Release::HeldByFix { item } => {
+                ClaimNotes::clear_class(engine, &task_id);
+                ClaimNotes::clear(engine, &task_id);
+                ClaimNotes::set_held_by(engine, &task_id, item);
             }
         }
     }
@@ -835,16 +1247,8 @@ impl GiveBackSeams for HostGiveBack {
     fn release(&mut self, task: &str, release: Release) -> Result<bool, String> {
         let task_id = bongos_lanes_model::TaskId::new(task.to_string());
         let kept = match release {
-            Release::KeepHalted => {
-                let kept = self.kept.get(task);
-                Some(crate::remote_claims::KeptState {
-                    state: bongos_lanes_model::OwnerState::Halted,
-                    prepared_commit: kept.and_then(|kept| kept.prepared_commit.clone()),
-                    finished: kept.map(|kept| kept.finished.clone()).unwrap_or_default(),
-                    finished_todos: kept
-                        .map(|kept| kept.finished_todos.clone())
-                        .unwrap_or_default(),
-                })
+            Release::KeepHalted | Release::HeldByFix { .. } => {
+                Some(kept_halted(self.kept.get(task)))
             }
             Release::Note(_) | Release::Plain => self.kept.get(task).cloned(),
         };
@@ -928,6 +1332,45 @@ impl GiveBackSeams for HostGiveBack {
         self.wants_dispatch = true;
         Ok(())
     }
+}
+
+/// The give-back over this host's seams for a claim already read, with no task branch to push
+/// and no forge to ask: what the give-back verb runs, past what it reads from the app.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn give_back_over(
+    remote: RemoteAuthority,
+    lane: bongos_lanes_model::LaneId,
+    held: Result<Option<Held>, String>,
+    kept: BTreeMap<String, crate::remote_claims::KeptState>,
+    last_runs: BTreeMap<String, LastRunRead>,
+    sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
+    evidence: Option<GiveBackEvidence>,
+    waiter: crate::remote_claims::ExecutorWaiter,
+    request: &GiveBackRequest,
+) -> Result<bongos_hosted::finish::GaveBack, bongos_hosted::finish::GiveBackError> {
+    let mut seams = HostGiveBack {
+        remote,
+        lane,
+        held,
+        local: Vec::new(),
+        targets: BTreeMap::new(),
+        kept,
+        max_attempts: 3,
+        waiter,
+        forge: GhForge::new(),
+        call: actions_call(),
+        repository: None,
+        wants_refresh: false,
+        wants_dispatch: false,
+        run_id: None,
+        last_runs,
+        sink,
+        triggers,
+        evidence,
+    };
+    bongos_hosted::finish::give_back(&mut seams, request)
 }
 
 /// `github give-back`: [`bongos_hosted::finish::give_back`] for this engine's one lane (the job's
@@ -1048,10 +1491,49 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             }
             (targets, kept)
         });
+        let last_runs = cx.update(|cx| last_runs_of(&tasks, cx));
+        // Stops are filed only with self-healing on; off, no sink is even asked for.
+        let sink = if settings.self_healing.enabled {
+            cx.update(|cx| {
+                stop_sink(
+                    &project,
+                    &settings.self_healing,
+                    settings.approvals.unattended,
+                    cx,
+                )
+            })
+        } else {
+            None
+        };
+        // The project's own halt and alert triggers fire on or off.
+        let triggers = cx.update(|cx| stop_triggers(&project, cx));
+        // The final evidence is written only with self-healing on; off, no run is even read.
+        let evidence = if settings.self_healing.enabled {
+            let sources = cx.update(|cx| {
+                last_runs
+                    .iter()
+                    .filter_map(|(task, last)| {
+                        evidence_source_of(&last.run, cx).map(|source| (task.clone(), source))
+                    })
+                    .collect()
+            });
+            Some(GiveBackEvidence {
+                writer: process_evidence_writer(),
+                healing: settings.self_healing.clone(),
+                sources,
+                scrub: process_scrub(),
+                now: unix_now(),
+                waiter: Arc::new(crate::remote_claims::ExecutorWaiter::new(executor.clone())),
+            })
+        } else {
+            None
+        };
         let repository = std::env::var("GITHUB_REPOSITORY")
             .ok()
             .and_then(|slug| RepoRef::parse(&slug));
         let mut seams = HostGiveBack {
+            evidence,
+            last_runs,
             remote,
             lane,
             held,
@@ -1066,6 +1548,8 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             wants_refresh: false,
             wants_dispatch: false,
             run_id: run.as_ref().map(|run| run.run_id.clone()),
+            sink,
+            triggers,
         };
         let request = ask.caller.map(|caller| GiveBackRequest {
             caller,
@@ -1299,6 +1783,596 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
         })
         .detach();
         Ok(json!({ "message": "progress write started" }))
+    })
+}
+
+/// What the scrub of an evidence record is fed: the names of the variables that hold the job's
+/// secrets, the project repository, the declared code repositories and the workflow host.
+/// `github prepare` sets it from the hosted plan it loads (the same settings it gives the
+/// engine-only secrets from), so a tick never loads the plan.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct EvidenceScrubSource {
+    /// The variables whose values are secrets, in no order.
+    pub secret_names: BTreeSet<String>,
+    /// The project repository's slug, from the checkout's `origin`; `None` without one.
+    pub project_repository: Option<String>,
+    /// The variable of the hosted settings whose value is the project repository's URL
+    /// (`tokens.project_repository`), read when there is no `origin`.
+    pub project_repository_variable: Option<String>,
+    /// The code repositories of `project.toml` as `(key, url)`, in their declared order.
+    pub repositories: Vec<(String, String)>,
+    pub workflow_host: Option<String>,
+}
+
+impl EvidenceScrubSource {
+    /// The source of `loaded`: every token of the hosted settings (the job's own token when the
+    /// Actions credential is it), each code repository's tokens, and the variables the Actions
+    /// API is called with; the project repository (`project_repository`, from `origin`) and the
+    /// code repositories of `plan`.
+    pub(crate) fn of(
+        hosted: &HostedSettings,
+        plan: &HostedPlan,
+        project_repository: Option<&RepoRef>,
+    ) -> Self {
+        let tokens = &hosted.tokens;
+        let mut secret_names: BTreeSet<String> =
+            [GITHUB_TOKEN_ENV.to_string(), ACTIONS_API_ENV.to_string()].into();
+        let named = [
+            tokens.project.as_ref(),
+            tokens.project_repository.as_ref(),
+            tokens.wake.as_ref(),
+            tokens.agent.as_ref(),
+            tokens
+                .actions
+                .as_ref()
+                .filter(|_| !tokens.actions_uses_job_token()),
+        ];
+        secret_names.extend(named.into_iter().flatten().cloned());
+        for repository in &plan.repositories {
+            secret_names.insert(repository.token.clone());
+            secret_names.extend(repository.read_token.clone());
+        }
+        secret_names.retain(|name| !name.is_empty());
+        Self {
+            secret_names,
+            project_repository: project_repository.map(RepoRef::to_string),
+            project_repository_variable: tokens
+                .project_repository
+                .clone()
+                .filter(|name| !name.is_empty()),
+            repositories: plan
+                .repositories
+                .iter()
+                .map(|repository| (repository.name.clone(), repository.url.clone()))
+                .collect(),
+            workflow_host: hosted.workflow_host.clone(),
+        }
+    }
+
+    /// The scrub of the secret values `value` gives for the names (the job's environment). The
+    /// project repository is the `origin` slug, else the URL `value` gives for the project
+    /// repository variable, else it goes unscrubbed.
+    pub(crate) fn scrub(&self, value: impl Fn(&str) -> Option<String>) -> Scrub {
+        let secrets: Vec<String> = self
+            .secret_names
+            .iter()
+            .filter_map(|name| value(name))
+            .collect();
+        let project = self.project_repository.clone().or_else(|| {
+            self.project_repository_variable
+                .as_deref()
+                .and_then(&value)
+                .filter(|url| !url.trim().is_empty())
+        });
+        let repositories: Vec<(&str, &str)> = self
+            .repositories
+            .iter()
+            .map(|(key, url)| (key.as_str(), url.as_str()))
+            .collect();
+        Scrub::for_project(
+            secrets,
+            project.as_deref().map(str::trim),
+            &repositories,
+            self.workflow_host.as_deref(),
+        )
+    }
+}
+
+/// The scrub source `github prepare` set in this process; `None` before it ran.
+fn process_scrub_source() -> &'static std::sync::Mutex<Option<EvidenceScrubSource>> {
+    static SOURCE: std::sync::OnceLock<std::sync::Mutex<Option<EvidenceScrubSource>>> =
+        std::sync::OnceLock::new();
+    SOURCE.get_or_init(Default::default)
+}
+
+fn set_process_scrub_source(source: EvidenceScrubSource) {
+    *process_scrub_source()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(source);
+}
+
+/// Why no evidence is written before `github prepare` set the scrub source: a record is never
+/// written unscrubbed.
+pub(crate) const EVIDENCE_UNSCRUBBED: &str =
+    "the evidence scrub is not set up (github prepare has not run): no evidence written";
+
+/// The scrub of `source` with the values `value` gives (the job's environment); refused while
+/// there is no source, so no record is ever built without the job's secrets to scrub.
+pub(crate) fn scrub_of(
+    source: Option<&EvidenceScrubSource>,
+    value: impl Fn(&str) -> Option<String>,
+) -> Result<Scrub, String> {
+    source
+        .map(|source| source.scrub(value))
+        .ok_or_else(|| EVIDENCE_UNSCRUBBED.to_string())
+}
+
+/// The scrub of this process's job: its source, with the values of the job's environment.
+fn process_scrub() -> Result<Scrub, String> {
+    scrub_of(
+        process_scrub_source()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref(),
+        |name| std::env::var(name).ok(),
+    )
+}
+
+/// The run an evidence record is written of, as the engine holds it: its facts and where its
+/// `run.toml` and the current attempt's `events.jsonl` are.
+pub(crate) struct EvidenceSource {
+    pub task: String,
+    pub last: LastRunRead,
+    pub run_toml: Option<std::path::PathBuf>,
+    pub events: Option<std::path::PathBuf>,
+}
+
+/// The source of the run `run` in the engine's lifecycle; `None` when the engine does not know it.
+fn evidence_source_of(run: &str, cx: &App) -> Option<EvidenceSource> {
+    let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
+    let lifecycle = engine.lifecycle();
+    let record = lifecycle.record(run)?;
+    let state = lifecycle.state(run)?;
+    Some(EvidenceSource {
+        task: record.subject.task_id().unwrap_or_default().to_string(),
+        last: LastRunRead {
+            run: run.to_string(),
+            workflow: record.workflow.clone(),
+            state,
+        },
+        run_toml: lifecycle
+            .run_dir(run)
+            .map(|dir| dir.join(bongos_workflow::lifecycle::RUN_FILE)),
+        events: lifecycle
+            .current_attempt_dir(run)
+            .map(|dir| dir.join(bongos_workflow::runtime::EVENTS_FILE)),
+    })
+}
+
+/// The plain facts of `source`'s run, read now: its failure (of its end, or of a step it is held
+/// on) and blocked stop item, the text of its `run.toml` and the lines of its events. A file
+/// that cannot be read is empty.
+pub(crate) fn evidence_input(source: &EvidenceSource) -> EvidenceInput {
+    let state = &source.last.state;
+    let failure = match &state.ended {
+        Some((bongos_workflow_model::record::EndState::Failed, failure)) => failure.as_ref(),
+        _ => None,
+    }
+    .or_else(|| state.held.values().next());
+    let read = |path: &Option<std::path::PathBuf>| {
+        path.as_ref()
+            .and_then(|path| std::fs::read_to_string(path).ok())
+            .unwrap_or_default()
+    };
+    EvidenceInput {
+        run: source.last.run.clone(),
+        workflow: source.last.workflow.clone(),
+        task: source.task.clone(),
+        reason: failure.map_or(String::new(), |failure| failure.reason.label().to_string()),
+        class: failure.map_or(String::new(), |failure| failure.class.label().to_string()),
+        failed_node: failure
+            .and_then(|failure| failure.node.as_ref())
+            .map_or(String::new(), ToString::to_string),
+        stop_item: state
+            .blocked
+            .values()
+            .next()
+            .map_or(String::new(), |item| item.id.clone()),
+        run_toml: read(&source.run_toml),
+        events: read(&source.events)
+            .lines()
+            .filter(|line| !line.trim().is_empty())
+            .map(str::to_string)
+            .collect(),
+    }
+}
+
+/// Writes `record` as `hosted/evidence-<run>` by one swap of that key alone, at the version it
+/// read: a swap lost to another writer reads again and writes again (within `retry`). A record
+/// that already holds `record` is left as it is. The key is written whole or not at all, so a
+/// crash between writes leaves the version before.
+pub(crate) async fn write_evidence(
+    state: &dyn bongos_project_repo::SharedState,
+    run: &str,
+    record: &str,
+    retry: RetryPolicy,
+    waiter: &dyn bongos_project_repo::RetryWaiter,
+) -> WriteResult {
+    let key = RecordKey::Hosted(evidence_name(run));
+    let swapped = bongos_project_repo::swap_with_retry(
+        state,
+        std::slice::from_ref(&key),
+        |fresh| {
+            let held = fresh.get(&key);
+            if held.is_some_and(|held| held.body == record) {
+                return bongos_project_repo::Decision::GiveUp;
+            }
+            bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
+                key: key.clone(),
+                expected: held.map(|held| held.version.clone()),
+                body: Some(record.to_string()),
+            }])
+        },
+        retry,
+        waiter,
+    )
+    .await;
+    match swapped {
+        Ok(_) => WriteResult::Written,
+        Err(error) => {
+            log::warn!("github: the evidence write was dropped: {error}");
+            WriteResult::Failed(error.to_string())
+        }
+    }
+}
+
+/// The decider of when this engine's evidence is written, shared by the verb's ticks and the
+/// give-back.
+pub(crate) type SharedEvidence = std::sync::Mutex<Option<EvidenceWriter>>;
+
+/// The evidence writer of this process; one engine, one lane, one writer.
+fn process_evidence_writer() -> Arc<SharedEvidence> {
+    static WRITER: std::sync::OnceLock<Arc<SharedEvidence>> = std::sync::OnceLock::new();
+    WRITER.get_or_init(Arc::default).clone()
+}
+
+fn locked_evidence(writer: &SharedEvidence) -> std::sync::MutexGuard<'_, Option<EvidenceWriter>> {
+    writer
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// What the evidence tick says while self-healing is off.
+pub(crate) const EVIDENCE_OFF: &str = bongos_hosted::evidence::OFF_TEXT;
+
+/// An evidence write the writer let begin. It ends with [`Self::finish`]; dropped without that
+/// (the write panicked or its task was dropped) it ends as a failed write, so the writer never
+/// stays in flight for good.
+pub(crate) struct EvidenceFlight {
+    writer: Arc<SharedEvidence>,
+    /// The run whose record is written.
+    pub run: String,
+    record: Option<String>,
+}
+
+impl EvidenceFlight {
+    /// The record being written.
+    pub(crate) fn record(&self) -> &str {
+        self.record.as_deref().unwrap_or_default()
+    }
+
+    pub(crate) fn finish(mut self, result: &WriteResult) {
+        if let Some(record) = self.record.take() {
+            end_evidence(&self.writer, record, result);
+        }
+    }
+}
+
+impl Drop for EvidenceFlight {
+    fn drop(&mut self) {
+        if let Some(record) = self.record.take() {
+            let result = WriteResult::Failed("the write did not finish".to_string());
+            end_evidence(&self.writer, record, &result);
+        }
+    }
+}
+
+fn end_evidence(writer: &SharedEvidence, record: String, result: &WriteResult) {
+    if let Some(writer) = locked_evidence(writer).as_mut() {
+        writer.finish(record, result);
+    }
+}
+
+/// Asks `writer` at `now` (Unix seconds, from the caller's clock) whether to write the evidence
+/// of `source` (the live or just-ended run; `None` without one) under `healing`: the write to
+/// make, or what was decided instead, as one line. Off, nothing is read or decided. Unforced, the
+/// record is built only when a write is due; `force` (the give-back) skips the interval.
+pub(crate) fn begin_evidence(
+    writer: &Arc<SharedEvidence>,
+    healing: &bongos_hosted_model::SelfHealing,
+    now: u64,
+    source: Option<&EvidenceSource>,
+    scrub: &Scrub,
+    force: bool,
+) -> Result<EvidenceFlight, String> {
+    if !healing.enabled {
+        return Err(EVIDENCE_OFF.to_string());
+    }
+    let mut guard = locked_evidence(writer);
+    let decider = guard.get_or_insert_with(|| EvidenceWriter::new(healing.evidence_every_minutes));
+    decider.set_interval(healing.evidence_every_minutes);
+    let Some(source) = source else {
+        let skipped = decider.begin(now, None, force);
+        return Err(match skipped {
+            EvidenceBegin::Skip(outcome) => outcome.text(),
+            EvidenceBegin::Write(_) => EvidenceOutcome::NoRun.text(),
+        });
+    };
+    if !force && !decider.due(now) {
+        let outcome = if decider.in_flight() {
+            EvidenceOutcome::InFlight
+        } else {
+            EvidenceOutcome::NotDue
+        };
+        return Err(outcome.text());
+    }
+    let record = build_evidence(&evidence_input(source), scrub, healing.evidence_max_kib);
+    match decider.begin(now, Some(&record), force) {
+        EvidenceBegin::Skip(outcome) => Err(outcome.text()),
+        EvidenceBegin::Write(record) => Ok(EvidenceFlight {
+            writer: writer.clone(),
+            run: source.last.run.clone(),
+            record: Some(record),
+        }),
+    }
+}
+
+/// How many times a forced write waits (each `retry.max_delay`, through the waiter) for a tick's
+/// write still in flight to finish, before it is reported as not written.
+pub(crate) const FORCED_EVIDENCE_WAITS: u32 = 30;
+
+/// [`begin_evidence`] and, when a write begins, the write through `state`, waited for: what the
+/// give-back runs on its own thread. `Ok(true)` when a record was written. Forced, a tick's write
+/// still in flight is waited for (at most [`FORCED_EVIDENCE_WAITS`] waits) so the final record is
+/// never skipped for it; one that does not finish is an error, never `Ok(false)`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evidence_now(
+    writer: &Arc<SharedEvidence>,
+    healing: &bongos_hosted_model::SelfHealing,
+    now: u64,
+    source: Option<&EvidenceSource>,
+    scrub: &Scrub,
+    force: bool,
+    state: &dyn bongos_project_repo::SharedState,
+    retry: RetryPolicy,
+    waiter: &dyn bongos_project_repo::RetryWaiter,
+) -> Result<bool, String> {
+    if force && healing.enabled {
+        let in_flight = || {
+            locked_evidence(writer)
+                .as_ref()
+                .is_some_and(EvidenceWriter::in_flight)
+        };
+        let mut waits = 0;
+        while in_flight() {
+            if waits == FORCED_EVIDENCE_WAITS {
+                return Err(EvidenceOutcome::InFlight.text());
+            }
+            smol::block_on(waiter.wait(retry.max_delay));
+            waits += 1;
+        }
+    }
+    let flight = match begin_evidence(writer, healing, now, source, scrub, force) {
+        Ok(flight) => flight,
+        // A write that began again since the wait: the final record is still not written.
+        Err(text) if force && text == EvidenceOutcome::InFlight.text() => return Err(text),
+        Err(_) => return Ok(false),
+    };
+    let result = smol::block_on(write_evidence(
+        state,
+        &flight.run,
+        flight.record(),
+        retry,
+        waiter,
+    ));
+    flight.finish(&result);
+    match result {
+        WriteResult::Written => Ok(true),
+        WriteResult::Failed(error) => Err(error),
+        other => Err(EvidenceOutcome::from(other).text()),
+    }
+}
+
+/// What the give-back writes the final evidence with, read before it runs; `None` while
+/// self-healing is off, and then the give-back writes none.
+pub(crate) struct GiveBackEvidence {
+    pub writer: Arc<SharedEvidence>,
+    pub healing: bongos_hosted_model::SelfHealing,
+    /// The live or just-ended run of each task, by task.
+    pub sources: BTreeMap<String, EvidenceSource>,
+    /// The job's scrub; an error (and then no record is written) before `github prepare` set it.
+    pub scrub: Result<Scrub, String>,
+    /// When the give-back runs, in Unix seconds.
+    pub now: u64,
+    /// Waits between the tries of a lost swap.
+    pub waiter: Arc<dyn bongos_project_repo::RetryWaiter>,
+}
+
+/// `github evidence-write`: writes the evidence record of the lane's live run, when self-healing
+/// is on and a write is due and changed (see [`bongos_hosted::evidence`]). The write is one swap
+/// of `hosted/evidence-<run id>` made in the background; this answers at once with what it
+/// decided, so the driver's tick never waits for the remote. A failed write is dropped and
+/// offered again once the interval has passed.
+fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let kind = payload["kind"].as_str().map(str::to_string);
+    let executor = cx.background_executor().clone();
+    cx.spawn(async move |cx| {
+        // Off does nothing: the setting is read before the authority or the remote is.
+        let healing = hosted_settings_shown(&repo)
+            .await
+            .unwrap_or_default()
+            .self_healing;
+        if !healing.enabled {
+            return Ok(json!({ "message": EVIDENCE_OFF }));
+        }
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let Some(remote) = cx.update(|cx| crate::host::remote_authority(&repo, cx))? else {
+            return Ok(json!({ "message": "no shared state: no evidence to write" }));
+        };
+        let local_state = repo
+            .state()
+            .map(|state| state.read(crate::read_modes::read_pick_state));
+        let scrub = match process_scrub() {
+            Ok(scrub) => scrub,
+            Err(text) => return Ok(json!({ "message": text })),
+        };
+        let kind = kind
+            .or_else(|| kind_of_engine(remote.engine.as_str()))
+            .with_context(|| format!("{} is not a hosted engine; name --kind", remote.engine))?;
+        let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
+            .with_context(|| format!("{kind} is not a lane kind"))?;
+        let job_run = match local_state {
+            Some(Ok(read)) => read
+                .state
+                .lanes
+                .get(&lane)
+                .and_then(|record| record.job.as_ref())
+                .map(|job| job.run_id.clone()),
+            _ => None,
+        };
+        let source = job_run.and_then(|run| cx.update(|cx| evidence_source_of(&run, cx)));
+        let flight = match begin_evidence(
+            &process_evidence_writer(),
+            &healing,
+            unix_now(),
+            source.as_ref(),
+            &scrub,
+            false,
+        ) {
+            Ok(flight) => flight,
+            Err(text) => return Ok(json!({ "message": text })),
+        };
+        cx.background_spawn(async move {
+            let waiter = crate::remote_claims::ExecutorWaiter::new(executor);
+            let result = write_evidence(
+                remote.state.as_ref(),
+                &flight.run,
+                flight.record(),
+                remote.retry,
+                &waiter,
+            )
+            .await;
+            flight.finish(&result);
+        })
+        .detach();
+        Ok(json!({ "message": "evidence write started" }))
+    })
+}
+
+/// The answer of `github healing`: its message is `{"healing": <bool>}`.
+fn healing_answer(found: bool) -> Value {
+    json!({ "message": json!({ bongos_hosted::job::HEALING_KEY: found }).to_string() })
+}
+
+/// The runs of `lane` in `state`: its job's run and the newest run of the task it holds (a halted
+/// lane may keep the task but no job).
+fn runs_of_lane(
+    state: &bongos_lanes_model::LanesState,
+    lane: &bongos_lanes_model::LaneId,
+    cx: &App,
+) -> Vec<String> {
+    let mut runs: Vec<String> = state
+        .lanes
+        .get(lane)
+        .and_then(|record| record.job.as_ref())
+        .map(|job| job.run_id.clone())
+        .into_iter()
+        .collect();
+    if let Some(task) = state.task_of(lane) {
+        let task = task.to_string();
+        for last in last_runs_of(std::slice::from_ref(&task), cx).into_values() {
+            if !runs.contains(&last.run) {
+                runs.push(last.run);
+            }
+        }
+    }
+    runs
+}
+
+/// `github healing`: whether a heal for the run of the payload's `kind`'s lane is in flight, as
+/// the healing probe ([`set_healing_probe`]) says. While self-healing is off, with no probe set or
+/// with no run on the lane, the answer is no.
+fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let kind = payload["kind"].as_str().map(str::to_string);
+    cx.spawn(async move |cx| {
+        let enabled = hosted_settings_shown(&repo)
+            .await
+            .unwrap_or_default()
+            .self_healing
+            .enabled;
+        if !enabled {
+            return Ok(healing_answer(false));
+        }
+        let kind = kind.context("github healing names no kind")?;
+        let lane = bongos_lanes_model::LaneId::parse(&format!("{kind}-1"))
+            .with_context(|| format!("{kind} is not a lane kind"))?;
+        let read = match repo
+            .state()
+            .map(|state| state.read(crate::read_modes::read_pick_state))
+        {
+            Some(read) => read?,
+            None => return Ok(healing_answer(false)),
+        };
+        let project = repo.location().id.clone();
+        let found = cx.update(|cx| {
+            let runs = runs_of_lane(&read.state, &lane, cx);
+            heal_answer_found(enabled, &project, &runs, cx)
+        });
+        Ok(healing_answer(found))
+    })
+}
+
+/// Reads `hosted/evidence-<run>` fresh from the remote: its text, or `None` when no engine
+/// pushed one.
+pub(crate) async fn read_evidence(
+    state: &dyn bongos_project_repo::SharedState,
+    run: &str,
+) -> Result<Option<String>, String> {
+    bongos_hosted::evidence::check_run_id(run)?;
+    let key = RecordKey::Hosted(evidence_name(run));
+    let fresh = state
+        .read_fresh(std::slice::from_ref(&key))
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(fresh.get(&key).map(|held| held.body.clone()))
+}
+
+/// `github evidence`: the evidence record of the payload's `run`, read fresh from the remote
+/// whichever engine wrote it. The answer's message is `{"found": <bool>, "record": <text>}`.
+fn evidence_read(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    let run = payload["run"].as_str().map(str::to_string);
+    cx.spawn(async move |_| {
+        let run = run.ok_or_else(|| anyhow!("github evidence names no run"))?;
+        bongos_hosted::evidence::check_run_id(&run).map_err(|error| anyhow!(error))?;
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let remote = remote?.ok_or_else(|| anyhow!(AUTHORITY_REFUSAL))?;
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            tx.send(smol::block_on(read_evidence(remote.state.as_ref(), &run)))
+                .ok();
+        });
+        let record = rx
+            .await
+            .map_err(|_| anyhow!("the evidence read ended without an answer"))?
+            .map_err(|error| anyhow!(error))?;
+        Ok(json!({
+            "message": json!({ "found": record.is_some(), "record": record }).to_string()
+        }))
     })
 }
 
@@ -1575,12 +2649,51 @@ fn write_error(error: bongos_project_repo::StateError) -> WriteError {
 
 /// The health step's seams over the remote authority: the shared state, its locks, and the code
 /// remote of each task (read by git alone). Each call blocks the pass's own thread.
-struct HostHealth {
-    state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
-    locks: Option<std::sync::Arc<dyn bongos_project_repo::SharedLocks>>,
+pub(crate) struct HostHealth {
+    pub(crate) state: std::sync::Arc<dyn bongos_project_repo::SharedState>,
+    pub(crate) locks: Option<std::sync::Arc<dyn bongos_project_repo::SharedLocks>>,
     /// Where each task's branch syncs, by task id.
-    targets: BTreeMap<String, (bongos_work_engine::branch_sync::SyncTarget, String)>,
-    project: String,
+    pub(crate) targets: BTreeMap<String, (bongos_work_engine::branch_sync::SyncTarget, String)>,
+    pub(crate) project: String,
+    /// The hosted setting `approvals.unattended`, which decides which stops only a person can answer.
+    pub(crate) unattended_approvals: bool,
+    /// The sink the step's stops are filed through; `None` while self-healing is off or no sink
+    /// can be made, and then no stop is filed.
+    pub(crate) sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
+    /// How a release of a held record retries a lost swap, and the executor it waits on.
+    pub(crate) retry: RetryPolicy,
+    pub(crate) executor: gpui::BackgroundExecutor,
+}
+
+/// The items of a fix queue's record `body` that ended (`Done` or `Closed`), each named
+/// `<queue>#<seq>` with the evidence records its stops name, less any that an item of the queue
+/// that has not ended also names (that evidence is still in use, so it is never deleted).
+pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
+    use bongos_pools_model::ItemState;
+    let view = toml::from_str::<QueueView>(body).map_err(|error| error.message().to_string())?;
+    let evidence_of = |item: &bongos_pools_model::Item| -> Vec<String> {
+        item.healing
+            .iter()
+            .flat_map(|healing| &healing.stops)
+            .filter_map(|stop| stop.evidence.clone())
+            .collect()
+    };
+    let (ended, open): (Vec<_>, Vec<_>) = view
+        .items
+        .into_iter()
+        .map(|entry| entry.item)
+        .partition(|item| matches!(item.state, ItemState::Done | ItemState::Closed));
+    let in_use: BTreeSet<String> = open.iter().flat_map(evidence_of).collect();
+    Ok(ended
+        .iter()
+        .map(|item| bongos_hosted::health::EndedItem {
+            name: bongos_pools_model::links::item_name(item),
+            evidence: evidence_of(item)
+                .into_iter()
+                .filter(|path| !in_use.contains(path))
+                .collect(),
+        })
+        .collect())
 }
 
 /// Reads `keys` from the remote itself, blocking the calling thread.
@@ -1641,6 +2754,10 @@ impl WatchSeams for HostWatch {
 }
 
 impl HealthSeams for HostHealth {
+    fn person_must_act(&self, facts: &bongos_hosted_model::healing::StopFacts) -> bool {
+        facts.person_must_act(self.unattended_approvals).is_some()
+    }
+
     fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
         read_fresh_blocking(&*self.state, keys)
     }
@@ -1671,6 +2788,50 @@ impl HealthSeams for HostHealth {
 
     fn create(&mut self, key: &RecordKey, body: &str) -> Result<bool, String> {
         create_blocking(&*self.state, key, body)
+    }
+
+    fn rewrite(&mut self, key: &RecordKey, version: &str, body: &str) -> Result<(), WriteError> {
+        smol::block_on(self.state.swap(vec![bongos_project_repo::RecordWrite {
+            key: key.clone(),
+            expected: Some(version.to_string()),
+            body: Some(body.to_string()),
+        }]))
+        .map(drop)
+        .map_err(write_error)
+    }
+
+    fn files_stops(&self) -> bool {
+        self.sink.is_some()
+    }
+
+    fn file_stop(
+        &mut self,
+        facts: &bongos_hosted_model::healing::StopFacts,
+    ) -> Result<bongos_hosted_model::healing::Filed, String> {
+        match self.sink.as_mut() {
+            Some(sink) => sink.file(facts),
+            None => Err("no stop sink".to_string()),
+        }
+    }
+
+    fn ended_items(
+        &mut self,
+        _queue: &str,
+        body: &str,
+    ) -> Result<Vec<bongos_hosted::health::EndedItem>, String> {
+        ended_items_of(body)
+    }
+
+    fn release_held(&mut self, task: &str, item: &str) -> Result<bool, String> {
+        let waiter = crate::remote_claims::ExecutorWaiter::new(self.executor.clone());
+        smol::block_on(crate::remote_claims::release_held(
+            &*self.state,
+            &bongos_lanes_model::TaskId::new(task.to_string()),
+            item,
+            self.retry,
+            &waiter,
+        ))
+        .map_err(|error| error.to_string())
     }
 
     fn expired_locks(
@@ -2279,6 +3440,20 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
             factory(request, cx)
         });
+        // The health step files its stops only with self-healing on; off, no sink is even asked
+        // for.
+        let health_sink = if loaded.hosted.self_healing.enabled {
+            cx.update(|cx| {
+                stop_sink(
+                    &project,
+                    &loaded.hosted.self_healing,
+                    loaded.hosted.approvals.unattended,
+                    cx,
+                )
+            })
+        } else {
+            None
+        };
         let mut seams = HostSeams {
             fans: PassState {
                 state: remote.state.clone(),
@@ -2291,6 +3466,10 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 locks: repo.opened_authority().and_then(|system| system.locks()),
                 targets,
                 project: project.clone(),
+                unattended_approvals: loaded.hosted.approvals.unattended,
+                sink: health_sink,
+                retry: remote.retry,
+                executor: cx.background_executor().clone(),
             },
             merged: HostMerged {
                 enabled: merged_enabled,
@@ -2301,11 +3480,21 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let view_settings = loaded.hosted.clone();
         let view_kinds = kinds.clone();
         // The queues whose fixes' links the plan follows: none while `queues.links` is off.
-        let queue_names = cx.update(|cx| {
-            let factory = cx.try_global::<HostedHooks>()?.pass_queues.clone()?;
-            Some(factory(&lanes.table, &kinds, cx))
-        });
-        let queues = HostedQueues::new(queue_names.unwrap_or_default(), &lanes.table, &kinds);
+        // The fix queue is read too while self-healing is on, for the health step's releases; the
+        // plan follows the links of the link queues alone.
+        let queue_names = cx
+            .update(|cx| {
+                let factory = cx.try_global::<HostedHooks>()?.pass_queues.clone()?;
+                Some(factory(
+                    &lanes.table,
+                    &kinds,
+                    &loaded.hosted.self_healing,
+                    cx,
+                ))
+            })
+            .unwrap_or_default();
+        let read_queues = queue_names.read();
+        let queues = HostedQueues::new(queue_names.links, &lanes.table, &kinds);
         let fix_lines = queues.lines.clone();
         let explain = hosted_explain(
             lanes,
@@ -2328,7 +3517,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             repo: slug,
             git_ref: String::new(),
             call,
-            queues: queues.names,
+            queues: read_queues,
         };
         let state = PassState {
             state: remote.state.clone(),
@@ -2648,16 +3837,36 @@ pub(crate) fn hosted_view_of<'a>(
         let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(body) else {
             continue;
         };
+        // The ending the note names (a held task reads as its fix queued); only while
+        // self-healing is on, so with it off every wait reads as it always did.
+        let ending = settings
+            .self_healing
+            .enabled
+            .then(|| {
+                claim
+                    .note
+                    .as_ref()
+                    .and_then(bongos_hosted::github_words::note_ending)
+            })
+            .flatten();
         if claim.lane.is_some() {
             let engine = claim.engine.as_ref().map_or("an engine", |e| e.as_str());
             waits.push(HostedWait::RemoteClaim {
                 engine: engine.to_string(),
             });
+            if let Some(ending) = ending {
+                waits.push(HostedWait::Ended(ending));
+            }
             held.push((task.clone(), claim));
         } else if claim.state == Some(bongos_lanes_model::OwnerState::Halted) {
-            waits.push(HostedWait::Halted);
+            waits.push(match ending {
+                Some(ending) => HostedWait::Ended(ending),
+                None => HostedWait::Halted,
+            });
         } else if claim.released_done(None) {
             waits.push(HostedWait::FinishedWaitingToMerge);
+        } else if let Some(ending) = ending {
+            waits.push(HostedWait::Ended(ending));
         }
     }
     held.sort_by(|a, b| a.0.cmp(&b.0));
@@ -2944,6 +4153,9 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         }
         "give-back" => return give_back(repo, payload, cx),
         "progress" => return progress(repo, payload, cx),
+        "evidence-write" => return evidence_write(repo, payload, cx),
+        "evidence" => return evidence_read(repo, payload, cx),
+        "healing" => return healing(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
         "branch" => return crate::github_branch::branch(repo, payload, cx),
@@ -3006,6 +4218,7 @@ async fn run(
             repo,
             &planned_kinds(loaded),
             fan_cap(loaded),
+            loaded.hosted.self_healing.enabled,
         ))
         .map_err(|error| Refusal {
             code: 1,
@@ -3206,12 +4419,38 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
 /// The one fresh read `status` shows: the last pass, the last verify, every lane slot of
 /// `planned` (kind and cap) and, with a `fan_cap` above 0, the fan requests with their results.
 /// The word and the window both count from it, so they agree.
+///
+/// With `with_endings` (self-healing is on) it also reads the plan's task records, whose notes
+/// carry the endings `status` shows; with it off the read set is what it always was.
 pub async fn read_status_records(
     repo: &ProjectRepo,
     planned: &[(String, u32)],
     fan_cap: u32,
+    with_endings: bool,
 ) -> Result<Records> {
-    read_records_with_status(repo, Vec::new(), planned, fan_cap).await
+    let keys = if with_endings {
+        let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX)
+            .await
+            .context("reading the plan's tasks")?;
+        status_task_keys(with_endings, lanes.graph.walk().map(|task| task.id.clone()))
+    } else {
+        Vec::new()
+    };
+    read_records_with_status(repo, keys, planned, fan_cap).await
+}
+
+/// The task record keys `status` reads for the endings: those of `ids` with self-healing on, none
+/// with it off.
+pub(crate) fn status_task_keys(
+    self_healing: bool,
+    ids: impl IntoIterator<Item = bongos_lanes_model::TaskId>,
+) -> Vec<RecordKey> {
+    if !self_healing {
+        return Vec::new();
+    }
+    ids.into_iter()
+        .filter_map(|id| crate::remote_claims::task_key(&id).ok())
+        .collect()
 }
 
 /// Reads `keys` fresh together with what [`read_status_records`] reads.

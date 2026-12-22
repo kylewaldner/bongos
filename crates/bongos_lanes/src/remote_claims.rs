@@ -571,7 +571,32 @@ fn claim_classes() -> MutexGuard<'static, BTreeMap<(EngineId, TaskId), ClaimClas
         .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
+static CLAIM_HOLDS: Mutex<BTreeMap<(EngineId, TaskId), String>> = Mutex::new(BTreeMap::new());
+
+fn claim_holds() -> MutexGuard<'static, BTreeMap<(EngineId, TaskId), String>> {
+    CLAIM_HOLDS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl ClaimNotes {
+    /// Sets the fix-queue item that holds `task` once released: with no note or class set, the
+    /// next release of `engine`'s claim on it writes the record's own note (read in the same
+    /// swap) naming `item` as its holder, with the stop ended as a queued fix.
+    pub fn set_held_by(engine: &EngineId, task: &TaskId, item: String) {
+        claim_holds().insert((engine.clone(), task.clone()), item);
+    }
+
+    /// The item set to hold `engine`'s release of `task`, if any.
+    pub fn held_by(engine: &EngineId, task: &TaskId) -> Option<String> {
+        claim_holds().get(&(engine.clone(), task.clone())).cloned()
+    }
+
+    /// Forgets the item set to hold `engine`'s release of `task`.
+    pub fn clear_held_by(engine: &EngineId, task: &TaskId) {
+        claim_holds().remove(&(engine.clone(), task.clone()));
+    }
+
     /// Sets how the run ended for `task`: the next release of `engine`'s claim on it writes the
     /// note [`bongos_hosted_model::note::after`] gives from the record's note, `class.end` and the pushed tree.
     pub fn set_class(engine: &EngineId, task: &TaskId, class: ClaimClass) {
@@ -622,6 +647,7 @@ impl ClaimNotes {
         let turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         claim_notes().clear();
         claim_classes().clear();
+        claim_holds().clear();
         ClaimNotesScope { _turn: turn }
     }
 }
@@ -1639,7 +1665,9 @@ pub fn adopted_owner(
 /// forgotten once the release ends, written or not (an error keeps it). With no note but a class
 /// set ([`ClaimNotes::set_class`]), the note written is the one the class makes from the note of
 /// the record read in the swap; one that reaches `max_attempts` keeps the task halted. With
-/// neither, any note the record held is cleared. A ref that
+/// neither but an item set to hold the task ([`ClaimNotes::set_held_by`]), the record's note is
+/// kept naming the item as its holder; with none of them, any note the record held is cleared.
+/// A ref that
 /// names someone else is left alone. A lost swap reads again ([`swap_with_retry`]). Answers
 /// whether a ref was written; an error (the remote cannot be reached, or contention) leaves both
 /// refs as they were.
@@ -1663,6 +1691,11 @@ pub async fn release(
         Some(class) => (class.tree)().await,
         None => None,
     };
+    // With neither, an item set to hold the task names itself on the record's own note.
+    let held_by = match (&note, &class) {
+        (None, None) => ClaimNotes::held_by(engine, task),
+        _ => None,
+    };
     // The task's ref after the release; `None` deletes it. A record that cannot be written as
     // TOML (never for these fields) is deleted rather than left naming the lane.
     let released_body = |record: Option<&TaskClaim>| {
@@ -1676,7 +1709,23 @@ pub async fn release(
                     .unwrap_or_default();
                 Some(bongos_hosted_model::note::after(prev, class.end, &tree))
             }
-            (None, None) => None,
+            (None, None) => held_by.as_ref().map(|item| {
+                let prev = record.and_then(|record| record.note.as_ref());
+                HostedNote {
+                    held_by: Some(item.clone()),
+                    ending: Some(bongos_hosted_model::healing::Ending::FixQueued {
+                        item: item.clone(),
+                    }),
+                    ..prev.cloned().unwrap_or(HostedNote {
+                        attempts: 0,
+                        class: bongos_hosted_model::note::EndClass::RunnerLost,
+                        tree: String::new(),
+                        cancels: 0,
+                        held_by: None,
+                        ending: None,
+                    })
+                }
+            }),
         };
         // A note that reached `max_attempts` keeps the task halted, for a person.
         let reached = match (&written, &class) {
@@ -1765,7 +1814,165 @@ pub async fn release(
     if class.is_some() {
         ClaimNotes::clear_class(engine, task);
     }
+    // A hold set for this release is forgotten with it, read or not: one shadowed by a note or a
+    // class set after it never reaches a later release.
+    ClaimNotes::clear_held_by(engine, task);
     Ok(matches!(outcome, SwapOutcome::Written(_)))
+}
+
+/// Releases `task`, kept halted while the fix item `item` (named `<queue>#<seq>`) worked on it,
+/// once that item settled: one swap of the task's ref at the version read turns a record that
+/// nobody owns, is kept halted and whose note is held by `item` into an ordinary released
+/// record, with no kept state, its note no longer held and its tries counted from 0 again, and
+/// everything else it holds (its published result, finished leaves) kept. A lane then takes the
+/// task by the ordinary claim path. A record that is absent, owned, not halted or held by
+/// another item is left alone. A lost swap reads again ([`swap_with_retry`]). Answers whether
+/// the record was written.
+pub async fn release_held(
+    state: &dyn SharedState,
+    task: &TaskId,
+    item: &str,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<bool, StateError> {
+    let key = task_key(task).map_err(StateError::Denied)?;
+    let outcome = swap_with_retry(
+        state,
+        std::slice::from_ref(&key),
+        |fresh| {
+            let Some(record) = fresh.get(&key) else {
+                return Decision::GiveUp;
+            };
+            let Ok(current) = toml::from_str::<TaskClaim>(&record.body) else {
+                return Decision::GiveUp;
+            };
+            let halted = current
+                .kept()
+                .is_some_and(|kept| kept.state == OwnerState::Halted);
+            let Some(note) = current.note.as_ref() else {
+                return Decision::GiveUp;
+            };
+            if !halted || note.held_by.as_deref() != Some(item) {
+                return Decision::GiveUp;
+            }
+            let note = HostedNote {
+                attempts: 0,
+                held_by: None,
+                ..note.clone()
+            };
+            let next = TaskClaim {
+                state: None,
+                note: Some(note),
+                ..current
+            };
+            match toml::to_string(&next) {
+                Ok(body) => Decision::Writes(vec![RecordWrite {
+                    key: key.clone(),
+                    expected: Some(record.version.clone()),
+                    body: Some(body),
+                }]),
+                Err(_) => Decision::GiveUp,
+            }
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    let written = matches!(outcome, SwapOutcome::Written(_));
+    if written {
+        log::info!("lanes: released {task}, held by fix {item} until it settled");
+    }
+    Ok(written)
+}
+
+/// Whether `task`'s record is one nobody owns, kept halted and held by no fix item: what a lane
+/// that halted and was stopped leaves when it released its claim before the job's give-back read
+/// it (a fresh read).
+pub async fn halted_unheld(state: &dyn SharedState, task: &TaskId) -> Result<bool, StateError> {
+    let key = task_key(task).map_err(StateError::Denied)?;
+    let read = state
+        .read_fresh(std::slice::from_ref(&key))
+        .await
+        .map_err(state_error)?;
+    Ok(read
+        .get(&key)
+        .and_then(|record| toml::from_str::<TaskClaim>(&record.body).ok())
+        .is_some_and(|claim| halted_without_holder(&claim)))
+}
+
+fn halted_without_holder(claim: &TaskClaim) -> bool {
+    let halted = claim
+        .kept()
+        .is_some_and(|kept| kept.state == OwnerState::Halted);
+    halted
+        && claim
+            .note
+            .as_ref()
+            .is_none_or(|note| note.held_by.is_none())
+}
+
+/// Holds `task`, already released kept halted, by the fix item `item` its stop was filed as: one
+/// swap of the task's ref at the version read writes the record's note naming `item` as its
+/// holder (and the stop's ending as a queued fix), everything else kept, so [`release_held`]
+/// frees it once `item` settles. A record that is absent, owned, not halted or held already is
+/// left alone. A lost swap reads again ([`swap_with_retry`]). Answers whether it was written.
+pub async fn hold_halted(
+    state: &dyn SharedState,
+    task: &TaskId,
+    item: &str,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<bool, StateError> {
+    let key = task_key(task).map_err(StateError::Denied)?;
+    let outcome = swap_with_retry(
+        state,
+        std::slice::from_ref(&key),
+        |fresh| {
+            let Some(record) = fresh.get(&key) else {
+                return Decision::GiveUp;
+            };
+            let Ok(current) = toml::from_str::<TaskClaim>(&record.body) else {
+                return Decision::GiveUp;
+            };
+            if !halted_without_holder(&current) {
+                return Decision::GiveUp;
+            }
+            let note = HostedNote {
+                held_by: Some(item.to_string()),
+                ending: Some(bongos_hosted_model::healing::Ending::FixQueued {
+                    item: item.to_string(),
+                }),
+                ..current.note.clone().unwrap_or(HostedNote {
+                    attempts: 0,
+                    class: bongos_hosted_model::note::EndClass::RunnerLost,
+                    tree: String::new(),
+                    cancels: 0,
+                    held_by: None,
+                    ending: None,
+                })
+            };
+            let next = TaskClaim {
+                note: Some(note),
+                ..current
+            };
+            match toml::to_string(&next) {
+                Ok(body) => Decision::Writes(vec![RecordWrite {
+                    key: key.clone(),
+                    expected: Some(record.version.clone()),
+                    body: Some(body),
+                }]),
+                Err(_) => Decision::GiveUp,
+            }
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    let written = matches!(outcome, SwapOutcome::Written(_));
+    if written {
+        log::info!("lanes: {task} kept halted is held by fix {item}");
+    }
+    Ok(written)
 }
 
 /// The results of `tree`'s tasks as their remote records carry them, by task id.

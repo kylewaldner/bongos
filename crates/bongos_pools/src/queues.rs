@@ -8,7 +8,9 @@
 //!   pattern with "item fields hold no secret", and writes the item and its sequence number in one
 //!   writer transaction. A refused push writes nothing. A push is never a landing and makes no
 //!   working copy; the state store tells its subscribers with `StateEvent::Changed` naming the
-//!   namespace `queues`.
+//!   namespace `queues`. On a queue that declares `dedupe`, a push whose dedupe field matches a
+//!   live item folds into that item (a stop added, its count bumped) in the same transaction
+//!   instead of writing a new one ([`Queues::push_folding`] says which it was).
 //! - [`QueuePulls`] is a pick extension. For a free lane it walks the lane kind's `pulls` entries
 //!   of one priority in the order written (`before_picker` before the picker, `after_picker` only
 //!   when the picker found nothing) and takes the oldest open item that is eligible: its task (when
@@ -368,8 +370,10 @@ pub(crate) enum TriggerRunEnd {
 /// Settles in `tx` the item a trigger claimed for run `run`, as a lane job's end settles its
 /// item: a success makes it `Done`; a closed run that had failed counts an attempt with its
 /// failure and reopens the item, or exhausts it (the notice owed) once its attempts ran out; a
-/// closed run that had not failed reopens it with no attempt. The item settled, `None` when no
-/// item is claimed by that run (settled already), so each end settles it once.
+/// closed run that had not failed reopens it with no attempt. An exhausted or done self-healing
+/// item follows `repair` as a lane's does, so a trigger's claim and a lane's settle alike. The
+/// item settled, `None` when no item is claimed by that run (settled already), so each end
+/// settles it once.
 pub(crate) fn settle_trigger_claim(
     tx: &mut StateTx,
     run: &str,
@@ -377,16 +381,34 @@ pub(crate) fn settle_trigger_claim(
     limits: QueueLimits,
     max_attempts: impl Fn(&str) -> u32,
     now: &str,
+    repair: Repair<'_>,
 ) -> Result<Option<Item>> {
     let holds = |item: &Item| held_task_names(item, None);
-    settle_claim(tx, run, end, limits, max_attempts, now, holds, |by| {
-        matches!(by, ClaimBy::Trigger(_))
-    })
+    settle_claim(
+        tx,
+        run,
+        end,
+        limits,
+        max_attempts,
+        now,
+        holds,
+        repair,
+        |by| matches!(by, ClaimBy::Trigger(_)),
+    )
+}
+
+/// The repair rule a settling follows, and whether the queues live on the remote authority (whose
+/// settle swap then files the repair and requeues the subject).
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Repair<'a> {
+    pub rule: Option<&'a RepairRule>,
+    pub remote: bool,
 }
 
 /// [`settle_trigger_claim`] for the item a lane claimed for run `run`, when no lane holds the run
 /// any more (so no job end settles it): the same settling, by `queues`, `holds` naming the tasks
-/// an item it exhausts holds.
+/// an item it exhausts holds, and an exhausted item following `repair`.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn settle_unheld_lane_claim(
     tx: &mut StateTx,
     run: &str,
@@ -395,10 +417,19 @@ pub(crate) fn settle_unheld_lane_claim(
     max_attempts: impl Fn(&str) -> u32,
     now: &str,
     holds: impl Fn(&Item) -> Vec<String>,
+    repair: Repair<'_>,
 ) -> Result<Option<Item>> {
-    settle_claim(tx, run, end, limits, max_attempts, now, holds, |by| {
-        matches!(by, ClaimBy::Lane(_))
-    })
+    settle_claim(
+        tx,
+        run,
+        end,
+        limits,
+        max_attempts,
+        now,
+        holds,
+        repair,
+        |by| matches!(by, ClaimBy::Lane(_)),
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -410,6 +441,7 @@ fn settle_claim(
     max_attempts: impl Fn(&str) -> u32,
     now: &str,
     holds: impl Fn(&Item) -> Vec<String>,
+    repair: Repair<'_>,
     claimed_by: impl Fn(&ClaimBy) -> bool,
 ) -> Result<Option<Item>> {
     let items = read_all_items(&tx.as_read().kv(QUEUES_NAMESPACE))?;
@@ -435,6 +467,9 @@ fn settle_claim(
                 at: now.to_string(),
                 why: format!("run {} succeeded", short_run(run)),
             });
+            if !repair.remote {
+                requeue_subject_in(tx, &item, repair.rule)?;
+            }
         }
         TriggerRunEnd::Cancelled {
             failure: Some(reason),
@@ -450,7 +485,7 @@ fn settle_claim(
                 now.to_string(),
             );
             if item.state == ItemState::Exhausted {
-                owe_exhausted_notice(tx, &item, &holds(&item))?;
+                exhaust_in(tx, &item, &holds(&item), repair.rule, repair.remote, now)?;
             }
         }
         TriggerRunEnd::Cancelled { failure: None } => {
@@ -633,6 +668,7 @@ fn claim_text(item: &Item) -> String {
     let by = match item.claim.as_ref().map(|claim| &claim.by) {
         Some(ClaimBy::Lane(lane)) => format!("lane {lane}"),
         Some(ClaimBy::Trigger(trigger)) => format!("trigger {trigger}"),
+        Some(ClaimBy::Heal(engine)) => format!("a heal on {engine}"),
         None => "nobody".to_string(),
     };
     format!("queue {} item {} claimed by {by}", item.queue, item.seq)
@@ -812,6 +848,308 @@ pub fn take_exhausted_notices(writer: &StateWriter) -> Result<Vec<ExhaustedNotic
     })
 }
 
+/// The prefix of the needs-you items owed in a project's own store, `needs-you/<item id>`:
+/// written in the transaction that exhausts a self-healing item at the repair depth, naming it and
+/// its subject. Under a remote authority the remote inbox item takes its place
+/// ([`RemoteQueueStore::deliver_needs_you`]).
+pub const NEEDS_YOU_PREFIX: &str = "needs-you/";
+
+/// What self-healing does with an exhausted item of its fix queue while it is on (the queue then
+/// acts as `on_exhausted = "repair"`): an item with a self-healing record below `depth` files a
+/// repair of itself, one deeper; at `depth` a person is told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RepairRule {
+    /// The fix queue (`[self_healing] queue`).
+    pub queue: String,
+    /// `[self_healing] repair_depth`, at least 1.
+    pub depth: u32,
+    /// The field the fix queue de-duplicates on (its `dedupe`), which a repair sets apart from its
+    /// subject's; `None` for a queue that de-duplicates on nothing.
+    pub dedupe: Option<String>,
+}
+
+impl RepairRule {
+    /// The rule of `settings`: `None` while self-healing is off or names no queue, so every queue
+    /// is told as before. It de-duplicates on the field a fix queue must declare
+    /// ([`RepairRule::declared_by`] follows the queue's own declaration).
+    pub fn from_settings(settings: &bongos_hosted_model::SelfHealing) -> Option<RepairRule> {
+        if !settings.enabled {
+            return None;
+        }
+        Some(RepairRule {
+            queue: settings.queue.clone()?,
+            depth: settings.repair_depth.max(1),
+            dedupe: Some(SIGNATURE_FIELD.to_string()),
+        })
+    }
+
+    /// This rule with the `dedupe` field the fix queue declares in `decl`, when it is declared.
+    pub fn declared_by(mut self, decl: Option<&QueueDecl>) -> RepairRule {
+        if let Some(decl) = decl.filter(|decl| decl.name == self.queue) {
+            self.dedupe = decl.dedupe.clone();
+        }
+        self
+    }
+
+    /// Whether the rule decides what becomes of `item`: an item of the fix queue with a
+    /// self-healing record. Any other item keeps its queue's own `on_exhausted`.
+    pub fn repairs(&self, item: &Item) -> bool {
+        item.queue == self.queue && item.healing.is_some()
+    }
+
+    /// Whether exhausted `item` files a repair (its depth is below the bound) rather than telling
+    /// a person.
+    pub fn files_repair(&self, item: &Item) -> bool {
+        repair_depth_of(item) < self.depth
+    }
+}
+
+/// How deep a repair `item` is: 1 for a stop's own fix (a record that names no depth counts as 1).
+pub fn repair_depth_of(item: &Item) -> u32 {
+    item.healing
+        .as_ref()
+        .map_or(1, |healing| healing.depth.max(1))
+}
+
+/// What an exhausted item of `decl` does under `rule`: the fix queue repairs while self-healing is
+/// on; a queue that declares `repair` anywhere else (or while self-healing is off) is told as
+/// `notify`.
+pub fn exhausted_action(decl: &QueueDecl, rule: Option<&RepairRule>) -> ExhaustedAction {
+    match (decl.on_exhausted, rule) {
+        (_, Some(rule)) if rule.queue == decl.name => ExhaustedAction::Repair,
+        (ExhaustedAction::Repair, _) => ExhaustedAction::Notify,
+        (action, _) => action,
+    }
+}
+
+/// The field a fix queue must de-duplicate on for self-healing to file stops in it.
+const SIGNATURE_FIELD: &str = "signature";
+
+/// The fields of the repair of `exhausted`: its own fields, naming the stopped work, with its
+/// `reason` naming the exhausted item too, and its `dedupe` field (the fix queue's) a value of its
+/// own, so no stop with the subject's value folds into it.
+pub(crate) fn repair_fields(exhausted: &Item, dedupe: Option<&str>) -> BTreeMap<String, String> {
+    let name = bongos_pools_model::links::item_name(exhausted);
+    let mut fields = exhausted.fields.clone();
+    let reason = match exhausted.fields.get("reason") {
+        Some(reason) => format!("repair of {name}, which exhausted its attempts: {reason}"),
+        None => format!("repair of {name}, which exhausted its attempts"),
+    };
+    fields.insert("reason".to_string(), reason);
+    if let Some(field) = dedupe
+        && fields.contains_key(field)
+    {
+        fields.insert(field.to_string(), format!("repair-of-{}", exhausted.id));
+    }
+    fields
+}
+
+/// Makes `repair`, a new open item, the repair of `exhausted`: one deeper, `exhausted` as its
+/// subject, and linked before it.
+pub(crate) fn mark_repair(repair: &mut Item, exhausted: &Item) {
+    repair.healing = Some(bongos_pools_model::Healing {
+        depth: repair_depth_of(exhausted) + 1,
+        subject: Some(exhausted.id.clone()),
+        ..Default::default()
+    });
+    repair.before = vec![bongos_pools_model::Link {
+        kind: LinkKind::Item,
+        id: exhausted.id.clone(),
+        name: bongos_pools_model::links::item_name(exhausted),
+        started: false,
+        stopped: false,
+        added: repair.pushed.clone(),
+    }];
+}
+
+/// Who files a repair.
+pub(crate) const REPAIR_BY: &str = "self-healing";
+
+/// What follows in `tx` from `item` becoming exhausted, `holds` naming the tasks it holds: under
+/// `rule`, a self-healing item of the fix queue below the repair depth files its repair (pushed in
+/// this transaction) and owes no notice; one at the depth owes the notice and a needs-you item.
+/// Every other item owes the notice as before. With `remote` set the queue lives on the remote
+/// authority, whose settle swap files the repair and whose inbox carries the needs-you item, so
+/// only the notice is written here. Answers whether the rule decided it (then the queue's own
+/// `on_exhausted` does not apply).
+pub(crate) fn exhaust_in(
+    tx: &mut StateTx,
+    item: &Item,
+    holds: &[String],
+    rule: Option<&RepairRule>,
+    remote: bool,
+    now: &str,
+) -> Result<bool> {
+    let Some(rule) = rule.filter(|rule| rule.repairs(item)) else {
+        owe_exhausted_notice(tx, item, holds)?;
+        return Ok(false);
+    };
+    if rule.files_repair(item) {
+        if !remote {
+            let pushed = push_in(
+                tx,
+                &item.queue,
+                repair_fields(item, rule.dedupe.as_deref()),
+                item.unattended,
+                &Links::default(),
+                &LinkTasks::default(),
+                REPAIR_BY,
+                now.to_string(),
+            )?;
+            let mut repair = pushed;
+            mark_repair(&mut repair, item);
+            put_item(tx, &repair)?;
+            log::info!(
+                "queues: item {} of {} is exhausted at repair depth {}; repair {} filed",
+                item.seq,
+                item.queue,
+                repair_depth_of(item),
+                repair.seq
+            );
+        }
+        return Ok(true);
+    }
+    owe_exhausted_notice(tx, item, holds)?;
+    if !remote {
+        owe_needs_you(tx, item)?;
+    }
+    Ok(true)
+}
+
+/// Records in `tx` the needs-you item of `item`, exhausted at the repair depth, naming it and its
+/// subject; written again with the same key, so it is owed once.
+fn owe_needs_you(tx: &mut StateTx, item: &Item) -> Result<()> {
+    let items = read_items(&tx.as_read().kv(QUEUES_NAMESPACE), &item.queue)?;
+    let mut owed = toml::Table::new();
+    owed.insert("queue".to_string(), toml::Value::String(item.queue.clone()));
+    let seq = i64::try_from(item.seq).context("the sequence of the item is too large")?;
+    owed.insert("item".to_string(), toml::Value::Integer(seq));
+    owed.insert(
+        "text".to_string(),
+        toml::Value::String(needs_you_text(item, &items)),
+    );
+    tx.kv(QUEUES_NAMESPACE).put(
+        &format!("{NEEDS_YOU_PREFIX}{}", item.id),
+        toml::Value::Table(owed),
+    )
+}
+
+/// What a person is told of `item`, exhausted at the repair depth, its subject read from `items`.
+pub fn needs_you_text(item: &Item, items: &[Item]) -> String {
+    let name = bongos_pools_model::links::item_name(item);
+    let subject = item
+        .healing
+        .as_ref()
+        .and_then(|healing| healing.subject.as_ref())
+        .map(|id| {
+            items
+                .iter()
+                .find(|other| &other.id == id)
+                .map_or_else(|| id.clone(), bongos_pools_model::links::item_name)
+        });
+    match subject {
+        Some(subject) => format!(
+            "repair {name} of {subject} exhausted its attempts at the repair depth: {name} and {subject} need you"
+        ),
+        None => format!("fix {name} exhausted its attempts at the repair depth: it needs you"),
+    }
+}
+
+/// The needs-you items owed in the store `writer` writes, as `(item id, text)`.
+pub fn owed_needs_you(writer: &StateWriter) -> Result<Vec<(String, String)>> {
+    writer.read(|read| {
+        Ok(read
+            .kv(QUEUES_NAMESPACE)
+            .scan(NEEDS_YOU_PREFIX)?
+            .into_iter()
+            .map(|(key, value)| {
+                let id = key.trim_start_matches(NEEDS_YOU_PREFIX).to_string();
+                let text = value
+                    .get("text")
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                (id, text)
+            })
+            .collect())
+    })
+}
+
+/// Takes the needs-you items owed in the store `writer` writes, in one transaction, and returns
+/// them as `(item id, text)`: each is delivered once, then its key is gone. A store with none is
+/// not written.
+pub fn take_owed_needs_you(writer: &StateWriter) -> Result<Vec<(String, String)>> {
+    if owed_needs_you(writer)?.is_empty() {
+        return Ok(Vec::new());
+    }
+    writer.transact(|tx| {
+        let owed = tx.as_read().kv(QUEUES_NAMESPACE).scan(NEEDS_YOU_PREFIX)?;
+        let mut taken = Vec::new();
+        for (key, value) in owed {
+            let text = value
+                .get("text")
+                .and_then(toml::Value::as_str)
+                .unwrap_or_default()
+                .to_string();
+            tx.kv(QUEUES_NAMESPACE).delete(&key)?;
+            taken.push((key.trim_start_matches(NEEDS_YOU_PREFIX).to_string(), text));
+        }
+        Ok(taken)
+    })
+}
+
+/// Opens `item` again with no attempt, as `queue: requeue` does an exhausted or closed one.
+pub(crate) fn reopen(item: &mut Item) {
+    item.state = ItemState::Open;
+    item.attempts = 0;
+    item.claim = None;
+    item.ended = None;
+    item.refused = None;
+}
+
+/// The subject of `repair`, a repair that just ended done under `rule`, requeued in place among
+/// `items` when it is still exhausted: the repair's work lets it run again. `None` when `repair`
+/// is no repair, or its subject is gone or no longer exhausted.
+pub(crate) fn requeue_subject<'a>(
+    repair: &Item,
+    items: impl IntoIterator<Item = &'a mut Item>,
+    rule: Option<&RepairRule>,
+) -> Option<Item> {
+    rule.filter(|rule| rule.repairs(repair))?;
+    if repair.state != ItemState::Done {
+        return None;
+    }
+    let subject = repair.healing.as_ref()?.subject.as_ref()?;
+    let item = items.into_iter().find(|item| {
+        &item.id == subject && item.queue == repair.queue && item.state == ItemState::Exhausted
+    })?;
+    reopen(item);
+    Some(item.clone())
+}
+
+/// [`requeue_subject`] in `tx`, for a project whose queues are its own store's.
+pub(crate) fn requeue_subject_in(
+    tx: &mut StateTx,
+    repair: &Item,
+    rule: Option<&RepairRule>,
+) -> Result<Option<Item>> {
+    if rule.is_none_or(|rule| !rule.repairs(repair)) {
+        return Ok(None);
+    }
+    let mut items = read_items(&tx.as_read().kv(QUEUES_NAMESPACE), &repair.queue)?;
+    let Some(subject) = requeue_subject(repair, items.iter_mut(), rule) else {
+        return Ok(None);
+    };
+    put_item(tx, &subject)?;
+    log::info!(
+        "queues: repair {} of {} is done; its subject {} is requeued",
+        repair.seq,
+        repair.queue,
+        subject.seq
+    );
+    Ok(Some(subject))
+}
+
 /// Counts a failed attempt at `item`, as of run `run` failing with `reason`: the attempt and the
 /// failure are recorded (the oldest dropped past `failures_kept`), the claim cleared, and the
 /// item reopened, or exhausted once `max_attempts` attempts failed.
@@ -849,6 +1187,174 @@ fn count_failure(
     }
 }
 
+/// What a push came to: the item written, and whether the push was folded into a live item of a
+/// queue that declares `dedupe` (then `item` is that item, with the push's stop added) instead of
+/// adding a new one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pushed {
+    pub item: Item,
+    pub folded: bool,
+}
+
+/// How a push onto a queue that declares `dedupe` folds: the queue's declaration, and how many
+/// stops a folded item keeps.
+#[derive(Clone, Copy)]
+pub(crate) struct Dedupe<'a> {
+    pub decl: &'a QueueDecl,
+    pub kept: usize,
+    /// What a new item's healing record starts with besides its first stop.
+    pub seed: Option<HealSeed<'a>>,
+    /// The heal a push begins, judged on the item in the write that files the push.
+    pub heal: Option<HealBid<'a>>,
+}
+
+/// What the fix-queue sink gives a new item's healing record: how deep a repair it is and, for a
+/// stop only a person can answer, why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HealSeed<'a> {
+    pub depth: u32,
+    pub person: Option<&'a str>,
+}
+
+/// A heal that begins with the push filing its stop: in the same write the item's `heals` count
+/// is bumped and the item is claimed for `engine` with the reserved `run`, while fewer than
+/// `max_heals` heals were counted and nobody holds the item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HealBid<'a> {
+    pub engine: &'a str,
+    pub run: &'a str,
+    pub max_heals: u32,
+}
+
+/// What a [`HealBid`] got on the item it was judged on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealVerdict {
+    /// The heal was counted and the item is claimed for it.
+    Allowed,
+    /// `max_heals` heals were counted already: nothing was counted or claimed.
+    Spent,
+    /// The item is claimed, ended, exhausted or waits on a person: nothing was counted or claimed.
+    Held,
+}
+
+impl HealBid<'_> {
+    /// Judges the bid on `item` (with its stop already added), `held` when another engine holds
+    /// it (a remote item's holder): bumps `heals` and claims it, since `since`, when allowed.
+    pub(crate) fn judge(&self, item: &mut Item, held: bool, since: &str) -> HealVerdict {
+        let healing = item.healing.get_or_insert_with(Default::default);
+        if healing.heals >= self.max_heals {
+            return HealVerdict::Spent;
+        }
+        let free = item.state == ItemState::Open
+            && item.claim.is_none()
+            && healing.person.is_none()
+            && !held;
+        if !free {
+            return HealVerdict::Held;
+        }
+        healing.heals += 1;
+        item.state = ItemState::Claimed;
+        item.claim = Some(Claim {
+            by: ClaimBy::Heal(self.engine.to_string()),
+            run: self.run.to_string(),
+            since: since.to_string(),
+        });
+        HealVerdict::Allowed
+    }
+
+    /// The verdict `item`, as the push wrote it, holds for this bid.
+    pub fn verdict_of(&self, item: &Item) -> HealVerdict {
+        let ours = item.claim.as_ref().is_some_and(|claim| {
+            claim.run == self.run && claim.by == ClaimBy::Heal(self.engine.to_string())
+        });
+        let heals = item.healing.as_ref().map_or(0, |healing| healing.heals);
+        if ours {
+            HealVerdict::Allowed
+        } else if heals >= self.max_heals {
+            HealVerdict::Spent
+        } else {
+            HealVerdict::Held
+        }
+    }
+}
+
+/// Whether `item` is claimed by a heal.
+pub(crate) fn is_heal_claim(item: &Item) -> bool {
+    item.claim
+        .as_ref()
+        .is_some_and(|claim| matches!(claim.by, ClaimBy::Heal(_)))
+}
+
+/// Whether `item` is claimed by a heal on `engine`.
+pub(crate) fn heal_claimed_by(item: &Item, engine: &str) -> bool {
+    item.is_claimed()
+        && item
+            .claim
+            .as_ref()
+            .is_some_and(|claim| matches!(&claim.by, ClaimBy::Heal(by) if by == engine))
+}
+
+/// Whether `item` holds the heal claim a heal on `engine` made under run id `run`: not a later
+/// claim of the same engine on the same item.
+pub(crate) fn holds_heal_claim(item: &Item, engine: &str, run: &str) -> bool {
+    heal_claimed_by(item, engine) && item.claim.as_ref().is_some_and(|claim| claim.run == run)
+}
+
+/// Ends the heal claim on `item`: done with `done` (the end), or open again with no attempt.
+pub(crate) fn end_heal_claim(item: &mut Item, done: Option<Ended>) {
+    item.claim = None;
+    match done {
+        Some(ended) => {
+            item.state = ItemState::Done;
+            item.ended = Some(ended);
+        }
+        None => item.state = ItemState::Open,
+    }
+}
+
+impl Dedupe<'_> {
+    /// The live item of the queue's `items` that a push with `fields` folds into, as a copy to
+    /// change, or `None` when the push is a new item.
+    pub(crate) fn target(&self, items: &[Item], fields: &BTreeMap<String, String>) -> Option<Item> {
+        bongos_pools_model::target(items, self.decl, fields).cloned()
+    }
+
+    /// Adds the stop of a push with `fields`, pushed at `at`, to `into`, the item it folds into.
+    /// The push's links are not merged here: they are resolved and checked against `into` itself
+    /// first ([`add_links`]), so a self-link, a cycle or a state that takes no links is judged on
+    /// the item folded into. A stop only a person can answer marks the item it folds into as
+    /// the person's, so no pull or heal takes it any more; a plain stop never clears that mark.
+    pub(crate) fn add_stop(&self, into: &mut Item, fields: &BTreeMap<String, String>, at: &str) {
+        bongos_pools_model::fold(into, fields, (&[], &[]), at, self.kept);
+        if let Some(why) = self.seed.and_then(|seed| seed.person) {
+            let healing = into.healing.get_or_insert_with(Default::default);
+            if healing.person.is_none() {
+                healing.person = Some(why.to_string());
+            }
+        }
+    }
+
+    /// Makes `pushed`, a new item, hold its push as its first stop when the push carries the
+    /// dedupe field, so the count is every push of its signature.
+    pub(crate) fn first_stop(&self, pushed: &mut Item) {
+        let carries = self
+            .decl
+            .dedupe
+            .as_ref()
+            .is_some_and(|name| pushed.fields.contains_key(name));
+        if carries {
+            let fields = pushed.fields.clone();
+            let at = pushed.pushed.at.clone();
+            self.add_stop(pushed, &fields, &at);
+        }
+        if let Some(seed) = self.seed {
+            let healing = pushed.healing.get_or_insert_with(Default::default);
+            healing.depth = seed.depth;
+            healing.person = seed.person.map(str::to_string);
+        }
+    }
+}
+
 /// Writes, in `tx`, an open item with `fields` and `links` at the end of `queue`, pushed by `by`
 /// at `at`, and the queue's sequence number; the fields are not checked here
 /// ([`Queues::check_push`] does). The links are resolved and checked against the queue's items as
@@ -865,6 +1371,29 @@ pub(crate) fn push_in(
     by: &str,
     at: String,
 ) -> Result<Item> {
+    push_folding_in(tx, queue, fields, unattended, links, tasks, by, at, None)
+        .map(|pushed| pushed.item)
+}
+
+/// [`push_in`], except that with `dedupe` a push whose dedupe field matches a live item of the
+/// queue folds into that item (its one write, in `tx`) and the queue's sequence number stays as
+/// it is. The links are resolved and checked against the item folded into ([`add_links`]), so a
+/// link to that item itself, a cycle through it, or links onto an item that is neither open nor
+/// claimed refuse and nothing is written. A fold onto an exhausted item leaves it exhausted (a
+/// push with links onto one is refused, except a stop's own links, which are then not added). A new item whose push carries the dedupe field holds the
+/// push as its first stop ([`Dedupe::first_stop`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_folding_in(
+    tx: &mut StateTx,
+    queue: &str,
+    fields: BTreeMap<String, String>,
+    unattended: Option<bool>,
+    links: &Links,
+    tasks: &LinkTasks,
+    by: &str,
+    at: String,
+    dedupe: Option<Dedupe<'_>>,
+) -> Result<Pushed> {
     let last = match tx.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
         Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
         _ => 0,
@@ -889,17 +1418,49 @@ pub(crate) fn push_in(
         before: Vec::new(),
         after: Vec::new(),
         link_notes: Vec::new(),
+        healing: None,
     };
+    let folds = dedupe.filter(|dedupe| dedupe.decl.dedupe.is_some());
+    let items = if links.is_empty() && folds.is_none() {
+        Vec::new()
+    } else {
+        read_items(&tx.as_read().kv(QUEUES_NAMESPACE), queue)?
+    };
+    if let Some(dedupe) = folds
+        && let Some(mut folded) = dedupe.target(&items, &item.fields)
+    {
+        if !links.is_empty() && !(links.stopped && folded.state == ItemState::Exhausted) {
+            add_links(&mut folded, links, &items, tasks, &item.pushed).map_err(LinkRefusal)?;
+        }
+        dedupe.add_stop(&mut folded, &item.fields, &item.pushed.at);
+        if let Some(bid) = dedupe.heal {
+            bid.judge(&mut folded, false, &item.pushed.at);
+        }
+        put_item(tx, &folded)?;
+        return Ok(Pushed {
+            item: folded,
+            folded: true,
+        });
+    }
     if !links.is_empty() {
-        let items = read_items(&tx.as_read().kv(QUEUES_NAMESPACE), queue)?;
         let added = item.pushed.clone();
         add_links(&mut item, links, &items, tasks, &added).map_err(LinkRefusal)?;
+    }
+    if let Some(dedupe) = folds {
+        dedupe.first_stop(&mut item);
+        if let Some(bid) = dedupe.heal {
+            let since = item.pushed.at.clone();
+            bid.judge(&mut item, false, &since);
+        }
     }
     let seq_value = i64::try_from(seq).context("the sequence of the queue ran out")?;
     tx.kv(QUEUES_NAMESPACE)
         .put(&seq_key(queue), toml::Value::Integer(seq_value))?;
     put_item(tx, &item)?;
-    Ok(item)
+    Ok(Pushed {
+        item,
+        folded: false,
+    })
 }
 
 /// Why a push was refused. A refused push writes nothing.
@@ -1002,6 +1563,8 @@ pub struct Queues {
     links_on: bool,
     /// The pick graph task links resolve against; with none only items can be linked.
     tasks: Option<TasksSource>,
+    /// The stops an item folded into by a dedupe push keeps.
+    stops_kept: usize,
 }
 
 impl Queues {
@@ -1011,13 +1574,28 @@ impl Queues {
             remote: None,
             links_on: false,
             tasks: None,
+            stops_kept: bongos_pools_model::STOPS_KEPT,
         }
+    }
+
+    /// Queues whose dedupe pushes keep the newest `kept` stops on the item folded into
+    /// ([`bongos_pools_model::STOPS_KEPT`] by default).
+    pub fn with_stops_kept(mut self, kept: usize) -> Queues {
+        self.stops_kept = kept;
+        self
     }
 
     /// Queues whose pushes go to `remote` (see [`Queues::push_shared`]) when it is given.
     pub fn with_remote(mut self, remote: Option<Arc<RemoteQueueStore>>) -> Queues {
         self.remote = remote;
         self
+    }
+
+    /// The id of this engine on the remote authority the pushes go to, when there is one.
+    pub fn remote_engine(&self) -> Option<String> {
+        self.remote
+            .as_ref()
+            .map(|remote| remote.engine().as_str().to_string())
     }
 
     /// Queues that take links (the setting `queues.links`) when `on`; off by default.
@@ -1041,7 +1619,8 @@ impl Queues {
     }
 
     fn check_links_on(&self, links: &Links) -> Result<(), PushRefused> {
-        if !links.is_empty() && !self.links_on {
+        // The links of a stop's fix are the engine's own and are not a person's setting.
+        if !links.is_empty() && !self.links_on && !links.stopped {
             return Err(PushRefused::Links(LINKS_OFF.to_string()));
         }
         Ok(())
@@ -1059,35 +1638,96 @@ impl Queues {
         links: Links,
         by: &str,
     ) -> Result<Item, PushRefused> {
+        self.push_shared_folding(queue, fields, unattended, links, by)
+            .await
+            .map(|pushed| pushed.item)
+    }
+
+    /// [`Queues::push_shared`], answering whether the push folded into a live item (a queue that
+    /// declares `dedupe`): the fold is decided in the swap that writes it, so after a lost swap it
+    /// is decided again on the new read.
+    pub async fn push_shared_folding(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+    ) -> Result<Pushed, PushRefused> {
+        self.push_shared_seeded(queue, fields, unattended, links, by, None)
+            .await
+    }
+
+    /// [`Queues::push_shared_folding`] where a new item's healing record also starts with `seed`
+    /// (the fix-queue sink's push).
+    pub async fn push_shared_seeded(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+        seed: Option<HealSeed<'_>>,
+    ) -> Result<Pushed, PushRefused> {
+        self.push_shared_bidding(queue, fields, unattended, links, by, seed, None)
+            .await
+    }
+
+    /// [`Queues::push_shared_seeded`] that also begins the heal `heal` on the item the push files
+    /// into, in the one write (a local transaction, or a remote swap decided again after a lost
+    /// swap) that adds the stop: [`HealBid::verdict_of`] the item answers what the heal got.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn push_shared_bidding(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+        seed: Option<HealSeed<'_>>,
+        heal: Option<HealBid<'_>>,
+    ) -> Result<Pushed, PushRefused> {
         let Some(remote) = &self.remote else {
-            return self.push(queue, fields, unattended, links, by);
+            return self.push_bidding(queue, fields, unattended, links, by, seed, heal);
         };
-        self.check_push(queue, &fields, &links)?;
+        let decl = self.checked_decl(queue, &fields, &links)?;
         let tasks = self.link_tasks();
-        let item = remote
-            .enqueue_linked(
+        let dedupe = Dedupe {
+            decl: &decl,
+            kept: self.stops_kept,
+            seed,
+            heal,
+        };
+        let pushed = remote
+            .enqueue_folding(
                 queue,
                 &bongos_work_model::new_id(),
                 fields,
                 unattended,
                 by,
-                |item, items| {
-                    if links.is_empty() {
+                Some(dedupe),
+                |item, items, added| {
+                    if links.is_empty() || (links.stopped && item.state == ItemState::Exhausted) {
                         return Ok(());
                     }
-                    let added = item.pushed.clone();
-                    add_links(item, &links, items, &tasks, &added)
+                    add_links(item, &links, items, &tasks, added)
                         .map_err(|reason| anyhow::Error::new(LinkRefusal(reason)))
                 },
             )
             .await
             .map_err(PushRefused::of_write)?;
         log::info!(
-            "queues: {by} pushed item {} onto {queue} of {} on the remote",
-            item.seq,
+            "queues: {by} {} item {} {} {queue} of {} on the remote",
+            if pushed.folded {
+                "folded a stop into"
+            } else {
+                "pushed"
+            },
+            pushed.item.seq,
+            if pushed.folded { "of" } else { "onto" },
             self.parts.project
         );
-        Ok(item)
+        Ok(pushed)
     }
 
     /// Pushes an item with `fields` (by name, as text) onto `queue`, by `by`; see the module
@@ -1102,24 +1742,90 @@ impl Queues {
         links: Links,
         by: &str,
     ) -> Result<Item, PushRefused> {
+        self.push_folding(queue, fields, unattended, links, by)
+            .map(|pushed| pushed.item)
+    }
+
+    /// [`Queues::push`], answering whether the push folded into a live item of a queue that
+    /// declares `dedupe`, in the one transaction that would have written a new item.
+    pub fn push_folding(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+    ) -> Result<Pushed, PushRefused> {
+        self.push_seeded(queue, fields, unattended, links, by, None)
+    }
+
+    /// [`Queues::push_folding`] where a new item's healing record also starts with `seed`.
+    pub fn push_seeded(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+        seed: Option<HealSeed<'_>>,
+    ) -> Result<Pushed, PushRefused> {
+        self.push_bidding(queue, fields, unattended, links, by, seed, None)
+    }
+
+    /// [`Queues::push_seeded`] that also begins the heal `heal` in the push's transaction.
+    #[allow(clippy::too_many_arguments)]
+    fn push_bidding(
+        &self,
+        queue: &str,
+        fields: BTreeMap<String, String>,
+        unattended: Option<bool>,
+        links: Links,
+        by: &str,
+        seed: Option<HealSeed<'_>>,
+        heal: Option<HealBid<'_>>,
+    ) -> Result<Pushed, PushRefused> {
         let parts = &self.parts;
-        self.check_push(queue, &fields, &links)?;
+        let decl = self.checked_decl(queue, &fields, &links)?;
         let tasks = if links.is_empty() {
             LinkTasks::default()
         } else {
             self.link_tasks()
         };
         let at = (parts.now)();
-        let item = parts
+        let dedupe = Dedupe {
+            decl: &decl,
+            kept: self.stops_kept,
+            seed,
+            heal,
+        };
+        let pushed = parts
             .writer
-            .transact(|tx| push_in(tx, queue, fields, unattended, &links, &tasks, by, at))
+            .transact(|tx| {
+                push_folding_in(
+                    tx,
+                    queue,
+                    fields,
+                    unattended,
+                    &links,
+                    &tasks,
+                    by,
+                    at,
+                    Some(dedupe),
+                )
+            })
             .map_err(PushRefused::of_write)?;
         log::info!(
-            "queues: {by} pushed item {} onto {queue} of {}",
-            item.seq,
+            "queues: {by} {} item {} {} {queue} of {}",
+            if pushed.folded {
+                "folded a stop into"
+            } else {
+                "pushed"
+            },
+            pushed.item.seq,
+            if pushed.folded { "of" } else { "onto" },
             parts.project
         );
-        Ok(item)
+        Ok(pushed)
     }
 
     /// Whether `fields` may be pushed onto `queue`: the queue is declared, the fields follow its
@@ -1131,6 +1837,26 @@ impl Queues {
         fields: &BTreeMap<String, String>,
         links: &Links,
     ) -> Result<(), PushRefused> {
+        self.checked_decl(queue, fields, links).map(|_| ())
+    }
+
+    /// The field `queue` de-duplicates on: `Err` when the queue is not declared, `Ok(None)` when it
+    /// declares no `dedupe`.
+    pub fn dedupe_field(&self, queue: &str) -> Result<Option<String>, PushRefused> {
+        self.parts
+            .book
+            .queue(&self.parts.project, queue)
+            .map(|decl| decl.dedupe)
+            .ok_or_else(|| PushRefused::NoQueue(queue.to_string()))
+    }
+
+    /// [`Queues::check_push`], answering the queue's declaration.
+    fn checked_decl(
+        &self,
+        queue: &str,
+        fields: &BTreeMap<String, String>,
+        links: &Links,
+    ) -> Result<QueueDecl, PushRefused> {
         let parts = &self.parts;
         self.check_links_on(links)?;
         let decl = parts
@@ -1149,7 +1875,7 @@ impl Queues {
                 field: field.to_string(),
             });
         }
-        Ok(())
+        Ok(decl)
     }
 
     /// `queue: requeue`: item `seq` of `queue`, exhausted or closed, is open again with no
@@ -1165,11 +1891,7 @@ impl Queues {
                 Ok(())
             }
             ItemState::Exhausted | ItemState::Closed => {
-                item.state = ItemState::Open;
-                item.attempts = 0;
-                item.claim = None;
-                item.ended = None;
-                item.refused = None;
+                reopen(item);
                 Ok(())
             }
             state => anyhow::bail!(
@@ -1182,31 +1904,119 @@ impl Queues {
     }
 
     /// `queue: close`: item `seq` of `queue`, open or exhausted, is closed by `by` with
-    /// `reason`. A claimed item is refused: its run is cancelled first.
+    /// `reason`. A claimed item is refused: its run is cancelled first. Under a remote authority
+    /// this is [`Queues::close_shared`], awaited here.
     pub fn close(&self, queue: &str, seq: u64, by: &str, reason: &str) -> Result<Item> {
+        if self.remote.is_some() {
+            return futures::executor::block_on(self.close_shared(queue, seq, by, reason));
+        }
         let at = (self.parts.now)();
-        let item = self.change_item(queue, seq, |item| match item.state {
-            ItemState::Open | ItemState::Exhausted => {
-                item.state = ItemState::Closed;
-                item.claim = None;
-                item.ended = Some(Ended {
-                    by: by.to_string(),
-                    at,
-                    why: reason.to_string(),
-                });
-                Ok(())
-            }
-            ItemState::Claimed => anyhow::bail!(
-                "item {seq} of {queue} is {}; cancel its run first",
-                claim_text(item)
-            ),
-            state => anyhow::bail!(
-                "item {seq} of {queue} is {}; only an open or exhausted item is closed",
-                state_name(state)
-            ),
-        })?;
+        let item = self.change_item(queue, seq, |item| close_in(item, by, &at, reason))?;
         log::info!("queues: {by} closed item {seq} of {queue}: {reason}");
         Ok(item)
+    }
+
+    /// [`Queues::close`] on a project whose queues are on the remote authority: the item is
+    /// closed on its queue's record in one swap, checked against that record as read, then on
+    /// this store's copy when it has one. Only once the swap has landed is each task the fix held
+    /// released ([`RemoteQueueStore::release_held_tasks`]); a swap that fails closes and releases
+    /// nothing, and says why.
+    pub async fn close_shared(
+        &self,
+        queue: &str,
+        seq: u64,
+        by: &str,
+        reason: &str,
+    ) -> Result<Item> {
+        let Some(remote) = &self.remote else {
+            return self.close(queue, seq, by, reason);
+        };
+        let at = (self.parts.now)();
+        let closed = remote
+            .change_items(queue, "closing an item of", |items| {
+                let item = items
+                    .iter_mut()
+                    .find(|item| item.seq == seq)
+                    .with_context(|| format!("queue {queue} has no item {seq}"))?;
+                close_in(item, by, &at, reason)?;
+                Ok(Some(item.clone()))
+            })
+            .await
+            .inspect_err(|error| {
+                log::warn!(
+                    "queues: closing item {seq} of {queue} on the remote, nothing released: {error:#}"
+                );
+            })?
+            .context("a close always writes")?;
+        // This store's copy, when this engine settled one, agrees with the record.
+        let has_copy = self.items(queue).is_ok_and(|items| {
+            items.iter().any(|item| {
+                item.seq == seq && matches!(item.state, ItemState::Open | ItemState::Exhausted)
+            })
+        });
+        if has_copy
+            && let Err(error) = self.change_item(queue, seq, |item| close_in(item, by, &at, reason))
+        {
+            log::warn!("queues: closing this store's copy of item {seq} of {queue}: {error:#}");
+        }
+        log::info!(
+            "queues: {by} closed item {seq} of {queue} of {} on the remote: {reason}",
+            self.parts.project
+        );
+        // A closed fix no longer holds the tasks it stopped.
+        remote.release_held_tasks(&closed).await;
+        Ok(closed)
+    }
+
+    /// Ends the heal claim a heal on `engine` made under run id `run` on item `seq` of `queue`,
+    /// in one write: with `healed` the item is done, otherwise it is open again (no attempt
+    /// counted) so the fix workflow takes it. The item as written; `None` when the item no longer
+    /// holds that claim (ended already, or claimed again by a later heal), with nothing written.
+    /// Under a remote authority this is one swap of the queue's record
+    /// ([`RemoteQueueStore::end_heal`]).
+    pub async fn end_heal(
+        &self,
+        queue: &str,
+        seq: u64,
+        engine: &str,
+        run: &str,
+        healed: bool,
+    ) -> Result<Option<Item>> {
+        let done = healed.then(|| Ended {
+            by: format!("a heal on {engine}"),
+            at: (self.parts.now)(),
+            why: "healed".to_string(),
+        });
+        if let Some(remote) = &self.remote {
+            return remote.end_heal(queue, seq, engine, run, done).await;
+        }
+        self.parts.writer.transact(|tx| {
+            let key = bongos_pools_model::item_key(queue, seq);
+            let Some(value) = tx.kv(QUEUES_NAMESPACE).get(&key)? else {
+                return Ok(None);
+            };
+            let mut item = parse_item(&key, value)
+                .with_context(|| format!("item {seq} of {queue} cannot be read"))?;
+            if !holds_heal_claim(&item, engine, run) {
+                return Ok(None);
+            }
+            end_heal_claim(&mut item, done);
+            put_item(tx, &item)?;
+            Ok(Some(item))
+        })
+    }
+
+    /// The items of `queue` a heal on `engine` claims now, oldest first (under a remote
+    /// authority, those this engine holds there).
+    pub async fn heal_claims(&self, queue: &str, engine: &str) -> Result<Vec<Item>> {
+        if let Some(remote) = &self.remote {
+            return remote.heal_claims(queue, engine).await;
+        }
+        Ok(self
+            .items(queue)?
+            .into_iter()
+            .filter(|item| heal_claimed_by(item, engine))
+            .collect())
     }
 
     /// `queue: link`: adds `links` to the item `reference` names (see [`Queues::find_item`]), by
@@ -1465,6 +2275,32 @@ impl Queues {
     }
 }
 
+/// Closes `item`, open or exhausted, by `by` at `at` with `reason`; a claimed or ended item is
+/// refused.
+fn close_in(item: &mut Item, by: &str, at: &str, reason: &str) -> Result<()> {
+    let (queue, seq) = (item.queue.clone(), item.seq);
+    match item.state {
+        ItemState::Open | ItemState::Exhausted => {
+            item.state = ItemState::Closed;
+            item.claim = None;
+            item.ended = Some(Ended {
+                by: by.to_string(),
+                at: at.to_string(),
+                why: reason.to_string(),
+            });
+            Ok(())
+        }
+        ItemState::Claimed => anyhow::bail!(
+            "item {seq} of {queue} is {}; cancel its run first",
+            claim_text(item)
+        ),
+        state => anyhow::bail!(
+            "item {seq} of {queue} is {}; only an open or exhausted item is closed",
+            state_name(state)
+        ),
+    }
+}
+
 /// Whether `item` is claimed by run `run`.
 fn claimed_by_run(item: &Item, run: &str) -> bool {
     item.state == ItemState::Claimed && item.claim.as_ref().is_some_and(|claim| claim.run == run)
@@ -1533,6 +2369,12 @@ pub struct QueuePulls {
     views: RemoteViews,
     /// What each waiting fix of a project waits for, as its last pick planned it (a line each).
     waits: Mutex<BTreeMap<String, Vec<String>>>,
+    /// Self-healing's repair rule while it is on ([`QueuePulls::set_repair`]); none by default.
+    repair: Mutex<Option<RepairRule>>,
+    /// The exhausted items whose swap on the remote failed after the local write, by project and
+    /// item id: the next pass settles them on the remote again, so the repair decision is made
+    /// there ([`QueuePulls::resettle_unsettled`]).
+    unsettled: Mutex<BTreeMap<String, BTreeMap<String, Item>>>,
     /// While set, every read of the items for the links fails (a test's broken store).
     #[cfg(test)]
     pub(crate) fail_link_reads: AtomicBool,
@@ -1569,9 +2411,40 @@ impl QueuePulls {
             links: Arc::new(AtomicBool::new(false)),
             views: RemoteViews::default(),
             waits: Mutex::new(BTreeMap::new()),
+            repair: Mutex::new(None),
+            unsettled: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             fail_link_reads: AtomicBool::new(false),
         }
+    }
+
+    /// Follows self-healing: with a rule (`[self_healing] enabled`, [`RepairRule::from_settings`])
+    /// an exhausted self-healing item of the fix queue files its repair or tells a person, and a
+    /// repair done requeues its subject; with none every queue settles as before.
+    pub fn set_repair(&self, rule: Option<RepairRule>) {
+        *self
+            .repair
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = rule;
+    }
+
+    pub(crate) fn repair_rule(&self) -> Option<RepairRule> {
+        self.repair
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// [`QueuePulls::repair_rule`] de-duplicating on the field the fix queue of `project` declares.
+    fn repair_rule_of(&self, project: Option<&str>) -> Option<RepairRule> {
+        let rule = self.repair_rule()?;
+        let decl = project.and_then(|project| self.book.queue(project, &rule.queue));
+        Some(rule.declared_by(decl.as_ref()))
+    }
+
+    /// Whether the queues of `project` live on the remote authority.
+    fn is_remote(&self, project: Option<&str>) -> bool {
+        project.is_some_and(|project| self.remotes.get(project).is_some())
     }
 
     /// Follows `queues.links`: with it on, a free lane pulls every `pulls` entry before the
@@ -1691,13 +2564,15 @@ impl QueuePulls {
         let pulled = pulled_queues(&context.table, &lane.kind);
         let read = tx.as_read();
         let kv = read.kv(QUEUES_NAMESPACE);
+        let rule = self.repair_rule();
         for queue in queues.iter().filter(|queue| {
             queue.on_exhausted == ExhaustedAction::Stop && pulled.contains(&queue.name)
         }) {
-            if read_items(&kv, &queue.name)?
-                .iter()
-                .any(|item| item.state == ItemState::Exhausted)
-            {
+            // A self-healing item the repair rule decided stops no lane.
+            if read_items(&kv, &queue.name)?.iter().any(|item| {
+                item.state == ItemState::Exhausted
+                    && rule.as_ref().is_none_or(|rule| !rule.repairs(item))
+            }) {
                 return Ok(Some(queue.name.clone()));
             }
         }
@@ -1723,7 +2598,8 @@ impl QueuePulls {
     /// What follows from `item` being exhausted in `tx` of `project`: the notice is owed, naming
     /// the tasks it holds, and for
     /// a `stop` queue every lane whose kind pulls from it is asked to stop (a running one at its
-    /// job boundary) with [`StopCause::Extension`].
+    /// job boundary) with [`StopCause::Extension`]. A self-healing item of the fix queue follows
+    /// the repair rule instead ([`exhaust_in`]).
     fn exhausted(
         &self,
         tx: &mut StateTx,
@@ -1731,7 +2607,18 @@ impl QueuePulls {
         item: &Item,
         now: &str,
     ) -> Result<()> {
-        owe_exhausted_notice(tx, item, &self.held_task_names(project, item))?;
+        let rule = self.repair_rule_of(project);
+        let decided = exhaust_in(
+            tx,
+            item,
+            &self.held_task_names(project, item),
+            rule.as_ref(),
+            self.is_remote(project),
+            now,
+        )?;
+        if decided {
+            return Ok(());
+        }
         let Some(project) = project else {
             return Ok(());
         };
@@ -2441,6 +3328,10 @@ impl QueuePulls {
                     at: now,
                     why: format!("run {short} succeeded"),
                 });
+                let project = transaction_project();
+                if !self.is_remote(project.as_deref()) {
+                    requeue_subject_in(tx, &item, self.repair_rule().as_ref())?;
+                }
                 Some(LaneAfterJob::Idle)
             }
             // A failed run can still be retried, so the item never reopens beside it: the run is
@@ -2519,12 +3410,70 @@ impl QueuePulls {
         let Some(store) = project.and_then(|project| self.remotes.get(project)) else {
             return;
         };
-        if let Err(error) = futures::executor::block_on(store.settle(item)) {
-            log::error!(
-                "queues: settling item {} of {} on the remote: {error:#}",
-                item.seq,
-                item.queue
-            );
+        let project = project.unwrap_or_default();
+        match futures::executor::block_on(store.settle(item)) {
+            Ok(_) => self.forget_unsettled(project, &item.id),
+            Err(error) => {
+                log::error!(
+                    "queues: settling item {} of {} on the remote: {error:#}",
+                    item.seq,
+                    item.queue
+                );
+                if item.state == ItemState::Exhausted {
+                    self.unsettled
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .entry(project.to_string())
+                        .or_default()
+                        .insert(item.id.clone(), item.clone());
+                }
+            }
+        }
+    }
+
+    fn forget_unsettled(&self, project: &str, id: &str) {
+        let mut unsettled = self
+            .unsettled
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(items) = unsettled.get_mut(project) {
+            items.remove(id);
+            if items.is_empty() {
+                unsettled.remove(project);
+            }
+        }
+    }
+
+    /// Settles again on the remote each exhausted item of `project` whose swap failed after the
+    /// local write and that is still exhausted in the store `writer` writes, so the remote
+    /// decides its repair (or its needs-you item) as the first swap would have. An item that
+    /// changed meanwhile is forgotten.
+    pub fn resettle_unsettled(&self, project: &str, writer: &StateWriter) {
+        let owed: Vec<Item> = self
+            .unsettled
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(project)
+            .map(|items| items.values().cloned().collect())
+            .unwrap_or_default();
+        if owed.is_empty() {
+            return;
+        }
+        let current = match writer.read(|read| read_all_items(&read.kv(QUEUES_NAMESPACE))) {
+            Ok(items) => items,
+            Err(error) => {
+                log::error!("queues: reading the items of {project} to settle again: {error:#}");
+                return;
+            }
+        };
+        for item in owed {
+            match current
+                .iter()
+                .find(|now| now.id == item.id && now.state == ItemState::Exhausted)
+            {
+                Some(now) => self.settle_remote(Some(project), now),
+                None => self.forget_unsettled(project, &item.id),
+            }
         }
     }
 }
@@ -2570,9 +3519,11 @@ impl QueuePulls {
     ) -> Result<Reconciled> {
         let (claimed, marked) = writer.read(|read| {
             let kv = read.kv(QUEUES_NAMESPACE);
+            // A heal's claim has no run record: the heal's own end settles it.
             let claimed: Vec<Item> = read_all_items(&kv)?
                 .into_iter()
                 .filter(Item::is_claimed)
+                .filter(|item| !is_heal_claim(item))
                 .collect();
             Ok((claimed, kv.get(RECONCILE_KEY)?.is_some()))
         })?;
@@ -2630,6 +3581,9 @@ impl QueuePulls {
                             at: now.clone(),
                             why: format!("run {short} succeeded"),
                         });
+                        if !self.is_remote(Some(project)) {
+                            requeue_subject_in(tx, &item, self.repair_rule().as_ref())?;
+                        }
                         reconciled.done.push(item.seq);
                     }
                     ClaimEnd::Failed(reason) => {
@@ -2686,6 +3640,11 @@ impl QueuePulls {
     ) -> Result<Option<Item>> {
         let now = (self.now)();
         let end = TriggerRunEnd::Cancelled { failure };
+        let rule = self.repair_rule_of(Some(project));
+        let repair = Repair {
+            rule: rule.as_ref(),
+            remote: self.is_remote(Some(project)),
+        };
         let settled = writer.transact(|tx| {
             settle_unheld_lane_claim(
                 tx,
@@ -2695,6 +3654,7 @@ impl QueuePulls {
                 |queue| self.max_attempts(Some(project), queue),
                 &now,
                 |item| self.held_task_names(Some(project), item),
+                repair,
             )
         })?;
         if let Some(item) = &settled {
@@ -3126,6 +4086,23 @@ struct ProjectClaims {
     takeable: BTreeMap<String, Vec<(u64, String)>>,
     /// The `stop` queues holding an exhausted item.
     stopping: BTreeSet<String>,
+    /// The reserved runs of the claimed items that carry a self-healing record.
+    healing: BTreeSet<String>,
+    /// The last read of the project's items failed: what it holds is not known.
+    unreadable: bool,
+}
+
+/// What a run's claimed queue item says about the run, for the repair rules of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunItemClaim {
+    /// The run claims no item (or the project does not follow self-healing).
+    None,
+    /// The run claims an item with no self-healing record.
+    Plain,
+    /// The run claims an item with a self-healing record: a heal's or a repair's fix.
+    Healing,
+    /// The items could not be read, so a claim of the run is not known.
+    Unreadable,
 }
 
 /// The dry run's line for `item`, which its links keep waiting: `fixes#5 waits: after Parser
@@ -3185,6 +4162,8 @@ pub struct QueueClaims(
     /// `queues.links`, as [`QueuePulls::with_claims`] shares it: while on, the dry run treats
     /// every pulled queue as pulled before the picker.
     Arc<AtomicBool>,
+    /// The projects that follow self-healing ([`QueueClaims::set_following_repair`]).
+    Arc<Mutex<BTreeSet<String>>>,
 );
 
 impl QueueClaims {
@@ -3212,6 +4191,9 @@ impl QueueClaims {
                 claims.stopping.insert(item.queue.clone());
             }
             if let (true, Some(claim)) = (item.is_claimed(), &item.claim) {
+                if item.healing.is_some() {
+                    claims.healing.insert(claim.run.clone());
+                }
                 claims.runs.insert(claim.run.clone(), claim_text(item));
                 claims
                     .claimed
@@ -3381,6 +4363,55 @@ impl QueueClaims {
             .unwrap()
             .values()
             .find_map(|claims| claims.tasks.get(task).cloned())
+    }
+
+    /// Notes that the last read of `project`'s items failed, so [`QueueClaims::run_claim`] cannot
+    /// say what its runs claim until a read succeeds.
+    pub fn mark_unreadable(&self, project: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(project.to_string())
+            .or_default()
+            .unreadable = true;
+    }
+
+    /// Whether `project` follows self-healing (`[self_healing] enabled`), which makes its claims
+    /// count for [`QueueClaims::run_claim`].
+    pub fn set_following_repair(&self, project: &str, following: bool) {
+        let mut projects = self.2.lock().unwrap();
+        if following {
+            projects.insert(project.to_string());
+        } else {
+            projects.remove(project);
+        }
+    }
+
+    /// What run `run`'s claimed item says, over the projects that follow self-healing: an item with
+    /// a self-healing record is [`RunItemClaim::Healing`], any other [`RunItemClaim::Plain`]; a
+    /// run no item is claimed by is [`RunItemClaim::Unreadable`] while one of those projects
+    /// could not be read, else [`RunItemClaim::None`].
+    pub fn run_claim(&self, run: &str) -> RunItemClaim {
+        let following = self.2.lock().unwrap().clone();
+        let projects = self.0.lock().unwrap();
+        let mut unreadable = false;
+        for (project, claims) in projects.iter() {
+            if !following.contains(project) {
+                continue;
+            }
+            if claims.healing.contains(run) {
+                return RunItemClaim::Healing;
+            }
+            if claims.claimed.contains_key(run) {
+                return RunItemClaim::Plain;
+            }
+            unreadable |= claims.unreadable;
+        }
+        if unreadable {
+            RunItemClaim::Unreadable
+        } else {
+            RunItemClaim::None
+        }
     }
 
     /// The live source that makes a claimed item's task started.

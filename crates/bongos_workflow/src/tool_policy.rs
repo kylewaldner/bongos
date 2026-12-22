@@ -105,6 +105,23 @@ pub trait ExtraRuleSource {
     /// and a forced run takes the policy even while `unattended_runs.enabled` is off, with no
     /// consents.
     fn forced_mode(&self, run: &PolicyRun, cx: &gpui::App) -> Option<Mode>;
+    /// The forced mode of `run` and the rules of each of its agent `nodes`, in one read. A source
+    /// that reads something per run (a claim) overrides this to read it once, so the mode and the
+    /// rules of one refresh never come from differing answers.
+    fn of_run(
+        &self,
+        run: &PolicyRun,
+        nodes: &[String],
+        cx: &gpui::App,
+    ) -> (Option<Mode>, Vec<(String, Vec<Rule>)>) {
+        (
+            self.forced_mode(run, cx),
+            nodes
+                .iter()
+                .map(|node| (node.clone(), self.rules(run, node, cx)))
+                .collect(),
+        )
+    }
 }
 
 /// The registered [`ExtraRuleSource`]s, a gpui global.
@@ -133,13 +150,13 @@ impl ExtraPolicyRules {
             return extra;
         };
         for source in &sources.0 {
-            if source.forced_mode(run, cx) == Some(Mode::Enforce) {
+            let (mode, added) = source.of_run(run, nodes, cx);
+            if mode == Some(Mode::Enforce) {
                 extra.forced_mode = Some(Mode::Enforce);
             }
-            for node in nodes {
-                let rules = source.rules(run, node, cx);
+            for (node, rules) in added {
                 if !rules.is_empty() {
-                    extra.nodes.entry(node.clone()).or_default().extend(rules);
+                    extra.nodes.entry(node).or_default().extend(rules);
                 }
             }
         }
@@ -283,6 +300,15 @@ pub fn step_policy_with(
             Some(StartedBy::Healer) => {
                 return Err(refuse(
                     "the rules added to this heal run's steps were not read yet".to_string(),
+                ));
+            }
+            // A lane's run may claim a repair item, whose rules the sources add: until they are
+            // read the run is not started unguarded.
+            Some(StartedBy::Lane) => {
+                return Err(refuse(
+                    "the rules added to this lane run's steps were not read yet (it may claim a \
+                     repair)"
+                        .to_string(),
                 ));
             }
             None => {
