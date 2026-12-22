@@ -118,6 +118,10 @@ struct Fake {
     create_error: Option<String>,
     read_error: Option<String>,
     rewrite_error: Option<WriteError>,
+    delete_error: Option<WriteError>,
+    /// Why the fix queue's record cannot be read, or a release cannot be made.
+    queue_read_error: Option<String>,
+    release_error: Option<String>,
     /// The fix queue, while self-healing has a sink to file through.
     queue: Option<FakeQueue>,
     /// Every filing that answered, with its facts, in order.
@@ -254,6 +258,9 @@ impl HealthSeams for Fake {
 
     fn delete(&mut self, key: &RecordKey, version: &str) -> Result<(), WriteError> {
         self.log.push(format!("delete {}", key.ref_name()));
+        if let Some(error) = &self.delete_error {
+            return Err(error.clone());
+        }
         if self.records.get(key).map(|stored| stored.version.as_str()) != Some(version) {
             return Err(WriteError::Lost("contention".into()));
         }
@@ -331,6 +338,67 @@ impl HealthSeams for Fake {
         let filed = queue.file(facts)?;
         self.filed.push((facts.clone(), filed.clone()));
         Ok(filed)
+    }
+
+    fn person_must_act(&self, facts: &StopFacts) -> bool {
+        self.queue.as_ref().is_some_and(|queue| queue.person) || facts.person_must_act().is_some()
+    }
+
+    /// The fake queue record is one line per item: `<name> <state> [<evidence path>...]`.
+    fn ended_items(&mut self, queue: &str, body: &str) -> Result<Vec<EndedItem>, String> {
+        self.log.push(format!("read queue {queue}"));
+        if let Some(error) = &self.queue_read_error {
+            return Err(error.clone());
+        }
+        Ok(body
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                let name = words.next()?.to_string();
+                let state = words.next()?;
+                ["done", "closed"].contains(&state).then(|| EndedItem {
+                    name,
+                    evidence: words.map(str::to_string).collect(),
+                })
+            })
+            .collect())
+    }
+
+    /// As the store's release: one swap of a record kept halted and held by `item`.
+    fn release_held(&mut self, task_id: &str, item: &str) -> Result<bool, String> {
+        self.log.push(format!("release {task_id} {item}"));
+        if let Some(error) = &self.release_error {
+            return Err(error.clone());
+        }
+        let key = task(task_id);
+        let Some(mut table) = self.body(&key) else {
+            return Ok(false);
+        };
+        let held = !table.contains_key("lane")
+            && table.get("state").and_then(|state| state.as_str()) == Some("halted");
+        let Some(mut note) = table
+            .get("note")
+            .cloned()
+            .and_then(|note| note.try_into::<HostedNote>().ok())
+        else {
+            return Ok(false);
+        };
+        if !held || note.held_by.as_deref() != Some(item) {
+            return Ok(false);
+        }
+        note.attempts = 0;
+        note.held_by = None;
+        table.remove("state");
+        table.insert("note".into(), toml::Value::try_from(&note).unwrap());
+        let version = self.version();
+        self.records.insert(
+            key,
+            Stored {
+                version,
+                body: toml::to_string(&table).unwrap(),
+            },
+        );
+        Ok(true)
     }
 }
 
@@ -1580,4 +1648,416 @@ fn healing_a_person_only_stop_is_filed_and_keeps_todays_note_and_item() {
     let item = fake.filed[1].1.item.clone();
     assert_eq!(fake.note(&task("t1")).held_by, Some(item));
     assert_eq!(fake.created.len(), 1, "the needs-you item of t1");
+}
+
+#[test]
+fn healing_a_failed_rewrite_of_the_mark_leaves_it_for_the_next_pass() {
+    let read = Read::default().put(task("halted"), HALTED).0;
+    let mut fake = healing_fake(&read);
+    fake.rewrite_error = Some(WriteError::Remote("the remote is down".into()));
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert!(has(&report, "is marked by the next pass"), "{report:?}");
+    assert_eq!(fake.records, read, "nothing written");
+    assert!(fake.created.is_empty(), "the step ends: no inbox item");
+    assert_eq!(
+        fake.writes(),
+        vec![
+            "file halted".to_string(),
+            format!("rewrite {}", task("halted").ref_name())
+        ]
+    );
+
+    fake.rewrite_error = None;
+    healing_pass().run(&mut fake, &read);
+    assert_eq!(
+        fake.note(&task("halted")).held_by.as_deref(),
+        Some("fixes#1")
+    );
+}
+
+// The release of settled holds: the pass's backstop for the release on settle.
+
+const QUEUE: &str = "fixes";
+
+fn queue_key() -> RecordKey {
+    RecordKey::Queue(QUEUE.to_string())
+}
+
+/// A kept halted record whose note is held by `item`.
+fn held(item: &str) -> String {
+    let mut table: toml::Table = HALTED.parse().unwrap();
+    let mut note = prev_note(1);
+    note.held_by = Some(item.to_string());
+    note.ending = Some(Ending::FixQueued {
+        item: item.to_string(),
+    });
+    table.insert("note".into(), toml::Value::try_from(&note).unwrap());
+    toml::to_string(&table).unwrap()
+}
+
+fn evidence(run: &str) -> RecordKey {
+    hosted(&format!("evidence-{run}"))
+}
+
+/// `t1` held by `fixes#1`, which ended with the evidence of run `r1`, and that evidence.
+fn settled_read() -> Records {
+    Read::default()
+        .put(task("t1"), &held("fixes#1"))
+        .put(queue_key(), "fixes#1 done hosted/evidence-r1\n")
+        .put(evidence("r1"), "evidence of r1")
+        .0
+}
+
+fn release_line(task_id: &str, item: &str) -> String {
+    format!("release {task_id} {item}")
+}
+
+fn delete_line(key: &RecordKey) -> String {
+    format!("delete {}", key.ref_name())
+}
+
+/// Whether `id`'s record is released from its hold: no kept state, not held, tries from 0.
+fn released_from_hold(fake: &Fake, id: &str) -> bool {
+    let body = fake.body(&task(id)).unwrap();
+    let note = fake.note(&task(id));
+    !body.contains_key("state") && note.held_by.is_none() && note.attempts == 0
+}
+
+#[test]
+fn healing_an_item_settled_with_the_release_lost_is_released_by_the_next_pass() {
+    let read = settled_read();
+    let mut fake = healing_fake(&read);
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert_eq!(
+        fake.writes(),
+        vec![release_line("t1", "fixes#1"), delete_line(&evidence("r1"))],
+        "the release, then the evidence delete"
+    );
+    assert!(released_from_hold(&fake, "t1"));
+    assert!(!fake.records.contains_key(&evidence("r1")));
+    assert!(
+        fake.records.contains_key(&queue_key()),
+        "the queue is only read"
+    );
+    assert!(
+        has(&report, "released task t1: its fix fixes#1 ended"),
+        "{report:?}"
+    );
+    assert!(has(&report, "deleted hosted/evidence-r1"), "{report:?}");
+    assert!(fake.filed.is_empty() && fake.created.is_empty());
+}
+
+#[test]
+fn healing_under_report_or_with_health_actions_off_only_says_it_would_release() {
+    for report_only in [false, true] {
+        let read = settled_read();
+        let mut fake = healing_fake(&read);
+        let mut pass = healing_pass();
+        pass.settings.switches.health_actions = report_only;
+        pass.report_only = report_only;
+
+        let report = pass.run(&mut fake, &read);
+
+        assert!(fake.writes().is_empty(), "{:?}", fake.log);
+        assert_eq!(fake.records, read);
+        assert!(
+            has(&report, "would release task t1: its fix fixes#1 ended"),
+            "{report:?}"
+        );
+        assert!(
+            has(&report, "would delete hosted/evidence-r1"),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
+fn healing_a_missing_queue_record_releases_nothing() {
+    let mut read = settled_read();
+    read.remove(&queue_key());
+    let mut fake = healing_fake(&read);
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert!(
+        fake.log.is_empty(),
+        "nothing read or written: {:?}",
+        fake.log
+    );
+    assert_eq!(fake.records, read);
+    assert!(report.notes.is_empty(), "{report:?}");
+}
+
+#[test]
+fn healing_off_reads_no_queue_and_releases_nothing() {
+    let read = settled_read();
+    for sink in [false, true] {
+        let mut fake = Fake::new(&read);
+        if sink {
+            fake.queue = Some(FakeQueue::default());
+        }
+        let report = Pass::new(true).run(&mut fake, &read);
+        assert!(fake.log.is_empty(), "{:?}", fake.log);
+        assert_eq!(fake.records, read);
+        assert!(!has(&report, "release"), "{report:?}");
+    }
+}
+
+#[test]
+fn healing_with_no_halted_record_and_an_empty_queue_releases_nothing() {
+    let read = Read::default().put(task("free"), "").put(queue_key(), "").0;
+    let mut fake = healing_fake(&read);
+    let report = healing_pass().run(&mut fake, &read);
+    assert!(fake.writes().is_empty(), "{:?}", fake.log);
+    assert_eq!(fake.records, read);
+    assert!(report.notes.is_empty(), "{report:?}");
+}
+
+#[test]
+fn healing_a_held_item_still_open_or_claimed_is_not_released() {
+    let read = Read::default()
+        .put(task("t1"), &held("fixes#1"))
+        .put(task("t2"), &held("fixes#2"))
+        .put(
+            queue_key(),
+            "fixes#1 open hosted/evidence-r1\nfixes#2 claimed hosted/evidence-r2\nfixes#3 exhausted\n",
+        )
+        .put(evidence("r1"), "evidence of r1")
+        .put(evidence("r2"), "evidence of r2")
+        .0;
+    let mut fake = healing_fake(&read);
+    let report = healing_pass().run(&mut fake, &read);
+    assert!(fake.writes().is_empty(), "{:?}", fake.log);
+    assert_eq!(fake.records, read);
+    assert!(!has(&report, "release"), "{report:?}");
+}
+
+#[test]
+fn healing_a_failed_queue_read_leaves_every_hold_for_the_next_pass() {
+    let read = settled_read();
+    let mut fake = healing_fake(&read);
+    fake.queue_read_error = Some("the record is not TOML".into());
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert!(
+        has(
+            &report,
+            "could not be read (the record is not TOML); every hold stays"
+        ),
+        "{report:?}"
+    );
+    assert!(fake.writes().is_empty(), "{:?}", fake.log);
+    assert_eq!(fake.records, read);
+
+    fake.queue_read_error = None;
+    healing_pass().run(&mut fake, &read);
+    assert!(released_from_hold(&fake, "t1"));
+}
+
+#[test]
+fn healing_a_failed_release_leaves_every_hold_and_its_evidence_for_the_next_pass() {
+    let read = Read(settled_read())
+        .put(task("t2"), &held("fixes#2"))
+        .put(
+            queue_key(),
+            "fixes#1 done hosted/evidence-r1\nfixes#2 closed hosted/evidence-r2\n",
+        )
+        .put(evidence("r2"), "evidence of r2")
+        .0;
+    let mut fake = healing_fake(&read);
+    fake.release_error = Some("the remote is down".into());
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert_eq!(
+        fake.writes(),
+        vec![release_line("t1", "fixes#1")],
+        "the first failure ends the releases"
+    );
+    assert_eq!(fake.records, read);
+    assert!(
+        has(
+            &report,
+            "task t1 could not be released from fixes#1 (the remote is down)"
+        ),
+        "{report:?}"
+    );
+
+    fake.release_error = None;
+    healing_pass().run(&mut fake, &read);
+    assert!(released_from_hold(&fake, "t1") && released_from_hold(&fake, "t2"));
+    assert!(!fake.records.contains_key(&evidence("r1")));
+    assert!(!fake.records.contains_key(&evidence("r2")));
+}
+
+#[test]
+fn healing_a_crash_after_the_release_leaves_the_evidence_deleted_by_the_next_pass() {
+    let read = settled_read();
+    let mut fake = healing_fake(&read);
+    fake.delete_error = Some(WriteError::Remote("the runner died".into()));
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert!(released_from_hold(&fake, "t1"), "the release came first");
+    assert!(fake.records.contains_key(&evidence("r1")));
+    assert!(
+        has(
+            &report,
+            "hosted/evidence-r1 was not deleted (the runner died); the next pass deletes it"
+        ),
+        "{report:?}"
+    );
+
+    // The next pass reads the record released, and the item still ended.
+    fake.delete_error = None;
+    let next = fake.records.clone();
+    let before = fake.log.len();
+    healing_pass().run(&mut fake, &next);
+    let writes: Vec<&String> = fake.log[before..]
+        .iter()
+        .filter(|line| !line.starts_with("read"))
+        .collect();
+    assert_eq!(
+        writes,
+        vec![&delete_line(&evidence("r1"))],
+        "no release again"
+    );
+    assert!(!fake.records.contains_key(&evidence("r1")));
+}
+
+#[test]
+fn healing_a_record_the_eager_release_freed_first_is_found_released() {
+    let read = settled_read();
+    let mut fake = healing_fake(&read);
+    // The settle's own release won the swap after the pass read.
+    assert_eq!(fake.release_held("t1", "fixes#1"), Ok(true));
+    let freed = fake.records[&task("t1")].clone();
+    fake.log.clear();
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert_eq!(
+        fake.writes(),
+        vec![release_line("t1", "fixes#1"), delete_line(&evidence("r1"))]
+    );
+    assert_eq!(fake.records[&task("t1")], freed, "written once");
+    assert!(
+        has(&report, "task t1 was released from fixes#1 already"),
+        "{report:?}"
+    );
+    assert!(!fake.records.contains_key(&evidence("r1")));
+}
+
+#[test]
+fn healing_a_halted_record_held_by_none_is_marked_and_released_once_its_item_ends() {
+    // Its stop folds into fixes#1, which already ended: this pass marks, the next releases.
+    let read = Read::default()
+        .put(task("halted"), HALTED)
+        .put(queue_key(), "fixes#1 done\n")
+        .0;
+    let mut fake = healing_fake(&read);
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert!(
+        has(&report, "halted task halted is held by fixes#1"),
+        "{report:?}"
+    );
+    assert_eq!(
+        fake.note(&task("halted")).held_by.as_deref(),
+        Some("fixes#1")
+    );
+    assert!(!fake.log.iter().any(|line| line.starts_with("release")));
+
+    let next = fake.records.clone();
+    healing_pass().run(&mut fake, &next);
+    assert!(released_from_hold(&fake, "halted"));
+}
+
+#[test]
+fn an_evidence_path_outside_the_evidence_records_is_never_deleted() {
+    let read = Read::default()
+        .put(task("t1"), &held("fixes#1"))
+        .put(
+            queue_key(),
+            "fixes#1 done hosted/verify hosted/evidence tasks/t1 evidence-r1\n",
+        )
+        .put(hosted("verify"), "passed = true\n")
+        .put(evidence("r1"), "evidence of r1")
+        .0;
+    let mut fake = healing_fake(&read);
+    healing_pass().run(&mut fake, &read);
+    assert_eq!(fake.writes(), vec![release_line("t1", "fixes#1")]);
+    assert!(fake.records.contains_key(&hosted("verify")));
+    assert!(fake.records.contains_key(&evidence("r1")));
+}
+
+#[test]
+fn healing_a_person_only_items_inbox_write_that_failed_at_the_mark_is_made_by_the_next_pass() {
+    let read = Read::default().put(task("halted"), HALTED).0;
+    let mut fake = healing_fake(&read);
+    fake.queue.as_mut().unwrap().person = true;
+    fake.create_error = Some("the remote is down".into());
+
+    let report = healing_pass().run(&mut fake, &read);
+
+    assert_eq!(
+        fake.note(&task("halted")).held_by.as_deref(),
+        Some("fixes#1")
+    );
+    assert!(
+        has(&report, "the needs-you item of task halted was not written"),
+        "{report:?}"
+    );
+    assert!(fake.created.is_empty());
+
+    fake.create_error = None;
+    let marked = fake.records.clone();
+    let report = healing_pass().run(&mut fake, &marked);
+    assert_eq!(fake.filed.len(), 1, "a held record is not filed again");
+    assert_eq!(fake.created.len(), 1, "{:?}", fake.log);
+    assert!(
+        has(&report, "needs you: task halted is halted"),
+        "{report:?}"
+    );
+
+    // Delivered once: the pass after finds the item.
+    let delivered = fake.records.clone();
+    healing_pass().run(&mut fake, &delivered);
+    assert_eq!(fake.created.len(), 1);
+    assert_eq!(fake.records, delivered);
+}
+
+#[test]
+fn healing_a_person_only_held_record_whose_item_ended_gets_no_inbox_item() {
+    // `t1` held by `fixes#1` at its last attempt, so its inbox item is due while it is held.
+    let mut table: toml::Table = held("fixes#1").parse().unwrap();
+    let mut note: HostedNote = table["note"].clone().try_into().unwrap();
+    note.attempts = 3;
+    table.insert("note".into(), toml::Value::try_from(&note).unwrap());
+    let last = toml::to_string(&table).unwrap();
+    let read = Read(settled_read()).put(task("t1"), &last).0;
+    let mut fake = healing_fake(&read);
+    fake.queue.as_mut().unwrap().person = true;
+
+    healing_pass().run(&mut fake, &read);
+
+    assert!(released_from_hold(&fake, "t1"));
+    assert!(fake.created.is_empty(), "{:?}", fake.created);
+    assert!(!fake.log.iter().any(|line| line.starts_with("create")));
+
+    // The same hold on an item still open keeps its inbox item.
+    let open = Read(read)
+        .put(queue_key(), "fixes#1 open hosted/evidence-r1\n")
+        .0;
+    let mut fake = healing_fake(&open);
+    fake.queue.as_mut().unwrap().person = true;
+    healing_pass().run(&mut fake, &open);
+    assert_eq!(fake.created.len(), 1, "{:?}", fake.log);
+    assert!(!fake.log.iter().any(|line| line.starts_with("release")));
 }
