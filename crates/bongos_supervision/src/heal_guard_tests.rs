@@ -22,7 +22,7 @@ use crate::heal_guard::{
     FIX_NODE, HEALER_NO_SHELL, HEALER_OUTSIDE_COPY, HEALER_PROTECTED, HEALER_REPO_CONFIG,
     HOSTED_DECLARATIONS_MESSAGE, PROTECTED_MESSAGE, REPAIR_HOSTED_DECLARATIONS, REPAIR_PROTECTED,
     REPAIR_PROTECTED_MESSAGE, REPO_CONFIG_MESSAGE, RepairClaim, RepairClaimSource, RepairClaims,
-    heal_mode, heal_rules, register_heal_guard, repair_mode, repair_rules,
+    heal_mode, heal_rules, register_heal_guard, repair_claim_of, repair_mode, repair_rules,
 };
 
 const WORKFLOW: &str = r#"schema = 1
@@ -851,6 +851,41 @@ fn the_registered_guard_reads_no_claim_when_no_source_is_registered(cx: &mut Tes
     assert_eq!(
         cx.update(|cx| RepairClaimSource::claim_of("heal-1", cx)),
         RepairClaim::NoClaim
+    );
+}
+
+/// A claim source that counts its reads.
+struct CountingClaim(std::cell::Cell<usize>, RepairClaim);
+
+impl RepairClaims for CountingClaim {
+    fn claim_of(&self, _run_id: &str, _cx: &App) -> RepairClaim {
+        self.0.set(self.0.get() + 1);
+        self.1
+    }
+}
+
+#[gpui::test]
+fn the_claim_of_a_run_is_read_once_for_its_mode_and_all_its_nodes(cx: &mut TestAppContext) {
+    let heal = repair_copy();
+    cx.update(register_heal_guard);
+    let source = Rc::new(CountingClaim(std::cell::Cell::new(0), RepairClaim::Repair));
+    cx.update(|cx| RepairClaimSource::register(source.clone(), cx));
+    let nodes = [WORK_NODE, FIX_NODE, "review"].map(str::to_string);
+    let extra = cx.update(|cx| ExtraPolicyRules::of_run(&heal.run(StartedBy::Lane), &nodes, cx));
+    assert_eq!(extra.forced_mode, Some(Mode::Enforce));
+    assert_eq!(extra.nodes.len(), nodes.len());
+    assert_eq!(source.0.get(), 1);
+}
+
+#[test]
+fn the_pools_claims_map_onto_the_guard_claims() {
+    use bongos_pools::RunItemClaim;
+    assert_eq!(repair_claim_of(RunItemClaim::None), RepairClaim::NoClaim);
+    assert_eq!(repair_claim_of(RunItemClaim::Plain), RepairClaim::Plain);
+    assert_eq!(repair_claim_of(RunItemClaim::Healing), RepairClaim::Repair);
+    assert_eq!(
+        repair_claim_of(RunItemClaim::Unreadable),
+        RepairClaim::Unreadable
     );
 }
 

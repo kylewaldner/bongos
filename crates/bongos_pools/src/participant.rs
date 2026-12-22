@@ -928,6 +928,8 @@ impl QueueWatch {
                 let decl = self.book.queue(&self.project, &rule.queue);
                 rule.declared_by(decl.as_ref())
             });
+        self.claims
+            .set_following_repair(&self.project, rule.is_some());
         if let Some(pulls) = &self.pulls {
             pulls.set_repair(rule.clone());
         }
@@ -1186,6 +1188,7 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
 fn refresh_claims(project: &str, writer: &StateWriter, book: &QueueBook, claims: &QueueClaims) {
     if let Err(error) = writer.read(|read| claims.refresh(project, read, book)) {
         log::error!("queues: reading the claims of {project}: {error:#}");
+        claims.mark_unreadable(project);
     }
 }
 

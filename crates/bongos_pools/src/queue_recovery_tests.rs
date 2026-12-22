@@ -39,7 +39,7 @@ use crate::queue_ends_tests::{
 };
 use crate::queues::{
     ExhaustedNotice, QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY,
-    Reconciled, take_exhausted_notices,
+    Reconciled, RunItemClaim, take_exhausted_notices,
 };
 use crate::queues_exporter::QueuesExporter;
 use crate::queues_tests::{
@@ -1975,6 +1975,37 @@ async fn an_owed_needs_you_item_is_delivered_once_and_cleared(cx: &mut TestAppCo
     let before = told.notices().len();
     cx.update(|cx| watch.send_notices(&bench.writer, cx));
     assert_eq!(told.notices().len(), before, "delivered once");
+}
+
+// A run's claim reads as healing, plain or none by the item it claims, only over a project that
+// follows self-healing, and as unreadable for a run no item claims while a read failed.
+#[gpui::test]
+async fn a_run_claim_reads_by_the_item_the_run_claims(_cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    put_claimed(&bench.writer, 1, "0190plain", 2);
+    put_claimed(&bench.writer, 2, "0190repair", 2);
+    heal(&bench.writer, 2, 1, None);
+    let claims = QueueClaims::default();
+    let book = book("p", FIXES);
+    bench
+        .writer
+        .read(|read| claims.refresh("p", read, &book))
+        .unwrap();
+    assert_eq!(claims.run_claim("0190repair"), RunItemClaim::None, "not following");
+
+    claims.set_following_repair("p", true);
+    assert_eq!(claims.run_claim("0190repair"), RunItemClaim::Healing);
+    assert_eq!(claims.run_claim("0190plain"), RunItemClaim::Plain);
+    assert_eq!(claims.run_claim("0190other"), RunItemClaim::None);
+
+    claims.mark_unreadable("p");
+    assert_eq!(claims.run_claim("0190other"), RunItemClaim::Unreadable);
+    assert_eq!(claims.run_claim("0190repair"), RunItemClaim::Healing);
+    bench
+        .writer
+        .read(|read| claims.refresh("p", read, &book))
+        .unwrap();
+    assert_eq!(claims.run_claim("0190other"), RunItemClaim::None, "read again");
 }
 
 // A repair whose run succeeds requeues its exhausted subject: open, with no attempt.

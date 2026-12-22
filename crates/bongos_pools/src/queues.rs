@@ -4079,6 +4079,23 @@ struct ProjectClaims {
     takeable: BTreeMap<String, Vec<(u64, String)>>,
     /// The `stop` queues holding an exhausted item.
     stopping: BTreeSet<String>,
+    /// The reserved runs of the claimed items that carry a self-healing record.
+    healing: BTreeSet<String>,
+    /// The last read of the project's items failed: what it holds is not known.
+    unreadable: bool,
+}
+
+/// What a run's claimed queue item says about the run, for the repair rules of a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RunItemClaim {
+    /// The run claims no item (or the project does not follow self-healing).
+    None,
+    /// The run claims an item with no self-healing record.
+    Plain,
+    /// The run claims an item with a self-healing record: a heal's or a repair's fix.
+    Healing,
+    /// The items could not be read, so a claim of the run is not known.
+    Unreadable,
 }
 
 /// The dry run's line for `item`, which its links keep waiting: `fixes#5 waits: after Parser
@@ -4138,6 +4155,8 @@ pub struct QueueClaims(
     /// `queues.links`, as [`QueuePulls::with_claims`] shares it: while on, the dry run treats
     /// every pulled queue as pulled before the picker.
     Arc<AtomicBool>,
+    /// The projects that follow self-healing ([`QueueClaims::set_following_repair`]).
+    Arc<Mutex<BTreeSet<String>>>,
 );
 
 impl QueueClaims {
@@ -4165,6 +4184,9 @@ impl QueueClaims {
                 claims.stopping.insert(item.queue.clone());
             }
             if let (true, Some(claim)) = (item.is_claimed(), &item.claim) {
+                if item.healing.is_some() {
+                    claims.healing.insert(claim.run.clone());
+                }
                 claims.runs.insert(claim.run.clone(), claim_text(item));
                 claims
                     .claimed
@@ -4334,6 +4356,55 @@ impl QueueClaims {
             .unwrap()
             .values()
             .find_map(|claims| claims.tasks.get(task).cloned())
+    }
+
+    /// Notes that the last read of `project`'s items failed, so [`QueueClaims::run_claim`] cannot
+    /// say what its runs claim until a read succeeds.
+    pub fn mark_unreadable(&self, project: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .entry(project.to_string())
+            .or_default()
+            .unreadable = true;
+    }
+
+    /// Whether `project` follows self-healing (`[self_healing] enabled`), which makes its claims
+    /// count for [`QueueClaims::run_claim`].
+    pub fn set_following_repair(&self, project: &str, following: bool) {
+        let mut projects = self.2.lock().unwrap();
+        if following {
+            projects.insert(project.to_string());
+        } else {
+            projects.remove(project);
+        }
+    }
+
+    /// What run `run`'s claimed item says, over the projects that follow self-healing: an item with
+    /// a self-healing record is [`RunItemClaim::Healing`], any other [`RunItemClaim::Plain`]; a
+    /// run no item is claimed by is [`RunItemClaim::Unreadable`] while one of those projects
+    /// could not be read, else [`RunItemClaim::None`].
+    pub fn run_claim(&self, run: &str) -> RunItemClaim {
+        let following = self.2.lock().unwrap().clone();
+        let projects = self.0.lock().unwrap();
+        let mut unreadable = false;
+        for (project, claims) in projects.iter() {
+            if !following.contains(project) {
+                continue;
+            }
+            if claims.healing.contains(run) {
+                return RunItemClaim::Healing;
+            }
+            if claims.claimed.contains_key(run) {
+                return RunItemClaim::Plain;
+            }
+            unreadable |= claims.unreadable;
+        }
+        if unreadable {
+            RunItemClaim::Unreadable
+        } else {
+            RunItemClaim::None
+        }
     }
 
     /// The live source that makes a claimed item's task started.
