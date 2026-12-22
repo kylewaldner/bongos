@@ -1660,6 +1660,19 @@ impl Queues {
         })
     }
 
+    /// The items of `queue` a heal on `engine` claims now, oldest first (under a remote
+    /// authority, those this engine holds there).
+    pub async fn heal_claims(&self, queue: &str, engine: &str) -> Result<Vec<Item>> {
+        if let Some(remote) = &self.remote {
+            return remote.heal_claims(queue, engine).await;
+        }
+        Ok(self
+            .items(queue)?
+            .into_iter()
+            .filter(|item| heal_claimed_by(item, engine))
+            .collect())
+    }
+
     /// `queue: link`: adds `links` to the item `reference` names (see [`Queues::find_item`]), by
     /// `by`. The item must be open or claimed; links are only added, each checked with the item's
     /// others against its queue in the one transaction that writes them. A refusal (links off,

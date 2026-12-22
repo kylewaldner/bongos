@@ -170,8 +170,8 @@ struct Shared {
     window: bool,
     /// The app's background executor, which a ledger's remote rows are sent on.
     executor: Option<gpui::BackgroundExecutor>,
-    /// Each project's bound on the heals of a stop while self-healing is on, with the
-    /// `[self_healing]` table it was built under.
+    /// Each project's bound on the heals of a stop, with the `[self_healing]` table it was built
+    /// under (on or off: the claims of heals begun while it was on end through it).
     budgets: BTreeMap<String, (bongos_hosted_model::SelfHealing, SharedHealBudget)>,
 }
 
@@ -336,8 +336,11 @@ impl HealContext {
         self.refresh_budgets(cx);
     }
 
-    /// Builds again the heal budget of each project whose `[self_healing]` table changed (or
-    /// that had none, its queue not ready then); a project with self-healing off has none.
+    /// Builds again the heal budget of each project this process holds the writer of, from its
+    /// `[self_healing]` table as last read, on or off: a budget reads its queues (and the remote
+    /// authority) again on every call, and is made anew on each refresh so the writer and the
+    /// settings it was made with are the current ones. A project whose queues cannot be reached
+    /// has none.
     fn refresh_budgets(&self, cx: &mut App) {
         let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
         let mut budgets = BTreeMap::new();
@@ -345,33 +348,26 @@ impl HealContext {
             let settings = bongos_lanes::github_host::last_hosted_settings(&project, cx)
                 .map(|hosted| hosted.self_healing)
                 .unwrap_or_default();
-            if !settings.enabled {
-                continue;
-            }
-            let kept = self
-                .shared()
-                .budgets
-                .get(&project)
-                .filter(|(built, _)| *built == settings)
-                .cloned();
-            let budget = match kept {
-                Some(kept) => Some(kept),
-                None => {
-                    bongos_lanes::github_host::heal_budget(&project, &settings, cx).map(|budget| {
-                        let shared: SharedHealBudget = Arc::new(Mutex::new(budget));
-                        (settings, shared)
-                    })
-                }
-            };
-            if let Some(budget) = budget {
-                budgets.insert(project, budget);
+            if let Some(budget) = bongos_lanes::github_host::heal_budget(&project, &settings, cx) {
+                let shared: SharedHealBudget = Arc::new(Mutex::new(budget));
+                budgets.insert(project, (settings, shared));
             }
         }
         self.shared().budgets = budgets;
     }
 
-    /// The heal budget of `project` as the main thread last built it.
+    /// The heal budget heals of `project` begin through, while self-healing is on and names a
+    /// queue.
     fn budget(&self, project: &str) -> Option<SharedHealBudget> {
+        self.shared()
+            .budgets
+            .get(project)
+            .filter(|(settings, _)| settings.enabled && settings.queue.is_some())
+            .map(|(_, budget)| budget.clone())
+    }
+
+    /// The heal budget the claims of `project`'s heals end through, self-healing on or off.
+    fn claims(&self, project: &str) -> Option<SharedHealBudget> {
         self.shared()
             .budgets
             .get(project)
@@ -969,6 +965,10 @@ struct ContextBudgets(Arc<HealContext>);
 impl HealBudgets for ContextBudgets {
     fn budget(&self, project: &str) -> Option<SharedHealBudget> {
         self.0.budget(project)
+    }
+
+    fn claims(&self, project: &str) -> Option<SharedHealBudget> {
+        self.0.claims(project)
     }
 }
 
@@ -2002,6 +2002,12 @@ pub fn install_with(
         observed.start_projects(cx);
     })
     .detach();
+    // The heal budgets follow the hosted settings too, like the fix queue of the router.
+    let budgets = context.clone();
+    bongos_lanes::github_host::on_hosted_settings(
+        std::rc::Rc::new(move |_, cx| budgets.refresh_budgets(cx)),
+        cx,
+    );
     let events = context.clone();
     WorkflowEngine::observe(cx, move |event, cx| {
         let WorkflowEvent::Changed { run, state, .. } = event;

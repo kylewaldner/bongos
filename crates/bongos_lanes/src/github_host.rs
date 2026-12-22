@@ -390,9 +390,11 @@ pub type StopSinkFactory = Rc<
 
 /// Builds the bound on the heals of a stop, kept with the stop's fix-queue item, for the project
 /// with id `project` under its `[self_healing]` table (the pools crate, which sits above this one,
-/// owns the queues); `None` while self-healing is off or the queue cannot be reached, and the heal
-/// coordinator then bounds heals by its own count only. The budget is `Send`: the coordinator
-/// begins and ends heals through it on a thread of its own.
+/// owns the queues); `None` while the queues cannot be reached from this process. It is made
+/// whether or not self-healing is on, so a heal claim begun before it was turned off still ends;
+/// the heal coordinator begins heals through it only while self-healing is on, and otherwise
+/// bounds heals by its own count only. The budget is `Send`: the coordinator begins and ends
+/// heals through it on a thread of its own.
 pub type HealBudgetFactory = Rc<
     dyn Fn(
         &str,
@@ -481,16 +483,13 @@ pub fn set_heal_budget(factory: HealBudgetFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().heal_budget = Some(factory);
 }
 
-/// The bound on the heals of `project`'s stops, or `None` when none is set, self-healing is off
-/// or the queue is not ready.
+/// The bound on the heals of `project`'s stops under `settings`, on or off (see
+/// [`HealBudgetFactory`]), or `None` when none is set or the queues cannot be reached.
 pub fn heal_budget(
     project: &str,
     settings: &bongos_hosted_model::SelfHealing,
     cx: &mut App,
 ) -> Option<Box<dyn bongos_hosted_model::healing::HealBudget + Send>> {
-    if !settings.enabled {
-        return None;
-    }
     let factory = cx.default_global::<HostedHooks>().heal_budget.clone()?;
     factory(project, settings, cx)
 }
