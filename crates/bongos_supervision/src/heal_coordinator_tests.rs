@@ -890,6 +890,28 @@ fn a_heal_is_in_flight_for_its_run_until_it_ends() {
 }
 
 #[test]
+fn a_heal_queued_behind_another_counts_as_in_flight_for_its_run() {
+    let fixture = Fixture::new();
+    fixture.run("r1", facts("build", "job1"));
+    fixture.run("r2", facts("build", "job2"));
+    let first = fixture.started(fixture.offer(&alert(1, "halt", "task:a", "r1", To::Healer)));
+    let second = alert(2, "halt", "task:b", "r2", To::Healer);
+    assert_eq!(fixture.offer(&second), Outcome::Queued);
+    let queued = ["r2".to_string()];
+    assert!(fixture.coordinator.active_heal("build").unwrap().unwrap().run == "r1");
+    assert!(
+        fixture.coordinator.heal_in_flight(&queued),
+        "queued, not active"
+    );
+    assert!(!fixture.coordinator.heal_in_flight(&["r3".to_string()]));
+    fixture.coordinator.heal_ended(&first).unwrap();
+    assert!(
+        fixture.coordinator.heal_in_flight(&queued),
+        "the queued heal started"
+    );
+}
+
+#[test]
 fn a_stall_key_without_a_node_is_ignored_and_stops_nothing() {
     let fixture = Fixture::new();
     fixture.run("r1", facts("build", "job1"));
