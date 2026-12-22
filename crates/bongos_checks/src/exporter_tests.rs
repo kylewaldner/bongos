@@ -8,6 +8,10 @@ use crate::evidence_store::{
     done_record, evidence_prefix, next_generation, put_done, scan_records, store_record,
 };
 use crate::exporter::{ChecksExporter, EXPORT_NAMESPACE};
+use crate::flaky_state::{
+    CLOSING_NAMESPACE, ChangeKind, ClosingRow, HISTORY_NAMESPACE, HistoryRow, PROOF_NAMESPACE,
+    PendingRow, ProofRow, put_closing, put_history, put_pending, put_proof, scan_pending,
+};
 use crate::test_support::{record, writer};
 
 fn file(name: &str, text: &str) -> (RelPathBuf, String) {
@@ -213,5 +217,143 @@ fn checks_a_malformed_snapshot_is_refused_and_leaves_the_state_alone() {
         let result = target.transact(|tx| ChecksExporter.import(tx, std::slice::from_ref(&bad)));
         assert!(result.is_err(), "{} was accepted", bad.0.as_unix_str());
         assert_eq!(target.read(|read| Ok(rows(read))).unwrap(), before);
+    }
+}
+
+fn flaky_rows(read: &StateRead) -> Vec<(String, String, toml::Value)> {
+    let mut all = Vec::new();
+    for namespace in [HISTORY_NAMESPACE, PROOF_NAMESPACE, CLOSING_NAMESPACE] {
+        for (key, value) in read.kv(namespace).scan("").unwrap() {
+            all.push((namespace.to_string(), key, value));
+        }
+    }
+    all
+}
+
+#[test]
+fn checks_flaky_rows_round_trip_and_pending_rows_stay_local() {
+    let root = TempDir::new().unwrap();
+    let source = writer(&root);
+    let pending_row = PendingRow {
+        kind: "sighting".to_string(),
+        check: "tests".to_string(),
+        key: "suite::case".to_string(),
+        group: None,
+        task: "t1".to_string(),
+        run: None,
+        evidence: "r1".to_string(),
+        first_time: true,
+        note: None,
+        queue: None,
+        error: None,
+    };
+    source
+        .transact(|tx| {
+            store_record(tx, &record("t1", "tree1", "tests", "r1"))?;
+            put_history(
+                tx,
+                "sig-a",
+                &HistoryRow {
+                    outcomes: vec![false, true],
+                },
+            )?;
+            put_proof(
+                tx,
+                "sig-a",
+                ChangeKind::Add,
+                &ProofRow {
+                    change: "add".to_string(),
+                    record_ids: vec!["r1".to_string()],
+                    at: "2026-03-01T10:00:00Z".to_string(),
+                },
+            )?;
+            put_closing(
+                tx,
+                "sig-a",
+                &ClosingRow {
+                    record_ids: vec!["r9".to_string()],
+                    attempts: 1,
+                },
+            )?;
+            put_pending(tx, "sig-a", &pending_row)
+        })
+        .unwrap();
+
+    let files = source.read(|read| ChecksExporter.export(read)).unwrap();
+    assert_eq!(names(&files), ["checks/t1.toml", "checks/flaky.toml"]);
+    let flaky = &files[1].1;
+    assert!(!flaky.contains("sighting"), "no pending rows: {flaky}");
+    assert!(flaky.contains("\"sig-a/add\""), "{flaky}");
+
+    let other_root = TempDir::new().unwrap();
+    let target = writer(&other_root);
+    target
+        .transact(|tx| {
+            put_history(tx, "stale", &HistoryRow::default())?;
+            put_pending(tx, "local", &pending_row)
+        })
+        .unwrap();
+    target
+        .transact(|tx| ChecksExporter.import(tx, &files))
+        .unwrap();
+    let before = source.read(|read| Ok(flaky_rows(read))).unwrap();
+    assert_eq!(before.len(), 3);
+    assert_eq!(target.read(|read| Ok(flaky_rows(read))).unwrap(), before);
+    target
+        .read(|read| {
+            assert_eq!(
+                scan_pending(read)?,
+                [("local".to_string(), pending_row.clone())]
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn checks_a_state_without_flaky_rows_exports_no_flaky_file() {
+    let root = TempDir::new().unwrap();
+    let source = writer(&root);
+    source
+        .transact(|tx| {
+            store_record(tx, &record("t1", "tree1", "tests", "r1"))?;
+            put_pending(
+                tx,
+                "sig-a",
+                &PendingRow {
+                    kind: "add".to_string(),
+                    check: "tests".to_string(),
+                    key: "k".to_string(),
+                    group: None,
+                    task: "t1".to_string(),
+                    run: None,
+                    evidence: "r1".to_string(),
+                    first_time: false,
+                    note: None,
+                    queue: None,
+                    error: None,
+                },
+            )
+        })
+        .unwrap();
+    let files = source.read(|read| ChecksExporter.export(read)).unwrap();
+    assert_eq!(names(&files), ["checks/t1.toml"]);
+}
+
+#[test]
+fn checks_a_malformed_flaky_file_is_refused_and_leaves_the_state_alone() {
+    let root = TempDir::new().unwrap();
+    let target = writer(&root);
+    target
+        .transact(|tx| put_history(tx, "sig-a", &HistoryRow::default()))
+        .unwrap();
+    let before = target.read(|read| Ok(flaky_rows(read))).unwrap();
+    for bad in [
+        file("checks/flaky.toml", "mystery = 1\n"),
+        file("checks/flaky.toml", "history = 1\n"),
+    ] {
+        let result = target.transact(|tx| ChecksExporter.import(tx, std::slice::from_ref(&bad)));
+        assert!(result.is_err());
+        assert_eq!(target.read(|read| Ok(flaky_rows(read))).unwrap(), before);
     }
 }

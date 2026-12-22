@@ -24,6 +24,8 @@ pub mod edit;
 pub mod engine;
 mod evidence_store;
 mod exporter;
+pub mod flaky_seams;
+pub mod flaky_state;
 pub mod group_decider;
 pub mod holds;
 pub mod host;
@@ -138,6 +140,10 @@ mod engine_tests;
 mod evidence_store_tests;
 #[cfg(test)]
 mod exporter_tests;
+#[cfg(test)]
+mod flaky_seams_tests;
+#[cfg(test)]
+mod flaky_state_tests;
 #[cfg(test)]
 mod group_decider_tests;
 #[cfg(test)]
