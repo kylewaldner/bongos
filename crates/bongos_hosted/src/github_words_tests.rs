@@ -417,3 +417,49 @@ fn a_status_without_a_read_shows_no_live_count() {
     let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded(), true)).unwrap();
     assert!(doc.get("live").is_none(), "{doc}");
 }
+
+fn task_record(note: &str) -> Records {
+    let mut records = Records::new();
+    records.insert(
+        bongos_project_repo_model::authority::RecordKey::Task("t1".to_string()),
+        stored(&format!(
+            "state = \"halted\"\n[note]\nattempts = 1\nclass = \"job-time-limit\"\ntree = \"a\"\ncancels = 0\n{note}"
+        )),
+    );
+    records
+}
+
+#[test]
+fn status_shows_each_tasks_ending_while_self_healing_is_on() {
+    let mut loaded = loaded();
+    loaded.hosted.self_healing.enabled = true;
+    let planned = planned(&loaded);
+    let held = task_record("held_by = \"fixes#3\"\n");
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &held));
+    assert!(status_text(&loaded, false).contains("ending: t1: fix queued: fixes#3\n"));
+    let healing = task_record("[note.ending]\nkind = \"healing\"\n");
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &healing));
+    assert!(status_text(&loaded, false).contains("ending: t1: healing\n"));
+    let retried = task_record("[note.ending]\nkind = \"retried\"\nattempt = 2\n");
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &retried));
+    assert!(status_text(&loaded, false).contains("ending: t1: retried\n"));
+    assert!(status_text(&loaded, true).contains("\"t1\": \"retried\""));
+}
+
+#[test]
+fn status_is_unchanged_with_self_healing_off_or_no_ending() {
+    let mut loaded = loaded();
+    let planned = planned(&loaded);
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &Records::new()));
+    let plain = status_text(&loaded, false);
+    loaded.hosted.self_healing.enabled = false;
+    loaded.live = Some(LiveCounts::from_records(
+        &planned,
+        0,
+        &task_record("held_by = \"fixes#3\"\n"),
+    ));
+    assert_eq!(status_text(&loaded, false), plain);
+    loaded.hosted.self_healing.enabled = true;
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &task_record("")));
+    assert!(!status_text(&loaded, false).contains("ending:"));
+}

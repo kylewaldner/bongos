@@ -3693,16 +3693,36 @@ pub(crate) fn hosted_view_of<'a>(
         let Ok(claim) = toml::from_str::<crate::remote_claims::TaskClaim>(body) else {
             continue;
         };
+        // The ending the note names (a held task reads as its fix queued); only while
+        // self-healing is on, so with it off every wait reads as it always did.
+        let ending = settings
+            .self_healing
+            .enabled
+            .then(|| {
+                claim
+                    .note
+                    .as_ref()
+                    .and_then(bongos_hosted::github_words::note_ending)
+            })
+            .flatten();
         if claim.lane.is_some() {
             let engine = claim.engine.as_ref().map_or("an engine", |e| e.as_str());
             waits.push(HostedWait::RemoteClaim {
                 engine: engine.to_string(),
             });
+            if let Some(ending) = ending {
+                waits.push(HostedWait::Ended(ending));
+            }
             held.push((task.clone(), claim));
         } else if claim.state == Some(bongos_lanes_model::OwnerState::Halted) {
-            waits.push(HostedWait::Halted);
+            waits.push(match ending {
+                Some(ending) => HostedWait::Ended(ending),
+                None => HostedWait::Halted,
+            });
         } else if claim.released_done(None) {
             waits.push(HostedWait::FinishedWaitingToMerge);
+        } else if let Some(ending) = ending {
+            waits.push(HostedWait::Ended(ending));
         }
     }
     held.sort_by(|a, b| a.0.cmp(&b.0));

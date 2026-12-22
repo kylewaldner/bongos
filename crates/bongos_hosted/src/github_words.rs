@@ -8,6 +8,8 @@
 
 use bongos_forge::Forge;
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::healing::Ending;
+use bongos_hosted_model::note::HostedNote;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_hosted_model::requirements::{
     Kind, Presence, Requirement, mark_gate_rules, render_json, render_text,
@@ -122,6 +124,16 @@ pub struct LiveCounts {
     pub kinds: Vec<KindLive>,
     /// `None` without a `caps.fan_out`.
     pub fan: Option<FanLive>,
+    /// How the last stop of each task that names an ending ended, by task, in task order.
+    pub endings: Vec<(String, Ending)>,
+}
+
+/// How the stop `note` belongs to ended: its ending, or a fix queued for the item that holds
+/// the task; `None` for a note that names neither.
+pub fn note_ending(note: &HostedNote) -> Option<Ending> {
+    note.ending
+        .clone()
+        .or_else(|| note.held_by.clone().map(|item| Ending::FixQueued { item }))
 }
 
 /// The records `status` reads besides the fan records: the last pass, the last verify and every
@@ -166,7 +178,22 @@ impl LiveCounts {
             live: fan_live(&listed_fans(records).0),
             cap: fan_cap,
         });
-        Self { kinds, fan }
+        let endings = records
+            .iter()
+            .filter_map(|(key, record)| {
+                let RecordKey::Task(task) = key else {
+                    return None;
+                };
+                let table = record.body.parse::<toml::Table>().ok()?;
+                let note: HostedNote = table.get("note")?.clone().try_into().ok()?;
+                Some((task.clone(), note_ending(&note)?))
+            })
+            .collect();
+        Self {
+            kinds,
+            fan,
+            endings,
+        }
     }
 
     /// The live lane runs.
@@ -307,6 +334,14 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
             if let Some(fan) = live.fan {
                 value["fan_out"] = serde_json::json!({ "live": fan.live, "cap": fan.cap });
             }
+            if hosted.self_healing.enabled && !live.endings.is_empty() {
+                value["endings"] = live
+                    .endings
+                    .iter()
+                    .map(|(task, ending)| (task.clone(), serde_json::json!(ending.to_string())))
+                    .collect::<serde_json::Map<_, _>>()
+                    .into();
+            }
             doc["live"] = value;
         }
         return serde_json::to_string_pretty(&doc).unwrap_or_default();
@@ -348,6 +383,11 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 "live: fan_out: {} of {} live\n",
                 fan.live, fan.cap
             ));
+        }
+        if hosted.self_healing.enabled {
+            for (task, ending) in &live.endings {
+                out.push_str(&format!("ending: {task}: {ending}\n"));
+            }
         }
     }
     out.push_str(&format!(

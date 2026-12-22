@@ -247,6 +247,9 @@ pub enum HostedWait {
     RemoteClaim { engine: String },
     /// The holding lane halted and needs a person.
     Halted,
+    /// A task's record names how its last stop ended (retried, healing, fix queued), or a
+    /// halted task is held by a fix: the ending's own words.
+    Ended(bongos_hosted_model::healing::Ending),
     /// The holder finished and its work waits to merge.
     FinishedWaitingToMerge,
     /// A cap (`total` or a kind) has no room.
@@ -263,6 +266,7 @@ impl HostedWait {
         match self {
             HostedWait::RemoteClaim { engine } => format!("held by a remote claim of {engine}"),
             HostedWait::Halted => "halted, needs you".to_string(),
+            HostedWait::Ended(ending) => ending.to_string(),
             HostedWait::FinishedWaitingToMerge => "finished, waiting to merge".to_string(),
             HostedWait::CapFull { name } => format!("cap {name} is full"),
             HostedWait::SwitchOff { name } => format!("switch {name} is off"),
