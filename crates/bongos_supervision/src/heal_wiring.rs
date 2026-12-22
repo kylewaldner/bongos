@@ -62,8 +62,8 @@ use crate::heal_recovery::{HealRecovery, HealerCopy, NO_WORKING_COPY};
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_rows::change_digest;
 use crate::heal_seams::{
-    HealBoundsSource, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams, OverrunStops,
-    QueuedStallStops, RunFacts, RunFactsSource,
+    HealBoundsSource, HealBudgets, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams,
+    OverrunStops, QueuedStallStops, RunFacts, RunFactsSource, SharedHealBudget,
 };
 use crate::heal_starter::{
     HEAL_WORKFLOW, HealBriefs, HealEngine, HealFailure, HealFailures, HealProject, HealRouting,
@@ -170,6 +170,9 @@ struct Shared {
     window: bool,
     /// The app's background executor, which a ledger's remote rows are sent on.
     executor: Option<gpui::BackgroundExecutor>,
+    /// Each project's bound on the heals of a stop while self-healing is on, with the
+    /// `[self_healing]` table it was built under.
+    budgets: BTreeMap<String, (bongos_hosted_model::SelfHealing, SharedHealBudget)>,
 }
 
 /// The heal wiring of this process.
@@ -329,6 +332,50 @@ impl HealContext {
         shared.unattended = unattended;
         shared.max_fix_rounds = max_fix_rounds;
         shared.engine = engine;
+        drop(shared);
+        self.refresh_budgets(cx);
+    }
+
+    /// Builds again the heal budget of each project whose `[self_healing]` table changed (or
+    /// that had none, its queue not ready then); a project with self-healing off has none.
+    fn refresh_budgets(&self, cx: &mut App) {
+        let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
+        let mut budgets = BTreeMap::new();
+        for project in projects {
+            let settings = bongos_lanes::github_host::last_hosted_settings(&project, cx)
+                .map(|hosted| hosted.self_healing)
+                .unwrap_or_default();
+            if !settings.enabled {
+                continue;
+            }
+            let kept = self
+                .shared()
+                .budgets
+                .get(&project)
+                .filter(|(built, _)| *built == settings)
+                .cloned();
+            let budget = match kept {
+                Some(kept) => Some(kept),
+                None => {
+                    bongos_lanes::github_host::heal_budget(&project, &settings, cx).map(|budget| {
+                        let shared: SharedHealBudget = Arc::new(Mutex::new(budget));
+                        (settings, shared)
+                    })
+                }
+            };
+            if let Some(budget) = budget {
+                budgets.insert(project, budget);
+            }
+        }
+        self.shared().budgets = budgets;
+    }
+
+    /// The heal budget of `project` as the main thread last built it.
+    fn budget(&self, project: &str) -> Option<SharedHealBudget> {
+        self.shared()
+            .budgets
+            .get(project)
+            .map(|(_, budget)| budget.clone())
     }
 
     /// The ledger of `repo` over `writer`: under the remote authority opened for the project, its
@@ -408,6 +455,7 @@ impl HealContext {
             landing: Arc::new(RepoLanding(self.clone())),
             roll: Arc::new(HubRoll(self.clone())),
             rerun: Arc::new(QueuedRerun(self.clone())),
+            budgets: Arc::new(ContextBudgets(self.clone())),
             enabled: Arc::new(move || context.supervision_on()),
         };
         let coordinator = Coordinator::new(
@@ -913,6 +961,15 @@ fn file_changes(master: &FileSet, change: &FileSet) -> Vec<(String, FileChange)>
             (path.to_string(), kind)
         })
         .collect()
+}
+
+/// The heal budgets the main thread last built.
+struct ContextBudgets(Arc<HealContext>);
+
+impl HealBudgets for ContextBudgets {
+    fn budget(&self, project: &str) -> Option<SharedHealBudget> {
+        self.0.budget(project)
+    }
 }
 
 /// Run facts read from the engine's records.

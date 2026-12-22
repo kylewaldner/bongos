@@ -19,7 +19,12 @@
 //! 5. the key a heal of the run is handling is muted by it; another key waits in the workflow's
 //!    queue while a heal of the workflow runs;
 //! 6. otherwise the bounds decide ([`admit`]): a refused trigger goes to the person with a log
-//!    row, an admitted one is counted and recorded as the workflow's heal.
+//!    row, an admitted one is counted and recorded as the workflow's heal. While self-healing is
+//!    on, the stop's fix-queue item bounds it too ([`HealBudgets`]): before anything here is
+//!    counted, the stop is filed and the heal counted and claimed on the item in one write; a
+//!    spent or held item, or a begin that fails, starts no heal. The heal's end settles the item
+//!    when it healed and releases it to the fix workflow otherwise. `heal: now` is not bounded
+//!    by the item.
 //!
 //! An `overrun` line is a healer trigger like any alert on a live run; before it is decided, it
 //! is recorded and may stop the overrunning try (see [`crate::heal_overrun`]).
@@ -31,6 +36,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
+use bongos_hosted_model::healing::{HealBegin, StopFacts, StopSource};
 use bongos_supervision_model::bookkeeping::{Admission, JobRows, Limits, Reason, admit};
 use bongos_supervision_model::context::next_generation;
 use bongos_supervision_model::heal::{
@@ -45,8 +51,8 @@ use bongos_supervision_model::watchers::{Target, To};
 use bongos_workflow_model::FailureClass;
 
 use crate::heal_seams::{
-    DefinitionHeal, HealBoundsSource, HealStart, JobHeals, OverrunSeams, RunFacts, RunFactsSource,
-    StallStops,
+    DefinitionHeal, HealBoundsSource, HealBudgets, HealStart, JobHeals, OverrunSeams, RunFacts,
+    RunFactsSource, StallStops,
 };
 use crate::heal_starter::{HealEngine, HealWorkingCopies};
 use crate::heal_store::{HEAL_NAMESPACE, HealOp, HealStore, json_of, json_value};
@@ -120,6 +126,8 @@ pub struct CoordinatorSeams {
     pub roll: Arc<dyn crate::heal_rerun::HealRoll>,
     /// Reruns a healed run's failed node on a fresh definition.
     pub rerun: Arc<dyn crate::heal_rerun::HealRerunEngine>,
+    /// The bound on the heals of a stop kept with its fix-queue item, while self-healing is on.
+    pub budgets: Arc<dyn HealBudgets>,
     /// Whether `supervision.enabled` is on.
     pub enabled: Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -215,6 +223,57 @@ fn int_value(n: i64) -> toml::Value {
     let mut table = toml::Table::new();
     table.insert("n".into(), toml::Value::Integer(n));
     toml::Value::Table(table)
+}
+
+/// The prefix of the row that holds the claim a heal has on its fix-queue item:
+/// `budget/<heal id>`, with the item (`queue#seq`).
+pub const BUDGET_PREFIX: &str = "budget/";
+
+pub(crate) fn budget_key(heal_id: &str) -> String {
+    format!("{BUDGET_PREFIX}{heal_id}")
+}
+
+fn budget_op(heal_id: &str, item: &str) -> HealOp {
+    let mut table = toml::Table::new();
+    table.insert("item".into(), toml::Value::String(item.to_string()));
+    HealOp::Put {
+        namespace: HEAL_NAMESPACE,
+        key: budget_key(heal_id),
+        value: toml::Value::Table(table),
+    }
+}
+
+/// What the budget said of a heal about to start.
+enum Budgeted {
+    /// No budget bounds it: the coordinator's own count does.
+    Unbounded,
+    /// Counted on fix item `item` (`queue#seq`), which is claimed for it.
+    Allowed(String),
+    /// No heal starts; why.
+    Refused(String),
+}
+
+/// The stop a heal of `input` files: its run, workflow and task, with the failure key as the
+/// reason and the failure class as the class, so one failure always has one signature.
+fn stop_of(input: &Input<'_>, facts: &RunFacts) -> StopFacts {
+    StopFacts {
+        run: Some(input.run.clone()),
+        workflow: Some(facts.workflow.clone()),
+        task: facts.task.clone(),
+        reason: input.key.clone(),
+        class: facts
+            .failure_class
+            .map(FailureClass::label)
+            .unwrap_or_default()
+            .to_string(),
+        source: match input.row {
+            Some(row) if input.trigger == Trigger::Alert => {
+                StopSource::Watcher(row.line.watcher.clone())
+            }
+            _ => StopSource::Halt,
+        },
+        evidence: None,
+    }
 }
 
 fn count_op(job: &str, n: u32) -> HealOp {
@@ -620,6 +679,19 @@ impl Coordinator {
             self.notify(notices);
             return Ok(Outcome::Refused { reason });
         }
+        // With self-healing on, the heals of the stop are counted on its fix-queue item before
+        // anything here is counted or started, so a crash from here on costs a heal and never
+        // adds one.
+        let claim = match self.begin_budget(input, facts) {
+            Budgeted::Unbounded => None,
+            Budgeted::Allowed(item) => Some(item),
+            Budgeted::Refused(reason) => {
+                self.refuse(input, facts, &reason, now, &mut ops, &mut notices);
+                self.store.commit(&ops)?;
+                self.notify(notices);
+                return Ok(Outcome::Refused { reason });
+            }
+        };
         let counted = input.trigger != Trigger::Now;
         let count = rows.count + u32::from(counted);
         let heal_id = format!("heal-{}", state.next + 1);
@@ -671,7 +743,16 @@ impl Coordinator {
         if counted {
             ops.push(count_op(&facts.job, count));
         }
-        self.store.commit(&ops)?;
+        if let Some(item) = &claim {
+            ops.push(budget_op(&heal_id, item));
+        }
+        if let Err(error) = self.store.commit(&ops) {
+            // Nothing was recorded: the item goes back to the fix workflow.
+            if let Some(item) = &claim {
+                self.end_budget_claim(&heal_id, item, false);
+            }
+            return Err(error);
+        }
         if counted && let Err(error) = self.seams.jobs.set_heals(&self.project, &facts.job, count) {
             log::error!(
                 "supervision: setting the heal count of job {}: {error}",
@@ -689,6 +770,12 @@ impl Coordinator {
             let mut undo = vec![HealOp::delete_heal(active_key(&facts.workflow))];
             if counted {
                 undo.push(count_op(&facts.job, rows.count));
+            }
+            // The item's count keeps the heal (it began), and its claim goes back to the fix
+            // workflow.
+            if let Some(item) = &claim {
+                self.end_budget_claim(&heal_id, item, false);
+                undo.push(HealOp::delete_heal(budget_key(&heal_id)));
             }
             self.store.commit(&undo)?;
             if counted
@@ -933,6 +1020,78 @@ impl Coordinator {
         Ok(Some(self.release_next(&state, &heal.workflow, now, ops)?))
     }
 
+    /// What the budget says of the heal `input` is about to start: unbounded while there is no
+    /// budget (self-healing off) or for `heal: now`, which a person asked for.
+    fn begin_budget(&self, input: &Input<'_>, facts: &RunFacts) -> Budgeted {
+        if input.trigger == Trigger::Now {
+            return Budgeted::Unbounded;
+        }
+        let Some(budget) = self.seams.budgets.budget(&self.project) else {
+            return Budgeted::Unbounded;
+        };
+        let stop = stop_of(input, facts);
+        let begun = budget
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .begin_heal(&stop);
+        match begun {
+            Ok(HealBegin::Allowed { item, .. }) => Budgeted::Allowed(item),
+            Ok(HealBegin::Spent { item, heals }) => Budgeted::Refused(format!(
+                "the heals of fix item {item} are spent ({heals} counted); the fix workflow takes it"
+            )),
+            Ok(HealBegin::Held { item, .. }) => Budgeted::Refused(format!(
+                "fix item {item} is held by another heal or the fix workflow"
+            )),
+            Err(error) => {
+                log::error!(
+                    "supervision: counting the heal of {} for {}: {error}",
+                    input.run,
+                    input.key
+                );
+                Budgeted::Refused(format!("the fix queue could not count the heal: {error}"))
+            }
+        }
+    }
+
+    /// Settles (when `healed`) or releases the claim heal `heal_id` holds on fix item `item`. A
+    /// failure is logged: the item then stays claimed until a person releases it.
+    fn end_budget_claim(&self, heal_id: &str, item: &str, healed: bool) {
+        let Some(budget) = self.seams.budgets.budget(&self.project) else {
+            log::error!(
+                "supervision: no fix queue to end the claim of {heal_id} on {item}: self-healing is off"
+            );
+            return;
+        };
+        let mut budget = budget.lock().unwrap_or_else(|error| error.into_inner());
+        let ended = if healed {
+            budget.settle(item)
+        } else {
+            budget.release(item)
+        };
+        if let Err(error) = ended {
+            log::error!("supervision: ending the claim of {heal_id} on {item}: {error}");
+        }
+    }
+
+    /// Ends the claim `heal` holds on its fix item, if it holds one: settled when the heal's last
+    /// row says it healed, released otherwise. The write that drops the claim's row.
+    fn end_claim_of(&self, heal: &ActiveHeal) -> Option<HealOp> {
+        let key = budget_key(&heal.heal_id);
+        let item = self
+            .store
+            .scan(HEAL_NAMESPACE, &key)
+            .ok()?
+            .into_iter()
+            .find(|(found, _)| *found == key)
+            .and_then(|(_, value)| value.get("item")?.as_str().map(str::to_string))?;
+        // `heal_rerun` writes this outcome when the rerun of the landed fix succeeded.
+        let healed = self.latest_log_row(heal).is_some_and(|row| {
+            row.heal_id.as_deref() == Some(heal.heal_id.as_str()) && row.outcome == "healed"
+        });
+        self.end_budget_claim(&heal.heal_id, &item, healed);
+        Some(HealOp::delete_heal(key))
+    }
+
     /// The writes that end `heal`, whatever the end: its row goes (so its wall-time timer
     /// stops and its workflow's queue may move), its line becomes the next generation (no
     /// context used, no session; `notes_lines` is the size of the notes just filed) and records
@@ -945,6 +1104,9 @@ impl Coordinator {
         notes_lines: Option<u32>,
     ) -> Result<Vec<HealOp>, String> {
         let mut ops = vec![HealOp::delete_heal(active_key(&heal.workflow))];
+        if let Some(op) = self.end_claim_of(heal) {
+            ops.push(op);
+        }
         let line = state.lines.get(&heal.workflow).cloned().unwrap_or_default();
         let mut line = next_generation(&line, now);
         line.last_heal = Some(now);

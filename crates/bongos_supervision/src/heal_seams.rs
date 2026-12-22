@@ -161,6 +161,27 @@ impl Default for OverrunSeams {
     }
 }
 
+/// A project's bound on the heals of a stop, shared by the passes of its coordinator.
+pub type SharedHealBudget =
+    std::sync::Arc<Mutex<Box<dyn bongos_hosted_model::healing::HealBudget + Send>>>;
+
+/// The bound on the heals of a stop kept with its fix-queue item, so every engine counts the same
+/// heals (`[self_healing]` of the project's hosted settings).
+pub trait HealBudgets: Send + Sync {
+    /// The budget of `project`'s heals; `None` while self-healing is off or its queue is not
+    /// ready, and the coordinator then bounds heals by its own count only.
+    fn budget(&self, project: &str) -> Option<SharedHealBudget>;
+}
+
+/// No budget: heals are bounded by the coordinator's own count only.
+pub struct NoHealBudgets;
+
+impl HealBudgets for NoHealBudgets {
+    fn budget(&self, _project: &str) -> Option<SharedHealBudget> {
+        None
+    }
+}
+
 /// Sets the heal count of a job in the ledger.
 pub trait JobHeals: Send + Sync {
     fn set_heals(&self, project: &str, job: &str, heals: u32) -> Result<(), String>;
