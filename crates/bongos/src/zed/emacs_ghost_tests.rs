@@ -1140,7 +1140,7 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
         1,
         PREFIX_KEPT,
     ),
-    ("macos", "terminal::Clear", "super-k", 4, PREFIX_KEPT),
+    ("macos", "terminal::Clear", "super-k", 3, PREFIX_KEPT),
     ("macos", "terminal::SendKeystroke", "ctrl-c", 2, PREFIX_KEPT),
 ];
 
