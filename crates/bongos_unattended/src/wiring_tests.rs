@@ -258,7 +258,7 @@ fn a_taken_default_does_not_halt_a_hosted_run_but_a_stop_list_hit_does(cx: &mut 
     let mut halts = FakeHalts::default();
     let log = DeferredLog::of_run_dir(dir.path());
     on_change(&github, &asking, &log, &state, &[], &mut halts, at()).unwrap();
-    assert_eq!(halts.halts, [asking.clone()]);
+    assert_eq!(halts.halts.as_slice(), std::slice::from_ref(&asking));
     linked.engine.lifecycle().cancel(&asking).unwrap();
     linked.drive(cx);
 
