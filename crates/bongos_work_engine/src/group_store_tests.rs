@@ -157,7 +157,11 @@ impl RetryWaiter for InstantWaiter {
 }
 
 fn remote_store(remote: &Arc<FakeRemote>) -> GroupStore {
-    GroupStore::remote(remote.clone(), RetryPolicy::default(), Arc::new(InstantWaiter))
+    GroupStore::remote(
+        remote.clone(),
+        RetryPolicy::default(),
+        Arc::new(InstantWaiter),
+    )
 }
 
 #[test]
@@ -304,9 +308,9 @@ fn a_lost_swap_decides_again_on_the_fresh_record() {
     let theirs = remote.clone();
     *remote.before_next_swap.lock().unwrap() = Some(Box::new(move || {
         let other = remote_store(&theirs);
-        let admitted = smol::block_on(
-            other.apply(GROUP, |record| groups::design_started(record, run("theirs"))),
-        )
+        let admitted = smol::block_on(other.apply(GROUP, |record| {
+            groups::design_started(record, run("theirs"))
+        }))
         .unwrap();
         assert!(admitted.is_ok(), "{admitted:?}");
     }));
@@ -336,10 +340,9 @@ fn an_unreachable_remote_writes_nothing() {
     let remote = Arc::new(FakeRemote::default());
     let store = remote_store(&remote);
     *remote.swaps_unreachable.lock().unwrap() = true;
-    let error = smol::block_on(
-        store.apply(GROUP, |record| groups::design_started(record, run("r1"))),
-    )
-    .unwrap_err();
+    let error =
+        smol::block_on(store.apply(GROUP, |record| groups::design_started(record, run("r1"))))
+            .unwrap_err();
     assert!(
         matches!(
             error.downcast_ref::<StateError>(),
@@ -392,7 +395,12 @@ fn the_group_record_and_the_task_record_never_touch() {
     });
     assert_eq!(remote.get(&task), Some(task_before));
     assert!(
-        remote.touched.lock().unwrap().iter().all(|key| *key == group),
+        remote
+            .touched
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|key| *key == group),
         "the store touched another record"
     );
 

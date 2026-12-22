@@ -281,7 +281,9 @@ pub fn update_ended(record: &GroupRecord, outcome: &UpdateOutcome, at: Timestamp
 pub fn failed_held(record: &GroupRecord, job: GroupJob, item: &str) -> Transition {
     let mut next = record.clone();
     match next.phase_mut(job) {
-        Phase::Failed { fix: Some(held), .. } if held != item => Err(GroupRefusal::HeldByOther {
+        Phase::Failed {
+            fix: Some(held), ..
+        } if held != item => Err(GroupRefusal::HeldByOther {
             job,
             held: held.clone(),
         }),

@@ -180,7 +180,9 @@ mod record {
     use crate::groups::*;
 
     fn at(offset_minutes: u32) -> Timestamp {
-        format!("2026-11-08T10:{offset_minutes:02}:00Z").parse().unwrap()
+        format!("2026-11-08T10:{offset_minutes:02}:00Z")
+            .parse()
+            .unwrap()
     }
 
     fn run(id: &str) -> GroupRunId {
@@ -321,8 +323,8 @@ mod record {
 
     #[test]
     fn update_request_clears_at_start_and_success_marks_the_time() {
-        let requested = update_requested(&GroupRecord::default(), UpdateRequest { at: at(1) })
-            .unwrap();
+        let requested =
+            update_requested(&GroupRecord::default(), UpdateRequest { at: at(1) }).unwrap();
         let again = update_requested(&requested, UpdateRequest { at: at(2) }).unwrap();
         assert_eq!(again.update, Some(UpdateRequest { at: at(1) }));
         let started = update_started(&again).unwrap();
@@ -354,7 +356,10 @@ mod record {
             }
         );
         assert_eq!(held.design, Phase::NotRun);
-        assert_eq!(failed_held(&held, GroupJob::Finish, "fix-1"), Ok(held.clone()));
+        assert_eq!(
+            failed_held(&held, GroupJob::Finish, "fix-1"),
+            Ok(held.clone())
+        );
         assert_eq!(
             failed_held(&held, GroupJob::Finish, "fix-2"),
             Err(GroupRefusal::HeldByOther {
