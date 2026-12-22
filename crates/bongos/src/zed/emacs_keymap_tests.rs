@@ -845,6 +845,7 @@ fn only_vscode_base_bindings(keymap: &[KeyBinding]) -> bool {
                         | "workspace::ActivatePane"
                         | "recent_projects::ToggleActionsMenu"
                         | "keymap_editor::OpenCreateKeybindingModal"
+                        | "help::DescribeMode"
                 )
         })
 }
