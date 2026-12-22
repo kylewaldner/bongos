@@ -5952,7 +5952,6 @@ mod tests {
                 "task",
                 "task_detail",
                 "terminal",
-                "terminal_panel",
                 "text_finder",
                 "theme",
                 "theme_selector",
