@@ -517,19 +517,56 @@ const REMOVED_PANEL_ACTIONS: [&str; 3] = [
 /// No keymap a profile loads binds an action of the removed panel docks.
 #[test]
 fn no_keymap_binds_a_removed_panel_action() {
-    for file in [
-        "keymaps/default-linux.json",
-        "keymaps/default-macos.json",
-        "keymaps/default-windows.json",
-        "keymaps/vim.json",
-        "keymaps/linux/emacs.json",
-        "keymaps/macos/emacs.json",
-    ] {
-        let text = asset_text(file);
+    let files = keymap_asset_files();
+    assert!(files.len() >= 6, "found only {files:?}");
+    for file in files {
+        let text = asset_text(&file);
         for action in REMOVED_PANEL_ACTIONS {
             assert!(
                 !text.contains(&format!("\"{action}\"")),
                 "{file} still binds {action}"
+            );
+        }
+    }
+}
+
+/// Every `.json` file under `assets/keymaps/`, as an asset path (`keymaps/...`), found on disk.
+fn keymap_asset_files() -> Vec<String> {
+    fn walk(dir: &std::path::Path, prefix: &str, files: &mut Vec<String>) {
+        for entry in std::fs::read_dir(dir).expect("the keymaps directory is readable") {
+            let entry = entry.unwrap();
+            let name = format!("{prefix}/{}", entry.file_name().to_string_lossy());
+            if entry.file_type().unwrap().is_dir() {
+                walk(&entry.path(), &name, files);
+            } else if name.ends_with(".json") {
+                files.push(name);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps");
+    walk(&root, "keymaps", &mut files);
+    files.sort();
+    files
+}
+
+/// The show commands of the project tree, outline and git panels are bound in every default keymap.
+#[test]
+fn the_show_commands_are_bound_in_every_default_keymap() {
+    for file in [
+        "keymaps/default-linux.json",
+        "keymaps/default-macos.json",
+        "keymaps/default-windows.json",
+    ] {
+        let text = asset_text(file);
+        for action in [
+            "project_tree::Show",
+            "outline::ShowOutline",
+            "git::ShowPanel",
+        ] {
+            assert!(
+                text.contains(&format!(": \"{action}\"")),
+                "{file} does not bind {action}"
             );
         }
     }

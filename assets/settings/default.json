@@ -2764,7 +2764,8 @@
   // Settings for the buffer list: every buffer kept alive whether or not a pane shows it.
   "buffers": {
     // Whether the buffer list is on. While it is on, closing a tab of a listed buffer only
-    // hides it. While it is off, the former panel toggle keys toggle their panels again.
+    // hides it. The project tree, outline and git panels have no off path: their show commands
+    // do nothing while it is off.
     "enabled": true,
     // How many hidden buffers may keep a live process. Kept between 1 and 64.
     "max_hidden_live_processes": 8,
