@@ -720,10 +720,22 @@ async fn emacs_json_keeps_no_single_key_panel_blocks(cx: &mut TestAppContext) {
 const PANEL_KEYS: &[(&str, &[&str], &str)] = &[
     ("r", &["Workspace", "ChatList"], "chat::Rename"),
     ("/", &["Workspace", "ChatList"], "chat::Filter"),
-    ("tab", &["Workspace", "major_mode=work-mode"], "work::ToggleRow"),
+    (
+        "tab",
+        &["Workspace", "major_mode=work-mode"],
+        "work::ToggleRow",
+    ),
     ("^", &["Workspace", "major_mode=work-mode"], "work::Up"),
-    ("a", &["Workspace", "major_mode=runs-mode"], "workflow::Approve"),
-    ("enter", &["Workspace", "major_mode=runs-mode"], "workflow::OpenLogs"),
+    (
+        "a",
+        &["Workspace", "major_mode=runs-mode"],
+        "workflow::Approve",
+    ),
+    (
+        "enter",
+        &["Workspace", "major_mode=runs-mode"],
+        "workflow::OpenLogs",
+    ),
     ("g", &["Workspace", "RunView"], "workflow::ToggleGraph"),
     ("v", &["Workspace", "RunView"], "workflow::Revise"),
     ("r", &["Workspace", "LandingView"], "project::ResolveSplit"),
