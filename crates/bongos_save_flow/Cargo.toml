@@ -35,6 +35,7 @@ text.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_scratch = { workspace = true, features = ["test-support"] }
 bongos_work = { workspace = true, features = ["test-support"] }
 chrono.workspace = true
 command_palette_hooks.workspace = true

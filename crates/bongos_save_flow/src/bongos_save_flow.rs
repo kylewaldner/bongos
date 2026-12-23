@@ -23,6 +23,7 @@
 
 mod palette;
 mod project_note_move;
+mod scratch_note_move;
 mod write;
 
 use std::any::TypeId;
@@ -164,6 +165,7 @@ pub use project_note_move::{
     COPYING_MESSAGE, MOVING_MESSAGE, NO_NOTE_MESSAGE, NOT_PROJECT_NOTE_MESSAGE, copied_message,
     moved_message, not_done_message, notes,
 };
+pub use scratch_note_move::{EMPTY_NOTE_MESSAGE, kept_after_edit_message, not_deleted_message};
 
 /// Routes the saves of scratch buffers (`C-x C-s`, `C-x C-w`) to the save modal while
 /// `scratch_buffers.save_flow` is on, registers `notes: copy to other project` and
@@ -387,8 +389,15 @@ struct Chain {
     projects: Arc<Vec<Scope>>,
     /// The slug of every project of the Work tree.
     project_slugs: Arc<Vec<String>>,
-    /// The project note a copy or move starts from; none for a save of a scratch buffer.
-    source: Option<Rc<project_note_move::NoteSource>>,
+    /// The note a copy or move starts from; none for a save of a scratch buffer.
+    source: Option<MoveSource>,
+}
+
+/// The note a copy or move starts from.
+#[derive(Clone)]
+enum MoveSource {
+    Project(Rc<project_note_move::NoteSource>),
+    Scratch(Rc<scratch_note_move::ScratchSource>),
 }
 
 impl Chain {
@@ -610,17 +619,27 @@ fn full_setup(chain: Chain, window: &mut Window, cx: &mut App) {
                         .workspace
                         .update(cx, |workspace, cx| workspace.has_active_modal(window, cx))
                         .unwrap_or(true);
-                    if !busy && let Some(source) = chain.source.clone() {
-                        project_note_move::start(
+                    if busy {
+                        return;
+                    }
+                    match chain.source.clone() {
+                        Some(MoveSource::Project(source)) => project_note_move::start(
                             chain.workspace,
                             chain.editor,
                             chain.buffer,
                             source,
                             window,
                             cx,
-                        );
-                    } else if !busy {
-                        start(
+                        ),
+                        Some(MoveSource::Scratch(source)) => scratch_note_move::start(
+                            chain.workspace,
+                            chain.editor,
+                            chain.buffer,
+                            source,
+                            window,
+                            cx,
+                        ),
+                        None => start(
                             chain.workspace,
                             chain.editor,
                             chain.buffer,
@@ -628,7 +647,7 @@ fn full_setup(chain: Chain, window: &mut Window, cx: &mut App) {
                             chain.reply,
                             window,
                             cx,
-                        );
+                        ),
                     }
                 }
             })
@@ -728,8 +747,14 @@ struct Place {
 }
 
 fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut App) {
-    if let Some(source) = chain.source.clone() {
-        return project_note_move::confirmed(chain, source, destination, window, cx);
+    match chain.source.clone() {
+        Some(MoveSource::Project(source)) => {
+            return project_note_move::confirmed(chain, source, destination, window, cx);
+        }
+        Some(MoveSource::Scratch(source)) => {
+            return scratch_note_move::confirmed(chain, source, destination, window, cx);
+        }
+        None => {}
     }
     let write = match destination {
         Destination::ProjectNote { project, name } => {
@@ -1073,19 +1098,7 @@ fn replace_scratch(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if let Some(index) = place.index {
-        place.pane.update(cx, |pane, cx| {
-            pane.add_item(item.boxed_clone(), true, true, Some(index), window, cx)
-        });
-    }
-    if let Some(editor) = item.act_as::<Editor>(cx) {
-        let cursor = place.cursor;
-        editor.update(cx, |editor, cx| {
-            editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
-                selections.select_ranges([cursor..cursor])
-            })
-        });
-    }
+    put_in_place(&*item, place, window, cx);
     let scratch = ScratchBuffers::global(cx)
         .and_then(|registry| registry.read(cx).name_of(buffer).map(str::to_string));
     if let Some(scratch) = scratch {
@@ -1099,13 +1112,31 @@ fn replace_scratch(
     );
 }
 
+/// Puts `item` (opened in `place`'s pane) at the place's tab index, with the cursor at its offset.
+fn put_in_place(item: &dyn ItemHandle, place: &Place, window: &mut Window, cx: &mut App) {
+    if let Some(index) = place.index {
+        place.pane.update(cx, |pane, cx| {
+            pane.add_item(item.boxed_clone(), true, true, Some(index), window, cx)
+        });
+    }
+    if let Some(editor) = item.act_as::<Editor>(cx) {
+        let cursor = place.cursor;
+        editor.update(cx, |editor, cx| {
+            editor.change_selections(SelectionEffects::default(), window, cx, |selections| {
+                selections.select_ranges([cursor..cursor])
+            })
+        });
+    }
+}
+
 fn echo(window: &mut Window, cx: &mut App, text: &str, kind: MinibufferMessageKind) {
     MinibufferRouting::message(window, cx, text, kind);
 }
 
 /// What a save takes from its surroundings: a gate the background task waits on before it builds
-/// the text, after a quick project was made (none outside tests), the project note writer, the
-/// quick project create, and the copy and move of a project note.
+/// the text, after a quick project was made (for a scratch note's copy or move: after the copy is
+/// verified, before the note is removed; none outside tests), the project note writer, the quick
+/// project create, and the disk operations of a copy or move.
 struct Hooks {
     gate: Option<oneshot::Receiver<()>>,
     project_writer: ProjectWriter,
