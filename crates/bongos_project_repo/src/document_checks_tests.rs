@@ -299,3 +299,286 @@ fn the_second_of_two_document_writes_on_one_path_is_refused_after_its_rebase() {
     );
     assert_eq!(main_commit(&repo), first_commit);
 }
+
+/// A document write recorded for `folder` at `base`, for the checks' direct inputs.
+fn write_at(base: &str) -> crate::DocumentWrite {
+    crate::DocumentWrite {
+        folder: backfill(),
+        base: base.to_string(),
+    }
+}
+
+#[test]
+fn both_stamps_move_with_main_so_a_pass_on_an_older_main_is_not_reused() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let older = main_commit(&repo);
+    let newer = land_notes(&repo, "amber-otter-0001", "notes\n");
+    let project = ProjectFile::new("");
+    let summary = ChangeSummary::default();
+    let meta = ChangeMeta::new("plain", author());
+    let live = LiveFacts::from_states(BTreeMap::new());
+    let tree = run_git(&repo, &["rev-parse", "main^{tree}"]);
+    let write = write_at(&older);
+    let checks: [Arc<dyn LandingCheck>; 2] =
+        [Arc::new(DocumentConfined), Arc::new(DocumentUnchanged)];
+    for check in checks {
+        let stamp = |master: &str| {
+            let mut input = plain_input(&repo, &project, &summary, &meta, &live, master, &tree);
+            input.document = Some(&write);
+            check.stamp(&input)
+        };
+        assert_ne!(stamp(&older), stamp(&newer), "{}", check.name());
+        assert_eq!(stamp(&newer), stamp(&newer), "{}", check.name());
+    }
+}
+
+#[test]
+fn a_mode_change_on_main_since_the_base_is_refused_as_document_changed() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let base = land_notes(&repo, "amber-otter-0001", &notes_with(&[]));
+    let copy = new_copy(&repo, "calm-heron-0002", &author());
+    write_definition(&copy, NOTES, &notes_with(&[(10, "the run's line")]));
+    repo.record_document_write(&copy.change_id, &backfill(), &CommitId(base))
+        .unwrap();
+    // Someone else only makes the document executable on main: the same blob, another mode.
+    let chmod = new_copy(&repo, "quiet-finch-0003", &author());
+    let path = chmod.path.join("definitions").join(NOTES);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let moved = landed(land(&repo, &chmod, &author()));
+
+    let reasons = refusals(land(&repo, &copy, &author()));
+    assert_eq!(
+        reasons,
+        vec![format!(
+            "{DOCUMENT_UNCHANGED_CHECK}: DOCUMENT_CHANGED: {NOTES_PATH} changed since this run \
+             read it; rerun to build on the newer version"
+        )]
+    );
+    assert_eq!(main_commit(&repo), moved);
+}
+
+#[test]
+fn a_symlink_with_the_text_of_the_file_it_replaces_is_refused_by_document_confined() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let link = "tasks/backfill/documents/link.md";
+    // The file's text is the symlink's target, so the two have one blob and differ by mode.
+    let base = {
+        let copy = new_copy(&repo, "amber-otter-0001", &author());
+        write_definition(&copy, link, "notes.md");
+        landed(land(&repo, &copy, &author()))
+    };
+    let copy = new_copy(&repo, "calm-heron-0002", &author());
+    let path = copy.path.join("definitions").join(link);
+    std::fs::remove_file(&path).unwrap();
+    std::os::unix::fs::symlink("notes.md", &path).unwrap();
+    repo.record_document_write(&copy.change_id, &backfill(), &CommitId(base.clone()))
+        .unwrap();
+
+    let reasons = refusals(land(&repo, &copy, &author()));
+    assert_eq!(
+        reasons,
+        vec![format!(
+            "{DOCUMENT_CONFINED_CHECK}: definitions/{link} is not a regular file (mode 120000); \
+             a document write changes only regular files"
+        )]
+    );
+    assert_eq!(main_commit(&repo), base);
+}
+
+#[test]
+fn a_rename_into_the_folder_is_refused_for_the_path_it_removes() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let stray = "tasks/report/documents/old.md";
+    let base = {
+        let copy = new_copy(&repo, "amber-otter-0001", &author());
+        write_definition(&copy, stray, "old\n");
+        landed(land(&repo, &copy, &author()))
+    };
+    let copy = new_copy(&repo, "calm-heron-0002", &author());
+    let definitions = copy.path.join("definitions");
+    std::fs::create_dir_all(definitions.join("tasks/backfill/documents")).unwrap();
+    std::fs::rename(
+        definitions.join(stray),
+        definitions.join("tasks/backfill/documents/old.md"),
+    )
+    .unwrap();
+    repo.record_document_write(&copy.change_id, &backfill(), &CommitId(base.clone()))
+        .unwrap();
+
+    let reasons = refusals(land(&repo, &copy, &author()));
+    assert_eq!(
+        reasons,
+        vec![format!(
+            "{DOCUMENT_CONFINED_CHECK}: definitions/{stray} is outside \
+             definitions/tasks/backfill/documents/; a document write changes only that folder"
+        )]
+    );
+    assert_eq!(main_commit(&repo), base);
+}
+
+#[test]
+fn a_document_path_the_model_refuses_is_refused_by_document_confined() {
+    let write = write_at(&"a".repeat(40));
+    let path = "definitions/tasks/backfill/documents/.github/notes.md";
+    let outcome = crate::document_checks::confined_outcome(
+        &write,
+        [
+            (path, Some("100644")),
+            (NOTES_PATH, Some("100755")),
+            (NOTES_PATH, None),
+        ],
+    );
+    match outcome {
+        CheckOutcome::Fail { message, .. } => {
+            assert!(
+                message.contains(&format!("{path} is not a document path")),
+                "{message}"
+            );
+            assert!(!message.contains(NOTES_PATH), "{message}");
+        }
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+    let lossy = format!(
+        "definitions/tasks/backfill/documents/{}.md",
+        char::REPLACEMENT_CHARACTER
+    );
+    assert!(matches!(
+        crate::document_checks::confined_outcome(&write, [(lossy.as_str(), Some("100644"))]),
+        CheckOutcome::Fail { .. }
+    ));
+}
+
+#[test]
+fn a_base_outside_the_history_of_main_is_refused() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let main = land_notes(&repo, "amber-otter-0001", &notes_with(&[]));
+    let tree = run_git(&repo, &["rev-parse", "main^{tree}"]);
+    // A commit on top of main, which main does not hold.
+    let elsewhere = run_git(
+        &repo,
+        &[
+            "-c",
+            "user.name=test",
+            "-c",
+            "user.email=test@example.com",
+            "commit-tree",
+            tree.trim(),
+            "-p",
+            &main,
+            "-m",
+            "elsewhere",
+        ],
+    );
+    let outcome = block_on(unchanged_outcome(
+        repo.git().clone(),
+        repo.location().repository.clone(),
+        main,
+        elsewhere.trim().to_string(),
+        vec![NOTES_PATH.to_string()],
+    ));
+    assert!(
+        matches!(&outcome, CheckOutcome::Fail { message, .. }
+            if message.contains("is not in the history of main")),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn a_landing_without_squashing_refuses_a_document_write() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    repo.set_land_options(crate::LandOptions {
+        squash: false,
+        ..crate::LandOptions::default()
+    });
+    let base = main_commit(&repo);
+    let copy = new_copy(&repo, "amber-otter-0001", &author());
+    write_definition(&copy, NOTES, "notes\n");
+    repo.record_document_write(&copy.change_id, &backfill(), &CommitId(base.clone()))
+        .unwrap();
+
+    let reasons = refusals(land(&repo, &copy, &author()));
+    assert_eq!(
+        reasons,
+        vec![
+            "a document write lands only as a squashed commit, which carries its trailers, and \
+             this project lands without squashing"
+                .to_string()
+        ]
+    );
+    assert_eq!(main_commit(&repo), base);
+}
+
+#[test]
+fn a_landed_change_takes_no_document_write() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let base = main_commit(&repo);
+    let copy = new_copy(&repo, "amber-otter-0001", &author());
+    write_definition(&copy, NOTES, "notes\n");
+    landed(land(&repo, &copy, &author()));
+
+    let error = repo
+        .record_document_write(&copy.change_id, &backfill(), &CommitId(base))
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("is Landed"), "{error:#}");
+    assert_eq!(repo.document_write(&copy.change_id).unwrap(), None);
+}
+
+/// A state hook that writes a document write, as only the engine may.
+struct ForgesDocumentWrites;
+
+impl crate::StateApplyHook for ForgesDocumentWrites {
+    fn name(&self) -> &str {
+        "forger"
+    }
+
+    fn apply(
+        &self,
+        tx: &mut crate::StateTx,
+        _change: &crate::StateApplyChange,
+    ) -> anyhow::Result<()> {
+        tx.kv(crate::DOCUMENT_WRITES_NAMESPACE)
+            .put("amber-otter-0001", toml::Value::Boolean(true))
+    }
+}
+
+#[test]
+fn only_the_engine_writes_the_document_writes_and_never_from_a_hook() {
+    use crate::test_support::{location, writer};
+    let root = TempDir::new().unwrap();
+    let hooks = crate::StateApplyHooks::new();
+    hooks.register(Arc::new(ForgesDocumentWrites));
+    let hooked = writer(&location(&root), &hooks);
+
+    let direct = hooked
+        .transact(|tx| {
+            tx.kv(crate::DOCUMENT_WRITES_NAMESPACE)
+                .put("amber-otter-0001", toml::Value::Boolean(true))
+        })
+        .unwrap_err()
+        .to_string();
+    assert!(direct.contains("written only by the engine"), "{direct}");
+
+    let from_hook = hooked
+        .transact(|tx| tx.set_task("a", bongos_project_repo_model::TaskStateRecord::default()))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        from_hook.contains("document-writes namespace is the engine's, and forger wrote it"),
+        "{from_hook}"
+    );
+    let stored = hooked
+        .read(|read| {
+            read.kv(crate::DOCUMENT_WRITES_NAMESPACE)
+                .get("amber-otter-0001")
+        })
+        .unwrap();
+    assert_eq!(stored, None);
+}
