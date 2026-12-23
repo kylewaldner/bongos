@@ -520,6 +520,17 @@ pub fn register_project_repo_following(
         .map(|writer| writer.subscribe())
         .or(changes);
     loaded.repo().use_registered_checks(cx);
+    {
+        let source_of = loaded.clone();
+        let executor = cx.background_executor().clone();
+        loaded
+            .repo()
+            .add_live_source(Arc::new(crate::group_live::GroupLiveSource::lazy(move || {
+                crate::group_store::GroupStore::for_project(source_of.repo(), executor.clone())
+                    .ok()
+                    .map(Arc::new)
+            })));
+    }
     DefinitionWriters::register(
         Arc::new(RepoWriter {
             name: name.clone(),
