@@ -461,10 +461,24 @@ pub fn init_window(cx: &mut App) {
     });
 }
 
-/// Which kind of process this is: a window once [`init_window`] ran, else headless.
+/// Marks a process that runs a person's own command at a terminal.
+struct PersonCommandProcess;
+
+impl Global for PersonCommandProcess {}
+
+/// Marks this process as a person's own command at a terminal: it registers no signer and signs
+/// only its one statement through [`crate::person_command::acquire`]. Call once, at its start.
+pub fn init_person_command(cx: &mut App) {
+    cx.set_global(PersonCommandProcess);
+}
+
+/// Which kind of process this is: a window once [`init_window`] ran, a person's command once
+/// [`init_person_command`] ran, else headless.
 pub fn process_kind(cx: &App) -> ProcessKind {
     if cx.has_global::<WindowKeys>() {
         ProcessKind::Window
+    } else if cx.has_global::<PersonCommandProcess>() {
+        ProcessKind::PersonCommand
     } else {
         ProcessKind::Headless
     }

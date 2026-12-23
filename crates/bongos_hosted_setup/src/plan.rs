@@ -381,6 +381,47 @@ fn regenerate_digests(plan: &RegeneratePlan) -> Digests {
     digests
 }
 
+/// The files the statement's `plan_digest` is of, as a pairing request carries them: target,
+/// path, content digest, and whether the file is new (shown only; an unchanged or edited file a
+/// set up still hands to its apply reads as changed).
+fn plan_files_json(
+    digests: &Digests,
+    listing: &SetupListing,
+    regenerate: Option<&RegeneratePlan>,
+) -> Value {
+    let changes: Vec<bool> = match regenerate {
+        None => listing
+            .writes
+            .iter()
+            .map(|write| matches!(write.change, ListedChange::New))
+            .collect(),
+        Some(plan) => plan
+            .files
+            .iter()
+            .filter_map(|file| match (file.change, &file.generated) {
+                (FileChange::Create, Some(_)) => Some(true),
+                (FileChange::Replace, Some(_)) => Some(false),
+                _ => None,
+            })
+            .collect(),
+    };
+    Value::Array(
+        digests
+            .written
+            .iter()
+            .zip(changes)
+            .map(|((target, path, digest), new)| {
+                json!({
+                    "target": target,
+                    "path": path,
+                    "content_digest": digest,
+                    "change": if new { "new" } else { "changed" },
+                })
+            })
+            .collect(),
+    )
+}
+
 fn file_name(path: &str) -> &str {
     path.rsplit('/').next().unwrap_or(path)
 }
@@ -486,6 +527,7 @@ pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal
         "listing": listing_json(&listing),
         "failing_requirements": serde_json::to_value(&failing).unwrap_or(Value::Null),
         "pending_steps": pending,
+        "plan_files": plan_files_json(&digests, &listing, regenerate.as_ref()),
         "statement": statement_json(&statement),
     });
     scrub_value(&scrub, &mut document);

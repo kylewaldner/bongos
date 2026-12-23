@@ -20,7 +20,8 @@
 //! format of the project socket, never the app.
 //!
 //! Exit codes: 0 done; 1 refused (message on stderr); 2 usage or project not found; 3 the host
-//! could not start (its log path is printed); 4 protocol or version mismatch.
+//! could not start (its log path is printed); 4 protocol or version mismatch; 5 the headless set up
+//! words ([`hosted_setup_cli`]) are done but a step is pending.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -35,6 +36,8 @@ mod github_branch;
 mod github_dispatch;
 #[path = "github_job.rs"]
 mod github_job;
+#[path = "hosted_setup_cli.rs"]
+mod hosted_setup_cli;
 
 /// The first words that make `bongos` run this module instead of opening paths.
 pub const WORDS: [&str; 11] = [
@@ -85,6 +88,9 @@ pub const EXIT_REFUSED: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
 pub const EXIT_HOST_START: i32 = 3;
 pub const EXIT_PROTOCOL: i32 = 4;
+/// The headless set up words are done but a step is pending (a pull request to merge, a verify
+/// to answer).
+pub const EXIT_PENDING: i32 = 5;
 
 /// Whether `first` (the argument after the program name) is one of the words of this module.
 pub fn is_lanes_word(first: Option<&str>) -> bool {
@@ -244,6 +250,38 @@ enum GithubWord {
         /// The id of the run.
         run: String,
     },
+    /// Set up the hosted workflows without a window (also written `set up`), after a proof of a
+    /// person.
+    SetUp {
+        /// Do not ask before writing; the proof of a person is still acquired.
+        #[arg(long)]
+        yes: bool,
+        /// Print what would be written and stop.
+        #[arg(long)]
+        dry_run: bool,
+        /// Dispatch the verify and return without waiting for it.
+        #[arg(long)]
+        no_wait: bool,
+    },
+    /// Regenerate the hosted workflow files without a window, after a proof of a person.
+    Regenerate {
+        /// Do not ask before writing; the proof of a person is still acquired.
+        #[arg(long)]
+        yes: bool,
+        /// Print what would be written and stop.
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Turn a switch of the hosted settings on or off without a window, after a proof of a person.
+    Switch {
+        /// The switch.
+        name: String,
+        #[arg(value_enum)]
+        value: OnOff,
+        /// Do not ask before writing; the proof of a person is still acquired.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 impl GithubWord {
@@ -291,6 +329,10 @@ impl GithubWord {
                 ),
                 GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
                 GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
+                // Taken by `hosted_setup_cli` before any read mode is named from this.
+                GithubWord::SetUp { .. }
+                | GithubWord::Regenerate { .. }
+                | GithubWord::Switch { .. } => ("hosted-setup", Vec::new()),
                 GithubWord::Branch {
                     request,
                     round,
@@ -602,6 +644,24 @@ pub struct ReadOutput {
     pub stderr: String,
 }
 
+/// A proof of a person a person's command acquired for a plan's statement.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonProof {
+    /// The signed proof line the apply reads from its standard input.
+    pub line: String,
+    /// The line that says how the proof was acquired (`proof: ...`).
+    pub mode: String,
+}
+
+/// Why a person's command has no proof of a person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProofFailure {
+    /// The proof's process answered with a refusal, with its text.
+    Refused(String),
+    /// The proof's process did not start, with why.
+    NotStarted(String),
+}
+
 /// Everything the commands need from the machine.
 pub trait Env {
     /// `lanes.enabled` of the user settings.
@@ -670,6 +730,48 @@ pub trait Env {
     fn wait_writer_gone(&self, project: &ProjectRef, limit: std::time::Duration) -> bool {
         let _ = limit;
         self.writer(project).is_none()
+    }
+    /// `github_lanes.setup.headless` of the user settings; off unless the settings turn it on.
+    fn github_setup_headless(&self) -> bool {
+        hosted_setup_cli::HEADLESS_DEFAULT
+    }
+    /// Asks the person `question` and returns the line answered; `None` when nobody can answer.
+    fn ask(&self, question: &str) -> Option<String> {
+        let _ = question;
+        None
+    }
+    /// [`Env::read_mode`] with `input` written to the mode's standard input.
+    fn read_mode_input(
+        &self,
+        project: &ProjectRef,
+        args: &[String],
+        input: &str,
+    ) -> Result<ReadOutput, String> {
+        let _ = (project, args, input);
+        Err("this program cannot hand a proof line to the read mode".to_string())
+    }
+    /// Acquires the proof of a person for the statement of `plan` (the document of a
+    /// `hosted-setup` plan) in a person's command: this machine's keyring, or pairing at the
+    /// terminal. Writes nothing.
+    fn person_proof(
+        &self,
+        project: &ProjectRef,
+        plan: &Value,
+    ) -> Result<PersonProof, ProofFailure> {
+        let _ = (project, plan);
+        Err(ProofFailure::Refused(
+            "Refused: no proof of a person (this program cannot acquire one).".to_string(),
+        ))
+    }
+    /// Prints `text` on standard output now, before the command ends; whether it did. What it did
+    /// not print stays in the command's [`Outcome`].
+    fn show(&self, text: &str) -> bool {
+        let _ = text;
+        false
+    }
+    /// The value of the environment variable `name`.
+    fn var(&self, name: &str) -> Option<String> {
+        std::env::var(name).ok()
     }
 }
 
@@ -747,7 +849,7 @@ fn hoist_project(args: &[String]) -> Vec<String> {
 
 /// Runs the command `args` (the arguments after the program name) and says what it printed.
 pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
-    let args = hoist_project(args);
+    let args = hosted_setup_cli::spell_set_up(&hoist_project(args));
     let parsed = match LanesCli::try_parse_from(
         std::iter::once("bongos".to_string()).chain(args.iter().cloned()),
     ) {
@@ -793,7 +895,12 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         .as_ref()
         .ok()
         .and_then(|project| env.runner_settings(project));
-    if let Some(text) = setting_off(&parsed.word, env, runner.as_ref()) {
+    if let Some(text) =
+        setting_off(&parsed.word, env, runner.as_ref()).or_else(|| match &parsed.word {
+            Word::Github { verb } => hosted_setup_cli::setting_off(verb, env, runner.as_ref()),
+            _ => None,
+        })
+    {
         return Outcome::fail(EXIT_REFUSED, text);
     }
     let project = match project {
@@ -814,11 +921,19 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             | GithubWord::VerifyJob { .. }
             | GithubWord::Finish { .. }
             | GithubWord::Branch { .. }
-            | GithubWord::Evidence { .. },
+            | GithubWord::Evidence { .. }
+            | GithubWord::SetUp { .. }
+            | GithubWord::Regenerate { .. }
+            | GithubWord::Switch { .. },
     } = &parsed.word
         && env.checkout_under_github(&project) == Some(false)
     {
         return Outcome::fail(EXIT_REFUSED, bongos_hosted::github_words::AUTHORITY_REFUSAL);
+    }
+    if let Word::Github { verb } = &parsed.word
+        && let Some(outcome) = hosted_setup_cli::run(&project, verb, env)
+    {
+        return outcome;
     }
     if let Word::Github {
         verb: GithubWord::Job { kind, firing },
@@ -2206,8 +2321,9 @@ pub(crate) mod real {
     use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR};
 
     use super::{
-        ANSWER_TIMEOUT, CheckoutInfo, Env, GITHUB_LANES_DEFAULT, MOVING_REFUSAL, ProjectRef,
-        ReadOutput, RequestError, Session, StartFailure, WriterInfo, answer_timeout,
+        ANSWER_TIMEOUT, CheckoutInfo, Env, GITHUB_LANES_DEFAULT, MOVING_REFUSAL, PersonProof,
+        ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure, WriterInfo,
+        answer_timeout,
     };
 
     const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -2505,6 +2621,100 @@ pub(crate) mod real {
                 stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
                 stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
             })
+        }
+
+        fn github_setup_headless(&self) -> bool {
+            user_settings()["github_lanes"]["setup"]["headless"]
+                .as_bool()
+                .unwrap_or(super::hosted_setup_cli::HEADLESS_DEFAULT)
+        }
+
+        fn show(&self, text: &str) -> bool {
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(text.as_bytes())
+                .and_then(|()| stdout.flush())
+                .is_ok()
+        }
+
+        fn ask(&self, question: &str) -> Option<String> {
+            eprint!("{question}");
+            std::io::stderr().flush().ok();
+            let mut answer = String::new();
+            match std::io::stdin().read_line(&mut answer) {
+                Ok(0) | Err(_) => None,
+                Ok(_) => Some(answer),
+            }
+        }
+
+        // As `read_mode`, with the proof line on the mode's standard input, never an argument.
+        #[allow(clippy::disallowed_methods)]
+        fn read_mode_input(
+            &self,
+            project: &ProjectRef,
+            args: &[String],
+            input: &str,
+        ) -> Result<ReadOutput, String> {
+            let running =
+                |error: std::io::Error| format!("running {}: {error}", self.program.display());
+            let mut child = std::process::Command::new(&self.program)
+                .arg("--engine-host")
+                .arg(&project.id)
+                .arg("--read")
+                .args(args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .map_err(running)?;
+            // Dropped once written, so the mode reads the line and then the end of its input.
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(input.as_bytes()).map_err(running)?;
+            }
+            let output = child.wait_with_output().map_err(running)?;
+            Ok(ReadOutput {
+                code: output.status.code().unwrap_or(1),
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            })
+        }
+
+        // The person's terminal stays the child's standard input and error: pairing reads and
+        // prints there. Its standard output is the answer.
+        #[allow(clippy::disallowed_methods)]
+        fn person_proof(
+            &self,
+            _project: &ProjectRef,
+            plan: &Value,
+        ) -> Result<PersonProof, ProofFailure> {
+            let output = std::process::Command::new(&self.program)
+                .arg("--person-proof")
+                .arg(plan.to_string())
+                .stdin(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .stdout(Stdio::piped())
+                .output()
+                .map_err(|error| {
+                    ProofFailure::NotStarted(format!("running {}: {error}", self.program.display()))
+                })?;
+            let answer: Value = serde_json::from_slice(&output.stdout).map_err(|_| {
+                ProofFailure::Refused(
+                    "Refused: no proof of a person (the proof's process gave no answer)."
+                        .to_string(),
+                )
+            })?;
+            match (answer["line"].as_str(), answer["mode"].as_str()) {
+                (Some(line), Some(mode)) if output.status.success() => Ok(PersonProof {
+                    line: line.to_string(),
+                    mode: mode.to_string(),
+                }),
+                _ => Err(ProofFailure::Refused(
+                    answer["refused"]
+                        .as_str()
+                        .unwrap_or("Refused: no proof of a person.")
+                        .to_string(),
+                )),
+            }
         }
     }
 

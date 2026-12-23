@@ -23,7 +23,8 @@ use std::fmt;
 
 use bongos_approvals_model::{
     ProofMethod, ProofPolicy, ProofRefusal, ProtectedChangeStatement, SignedProtectedChange,
-    TrustedApprovers, WeakerRule, sign_protected_change_with, verify_person_proof,
+    TrustedApprovers, WeakerRule, inside_job_text, job_run, sign_protected_change_with,
+    verify_person_proof,
 };
 use bongos_project_repo::ApprovalPolicy;
 use chrono::{DateTime, Utc};
@@ -31,25 +32,7 @@ use futures::future::BoxFuture;
 
 use crate::keys::ApprovalKeyStore;
 
-/// The run markers the engine gives its processes: agent steps (`BONGOS_RUN_ID`,
-/// `BONGOS_RUN_NODE`, `BONGOS_TASK_ID`), lane programs (`BONGOS_LANE`, `BONGOS_LANE_KIND`), hooks
-/// (`BONGOS_HOOK`, `BONGOS_JOB_RUN`, `BONGOS_TASK`) and chats (`BONGOS_CHAT_ID`,
-/// `BONGOS_CHAT_AGENT`).
-pub const RUN_MARKERS: [&str; 10] = [
-    "BONGOS_RUN_ID",
-    "BONGOS_RUN_NODE",
-    "BONGOS_TASK_ID",
-    "BONGOS_LANE",
-    "BONGOS_LANE_KIND",
-    "BONGOS_HOOK",
-    "BONGOS_JOB_RUN",
-    "BONGOS_TASK",
-    "BONGOS_CHAT_ID",
-    "BONGOS_CHAT_AGENT",
-];
-
-/// The markers whose value names the run, in the order they are preferred.
-const RUN_ID_MARKERS: [&str; 3] = ["BONGOS_RUN_ID", "BONGOS_JOB_RUN", "BONGOS_CHAT_ID"];
+pub use bongos_approvals_model::RUN_MARKERS;
 
 /// How a proof was acquired, and so the line printed before anything is written.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -176,10 +159,7 @@ pub enum PersonCommandRefusal {
 impl fmt::Display for PersonCommandRefusal {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            PersonCommandRefusal::InsideJob { run } => write!(
-                f,
-                "Refused: this command runs inside a bongos job (run {run}); a job is never the person."
-            ),
+            PersonCommandRefusal::InsideJob { run } => f.write_str(&inside_job_text(run)),
             PersonCommandRefusal::KeyringNotUnlocked => write!(
                 f,
                 "Refused: no proof of a person (keyring key not unlocked; terminal and socket access are not proof)."
@@ -232,17 +212,10 @@ impl From<ProofRefusal> for PersonCommandRefusal {
 /// Refuses when `env` (the process environment) carries any of [`RUN_MARKERS`]. Defense in depth
 /// only: an unconfined process can drop its variables.
 pub fn job_context(env: &HashMap<String, String>) -> Result<(), PersonCommandRefusal> {
-    let Some(marker) = RUN_MARKERS.iter().find(|name| env.contains_key(**name)) else {
-        return Ok(());
-    };
-    let run = RUN_ID_MARKERS
-        .iter()
-        .chain(RUN_MARKERS.iter())
-        .filter_map(|name| env.get(*name))
-        .map(|value| value.trim())
-        .find(|value| !value.is_empty())
-        .map_or_else(|| marker.to_string(), str::to_string);
-    Err(PersonCommandRefusal::InsideJob { run })
+    match job_run(&|name| env.get(name).cloned()) {
+        Some(run) => Err(PersonCommandRefusal::InsideJob { run }),
+        None => Ok(()),
+    }
 }
 
 /// The proof policy of a project's `[approval]` settings with agents confined or not. The

@@ -13,6 +13,7 @@ mod landed;
 mod pairing;
 mod person_proof;
 mod promise;
+mod run_markers;
 mod signer;
 mod statement;
 mod verify;
@@ -47,6 +48,7 @@ pub use person_proof::{
     plan_switch_digest, sign_protected_change_with, verify_person_proof,
 };
 pub use promise::{Platform, promise};
+pub use run_markers::{RUN_MARKERS, inside_job_text, job_run};
 pub use signer::{ApprovalSigner, SignError};
 pub use statement::{ApprovalStatement, Basis, LineError, Method, SignedApproval};
 pub use verify::{Expected, RowState, UnverifiedReason, WeakerReason, verify, verify_line};
