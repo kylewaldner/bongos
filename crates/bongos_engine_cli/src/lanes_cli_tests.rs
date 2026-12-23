@@ -1955,6 +1955,31 @@ fn wait_explain_prints_the_text_or_the_json() {
     assert_eq!(fake.sent(), [sent.clone(), sent]);
 }
 
+// `bongos checks flaky` sends the verb and the project to the writer and prints its message as it
+// is; `--json` asks for the document. The word needs no lanes switch: the writer says when the
+// registry is off.
+#[test]
+fn checks_flaky_asks_the_writer_for_the_text_or_the_json() {
+    let fake = Fake::new()
+        .with_writer(host_writer())
+        .replying(|_| Ok(json!({ "message": "check\tkey\nunit\ta" })));
+    let text = fake.run("checks flaky");
+    assert_eq!(text.code, EXIT_DONE, "{text:?}");
+    assert_eq!(text.stdout, "check\tkey\nunit\ta\n");
+    let structured = fake.run("checks flaky --json");
+    assert_eq!(structured.code, EXIT_DONE, "{structured:?}");
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 2);
+    for (request, as_json) in sent.iter().zip([false, true]) {
+        let payload = &request["extension"]["payload"];
+        assert_eq!(request["extension"]["namespace"], "checks");
+        assert_eq!(payload["verb"], "flaky");
+        assert_eq!(payload["json"], as_json);
+        assert!(payload["project"].is_string(), "{payload}");
+    }
+    assert_eq!(fake.run("checks nonsense").code, EXIT_USAGE);
+}
+
 #[cfg(unix)]
 #[test]
 fn the_projects_include_the_engines_started_from_a_checkout() {

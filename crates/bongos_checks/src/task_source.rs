@@ -82,6 +82,12 @@ pub trait TaskSource: 'static {
         let _ = (project_id, cx);
         None
     }
+
+    /// Every open project repository. None by default.
+    fn projects(&self, cx: &App) -> Vec<ProjectRepo> {
+        let _ = cx;
+        Vec::new()
+    }
 }
 
 /// [`TaskSource`] over the Work tree and the open project repositories.
@@ -152,6 +158,17 @@ impl TaskSource for WorkTaskSource {
             .into_iter()
             .map(|loaded| loaded.repo().clone())
             .find(|repo| repo.location().id == project_id)
+    }
+
+    fn projects(&self, cx: &App) -> Vec<ProjectRepo> {
+        cx.try_global::<bongos_work::project_repos::OpenProjectRepos>()
+            .map(|open| {
+                open.list()
+                    .into_iter()
+                    .map(|loaded| loaded.repo().clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
