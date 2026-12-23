@@ -30,7 +30,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use bongos_checks_model::evidence::{EvidenceRecord, Params, Scope, StartedBy, TreeKind};
+use bongos_checks_model::decl::CheckDecl;
+use bongos_checks_model::evidence::{
+    EvidenceRecord, Params, Scope, StartedBy, TreeKind, cleared_fail,
+};
 use bongos_checks_model::section::Live;
 use bongos_checks_model::verdict::Verdict;
 use bongos_workflow::runtime::Finish;
@@ -621,7 +624,24 @@ impl Worker {
                     .ok()
             })
             .unwrap_or_default();
-        let result = node_result(&job.results, &records);
+        let decls: Vec<CheckDecl> = job
+            .task_id
+            .as_deref()
+            .and_then(|task_id| {
+                self.engine
+                    .read_with(cx, |engine, cx| engine.task(task_id, cx))
+                    .ok()
+                    .flatten()
+            })
+            .map(|task| {
+                task.set
+                    .judged()
+                    .iter()
+                    .map(|row| row.decl.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let result = node_result(&job.results, &records, &decls);
         self.report(&job, Ok(result));
     }
 
@@ -677,8 +697,25 @@ fn no_verdict(summary: &str) -> Outcome {
 /// `fail` when any check failed, else `no_verdict` when any had none (or none ran), else `pass`.
 /// `failing` names the checks that did not pass, `evidence` the records, and `summary` says why
 /// there was no verdict, or how many checks passed.
-pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value {
-    let failed = results.iter().any(|result| result.verdict == Verdict::Fail);
+pub fn node_result(
+    results: &[CheckResult],
+    records: &[EvidenceRecord],
+    decls: &[CheckDecl],
+) -> Value {
+    // A failed result whose record's failures were all cleared as registered flakes is satisfied.
+    let cleared = |result: &CheckResult| {
+        result.verdict == Verdict::Fail
+            && result
+                .record_id
+                .as_deref()
+                .and_then(|id| records.iter().find(|record| record.id == id))
+                .zip(decls.iter().find(|decl| decl.name == result.check))
+                .is_some_and(|(record, decl)| cleared_fail(decl, record))
+    };
+    let satisfied = |result: &CheckResult| result.verdict.is_pass() || cleared(result);
+    let failed = results
+        .iter()
+        .any(|result| result.verdict == Verdict::Fail && !cleared(result));
     let first_no_verdict = results.iter().find_map(|result| match &result.verdict {
         Verdict::NoVerdict(reason) => Some((result.check.as_str(), reason.text())),
         _ => None,
@@ -691,7 +728,7 @@ pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value
         "pass"
     };
     let mut failing: Vec<&str> = Vec::new();
-    for result in results.iter().filter(|result| !result.verdict.is_pass()) {
+    for result in results.iter().filter(|result| !satisfied(result)) {
         if !failing.contains(&result.check.as_str()) {
             failing.push(&result.check);
         }
@@ -719,11 +756,21 @@ pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value
         ("no_verdict", Some((_, reason))) => reason,
         ("no_verdict", None) => "no check ran".to_string(),
         _ => {
-            let passed = results
-                .iter()
-                .filter(|result| result.verdict.is_pass())
-                .count();
-            format!("{passed} of {} checks passed", results.len())
+            let passed = results.iter().filter(|result| satisfied(result)).count();
+            let mut summary = format!("{passed} of {} checks passed", results.len());
+            let mut notes: Vec<String> = Vec::new();
+            for result in results.iter().filter(|result| cleared(result)) {
+                let note = results_record(records, result)
+                    .and_then(|record| record.flaky.as_ref().map(|outcome| outcome.note()))
+                    .unwrap_or_default();
+                if !note.is_empty() && !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+            if !notes.is_empty() {
+                summary = format!("{summary} ({})", notes.join("; "));
+            }
+            summary
         }
     };
     json!({
@@ -733,6 +780,14 @@ pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value
         "evidence": evidence,
         "summary": summary,
     })
+}
+
+fn results_record<'a>(
+    records: &'a [EvidenceRecord],
+    result: &CheckResult,
+) -> Option<&'a EvidenceRecord> {
+    let id = result.record_id.as_deref()?;
+    records.iter().find(|record| record.id == id)
 }
 
 /// The flaky note of `check`: that of its latest record whose reruns cleared its failing tests.
