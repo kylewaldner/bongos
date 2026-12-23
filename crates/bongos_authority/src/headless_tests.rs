@@ -6,22 +6,23 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use bongos_approvals_model::{
-    FixedApprovers, FixedKey, ProtectedChangeStatement, generate_pkcs8, key_id,
-    plan_handoff_digest, public_key, sign_protected_change_with,
+    FixedApprovers, FixedKey, ProofPolicy, ProtectedChangeStatement, WeakerRule, generate_pkcs8,
+    key_id, plan_handoff_digest, public_key, sign_protected_change_with, verify_person_proof,
 };
-use bongos_project_repo::{Identity, PushFailure};
+use bongos_project_repo::{ApprovalBasis, ChangeFilter, ChangeState, Identity, PushFailure};
 use bongos_project_repo_model::authority::{GITHUB, LOCAL, RecordKey};
+use bongos_work_model::commands::Context as WorkContext;
 use gpui::TestAppContext;
 use serde_json::Value;
 
-use crate::commands::Direction;
+use crate::commands::{Direction, Handoffs as _, RealHandoffs};
 use crate::handoff::HandoffConfig;
 use crate::handoff_tests::{Local, Remote, seed_main};
 use crate::handoff_to_local_tests::open_github;
 use crate::headless::{
     LoadTrust, NO_STATEMENT, Outstanding, StatementRequest, StatementSlots, Trust, run, statement,
 };
-use crate::landing_tests::{TestTimer, fixture_definitions};
+use crate::landing_tests::{TestTimer, fixture_definitions, now};
 use bongos_approvals_model::ProofMethod;
 
 const PROJECT: &str = "project-1";
@@ -438,6 +439,16 @@ impl World {
         let remote = Remote::new();
         seed_main_paired(&remote, &Keys::id(&keys.person)).await;
         let local = Local::open(&remote, "engine-a").await;
+        // As in the engine host: the approvals of the machine's chain, the project's pinned
+        // root, and no approval signer (the host never holds a person's key).
+        local
+            .repo
+            .set_approval_verifiers(Arc::new(keys.trusted.clone()));
+        local
+            .repo
+            .pin_approval_root_for_test(&keys.root_id)
+            .unwrap();
+        local.repo.set_approval_signer(None);
         let slots = slots_of(&local);
         World {
             remote,
@@ -557,6 +568,88 @@ async fn a_verified_line_hands_over_to_github(cx: &mut TestAppContext) {
     assert_eq!(authority.remote, Some(world.remote.url()));
     assert_eq!(world.remote.lock_holder(), None);
     assert_eq!(world.slots.outstanding_count(), 0);
+}
+
+// The engine host registers no approval signer: with none, a verified line still lands the
+// definitions change, whose land approval is the proof's approver's and carries the line itself
+// as its signature; the landing check counted it as a weaker (paired) approval.
+#[gpui::test]
+async fn a_verified_line_lands_with_no_approval_signer(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    world.local.repo.set_approval_signer(None);
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    let line = sign(&world.keys.person, &kept.statement);
+
+    let answer = world.run(LOCAL, 1, &line, cx).await.unwrap();
+
+    assert_eq!(answer["handed_over"], Value::Bool(true));
+    let landed = answer["landed"].as_str().unwrap();
+    assert_eq!(world.remote.main().as_deref(), Some(landed));
+    let authority = world.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (GITHUB, 1));
+    let landed_changes = world
+        .local
+        .repo
+        .changes(&ChangeFilter {
+            state: Some(ChangeState::Landed),
+            ..ChangeFilter::default()
+        })
+        .unwrap();
+    let [change] = landed_changes.as_slice() else {
+        panic!("one landed change: {landed_changes:?}");
+    };
+    let rows = world.local.repo.approvals(&change.change_id).unwrap();
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
+    assert_eq!(rows[0].name, "alice");
+    assert_eq!(rows[0].signed.as_deref(), Some(line.as_str()));
+    assert_eq!(change.author.name, "alice");
+}
+
+// A land approval whose proof line is of another hand-over (another remote) counts for nothing:
+// the landing check binds the line to the change it approves.
+#[gpui::test]
+async fn a_proof_of_another_hand_over_does_not_land(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let main = world.remote.main();
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    let other = sign(
+        &world.keys.person,
+        &ProtectedChangeStatement {
+            plan_digest: plan_handoff_digest("to-github", 1, "https://example.invalid/other.git"),
+            ..kept.statement.clone()
+        },
+    );
+    // The person is proven by the statement's own line; the definitions change is then landed
+    // with `other`.
+    let verified = verify_person_proof(
+        &sign(&world.keys.person, &kept.statement),
+        &kept.statement,
+        &world.keys.trusted,
+        Some(&world.keys.root_id),
+        &ProofPolicy {
+            weaker: WeakerRule::Count,
+            require_confined_agents: true,
+            paired_key_ids: vec![Keys::id(&world.keys.person)],
+            agents_confined: false,
+        },
+        now(),
+    )
+    .unwrap();
+    let handoffs = RealHandoffs::new(world.config(cx), LOCAL.to_string(), now(), None)
+        .with_proof(WorkContext::proven(verified), other);
+
+    let error = handoffs.hand_over(false).await.unwrap_err();
+
+    assert!(
+        format!("{error:#}").contains("the hand-over proof does not approve change"),
+        "{error:#}"
+    );
+    assert_eq!(world.remote.main(), main);
+    let authority = world.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (LOCAL, 0));
 }
 
 // (2) A line is used once: run again, it finds no statement and asks for a new one; a new

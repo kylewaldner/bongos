@@ -437,6 +437,7 @@ pub(crate) fn person(dry_run: bool) -> HandoffRequest {
         ctx: WorkContext::at_keyboard(PersonAtKeyboard::for_test()),
         now: now(),
         dry_run,
+        proof_line: None,
     }
 }
 

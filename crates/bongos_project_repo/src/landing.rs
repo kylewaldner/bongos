@@ -756,6 +756,37 @@ impl ProjectRepo {
         self.land_person_grant(change_id, request, grant, now).await
     }
 
+    /// [`Self::land_handoff_as_person`] by the person `ctx` holds, proven by `line`: the
+    /// protected-change proof of this hand-over they signed elsewhere (by pairing), which the
+    /// caller verified. Nothing is signed here, so a process with no approval signer (the
+    /// headless engine host) lands it: the land approval carries the line, which is checked
+    /// against the change before it is written and again by the landing check
+    /// ([`Self::handoff_proof_state`]). Refused while another process holds the writer.
+    pub async fn land_handoff_with_proof(
+        &self,
+        change_id: &str,
+        request: LandRequest,
+        mut ctx: WorkContext,
+        line: String,
+        now: DateTime<Utc>,
+    ) -> Result<LandingResult> {
+        let row = self
+            .change(change_id)?
+            .ok_or_else(|| anyhow!("there is no change {change_id}"))?;
+        if !self.is_handoff_change(&row).await? {
+            bail!(NOT_A_HANDOFF_CHANGE);
+        }
+        let grant = PersonGrant::from_context(&mut ctx)
+            .ok_or_else(|| anyhow!(NEEDS_A_WINDOW))?
+            .with_handoff_proof(line);
+        if self.works_through_host() {
+            bail!(
+                "a hand-over proven by a proof line lands only in the process that holds the writer"
+            );
+        }
+        self.land_person_grant(change_id, request, grant, now).await
+    }
+
     async fn land_person_grant(
         &self,
         change_id: &str,

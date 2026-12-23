@@ -203,6 +203,14 @@ impl ProjectRepo {
         self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))
     }
 
+    /// Pins `root_key_id` as this project's approvers root, as its first landing that recorded
+    /// verified approval evidence would.
+    #[cfg(feature = "test-support")]
+    pub fn pin_approval_root_for_test(&self, root_key_id: &str) -> anyhow::Result<()> {
+        let writer = self.writer_or_error()?;
+        writer.transact(|tx| tx.set_meta(APPROVAL_ROOT_KEY_ID_KEY, root_key_id))
+    }
+
     /// Makes this project's approvals use `signer` instead of the process's (`None`: no signer).
     pub fn set_approval_signer(&self, signer: Option<Arc<dyn ApprovalSigner>>) {
         self.engine.integrity.lock().signer = Some(signer);

@@ -134,6 +134,9 @@ pub struct RealHandoffs {
     now: DateTime<Utc>,
     /// The person who pressed the key; a real run lands the change as them, once.
     person: Mutex<Option<PersonAtKeyboard>>,
+    /// The person a verified hand-over proof proves and the proof's line, when the person signed
+    /// it elsewhere: a real run lands as them, with the line, once ([`Self::with_proof`]).
+    proof: Mutex<Option<(WorkContext, String)>>,
 }
 
 impl RealHandoffs {
@@ -148,7 +151,17 @@ impl RealHandoffs {
             system,
             now,
             person: Mutex::new(person),
+            proof: Mutex::new(None),
         }
+    }
+
+    /// The same handoffs, whose person is `ctx` ([`WorkContext::proven`]), proven by the
+    /// verified hand-over proof `line` they signed elsewhere: the definitions change lands with
+    /// that line, so this process needs no approval signer. It is used before a person given to
+    /// [`Self::new`].
+    pub fn with_proof(self, ctx: WorkContext, line: String) -> Self {
+        *self.proof.lock() = Some((ctx, line));
+        self
     }
 }
 
@@ -161,12 +174,20 @@ impl Handoffs for RealHandoffs {
         let config = self.config.clone();
         let direction = Direction::from_system(&self.system);
         // A dry run leaves the person for the confirmed run that follows it.
-        let ctx = if dry_run {
-            Ok(WorkContext::new("bongos", bongos_work_model::now()))
+        let (ctx, proof_line) = if dry_run {
+            (
+                Ok(WorkContext::new("bongos", bongos_work_model::now())),
+                None,
+            )
+        } else if let Some((ctx, line)) = self.proof.lock().take() {
+            (Ok(ctx), Some(line))
         } else {
             match self.person.lock().take() {
-                Some(person) => Ok(WorkContext::at_keyboard(person)),
-                None => Err(anyhow::anyhow!("no person at the keyboard to hand over as")),
+                Some(person) => (Ok(WorkContext::at_keyboard(person)), None),
+                None => (
+                    Err(anyhow::anyhow!("no person at the keyboard to hand over as")),
+                    None,
+                ),
             }
         };
         let now = self.now;
@@ -175,6 +196,7 @@ impl Handoffs for RealHandoffs {
                 ctx: ctx?,
                 now,
                 dry_run,
+                proof_line,
             };
             match direction {
                 Some(Direction::ToGithub) => {
