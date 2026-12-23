@@ -3,7 +3,9 @@
 //!
 //! [`group_candidates`] is pure: it reads only the [`PickGroup`] facts, the [`LaneTable`], the
 //! [`LanesState`] and the [`PickOptions`] it is given. Its result lists every candidate and every
-//! wait; it does not choose between them or split them by order.
+//! wait; it does not choose between them. Each candidate carries its [`GroupSlot`], whether it was
+//! requested and its group's rank key, and [`GroupPick::before_pick`] and
+//! [`GroupPick::after_pick`] give the two ordered lists the pick extension asks in turn.
 //!
 //! A group job runs on the group branch's tree ([`ExtensionTree::base`] is the group branch). Its
 //! eligibility is a leaf's, taken on the group's own id: the edges of the group and its ancestors
@@ -18,6 +20,7 @@ use serde::Serialize;
 
 use crate::graph::PickEdge;
 use crate::picker::{AssignedWork, ExtensionTree, PickOptions, area_conflict, lane_in_table};
+use crate::rank::RankKey;
 use crate::state::{LaneId, LaneState, LanesState, PinTarget, TaskId, WaitReason};
 use crate::table::{LaneKind, LaneTable};
 
@@ -99,6 +102,8 @@ pub struct PickGroup {
     pub active_run: Option<String>,
     pub work_kind: Option<String>,
     pub workflows: GroupWorkflows,
+    /// The group's rank key at the group's level; lower is better.
+    pub rank: RankKey,
 }
 
 /// Why a group job is not a candidate, beyond a leaf's eligibility.
@@ -134,9 +139,24 @@ pub struct GroupWaiting {
     pub reason: GroupWaitReason,
 }
 
+/// Where a group job sits against the picker's choice of a leaf.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GroupSlot {
+    /// Asked before the picker: it may take the lane ahead of every leaf.
+    BeforePick,
+    /// Asked after the picker: it only takes a lane the picker left free.
+    AfterPick,
+}
+
 /// A group job the lane could run.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GroupCandidate {
+    pub slot: GroupSlot,
+    /// The owner asked for the job (a finish request or an update request).
+    pub requested: bool,
+    /// The group's rank key; lower is better.
+    pub rank: RankKey,
     pub group: TaskId,
     pub job: GroupJob,
     pub workflow: String,
@@ -161,6 +181,46 @@ pub struct GroupPick {
     pub waits: Vec<GroupWaiting>,
 }
 
+impl GroupPick {
+    /// The candidates asked before the picker, best first: requested jobs, then the better group
+    /// rank, then the job (design, update, finish), then the group id. This is the contract for
+    /// the pick extension: the first of these that passes takes the lane before any leaf.
+    pub fn before_pick(&self) -> Vec<&GroupCandidate> {
+        self.in_slot(GroupSlot::BeforePick)
+    }
+
+    /// The candidates asked after the picker, in the same order as [`Self::before_pick`]. This is
+    /// the contract for the pick extension: they are asked only when the picker left the lane
+    /// free, so a threshold update never takes a lane a leaf could use.
+    pub fn after_pick(&self) -> Vec<&GroupCandidate> {
+        self.in_slot(GroupSlot::AfterPick)
+    }
+
+    fn in_slot(&self, slot: GroupSlot) -> Vec<&GroupCandidate> {
+        let mut list: Vec<&GroupCandidate> = self
+            .candidates
+            .iter()
+            .filter(|candidate| candidate.slot == slot)
+            .collect();
+        list.sort_by(|a, b| {
+            b.requested
+                .cmp(&a.requested)
+                .then_with(|| a.rank.cmp(&b.rank))
+                .then_with(|| a.job.cmp(&b.job))
+                .then_with(|| a.group.cmp(&b.group))
+        });
+        list
+    }
+}
+
+/// A due job of a group: its wait (or `Ok`), its slot and whether it was requested.
+struct DueJob {
+    job: GroupJob,
+    due: Result<(), GroupWaitReason>,
+    slot: GroupSlot,
+    requested: bool,
+}
+
 /// Every group job `lane` could run now, and why each other due job waits.
 pub fn group_candidates(
     groups: &[PickGroup],
@@ -180,10 +240,19 @@ pub fn group_candidates(
     };
     let mut pick = GroupPick::default();
     for group in groups {
-        for (job, due) in due_jobs(group) {
+        for DueJob {
+            job,
+            due,
+            slot,
+            requested,
+        } in due_jobs(group)
+        {
             let outcome = due.and_then(|()| checker.check(group, job));
             match outcome {
                 Ok(workflow) => pick.candidates.push(GroupCandidate {
+                    slot,
+                    requested,
+                    rank: group.rank.clone(),
                     group: group.id.clone(),
                     job,
                     work: AssignedWork::Extension {
@@ -228,7 +297,7 @@ pub fn updated_since_landing(group: &PickGroup) -> bool {
 
 /// The jobs of `group` that are due, each `Ok` or with the group rule that holds it. A job that is
 /// not due at all (a design for a group with children, an update nothing asks for) is left out.
-fn due_jobs(group: &PickGroup) -> Vec<(GroupJob, Result<(), GroupWaitReason>)> {
+fn due_jobs(group: &PickGroup) -> Vec<DueJob> {
     let wait = |wait: GroupWait| Err(GroupWaitReason::Group(wait));
     let finish_started = group.record.finish != Phase::NotRun;
     let mut jobs = Vec::new();
@@ -241,7 +310,12 @@ fn due_jobs(group: &PickGroup) -> Vec<(GroupJob, Result<(), GroupWaitReason>)> {
         } else {
             Ok(())
         };
-        jobs.push((GroupJob::Design, due));
+        jobs.push(DueJob {
+            job: GroupJob::Design,
+            due,
+            slot: GroupSlot::BeforePick,
+            requested: false,
+        });
     }
 
     let open_child = group.children.iter().find(|child| !child.finished);
@@ -253,7 +327,8 @@ fn due_jobs(group: &PickGroup) -> Vec<(GroupJob, Result<(), GroupWaitReason>)> {
             .behind
             .as_ref()
             .is_some_and(|behind| behind.count >= group.policy.behind);
-    if group.record.update.is_some() || behind || finish_due {
+    let update_requested = group.record.update.is_some();
+    if update_requested || behind || finish_due {
         let due = if finish_started {
             wait(GroupWait::FinishStarted)
         } else if group.landing_live {
@@ -261,7 +336,16 @@ fn due_jobs(group: &PickGroup) -> Vec<(GroupJob, Result<(), GroupWaitReason>)> {
         } else {
             Ok(())
         };
-        jobs.push((GroupJob::Update, due));
+        jobs.push(DueJob {
+            job: GroupJob::Update,
+            due,
+            slot: if update_requested || finish_due {
+                GroupSlot::BeforePick
+            } else {
+                GroupSlot::AfterPick
+            },
+            requested: update_requested,
+        });
     }
 
     if !group.children.is_empty() {
@@ -276,7 +360,12 @@ fn due_jobs(group: &PickGroup) -> Vec<(GroupJob, Result<(), GroupWaitReason>)> {
         } else {
             Ok(())
         };
-        jobs.push((GroupJob::Finish, due));
+        jobs.push(DueJob {
+            job: GroupJob::Finish,
+            due,
+            slot: GroupSlot::BeforePick,
+            requested: group.record.finish_requested,
+        });
     }
     jobs
 }
