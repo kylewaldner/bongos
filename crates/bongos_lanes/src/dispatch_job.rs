@@ -1243,7 +1243,7 @@ impl Dispatcher {
                 branch,
                 work,
                 succeeded: status == RunStatus::Succeeded,
-                guard: branch_sync::SnapshotGuard::default(),
+                guard: snapshot_guard_of(self.parts().engine.run_dir(run).as_deref()),
             },
         })
     }
@@ -1278,6 +1278,14 @@ impl Dispatcher {
         let interval = self.parts().host.snapshot_interval(cx);
         let gate = SnapshotGate::default();
         let task_id = task.0.clone();
+        // Read at each tick: the run's writes grow while it runs.
+        let run_dir = self.parts().engine.run_dir(&pending.job.run_id);
+        if run_dir.is_none() {
+            log::warn!(
+                "lanes: the run {} has no directory; its snapshots guard no documents",
+                pending.job.run_id
+            );
+        }
         let timer = cx.spawn({
             let gate = gate.clone();
             async move |cx| {
@@ -1288,11 +1296,19 @@ impl Dispatcher {
                     Some(((), executor))
                 });
                 cx.background_spawn(async move {
-                    branch_sync::snapshot_every(ticks, &gate, &target, &task_id, &work, |pushed| {
-                        if let Ok(commit) = pushed {
-                            log::info!("lanes: pushed the snapshot {commit} of {task_id}");
-                        }
-                    })
+                    branch_sync::snapshot_every(
+                        ticks,
+                        &gate,
+                        &target,
+                        &task_id,
+                        &work,
+                        || snapshot_guard_of(run_dir.as_deref()),
+                        |pushed| {
+                            if let Ok(commit) = pushed {
+                                log::info!("lanes: pushed the snapshot {commit} of {task_id}");
+                            }
+                        },
+                    )
                     .await;
                 })
                 .await;
@@ -1376,6 +1392,14 @@ struct GiveBack {
     /// The gate of the job's timed snapshots, closed before the last one.
     gate: Option<SnapshotGate>,
     ending: branch_sync::GiveBack,
+}
+
+/// What a snapshot of the work of the run whose record is in `run_dir` must not hold: its
+/// documents view and the documents it wrote. Empty for a run the engine knows no directory of.
+pub(crate) fn snapshot_guard_of(run_dir: Option<&std::path::Path>) -> branch_sync::SnapshotGuard {
+    run_dir
+        .map(bongos_workflow::documents_view::snapshot_guard)
+        .unwrap_or_default()
 }
 
 /// The primary tree of a job's `trees` and the run branch it was reset onto, to snapshot.

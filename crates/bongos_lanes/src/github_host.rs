@@ -780,30 +780,33 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
                     &["remote", "get-url", "origin"],
                 )
                 .await
-                .ok();
-            if let Some(url) = url
+                .ok()
                 .map(|url| url.trim().to_string())
-                .filter(|url| !url.is_empty())
-            {
-                let documents = bongos_hosted::documents_view::ProjectDocuments::new(
-                    paths::state_dir(),
-                    &url,
-                    token,
-                    &headless,
-                    &clones,
+                .filter(|url| !url.is_empty());
+            // With a project token, documents are never read from the local main instead. The
+            // git error is left out: it may name the remote with its credentials.
+            let Some(url) = url else {
+                anyhow::bail!(
+                    "the project repository at {} has no origin URL to read its documents from",
+                    repo.location().repository.display()
+                );
+            };
+            let documents = bongos_hosted::documents_view::ProjectDocuments::new(
+                paths::state_dir(),
+                &url,
+                token,
+                &headless,
+                &clones,
+            )
+            .map_err(|error| anyhow!("{error}"))?;
+            cx.update(|cx| {
+                bongos_workflow::project_writes::set_documents_source(
+                    Arc::new(
+                        bongos_workflow::documents_source::HostedDocumentsSource::new(documents),
+                    ),
+                    cx,
                 )
-                .map_err(|error| anyhow!("{error}"))?;
-                cx.update(|cx| {
-                    bongos_workflow::project_writes::set_documents_source(
-                        Arc::new(
-                            bongos_workflow::documents_source::HostedDocumentsSource::new(
-                                documents,
-                            ),
-                        ),
-                        cx,
-                    )
-                });
-            }
+            });
         }
         Ok(json!({
             "message": format!("prepared: {} code repositories", clones.len())
@@ -972,6 +975,8 @@ struct PushTarget {
     target: bongos_work_engine::branch_sync::SyncTarget,
     branch: String,
     work: Option<bongos_work_engine::branch_sync::RunWork>,
+    /// What the last snapshot of `work` must not hold: the job's documents view and writes.
+    guard: bongos_work_engine::branch_sync::SnapshotGuard,
 }
 
 /// The last run of a task as the give-back read it: what its stop facts are made of.
@@ -1207,7 +1212,7 @@ impl GiveBackSeams for HostGiveBack {
             branch: push.branch.clone(),
             work: push.work.clone(),
             succeeded: false,
-            guard: bongos_work_engine::branch_sync::SnapshotGuard::default(),
+            guard: push.guard.clone(),
         };
         // A last snapshot that fails is a failed push: the claim is not released after it.
         smol::block_on(bongos_work_engine::branch_sync::give_back_strict(
@@ -1476,6 +1481,12 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             })
             .into_iter()
             .collect();
+        // The run of the lane's own job: its record's directory holds its documents view.
+        let local_run: Option<String> = state
+            .lanes
+            .get(&lane)
+            .and_then(|record| record.job.as_ref())
+            .map(|job| job.run_id.clone());
         let mut tasks = local.clone();
         if let Ok(Some(held)) = &held {
             tasks.push(held.task.clone());
@@ -1510,16 +1521,26 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                 else {
                     continue;
                 };
-                let work = local
-                    .contains(task)
+                let is_local = local.contains(task);
+                let work = is_local
                     .then(|| crate::job_trees::job_work(&lane, cx))
                     .flatten();
+                let run_dir = local_run
+                    .as_deref()
+                    .filter(|_| is_local)
+                    .and_then(|run| {
+                        let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
+                        let dir = engine.lifecycle().run_dir(run)?.to_path_buf();
+                        Some(dir)
+                    });
+                let guard = crate::dispatch_job::snapshot_guard_of(run_dir.as_deref());
                 targets.insert(
                     task.clone(),
                     PushTarget {
                         target,
                         branch,
                         work,
+                        guard,
                     },
                 );
             }

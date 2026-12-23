@@ -455,21 +455,45 @@ pub struct SnapshotGuard {
 /// The prefix of the repository paths of task documents.
 const TASK_DOCUMENTS_PREFIX: &str = "definitions/tasks/";
 
+/// `path` as a tree path: no `.` or empty segment (so no leading `./`, no `//`).
+fn tree_path(path: &str) -> String {
+    path.split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 impl SnapshotGuard {
+    /// The guard of a run's view directory and the repository paths it wrote, each a tree path.
+    pub fn new(view_dir: Option<PathBuf>, written: impl IntoIterator<Item = String>) -> Self {
+        let mut written: Vec<String> = written.into_iter().map(|path| tree_path(&path)).collect();
+        written.sort();
+        written.dedup();
+        Self { view_dir, written }
+    }
+
     fn is_empty(&self) -> bool {
         self.view_dir.is_none() && self.written.is_empty()
     }
 
-    /// The view directory's path in `worktree`'s tree, when it is inside `worktree`.
+    /// The view directory's path in `worktree`'s tree, when it is inside `worktree`. A relative
+    /// view directory is taken relative to `worktree`.
     fn view_in_tree(&self, worktree: &Path) -> Option<String> {
         let view = self.view_dir.as_ref()?;
+        let view = if view.is_relative() {
+            worktree.join(view)
+        } else {
+            view.clone()
+        };
         let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
         let inside = |view: &Path, tree: &Path| {
-            view.strip_prefix(tree)
-                .ok()
-                .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            let rel = view.strip_prefix(tree).ok()?;
+            rel.components()
+                .all(|part| part != std::path::Component::ParentDir)
+                .then(|| tree_path(&rel.to_string_lossy().replace('\\', "/")))
         };
-        inside(view, worktree).or_else(|| inside(&canonical(view), &canonical(worktree)))
+        // A path with a `..` in it is only compared once resolved.
+        inside(&view, worktree).or_else(|| inside(&canonical(&view), &canonical(worktree)))
     }
 
     /// The first path of `paths` (a snapshot tree's paths in `worktree`) it refuses, and why.
@@ -479,10 +503,10 @@ impl SnapshotGuard {
         paths: impl IntoIterator<Item = &'a str>,
     ) -> Option<String> {
         let view = self.view_in_tree(worktree);
-        let written: Vec<&str> = self
+        let written: Vec<String> = self
             .written
             .iter()
-            .map(String::as_str)
+            .map(|path| tree_path(path))
             .filter(|path| path.starts_with(TASK_DOCUMENTS_PREFIX))
             .collect();
         for path in paths {
@@ -495,7 +519,7 @@ impl SnapshotGuard {
             {
                 return Some(format!("{path} is inside the run's documents view"));
             }
-            if written.contains(&path) {
+            if written.iter().any(|written| written == path) {
                 return Some(format!("{path} is a document the run wrote"));
             }
         }
@@ -588,14 +612,16 @@ pub async fn push_snapshot(
     .map(drop)
 }
 
-/// [`snapshot`] of `worktree`, then [`push_snapshot`] of it for `task_id`. The pushed commit.
+/// [`snapshot`] of `worktree`, then [`push_snapshot`] of it for `task_id`. The pushed commit. A
+/// tree `guard` refuses is neither committed nor pushed ([`FailureReason::ProtectedPath`]).
 pub async fn snapshot_and_push(
     target: &SyncTarget,
     task_id: &str,
     worktree: &Path,
     run_branch: &str,
+    guard: &SnapshotGuard,
 ) -> Result<String, SyncError> {
-    let commit = snapshot(target, worktree, run_branch).await?;
+    let commit = snapshot_guarded(target, worktree, run_branch, guard).await?;
     push_snapshot(target, task_id, &commit).await?;
     Ok(commit)
 }
@@ -646,12 +672,15 @@ impl SnapshotGate {
 /// `push_interval_minutes` in the app) it takes a [`snapshot_and_push`] of `work` for `task_id`
 /// and hands what came of it to `report`. A failure is dropped there (logged), and the next tick
 /// pushes a newer snapshot. Returns when `ticks` ends or at the first tick after `gate` closed.
+/// Each snapshot is guarded by what `guard` returns at its tick (the run's writes grow as it
+/// runs); one it refuses is not pushed.
 pub async fn snapshot_every(
     ticks: impl Stream<Item = ()>,
     gate: &SnapshotGate,
     target: &SyncTarget,
     task_id: &str,
     work: &RunWork,
+    guard: impl Fn() -> SnapshotGuard,
     mut report: impl FnMut(&Result<String, SyncError>),
 ) {
     let mut ticks = std::pin::pin!(ticks);
@@ -660,7 +689,14 @@ pub async fn snapshot_every(
         if *closed {
             return;
         }
-        let pushed = snapshot_and_push(target, task_id, &work.worktree, &work.run_branch).await;
+        let pushed = snapshot_and_push(
+            target,
+            task_id,
+            &work.worktree,
+            &work.run_branch,
+            &guard(),
+        )
+        .await;
         drop(closed);
         if let Err(error) = &pushed {
             log::warn!("branch sync: a snapshot of {task_id} was dropped: {error}");

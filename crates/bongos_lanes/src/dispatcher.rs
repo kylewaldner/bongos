@@ -449,6 +449,11 @@ pub trait JobEngine {
     fn run_worktree(&self, _run: &str) -> Option<bongos_work_engine::branch_sync::RunWork> {
         None
     }
+    /// The directory of the run's record, where its documents view is kept. By default the
+    /// engine knows of none.
+    fn run_dir(&self, _run: &str) -> Option<std::path::PathBuf> {
+        None
+    }
     /// Calls `f` with every run status change from now on.
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App);
     /// Ends the dispatcher's own run: cancelled when every lane was stopped on request, succeeded
@@ -570,6 +575,10 @@ impl JobEngine for WorkflowEngine {
                 run_branch: worktree.branch.clone(),
             }
         })
+    }
+
+    fn run_dir(&self, run: &str) -> Option<std::path::PathBuf> {
+        self.lifecycle().run_dir(run).map(std::path::Path::to_path_buf)
     }
 
     fn observe(&self, f: Box<dyn Fn(&WorkflowEvent, &mut App)>, cx: &mut App) {

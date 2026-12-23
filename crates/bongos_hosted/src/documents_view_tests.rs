@@ -203,7 +203,7 @@ fn hosted_documents_are_never_fetched_inside_a_code_worktree() {
     fs::create_dir_all(&worktree).unwrap();
 
     // A state directory inside a code worktree is refused.
-    let inside = fixture.documents_in(&worktree.join("state"), &url, &[worktree.clone()]);
+    let inside = fixture.documents_in(&worktree.join("state"), &url, std::slice::from_ref(&worktree));
     let error = inside.unwrap_err();
     assert!(
         error.to_string().contains("inside the code worktree"),
@@ -212,7 +212,7 @@ fn hosted_documents_are_never_fetched_inside_a_code_worktree() {
     assert!(!worktree.join("state").exists(), "nothing is made there");
 
     // The fetch sits beside the code clones of the state directory, never in them.
-    let documents = fixture.documents(&url, &[worktree.clone()]);
+    let documents = fixture.documents(&url, std::slice::from_ref(&worktree));
     let clones = fixture.state_dir().join(REPOSITORIES_DIR);
     assert!(!documents.git_dir().starts_with(&clones));
     assert!(!documents.git_dir().starts_with(&worktree));

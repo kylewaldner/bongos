@@ -38,6 +38,9 @@ struct ViewRecord {
     task_path: String,
     #[serde(default)]
     group_path: Option<String>,
+    /// The repository paths of the documents the run wrote, in the order first written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    written: Vec<String>,
 }
 
 /// A run's documents view on disk.
@@ -227,6 +230,7 @@ pub fn materialize(
             view: DocumentsView { commit },
             task_path: repo_path(task_folder),
             group_path: group_folder.as_ref().map(repo_path),
+            written: Vec::new(),
         })
     })();
     let record = match built {
@@ -295,6 +299,11 @@ impl MaterializedView {
     /// The commit the view is at.
     pub fn view(&self) -> &DocumentsView {
         &self.record.view
+    }
+
+    /// The repository paths of the documents the run wrote, in the order first written.
+    pub fn written(&self) -> &[String] {
+        &self.record.written
     }
 
     pub fn task_dir(&self) -> PathBuf {
@@ -383,10 +392,24 @@ impl MaterializedView {
         written.map_err(io)?;
         locked.map_err(io)?;
         self.record.view.commit = receipt.commit.clone();
+        let repo_path = path.repo_path();
+        if !self.record.written.contains(&repo_path) {
+            self.record.written.push(repo_path);
+        }
         let text = serde_json::to_string_pretty(&self.record).map_err(|error| error.to_string())?;
         let file = self.run_dir.join(VIEW_RECORD);
         fs::write(&file, text).map_err(|error| format!("{}: {error}", file.display()))
     }
+}
+
+/// What a snapshot of the work of the run in `run_dir` must not hold: its documents view
+/// directory and the documents it wrote ([`MaterializedView::apply_write`] records them). A run
+/// with no view record still guards its view directory.
+pub fn snapshot_guard(run_dir: &Path) -> bongos_work::branch_sync::SnapshotGuard {
+    let written = MaterializedView::load(run_dir)
+        .map(|view| view.record.written)
+        .unwrap_or_default();
+    bongos_work::branch_sync::SnapshotGuard::new(Some(run_dir.join(VIEW_DIR)), written)
 }
 
 /// Adds the view's variables to `scope` when `run_dir` has one; a run with none adds nothing.
