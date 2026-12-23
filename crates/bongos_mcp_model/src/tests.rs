@@ -224,6 +224,21 @@ fn chat_calling_report_outcome_is_refused() {
 }
 
 #[test]
+fn chat_calling_report_outcome_with_writes_off_is_told_it_is_for_steps() {
+    let flags = DispatchFlags {
+        writes_disabled: true,
+        initialized: true,
+    };
+    let line = call_line(3, "report_outcome", json!({ "kind": "none" }));
+    let text = tool_error_text(dispatch(&line, &chat(), &flags));
+    assert_eq!(text, "report_outcome is for workflow steps");
+    // The group tool says first that writes are off, to every session.
+    let line = call_line(4, "create_children", json!({ "children": [] }));
+    let text = tool_error_text(dispatch(&line, &chat(), &flags));
+    assert_eq!(text, "writes are disabled (mcp: toggle write tools)");
+}
+
+#[test]
 fn step_outside_its_scope_is_refused_and_project_scope_widens() {
     let target = |project: &str, chain: &[&str]| ScopeTarget {
         project: Some(project.into()),

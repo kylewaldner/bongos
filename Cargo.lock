@@ -3367,6 +3367,7 @@ dependencies = [
  "bongos_workflow_model",
  "chrono",
  "fs",
+ "futures 0.3.32",
  "gpui",
  "libc",
  "log",

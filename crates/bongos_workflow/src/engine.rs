@@ -2761,6 +2761,10 @@ pub struct LiveRun {
     pub state: RunState,
     /// The definition the attempt runs: its copy in the attempt, at its current revision.
     pub definition: Definition,
+    /// The keys whose graph edits are landing now
+    /// ([`crate::runtime::Runtime::landing_graph_edits`]): each is
+    /// still in `state.running` until its landing ends.
+    pub landing: Vec<NodeKey>,
 }
 
 /// What [`WorkflowEngine::live_run`] reads, shared with the engine: a landing engine's thread may
@@ -2780,11 +2784,13 @@ impl LiveRunIndex {
         let attempt = record.attempts.last()?.clone();
         let state = lifecycle.state(run)?;
         let definition = lifecycle.runtime().definition(run)?.clone();
+        let landing = lifecycle.runtime().landing_graph_edits(run);
         Some(LiveRun {
             record,
             attempt,
             state,
             definition,
+            landing,
         })
     }
 
