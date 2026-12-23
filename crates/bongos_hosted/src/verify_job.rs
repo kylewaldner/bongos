@@ -290,7 +290,6 @@ fn file_checks(
             .map(|name| {
                 let part = match name.part {
                     RepositoryPart::Url => "URL",
-                    RepositoryPart::Owner => "owner",
                     RepositoryPart::Name => "name",
                 };
                 format!(
