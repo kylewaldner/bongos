@@ -1550,8 +1550,15 @@ fn a_spread_list_returned_key_starts_again_at_try_one() {
 
 #[test]
 fn a_spread_list_fan_merges_in_list_order_at_the_join() {
-    let mut run = FakeRunner::new(definition(&spread_list_text()), spreading());
-    list_scripted(&mut run);
+    let keys = list_keys();
+    let mut events = split_log();
+    // The right branch finishes before the left one.
+    events.push(started(&keys[0]));
+    events.push(started(&keys[1]));
+    events.push(finished(&keys[1], json!({ "summary": "r" })));
+    events.push(finished(&keys[0], json!({ "summary": "l" })));
+    let mut run = FakeRunner::with_events(definition(&spread_list_text()), spreading(), events);
+    run.script("gather", [ok(json!({ "status": "joined" }))]);
     assert_succeeded(&run.run());
     let merged: Vec<_> = run
         .events
