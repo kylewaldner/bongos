@@ -613,7 +613,7 @@ fn project_write_tools_are_listed_only_to_a_step_while_project_writes_are_on() {
 #[test]
 fn project_write_tools_are_refused_when_called_while_hidden() {
     let document = json!({ "path": "a.md", "text": "x" });
-    let line = call_line(5, "document_write", document.clone());
+    let line = call_line(5, "document_write", document);
     let text = tool_error_text(dispatch(&line, &chat(), &WRITES_ON));
     assert_eq!(text, "document_write is for workflow steps");
     let text = tool_error_text(dispatch(&line, &step(Scope::Task), &READY));

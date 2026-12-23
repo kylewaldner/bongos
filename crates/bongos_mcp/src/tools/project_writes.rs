@@ -57,7 +57,7 @@ impl ProjectWriter for WorkflowEngine {
     fn worktree(&self, run: &str) -> Option<PathBuf> {
         self.lifecycle()
             .binding(run)
-            .map(|binding| binding.worktree.path.clone())
+            .map(|binding| binding.worktree.path)
     }
 
     fn write_document(
