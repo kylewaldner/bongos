@@ -1412,3 +1412,6 @@ mod hook_tests;
 
 #[path = "project_note_move_tests.rs"]
 mod project_note_move_tests;
+
+#[path = "scratch_note_move_tests.rs"]
+mod scratch_note_move_tests;
