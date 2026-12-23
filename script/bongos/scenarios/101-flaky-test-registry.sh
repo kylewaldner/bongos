@@ -614,7 +614,12 @@ new_tree off
 set_list fail-full search::off
 # The details of Cart totals are still open from stage 3.
 run_tests
-wait_details '^  tests \| .*\| fail' "the run with the registry off"
+full_run_logged() { [ "$(runs_of '^full')" -ge 1 ]; }
+poll 120 "the run with the registry off to start" full_run_logged || fail "the run with the registry off never ran: $(cat "$RUNS_LOG")"
+# The open details still show stage 3's regression row until this run's outcome replaces it.
+off_run_shown() { details_have '^  tests \| .*\| fail' "off" && ! grep -q 'regression: cart::totals' "$DETAILS_FILE"; }
+poll 120 "the details of the run with the registry off" off_run_shown ||
+  fail "the details never showed the run with the registry off: $(cat "$DETAILS_FILE")"
 [ "$(runs_of '^alone')" = 0 ] || fail "a test was rerun with the registry off: $(cat "$RUNS_LOG")"
 poll 60 "any filing of the run with the registry off to end" no_filing_pending || fail "a flaky filing is still pending"
 cli_ok queue list --json
