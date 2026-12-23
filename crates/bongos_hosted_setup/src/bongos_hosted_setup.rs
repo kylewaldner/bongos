@@ -20,6 +20,8 @@ mod person_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
+mod scenario_tests;
+#[cfg(test)]
 mod set_up_tests;
 #[cfg(test)]
 mod switch_mode_tests;

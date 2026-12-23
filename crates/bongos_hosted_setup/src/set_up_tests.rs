@@ -23,13 +23,13 @@ use crate::plan::PlanVerb;
 use crate::set_up::{SetUpVerify, run_verify};
 
 /// A clock that only moves when the code under test sleeps.
-struct StepClock {
+pub(crate) struct StepClock {
     now: Mutex<Duration>,
     sleeps: Mutex<u32>,
 }
 
 impl StepClock {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             now: Mutex::new(Duration::ZERO),
             sleeps: Mutex::new(0),
@@ -56,17 +56,17 @@ impl JobClock for StepClock {
     }
 }
 
-fn times() -> VerifyTimes {
+pub(crate) fn times() -> VerifyTimes {
     VerifyTimes::from_seconds(60, 120, 10)
 }
 
 type Read<'a> = &'a mut dyn FnMut() -> Result<Option<String>, String>;
 
-fn ready(world: &World) {
+pub(crate) fn ready(world: &World) {
     world.hub.fake.default_workflow_dispatch(Ok(()));
 }
 
-const ALL_SECRETS: [&str; 9] = [
+pub(crate) const ALL_SECRETS: [&str; 9] = [
     "AGENT_TOKEN",
     "APP_TOKEN",
     "APP_READ_TOKEN",
@@ -80,7 +80,7 @@ const ALL_SECRETS: [&str; 9] = [
 
 /// A world in which every read the requirements make answers well, so that nothing but the
 /// verify decides whether the apply is done.
-fn green(separate: bool) -> World {
+pub(crate) fn green(separate: bool) -> World {
     let world = if separate {
         World::with(
             &private_with_host(),
@@ -162,7 +162,7 @@ fn apply_verifying(
     )
 }
 
-fn real_writes(world: &World) -> Box<dyn Fn(&Proposal) -> Box<dyn Writes>> {
+pub(crate) fn real_writes(world: &World) -> Box<dyn Fn(&Proposal) -> Box<dyn Writes>> {
     let hub = world.hub.clone();
     Box::new(move |_| {
         Box::new(TestWrites {
@@ -172,7 +172,7 @@ fn real_writes(world: &World) -> Box<dyn Fn(&Proposal) -> Box<dyn Writes>> {
     })
 }
 
-fn verifying(
+pub(crate) fn verifying(
     world: &World,
     no_wait: bool,
     nonce: &str,
@@ -194,7 +194,7 @@ fn verifying(
 }
 
 /// The generated files bound for the host: `(path, text)`.
-fn host_files(world: &World) -> Vec<(String, String)> {
+pub(crate) fn host_files(world: &World) -> Vec<(String, String)> {
     world
         .plan(PlanVerb::SetUp)
         .proposal
@@ -206,7 +206,7 @@ fn host_files(world: &World) -> Vec<(String, String)> {
 }
 
 /// A `hosted/verify` body: `nonce` verified `files`.
-fn record(nonce: &str, passed: bool, files: &[(String, String)]) -> String {
+pub(crate) fn record(nonce: &str, passed: bool, files: &[(String, String)]) -> String {
     toml::to_string(&VerifyRecord {
         nonce: nonce.into(),
         passed,
@@ -220,7 +220,7 @@ fn record(nonce: &str, passed: bool, files: &[(String, String)]) -> String {
 }
 
 /// The nonces `bongos-verify.yml` was dispatched with so far.
-fn dispatched(world: &World) -> Vec<String> {
+pub(crate) fn dispatched(world: &World) -> Vec<String> {
     world
         .hub
         .fake
