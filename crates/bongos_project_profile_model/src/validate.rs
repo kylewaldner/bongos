@@ -261,6 +261,143 @@ impl Check<'_> {
                     }
                 }
             }
+            self.keyed_cache(&at, cache);
+        }
+        let keyed = profile.cache.iter().any(|c| !c.key_files_in.is_empty());
+        match &profile.warm {
+            Some(warm) => {
+                if !keyed {
+                    self.error(
+                        "warm",
+                        "[warm] is unused: no cache has key_files_in; remove it",
+                    );
+                }
+                if !matches!(warm.every_hours, Some(1..=144)) {
+                    self.error("warm.every_hours", "warm every_hours is not 1 to 144");
+                }
+                if warm.run.trim().is_empty() {
+                    self.error("warm.run", "warm run is empty");
+                }
+                for name in warm.env.keys() {
+                    if is_secret_name(name, &self.rules.secret_name_patterns) {
+                        self.error(
+                            &format!("warm.env.{name}"),
+                            format!(
+                                "warm env `{name}` looks like a secret and may not be set here"
+                            ),
+                        );
+                    }
+                }
+            }
+            None if keyed => self.error(
+                "cache",
+                "a cache has key_files_in but the profile has no [warm] table",
+            ),
+            None => {}
+        }
+        if (keyed || profile.warm.is_some())
+            && (!is_action_id(&profile.name) || profile.name.len() > 64)
+        {
+            self.error(
+                "name",
+                format!(
+                    "profile name `{}` is not 1 to 64 of [a-z0-9-]; a keyed cache or [warm] needs that",
+                    profile.name
+                ),
+            );
+        }
+    }
+
+    /// The rules of a keyed cache (one with `key_files_in`) and of the fields only it uses.
+    fn keyed_cache(&mut self, at: &str, cache: &crate::format::Cache) {
+        let name = &cache.name;
+        if cache.key_files_in.is_empty() {
+            for (field, set) in [
+                ("restore_prefixes", !cache.restore_prefixes.is_empty()),
+                ("keep", cache.keep.is_some()),
+                ("budget", cache.budget.is_some()),
+            ] {
+                if set {
+                    self.error(
+                        &format!("{at}.{field}"),
+                        format!(
+                            "cache `{name}` sets `{field}`, which only a cache with key_files_in uses"
+                        ),
+                    );
+                }
+            }
+            if cache.writer.is_some() {
+                self.error(
+                    &format!("{at}.writer"),
+                    format!("cache `{name}` has writer but no key_files_in; a writer belongs to a keyed cache"),
+                );
+            }
+            return;
+        }
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for (index, file) in cache.key_files_in.iter().enumerate() {
+            let here = format!("{at}.key_files_in.{index}");
+            if let Some(why) = path_leaves_folder(file) {
+                self.error(&here, format!("`{file}` {why}"));
+            } else if !seen.insert(file.as_str()) {
+                self.error(&here, format!("key_files_in lists `{file}` twice"));
+            }
+        }
+        match cache.writer.as_deref() {
+            None => self.error(
+                &format!("{at}.key_files_in"),
+                format!("cache `{name}` has key_files_in but no writer; set writer = \"warm\""),
+            ),
+            Some("warm") => {}
+            Some(other) => self.error(
+                &format!("{at}.writer"),
+                format!(
+                    "cache `{name}` writer `{other}` is refused: only the warm job may write a keyed cache"
+                ),
+            ),
+        }
+        if cache.writer.is_some() && cache.save != crate::format::CacheSave::Never {
+            self.error(
+                &format!("{at}.writer"),
+                format!("cache `{name}` sets both writer and save; a keyed cache is written by the warm job only"),
+            );
+        }
+        if !cache.key_files.is_empty() {
+            self.error(
+                &format!("{at}.key_files"),
+                format!("cache `{name}` is keyed by key_files_in; key_files would key it twice"),
+            );
+        }
+        if !cache.key_env.is_empty() {
+            self.error(
+                &format!("{at}.key_env"),
+                format!(
+                    "cache `{name}` is keyed by key_files_in; key_env would give the dispatcher, lane and warm jobs different keys"
+                ),
+            );
+        }
+        for (index, prefix) in cache.restore_prefixes.iter().enumerate() {
+            let body = prefix.strip_prefix("{cache}").unwrap_or(prefix);
+            let valid = (1..=200).contains(&prefix.len())
+                && body
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'));
+            if !valid {
+                self.error(
+                    &format!("{at}.restore_prefixes.{index}"),
+                    format!(
+                        "cache `{name}` restore prefix `{prefix}` is not 1 to 200 of [A-Za-z0-9._-] (`{{cache}}` only at the start)"
+                    ),
+                );
+            }
+        }
+        if let Some(keep) = cache.keep
+            && !(1..=10).contains(&keep)
+        {
+            self.error(
+                &format!("{at}.keep"),
+                format!("cache `{name}` keep {keep} is not 1 to 10"),
+            );
         }
     }
 
