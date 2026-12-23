@@ -82,7 +82,6 @@ const KEPT_ACTIONS: &[&str] = &[
     "editor::Undo",
     "workspace::Save",
     "workspace::NewFile",
-    "workspace::ToggleLeftDock",
     "command_palette::Toggle",
     "file_finder::Toggle",
     "zed::OpenSettings",

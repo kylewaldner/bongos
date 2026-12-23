@@ -8,18 +8,15 @@ use std::sync::{Arc, LazyLock};
 
 use anyhow::Context as _;
 use collections::{HashSet, IndexMap};
-use fs::Fs;
-use futures::channel::oneshot;
 use gpui::{App, Pixels, SharedString, px};
 use language_model::LanguageModel;
 use project::DisableAiSettings;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings::{
-    DockPosition, LanguageModelParameters, LanguageModelSelection, NotifyWhenAgentWaiting,
-    PlaySoundWhenAgentDone, RegisterSetting, Settings, SettingsContent, SettingsStore,
-    SidebarDockPosition, SidebarSide, ThinkingBlockDisplay, ToolPermissionMode,
-    update_settings_file, update_settings_file_with_completion,
+    LanguageModelParameters, LanguageModelSelection, NotifyWhenAgentWaiting,
+    PlaySoundWhenAgentDone, RegisterSetting, Settings, SidebarPlacement, SidebarSide,
+    ThinkingBlockDisplay, ToolPermissionMode,
 };
 use util::ResultExt as _;
 
@@ -30,81 +27,6 @@ pub const SUMMARIZE_THREAD_PROMPT: &str = include_str!("prompts/summarize_thread
 pub const SUMMARIZE_THREAD_DETAILED_PROMPT: &str =
     include_str!("prompts/summarize_thread_detailed_prompt.txt");
 pub const COMPACTION_PROMPT: &str = include_str!("prompts/compaction_prompt.txt");
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct PanelLayout {
-    pub(crate) agent_dock: Option<DockPosition>,
-    pub(crate) collaboration_panel_dock: Option<DockPosition>,
-}
-
-impl PanelLayout {
-    const AGENT: Self = Self {
-        agent_dock: Some(DockPosition::Left),
-        collaboration_panel_dock: Some(DockPosition::Right),
-    };
-
-    const EDITOR: Self = Self {
-        agent_dock: Some(DockPosition::Right),
-        collaboration_panel_dock: Some(DockPosition::Left),
-    };
-
-    pub fn is_agent_layout(&self) -> bool {
-        *self == Self::AGENT
-    }
-
-    pub fn is_editor_layout(&self) -> bool {
-        *self == Self::EDITOR
-    }
-
-    fn read_from(content: &SettingsContent) -> Self {
-        Self {
-            agent_dock: content.agent.as_ref().and_then(|a| a.dock),
-            collaboration_panel_dock: content.collaboration_panel.as_ref().and_then(|p| p.dock),
-        }
-    }
-
-    fn write_to(&self, settings: &mut SettingsContent) {
-        settings.agent.get_or_insert_default().dock = self.agent_dock;
-        settings.collaboration_panel.get_or_insert_default().dock = self.collaboration_panel_dock;
-    }
-
-    fn write_diff_to(&self, current_merged: &PanelLayout, settings: &mut SettingsContent) {
-        if self.agent_dock != current_merged.agent_dock {
-            settings.agent.get_or_insert_default().dock = self.agent_dock;
-        }
-        if self.collaboration_panel_dock != current_merged.collaboration_panel_dock {
-            settings.collaboration_panel.get_or_insert_default().dock =
-                self.collaboration_panel_dock;
-        }
-    }
-
-    fn backfill_to(&self, user_layout: &PanelLayout, settings: &mut SettingsContent) {
-        if user_layout.agent_dock.is_none() {
-            settings.agent.get_or_insert_default().dock = self.agent_dock;
-        }
-        if user_layout.collaboration_panel_dock.is_none() {
-            settings.collaboration_panel.get_or_insert_default().dock =
-                self.collaboration_panel_dock;
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WindowLayout {
-    Editor(Option<PanelLayout>),
-    Agent(Option<PanelLayout>),
-    Custom(PanelLayout),
-}
-
-impl WindowLayout {
-    pub fn agent() -> Self {
-        Self::Agent(None)
-    }
-
-    pub fn editor() -> Self {
-        Self::Editor(None)
-    }
-}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AutoCompactThreshold {
@@ -172,9 +94,8 @@ fn parse_auto_compact_threshold(raw: &str) -> anyhow::Result<AutoCompactThreshol
 pub struct AgentSettings {
     pub enabled: bool,
     pub button: bool,
-    pub dock: DockPosition,
     pub flexible: bool,
-    pub sidebar_side: SidebarDockPosition,
+    pub sidebar_side: SidebarPlacement,
     pub default_width: Pixels,
     pub default_height: Pixels,
     pub max_content_width: Option<Pixels>,
@@ -234,8 +155,8 @@ impl AgentSettings {
 
     pub fn sidebar_side(&self) -> SidebarSide {
         match self.sidebar_side {
-            SidebarDockPosition::Left => SidebarSide::Left,
-            SidebarDockPosition::Right => SidebarSide::Right,
+            SidebarPlacement::Left => SidebarSide::Left,
+            SidebarPlacement::Right => SidebarSide::Right,
         }
     }
 
@@ -287,68 +208,6 @@ pub fn language_model_to_selection(
                 .map(|effort| effort.value.to_string()),
             speed: None,
         },
-    }
-}
-
-impl AgentSettings {
-    pub fn get_layout(cx: &App) -> WindowLayout {
-        let store = cx.global::<SettingsStore>();
-        let merged = store.merged_settings();
-        let user_layout = store
-            .raw_user_settings()
-            .map(|u| PanelLayout::read_from(u.content.as_ref()))
-            .unwrap_or_default();
-        let merged_layout = PanelLayout::read_from(merged);
-
-        if merged_layout.is_agent_layout() {
-            return WindowLayout::Agent(Some(user_layout));
-        }
-
-        if merged_layout.is_editor_layout() {
-            return WindowLayout::Editor(Some(user_layout));
-        }
-
-        WindowLayout::Custom(user_layout)
-    }
-
-    pub fn backfill_editor_layout(fs: Arc<dyn Fs>, cx: &App) {
-        let user_layout = cx
-            .global::<SettingsStore>()
-            .raw_user_settings()
-            .map(|u| PanelLayout::read_from(u.content.as_ref()))
-            .unwrap_or_default();
-
-        update_settings_file(fs, cx, move |settings, _cx| {
-            PanelLayout::EDITOR.backfill_to(&user_layout, settings);
-        });
-    }
-
-    pub fn set_layout(
-        layout: WindowLayout,
-        fs: Arc<dyn Fs>,
-        cx: &App,
-    ) -> oneshot::Receiver<anyhow::Result<()>> {
-        let merged = PanelLayout::read_from(cx.global::<SettingsStore>().merged_settings());
-
-        match layout {
-            WindowLayout::Agent(None) => {
-                update_settings_file_with_completion(fs, cx, move |settings, _cx| {
-                    PanelLayout::AGENT.write_diff_to(&merged, settings);
-                })
-            }
-            WindowLayout::Editor(None) => {
-                update_settings_file_with_completion(fs, cx, move |settings, _cx| {
-                    PanelLayout::EDITOR.write_diff_to(&merged, settings);
-                })
-            }
-            WindowLayout::Agent(Some(saved))
-            | WindowLayout::Editor(Some(saved))
-            | WindowLayout::Custom(saved) => {
-                update_settings_file_with_completion(fs, cx, move |settings, _cx| {
-                    saved.write_to(settings);
-                })
-            }
-        }
     }
 }
 
@@ -698,7 +557,6 @@ impl Settings for AgentSettings {
         Self {
             enabled: agent.enabled.unwrap(),
             button: agent.button.unwrap(),
-            dock: agent.dock.unwrap(),
             sidebar_side: agent.sidebar_side.unwrap(),
             default_width: px(agent.default_width.unwrap()),
             default_height: px(agent.default_height.unwrap()),
@@ -887,8 +745,9 @@ fn compile_regex_rules(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{TestAppContext, UpdateGlobal};
+    use gpui::UpdateGlobal;
     use serde_json::json;
+    use settings::SettingsStore;
     use settings::ToolPermissionMode;
     use settings::ToolPermissionsContent;
 
@@ -1513,274 +1372,5 @@ mod tests {
         let content: ToolPermissionsContent = serde_json::from_value(json_deny).unwrap();
         let permissions = compile_tool_permissions(Some(content));
         assert_eq!(permissions.default, ToolPermissionMode::Deny);
-    }
-
-    #[gpui::test]
-    fn test_get_layout(cx: &mut gpui::App) {
-        let store = SettingsStore::test(cx);
-        cx.set_global(store);
-        project::DisableAiSettings::register(cx);
-        AgentSettings::register(cx);
-
-        // Should be Agent with an empty user layout (user hasn't customized).
-        let layout = AgentSettings::get_layout(cx);
-        let WindowLayout::Agent(Some(user_layout)) = layout else {
-            panic!("expected Agent(Some), got {:?}", layout);
-        };
-        assert_eq!(user_layout, PanelLayout::default());
-
-        // User explicitly sets agent dock to left (matching the default).
-        // The merged result is still agent, but the user layout captures
-        // only what the user wrote.
-        SettingsStore::update_global(cx, |store, cx| {
-            store
-                .set_user_settings(r#"{ "agent": { "dock": "left" } }"#, cx)
-                .unwrap();
-        });
-
-        let layout = AgentSettings::get_layout(cx);
-        let WindowLayout::Agent(Some(user_layout)) = layout else {
-            panic!("expected Agent(Some), got {:?}", layout);
-        };
-        assert_eq!(user_layout.agent_dock, Some(DockPosition::Left));
-        assert_eq!(user_layout.collaboration_panel_dock, None);
-
-        // User sets a combination that doesn't match either preset:
-        // agent on the left but collaboration panel also on the left.
-        SettingsStore::update_global(cx, |store, cx| {
-            store
-                .set_user_settings(
-                    r#"{
-                        "agent": { "dock": "left" },
-                        "collaboration_panel": { "dock": "left" }
-                    }"#,
-                    cx,
-                )
-                .unwrap();
-        });
-
-        let layout = AgentSettings::get_layout(cx);
-        let WindowLayout::Custom(user_layout) = layout else {
-            panic!("expected Custom, got {:?}", layout);
-        };
-        assert_eq!(user_layout.agent_dock, Some(DockPosition::Left));
-        assert_eq!(
-            user_layout.collaboration_panel_dock,
-            Some(DockPosition::Left)
-        );
-    }
-
-    #[gpui::test]
-    fn test_set_layout_round_trip(cx: &mut gpui::App) {
-        let store = SettingsStore::test(cx);
-        cx.set_global(store);
-        project::DisableAiSettings::register(cx);
-        AgentSettings::register(cx);
-
-        // User has a custom layout: agent on the right with collaboration panel
-        // also on the right. This doesn't match either preset.
-        SettingsStore::update_global(cx, |store, cx| {
-            store
-                .set_user_settings(
-                    r#"{
-                        "agent": { "dock": "right" },
-                        "collaboration_panel": { "dock": "right" }
-                    }"#,
-                    cx,
-                )
-                .unwrap();
-        });
-
-        let original = AgentSettings::get_layout(cx);
-        let WindowLayout::Custom(ref original_user_layout) = original else {
-            panic!("expected Custom, got {:?}", original);
-        };
-        assert_eq!(original_user_layout.agent_dock, Some(DockPosition::Right));
-        assert_eq!(
-            original_user_layout.collaboration_panel_dock,
-            Some(DockPosition::Right)
-        );
-
-        // Switch to the agent layout. This overwrites the user settings.
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                PanelLayout::AGENT.write_to(settings);
-            });
-        });
-
-        let layout = AgentSettings::get_layout(cx);
-        assert!(matches!(layout, WindowLayout::Agent(_)));
-
-        // Restore the original custom layout.
-        SettingsStore::update_global(cx, |store, cx| {
-            store.update_user_settings(cx, |settings| {
-                original_user_layout.write_to(settings);
-            });
-        });
-
-        // Should be back to the same custom layout.
-        let restored = AgentSettings::get_layout(cx);
-        let WindowLayout::Custom(restored_user_layout) = restored else {
-            panic!("expected Custom, got {:?}", restored);
-        };
-        assert_eq!(restored_user_layout.agent_dock, Some(DockPosition::Right));
-        assert_eq!(
-            restored_user_layout.collaboration_panel_dock,
-            Some(DockPosition::Right)
-        );
-    }
-
-    #[gpui::test]
-    async fn test_set_layout_minimal_diff(cx: &mut TestAppContext) {
-        let fs = fs::FakeFs::new(cx.background_executor.clone());
-        fs.save(
-            paths::settings_file().as_path(),
-            &serde_json::json!({
-                "agent": { "dock": "left" },
-                "collaboration_panel": { "dock": "left" }
-            })
-            .to_string()
-            .into(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
-
-        cx.update(|cx| {
-            let store = SettingsStore::test(cx);
-            cx.set_global(store);
-            project::DisableAiSettings::register(cx);
-            AgentSettings::register(cx);
-
-            // User has agent=left (matches preset) and collaboration_panel=left (does not)
-            SettingsStore::update_global(cx, |store, cx| {
-                store
-                    .set_user_settings(
-                        r#"{
-                            "agent": { "dock": "left" },
-                            "collaboration_panel": { "dock": "left" }
-                        }"#,
-                        cx,
-                    )
-                    .unwrap();
-            });
-
-            let layout = AgentSettings::get_layout(cx);
-            assert!(matches!(layout, WindowLayout::Custom(_)));
-
-            AgentSettings::set_layout(WindowLayout::agent(), fs.clone(), cx)
-        })
-        .await
-        .ok();
-
-        cx.run_until_parked();
-
-        let written = fs.load(paths::settings_file().as_path()).await.unwrap();
-        cx.update(|cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.set_user_settings(&written, cx).unwrap();
-            });
-
-            // The user settings should still have agent=left (preserved)
-            // and now collaboration_panel=right (changed to match preset).
-            let store = cx.global::<SettingsStore>();
-            let user_layout = store
-                .raw_user_settings()
-                .map(|u| PanelLayout::read_from(u.content.as_ref()))
-                .unwrap_or_default();
-
-            assert_eq!(user_layout.agent_dock, Some(DockPosition::Left));
-            assert_eq!(
-                user_layout.collaboration_panel_dock,
-                Some(DockPosition::Right)
-            );
-            // Other fields weren't in user settings and didn't need changing.
-
-            // And the merged result should now match agent.
-            let layout = AgentSettings::get_layout(cx);
-            assert!(matches!(layout, WindowLayout::Agent(_)));
-        });
-    }
-
-    #[gpui::test]
-    async fn test_backfill_editor_layout(cx: &mut TestAppContext) {
-        let fs = fs::FakeFs::new(cx.background_executor.clone());
-        // User has only customized collaboration_panel to "right".
-        fs.save(
-            paths::settings_file().as_path(),
-            &serde_json::json!({
-                "collaboration_panel": { "dock": "right" }
-            })
-            .to_string()
-            .into(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
-
-        cx.update(|cx| {
-            let store = SettingsStore::test(cx);
-            cx.set_global(store);
-            project::DisableAiSettings::register(cx);
-            AgentSettings::register(cx);
-
-            // Simulate pre-migration state: editor defaults (the old world).
-            SettingsStore::update_global(cx, |store, cx| {
-                store.update_default_settings(cx, |defaults| {
-                    PanelLayout::EDITOR.write_to(defaults);
-                });
-            });
-
-            // User has only customized collaboration_panel to "right".
-            SettingsStore::update_global(cx, |store, cx| {
-                store
-                    .set_user_settings(r#"{ "collaboration_panel": { "dock": "right" } }"#, cx)
-                    .unwrap();
-            });
-
-            // Run the one-time backfill while still on old defaults.
-            AgentSettings::backfill_editor_layout(fs.clone(), cx);
-        });
-
-        cx.run_until_parked();
-
-        // Read back the file and apply it.
-        let written = fs.load(paths::settings_file().as_path()).await.unwrap();
-        cx.update(|cx| {
-            SettingsStore::update_global(cx, |store, cx| {
-                store.set_user_settings(&written, cx).unwrap();
-            });
-
-            // The user's collaboration_panel=right should be preserved (they set it).
-            // All other fields should now have the editor preset values
-            // written into user settings.
-            let store = cx.global::<SettingsStore>();
-            let user_layout = store
-                .raw_user_settings()
-                .map(|u| PanelLayout::read_from(u.content.as_ref()))
-                .unwrap_or_default();
-
-            assert_eq!(user_layout.agent_dock, Some(DockPosition::Right));
-            assert_eq!(
-                user_layout.collaboration_panel_dock,
-                Some(DockPosition::Right)
-            );
-
-            // Even though defaults are now agent, the backfilled user settings
-            // keep everything in the editor layout. The user's experience
-            // hasn't changed.
-            let layout = AgentSettings::get_layout(cx);
-            let WindowLayout::Custom(user_layout) = layout else {
-                panic!(
-                    "expected Custom (editor values override agent defaults), got {:?}",
-                    layout
-                );
-            };
-            assert_eq!(user_layout.agent_dock, Some(DockPosition::Right));
-            assert_eq!(
-                user_layout.collaboration_panel_dock,
-                Some(DockPosition::Right)
-            );
-        });
     }
 }

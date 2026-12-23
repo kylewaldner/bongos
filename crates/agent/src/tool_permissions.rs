@@ -563,14 +563,13 @@ mod tests {
     use crate::{AgentTool, EditFileTool};
     use agent_settings::{AgentProfileId, CompiledRegex, InvalidRegexPattern, ToolRules};
     use gpui::px;
-    use settings::{DockPosition, NotifyWhenAgentWaiting, PlaySoundWhenAgentDone};
+    use settings::{NotifyWhenAgentWaiting, PlaySoundWhenAgentDone};
     use std::sync::Arc;
 
     fn test_agent_settings(tool_permissions: ToolPermissions) -> AgentSettings {
         AgentSettings {
             enabled: true,
             button: true,
-            dock: DockPosition::Right,
             flexible: true,
             default_width: px(300.),
             default_height: px(600.),
