@@ -1,0 +1,294 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bongos_confine::{HostGit, TreeAccess, TreeGit};
+use bongos_project_repo_model::documents::{DocumentFolder, DocumentPath, TaskFolder};
+use bongos_workflow_model::template::{Scope, render};
+use bongos_workflow_model::{FailureReason, NodeKey};
+
+use crate::agent_confinement::{AgentJob, CONFINEMENT_LOG, prepare};
+use crate::documents_view::*;
+use crate::project_writes::{DocumentReceipt, DocumentsSource, FolderFile};
+
+/// A source over folders held in memory; `fail` makes every read fail.
+#[derive(Default)]
+struct FakeSource {
+    commit: String,
+    folders: BTreeMap<String, Vec<(String, String)>>,
+    fail: Option<String>,
+}
+
+impl DocumentsSource for FakeSource {
+    fn main_commit(&self) -> Result<String, String> {
+        match &self.fail {
+            Some(message) if self.commit.is_empty() => Err(message.clone()),
+            _ => Ok(self.commit.clone()),
+        }
+    }
+
+    fn read_folder(&self, _commit: &str, folder: &TaskFolder) -> Result<Vec<FolderFile>, String> {
+        if let Some(message) = &self.fail {
+            return Err(message.clone());
+        }
+        Ok(self
+            .folders
+            .get(folder.as_str())
+            .map(|files| {
+                files
+                    .iter()
+                    .map(|(rel, text)| FolderFile {
+                        rel: rel.clone(),
+                        content: text.clone().into_bytes(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default())
+    }
+}
+
+fn folder(name: &str) -> TaskFolder {
+    TaskFolder::new(name).expect("a task folder")
+}
+
+fn scope_text(scope: &Scope, text: &str) -> String {
+    render(text, scope).expect("renders")
+}
+
+#[test]
+fn an_empty_state_gives_an_empty_view_with_its_variables() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    let view = materialize(dir.path(), &[], &source, &folder("tasks/a/tasks/b"), false).unwrap();
+    assert_eq!(view.view().commit, "c1");
+    assert!(view.task_dir().is_dir());
+    assert!(view.group_dir().unwrap().is_dir());
+    assert_eq!(std::fs::read_dir(view.task_dir()).unwrap().count(), 0);
+    let mut scope = Scope::new();
+    view.add_to_scope(&mut scope);
+    assert_eq!(
+        scope_text(&scope, "{{documents.task_path}}"),
+        "definitions/tasks/a/tasks/b/documents"
+    );
+    assert_eq!(
+        scope_text(&scope, "{{documents.group_path}}"),
+        "definitions/tasks/a/documents"
+    );
+    assert_eq!(
+        scope_text(&scope, "{{documents.task}}"),
+        view.task_dir().to_string_lossy()
+    );
+}
+
+#[test]
+fn a_task_with_no_group_has_an_empty_group_variable() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    source.folders.insert(
+        "tasks/a".into(),
+        vec![("notes/one.md".into(), "one".into())],
+    );
+    let view = materialize(dir.path(), &[], &source, &folder("tasks/a"), false).unwrap();
+    assert_eq!(view.group_dir(), None);
+    assert_eq!(view.read_roots(), vec![view.task_dir()]);
+    let mut scope = Scope::new();
+    view.add_to_scope(&mut scope);
+    assert_eq!(scope_text(&scope, "[{{documents.group}}]"), "[]");
+    assert_eq!(scope_text(&scope, "[{{documents.group_path}}]"), "[]");
+    assert_eq!(
+        std::fs::read_to_string(view.task_dir().join("notes/one.md")).unwrap(),
+        "one"
+    );
+    // The same view is found again from the run directory.
+    assert_eq!(MaterializedView::load(dir.path()), Some(view));
+}
+
+#[test]
+fn a_failed_read_fails_the_start_and_leaves_no_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = FakeSource {
+        commit: "c1".into(),
+        fail: Some("connection reset".into()),
+        ..Default::default()
+    };
+    let failure = materialize(dir.path(), &[], &source, &folder("tasks/a"), true)
+        .expect_err("the read fails");
+    assert_eq!(failure.reason, FailureReason::WorktreeUnavailable);
+    assert!(
+        failure.detail.contains("connection reset"),
+        "{}",
+        failure.detail
+    );
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    assert_eq!(MaterializedView::load(dir.path()), None);
+}
+
+#[test]
+fn view_files_are_read_only_and_never_inside_a_worktree() {
+    let root = tempfile::tempdir().unwrap();
+    let worktree = root.path().join("worktree");
+    let run_dir = root.path().join("runs/run-1");
+    std::fs::create_dir_all(&worktree).unwrap();
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let mut source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    source
+        .folders
+        .insert("tasks/a".into(), vec![("deep/x.md".into(), "x".into())]);
+    let view = materialize(
+        &run_dir,
+        std::slice::from_ref(&worktree),
+        &source,
+        &folder("tasks/a"),
+        true,
+    )
+    .unwrap();
+    let file = view.task_dir().join("deep/x.md");
+    assert!(std::fs::metadata(&file).unwrap().permissions().readonly());
+    assert!(std::fs::write(&file, "y").is_err() || is_root());
+    assert!(!view.task_dir().starts_with(&worktree));
+    // A run directory inside a worktree is refused.
+    let inside = worktree.join("state");
+    std::fs::create_dir_all(&inside).unwrap();
+    let refused = materialize(
+        &inside,
+        std::slice::from_ref(&worktree),
+        &source,
+        &folder("tasks/a"),
+        true,
+    )
+    .expect_err("inside a worktree");
+    assert!(refused.detail.contains("inside the worktree"));
+    assert!(!inside.join("documents").exists());
+}
+
+fn is_root() -> bool {
+    std::fs::read_dir("/proc/1/root").is_ok()
+}
+
+#[test]
+fn the_view_is_a_read_root_that_agent_confinement_never_makes_writable() {
+    let root = tempfile::tempdir().unwrap();
+    let run_dir = root.path().join("runs/run-1");
+    let worktree = root.path().join("worktree");
+    let try_dir = root.path().join("try");
+    for dir in [&run_dir, &worktree, &try_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    let view = materialize(&run_dir, &[], &source, &folder("tasks/a"), true).unwrap();
+    let mut job = AgentJob {
+        scratch: root.path().join("scratch"),
+        declared_dirs: Vec::new(),
+        tree_access: TreeAccess::Writable,
+        tree_git: TreeGit::None,
+        host_git: HostGit::default(),
+        state_paths: Vec::new(),
+        read_roots: run_read_roots(&run_dir),
+    };
+    assert_eq!(job.read_roots, view.read_roots());
+    let probe: crate::runner_program::SandboxProbe = Arc::new(|_, _| Err("none".to_string()));
+    let key = NodeKey::new("triage", 1);
+    prepare(
+        &job,
+        &key,
+        &worktree,
+        &try_dir,
+        &probe,
+        "claude".into(),
+        Vec::new(),
+        BTreeMap::new(),
+    )
+    .map_err(|failure| failure.detail)
+    .expect("prepared");
+    let log = std::fs::read_to_string(try_dir.join(CONFINEMENT_LOG)).unwrap();
+    let readable = log
+        .lines()
+        .find(|line| line.starts_with("readable: "))
+        .expect("a readable line");
+    assert!(readable.contains(&*view.task_dir().to_string_lossy()));
+    let writable = log
+        .lines()
+        .find(|line| line.starts_with("writable: "))
+        .unwrap();
+    assert!(!writable.contains(&*view.task_dir().to_string_lossy()));
+
+    // A read root inside a writable root is refused.
+    job.declared_dirs = vec![run_dir];
+    let refused = prepare(
+        &job,
+        &key,
+        &worktree,
+        &try_dir,
+        &probe,
+        "claude".into(),
+        Vec::new(),
+        BTreeMap::new(),
+    )
+    .map(|_| ())
+    .expect_err("overlaps a writable root");
+    assert_eq!(refused.reason, FailureReason::PermissionDenied);
+    assert!(refused.detail.contains("documents view"));
+    assert!(check_read_roots(&view.read_roots(), &[worktree]).is_ok());
+}
+
+#[test]
+fn an_own_write_updates_the_view_file_and_the_recorded_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    source
+        .folders
+        .insert("tasks/a".into(), vec![("plan.md".into(), "old".into())]);
+    let task = folder("tasks/a");
+    let mut view = materialize(dir.path(), &[], &source, &task, true).unwrap();
+    let receipt = |commit: &str| DocumentReceipt {
+        path: "x".into(),
+        commit: commit.into(),
+        replaced: true,
+    };
+    let plan = DocumentPath::parse(&task, "plan.md").unwrap();
+    view.apply_write(DocumentFolder::Task, &plan, &receipt("c2"), "new")
+        .unwrap();
+    let fresh = DocumentPath::parse(&task, "sub/fresh.md").unwrap();
+    view.apply_write(DocumentFolder::Group, &fresh, &receipt("c3"), "fresh")
+        .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(view.task_dir().join("plan.md")).unwrap(),
+        "new"
+    );
+    assert_eq!(
+        std::fs::read_to_string(view.group_dir().unwrap().join("sub/fresh.md")).unwrap(),
+        "fresh"
+    );
+    assert_eq!(view.view().commit, "c3");
+    assert_eq!(
+        MaterializedView::load(dir.path()).unwrap().view().commit,
+        "c3"
+    );
+    assert!(
+        std::fs::metadata(view.task_dir().join("plan.md"))
+            .unwrap()
+            .permissions()
+            .readonly()
+    );
+    // A run with no group has nowhere to write a group document.
+    let solo = tempfile::tempdir().unwrap();
+    let mut view = materialize(solo.path(), &[], &source, &folder("tasks/a"), false).unwrap();
+    assert!(
+        view.apply_write(DocumentFolder::Group, &plan, &receipt("c4"), "x")
+            .is_err()
+    );
+}

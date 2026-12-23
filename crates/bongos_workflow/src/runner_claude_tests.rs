@@ -1000,6 +1000,7 @@ fn job(root: &Path, state_paths: &[&str]) -> AgentJob {
         tree_git: TreeGit::None,
         host_git: HostGit::default(),
         state_paths: state_paths.iter().map(|path| path.to_string()).collect(),
+        read_roots: Vec::new(),
     }
 }
 

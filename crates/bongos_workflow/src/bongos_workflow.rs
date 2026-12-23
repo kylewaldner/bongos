@@ -26,6 +26,7 @@ pub mod detached;
 pub mod dispatch;
 mod dispatch_agent;
 mod dispatch_program;
+pub mod documents_view;
 pub mod engine;
 pub mod env_waits;
 pub mod fan_placement;
@@ -181,6 +182,8 @@ mod definitions_tests;
 mod dispatch_flow_tests;
 #[cfg(test)]
 mod dispatch_tests;
+#[cfg(test)]
+mod documents_view_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]

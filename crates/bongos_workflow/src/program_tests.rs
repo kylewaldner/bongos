@@ -204,6 +204,7 @@ impl Fixture {
             env: Vec::new(),
             scratch,
             declared_dirs: Vec::new(),
+            read_roots: Vec::new(),
             tree_access: TreeAccess::Writable,
             tree_git: TreeGit::None,
             host_git: HostGit::default(),
