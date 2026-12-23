@@ -3,7 +3,8 @@
 //!
 //! Sources: `task.goal`, `task.plan` (the task's `plan.md` when shared, else the nearest ancestor's
 //! shared one), `task.artifacts` (the task's shared artifacts; a human-only artifact is never
-//! listed), `task.pr`, `task.prs`, `task.base`, `task.branch`, `task.merge_is_ship`, `task.merge_method` (the task repository's declared `squash`, `merge` or
+//! listed), `task.pr`, `task.prs`, `task.base`, `task.branch`, `task.merge_is_ship`, `task.group_branch.name`, `.landing`, `.base` and `.landing_retries` (the branch group the task
+//! is in, or is), `task.merge_method` (the task repository's declared `squash`, `merge` or
 //! `rebase`, `squash` when none is declared), `todo.name`
 //! and `literal:<text>`. An override for an input's name wins over its source. A required input
 //! with no value is `missing`.
@@ -11,9 +12,10 @@
 use std::collections::BTreeMap;
 
 use bongos_work_model::artifacts::task_artifacts;
+use bongos_work_model::groups;
 use bongos_work_model::layout::PLAN_FILE;
 use bongos_work_model::store::{Task, WorkTree};
-use bongos_work_model::{TaskFile, Visibility};
+use bongos_work_model::{LandingMode, TaskFile, Visibility};
 use serde::{Deserialize, Serialize};
 
 use crate::definition::Definition;
@@ -188,12 +190,43 @@ pub fn source_value_declared(
         "task.merge_is_ship" => file
             .and_then(|file| file.merge_is_ship)
             .map(InputValue::Bool),
+        "task.group_branch.name"
+        | "task.group_branch.landing"
+        | "task.group_branch.base"
+        | "task.group_branch.landing_retries" => group_branch_value(source, task, tree),
         "todo.name" => text(
             todo.and_then(|index| file?.todos.get(index))
                 .map(|todo| todo.name.as_str()),
         ),
         _ => None,
     }
+}
+
+/// A `task.group_branch.*` source: the group the task is in (the task itself when it owns the
+/// branch). `name` is the group branch, `landing` the group's own `direct` or `pull-request`
+/// (none when it declares none), `base` the group task's base and `landing_retries` the group's
+/// own bound.
+fn group_branch_value(source: &str, task: &Task, tree: &WorkTree) -> Option<InputValue> {
+    let group = if groups::is_branch_group(task) {
+        task
+    } else {
+        groups::branch_group_of(task, tree)?
+    };
+    let file = group.file.as_ref()?;
+    let branch = file.group_branch.as_ref()?;
+    let text = match source {
+        "task.group_branch.name" => Some(branch.name.clone()),
+        "task.group_branch.landing" => branch.landing.map(|landing| {
+            match landing {
+                LandingMode::Direct => "direct",
+                LandingMode::PullRequest => "pull-request",
+            }
+            .to_string()
+        }),
+        "task.group_branch.base" => file.base.clone(),
+        _ => branch.landing_retries.map(|retries| retries.to_string()),
+    };
+    text.filter(|text| !text.is_empty()).map(InputValue::Text)
 }
 
 fn list(items: Vec<String>) -> Option<InputValue> {

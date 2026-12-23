@@ -78,7 +78,7 @@ pub fn register(cx: &mut gpui::App) {
 }
 
 /// Keeps `retries` at the `task_groups.landing_retries` setting.
-fn follow_retries(retries: Arc<AtomicU32>, cx: &mut gpui::App) {
+pub(crate) fn follow_retries(retries: Arc<AtomicU32>, cx: &mut gpui::App) {
     use ::settings::Settings as _;
     fn read(cx: &gpui::App) -> Option<u32> {
         bongos_work::group_settings::TaskGroupsSettings::try_get(cx)
@@ -99,7 +99,7 @@ fn follow_retries(retries: Arc<AtomicU32>, cx: &mut gpui::App) {
 
 /// The retry bound when neither the node, an input nor the group names one, until the settings
 /// are read.
-const DEFAULT_RETRIES: u32 = 3;
+pub(crate) const DEFAULT_RETRIES: u32 = 3;
 
 /// What a try needs, read at its start.
 struct Plan {

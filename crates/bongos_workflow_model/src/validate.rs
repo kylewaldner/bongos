@@ -23,6 +23,7 @@ pub const SHIPPED_PROGRAMS: &[&str] = &[
     "merge",
     "wait",
     "publish",
+    "land-group",
     CHECKS_PROGRAM,
     SLACK_READ_PROGRAM,
     SLACK_POST_PROGRAM,

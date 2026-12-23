@@ -110,7 +110,7 @@ const DEFAULT_GIVE_UP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The longest a sleeping wait goes without looking at whether it was stopped.
 const SLEEP_SLICE: Duration = Duration::from_secs(1);
 
-/// Registers the `merge`, `wait`, `publish` and `group-update` built-ins in the global registry.
+/// Registers the `merge`, `wait`, `publish`, `group-update` and `land-group` built-ins in the global registry.
 pub fn register(cx: &mut gpui::App) {
     let merge = MergeNode::new(Git::new("git"));
     follow_checkouts(merge.checkouts.clone(), cx);
@@ -128,6 +128,7 @@ pub fn register(cx: &mut gpui::App) {
         cx,
     );
     crate::builtin_group_update::register(cx);
+    crate::builtin_land_group::register(cx);
 }
 
 /// The primary checkout of each repository of `work.repositories` by name, kept current with the

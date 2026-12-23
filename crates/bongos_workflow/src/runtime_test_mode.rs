@@ -7,6 +7,8 @@
 //!   field, so no output schema rejects it and nothing routes on it;
 //! - a `group-update` program node fetches, merges and pushes nothing: its try succeeds with
 //!   `{ result = "up-to-date", bongos_test_mode = true }` (`group-update`);
+//! - a `land-group` program node fetches, merges and pushes nothing: its try succeeds with
+//!   `{ result = "landed", group_branch = "test-mode", bongos_test_mode = true }` (`land-group`);
 //! - a `wait` on `pr_merged`, `ci_green` or `deploy` runs nothing and is satisfied
 //!   (`wait:<condition>`); a `command` wait runs its command unless one of the test-mode rules
 //!   refuses it, when it is recorded under the rule's id and satisfied without running; with no
@@ -33,6 +35,7 @@ use serde_json::{Value, json};
 
 use super::{Finish, Runner, Runtime};
 use crate::builtin_group_update::GROUP_UPDATE_USE;
+use crate::builtin_land_group::LAND_GROUP_USE;
 use crate::builtin_publish::PUBLISH_USE;
 use crate::builtin_wait::{SATISFIED, WaitCondition};
 use crate::merge_repos::MERGE_USE;
@@ -43,6 +46,8 @@ pub const MERGE: &str = "merge";
 pub const PUBLISH: &str = "publish";
 /// `what` of a refused group branch update.
 pub const GROUP_UPDATE: &str = "group-update";
+/// `what` of a refused landing on a group branch.
+pub const LAND_GROUP: &str = "land-group";
 /// `what` of a refused network connection of a program node.
 pub const NETWORK: &str = "network";
 /// `what` of refused graph edits.
@@ -226,6 +231,17 @@ fn program_refusal(node: &Node, rules: &[Rule]) -> Option<Shortcut> {
             what: GROUP_UPDATE.to_string(),
             detail: "the group branch was not fetched, merged or pushed".to_string(),
             result: json!({ "result": "up-to-date", "bongos_test_mode": true }),
+        });
+    }
+    if used == LAND_GROUP_USE {
+        return Some(Shortcut::Refused {
+            what: LAND_GROUP.to_string(),
+            detail: "the branch was not merged into the group branch".to_string(),
+            result: json!({
+                "result": "landed",
+                "group_branch": "test-mode",
+                "bongos_test_mode": true
+            }),
         });
     }
     if used != WAIT_USE {
