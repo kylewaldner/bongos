@@ -511,3 +511,31 @@ async fn the_commands_are_hidden_while_the_setting_is_off_and_listed_when_on(
     assert!(env.hidden(&notes::CopyToOtherProject));
     assert!(env.hidden(&notes::MoveToOtherProject));
 }
+
+#[gpui::test]
+async fn the_four_save_flow_commands_are_listed_with_the_default_setting(cx: &mut TestAppContext) {
+    let mut env = setup(cx, Options::default()).await;
+    env.cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.scratch_buffers.get_or_insert_default().save_flow = None;
+            });
+        });
+    });
+    env.cx.run_until_parked();
+    for name in [
+        "notes::CopyToOtherProject",
+        "notes::MoveToOtherProject",
+        "project::SetUp",
+        "scratch::Rename",
+    ] {
+        let action = env
+            .cx
+            .update(|_, cx| cx.build_action(name, None))
+            .unwrap_or_else(|error| panic!("{name} is not a registered action: {error}"));
+        assert!(
+            !env.hidden(action.as_ref()),
+            "{name} is hidden from the command palette with the default settings"
+        );
+    }
+}

@@ -2076,6 +2076,7 @@ dependencies = [
  "bongos_project_repo",
  "bongos_prompts",
  "bongos_query_replace",
+ "bongos_save_flow",
  "bongos_scratch",
  "bongos_terraform",
  "bongos_undo_tree",

@@ -62,10 +62,10 @@ const NAMES: [&str; 5] = [
 ];
 
 #[gpui::test]
-async fn save_flow_setting_is_off_by_default(cx: &mut TestAppContext) {
+async fn save_flow_setting_is_on_by_default(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
-        assert!(!ScratchBuffersSettings::get_global(cx).save_flow);
+        assert!(ScratchBuffersSettings::get_global(cx).save_flow);
     });
 }
 

@@ -1539,6 +1539,30 @@ Three settings, under `scratch_buffers`:
 The prompts of this feature are `scratch_buffer_name`, `scratch_write_file` and `scratch_overwrite` in
 `minibuffer.enabled_for`.
 
+## Saving a scratch buffer
+
+With `scratch_buffers.save_flow` on (the default), C-x C-s (and C-x C-w) in a scratch buffer opens a
+save modal instead of asking for a path. It lists your projects, then `Make a new project`,
+`Save as a scratch note` and `Save as a file`; type to filter and RET to pick.
+
+- **A project or `Save as a scratch note`** asks for the note's name, then writes the note in that
+  project's notes folder (or in the scratch notes) and opens it in the tab of the scratch buffer.
+- **`Make a new project`** asks for the project's name first (the hint is `project-<n>`), then the
+  note's name. The project is made only on the last RET, so canceling makes nothing.
+- **`Save as a file`** asks for a path like before (`Write file: `).
+
+Canceling any step writes nothing. A failed write leaves the scratch buffer as it was, with its text.
+
+Two commands move a note that already exists: `notes: copy to other project` and `notes: move to
+other project` work on the project note or scratch note in the active editor (or the row of
+`scratch: list`). They pick the target project in the same modal and ask for a name, the note's own
+name being the hint. A move takes the tabs of the note with it; a taken name is refused. `project:
+set up` is listed with these commands, and `scratch: rename` is a scratch command.
+
+Set `scratch_buffers.save_flow` to `false` to get the plain path prompt back; the `notes:` copy and
+move commands and `project: set up` are then hidden from M-x. There are no key bindings for the
+new commands.
+
 ## Scratch notes
 
 Scratch notes are quick Markdown notes that live outside any project, for a thought you want to keep
