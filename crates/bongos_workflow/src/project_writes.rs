@@ -106,6 +106,8 @@ pub enum DocumentWriteState {
 
 /// Lands documents through the project repository.
 pub trait DocumentSink {
+    /// The change must land under `request.change_id()`: the recovery `state()` query after a
+    /// relaunch asks for that id.
     fn write(
         &self,
         request: DocumentWrite,

@@ -78,13 +78,32 @@ pub type Submit = Arc<dyn Fn(LandJob) + Send + Sync>;
 
 /// Where the changes interrupted by a crash stood, by `(run, key)`, until their next try.
 #[derive(Clone, Default)]
-pub struct Recovered(Arc<Mutex<Vec<(String, NodeKey, Result<DocumentWriteState, String>)>>>);
+pub struct Recovered(
+    Arc<Mutex<Vec<(String, NodeKey, Result<DocumentWriteState, String>)>>>,
+    Arc<Mutex<Vec<String>>>,
+);
 
 impl Recovered {
     fn put(&self, run: &str, key: &NodeKey, state: Result<DocumentWriteState, String>) {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         all.retain(|(r, k, _)| !(r == run && k == key));
         all.push((run.to_string(), key.clone(), state));
+    }
+
+    /// Remembers that the change `id` was abandoned, so every later try of it is refused.
+    fn abandon(&self, id: String) {
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(id);
+    }
+
+    fn is_abandoned(&self, id: &str) -> bool {
+        self.1
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .any(|abandoned| abandoned == id)
     }
 
     fn take(&self, run: &str, key: &NodeKey) -> Option<Result<DocumentWriteState, String>> {
@@ -164,14 +183,22 @@ pub fn handle(job: LandJob, recovered: &Recovered, cx: &mut App) -> Task<()> {
                 content,
                 reply,
             } = landing;
-            match recovered.take(&run, &key) {
+            let verdict = match recovered.take(&run, &key) {
+                Some(Ok(DocumentWriteState::Abandoned)) => {
+                    recovered.abandon(change_id(&run, &key, attempt));
+                    Some(Ok(DocumentWriteState::Abandoned))
+                }
+                other => other,
+            };
+            let abandoned = recovered.is_abandoned(&change_id(&run, &key, attempt));
+            match verdict {
                 Some(Err(reason)) => {
                     reply
                         .send(Err(refused(&key, format!("{path}: {reason}"))))
                         .ok();
                     return Task::ready(());
                 }
-                Some(Ok(DocumentWriteState::Abandoned)) => {
+                _ if abandoned => {
                     reply
                         .send(Err(failure(
                             FailureReason::DocumentConflict,

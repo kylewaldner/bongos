@@ -7,6 +7,7 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bongos_workflow_model::FailureReason;
 use bongos_workflow_model::definition::Scope;
@@ -518,4 +519,80 @@ fn the_engine_submits_a_steps_graph_edits_and_live_run_reads_the_run(cx: &mut Te
             .live_run("01900000-0000-7000-8000-000000000999")
             .is_none()
     );
+}
+
+const PROBED: &str = r#"
+schema = 1
+name = "probed"
+start = "probe"
+
+[nodes.probe]
+kind = "program"
+use = "group-finish-guard"
+output = { link = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+/// A built-in that records whether the run had a documents view when each try started, and
+/// fails the try.
+#[derive(Default)]
+struct ViewProbe {
+    seen: std::sync::Mutex<Vec<bool>>,
+}
+
+impl crate::builtin_nodes::BuiltinNode for ViewProbe {
+    fn start(
+        &self,
+        start: crate::builtin_nodes::BuiltinStart<'_>,
+    ) -> Result<(), bongos_workflow_model::Failure> {
+        let run_dir = &start.binding.expect("bound").run_dir;
+        self.seen
+            .lock()
+            .unwrap()
+            .push(crate::documents_view::MaterializedView::load(run_dir).is_some());
+        Err(bongos_workflow_model::Failure::new(
+            FailureReason::DocumentRefused,
+            Some(start.key.clone()),
+            "probe",
+        ))
+    }
+
+    fn poll(&self) -> Vec<crate::runtime::Finish> {
+        Vec::new()
+    }
+
+    fn stop(&self, _tries: &[(String, NodeKey)]) {}
+}
+
+// A restart builds the new attempt's documents view before the attempt's first node starts: a
+// node never sees the view the previous attempt left behind.
+#[gpui::test]
+fn a_restarted_attempts_first_node_never_sees_the_previous_attempts_view(cx: &mut TestAppContext) {
+    let world = World::new();
+    write_definition(world.profile(), "probed", PROBED);
+    let linked = linked(&world, auto_runner(), cx);
+    let probe = Arc::new(ViewProbe::default());
+    let builtins = crate::builtin_nodes::BuiltinNodes::default();
+    builtins.insert("group-finish-guard", probe.clone());
+    linked
+        .engine
+        .lifecycle()
+        .runtime_mut()
+        .set_builtins(builtins);
+
+    let run = linked.start(with_workflow("probed"), cx);
+    linked.drive(cx);
+    assert_eq!(*probe.seen.lock().unwrap(), [false]);
+    let run_dir = linked.engine.lifecycle().binding(&run).unwrap().run_dir;
+    std::fs::create_dir_all(&run_dir).unwrap();
+    std::fs::write(run_dir.join(crate::documents_view::VIEW_RECORD), "{}").unwrap();
+
+    cx.update(|cx| linked.engine.restart(&run, cx)).unwrap();
+    linked.drive(cx);
+    // Project writes are off, so the new attempt has no view: the old one was removed before the
+    // new attempt's first node started.
+    assert_eq!(*probe.seen.lock().unwrap(), [false, false]);
 }

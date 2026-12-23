@@ -544,6 +544,26 @@ async fn after_a_restart_an_abandoned_change_fails_and_is_not_written_again(
 }
 
 #[gpui::test]
+async fn a_later_try_of_an_abandoned_change_is_refused_too(cx: &mut TestAppContext) {
+    let world = World::new(cx, "tasks/a/tasks/b");
+    let key = NodeKey::new("doc", 1);
+    world
+        .sink
+        .states
+        .lock()
+        .unwrap()
+        .insert(change_id(RUN, &key, 1), DocumentWriteState::Abandoned);
+    let job = reload_after_crash(&world);
+    world.recover(job, Some(1), cx);
+    for _ in 0..2 {
+        world.start(r#"path = "a.md", text = "one""#).unwrap();
+        let failure = world.land(cx).expect_err("abandoned");
+        assert_eq!(failure.reason, FailureReason::DocumentConflict);
+    }
+    assert!(world.sink.requests.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
 async fn recovery_fails_closed_when_the_attempt_or_the_sink_is_unknown(cx: &mut TestAppContext) {
     // No attempt in the run's records: the node is refused, nothing is written.
     let world = World::new(cx, "tasks/a/tasks/b");

@@ -2182,12 +2182,32 @@ impl WorkflowEngine {
             Some(task_dirs) => (&task_dirs.dirs, task_dirs.commit.clone()),
             None => (&self.dirs, None),
         };
-        let restarted = self.act(cx, |lifecycle, _| lifecycle.restart(run, dirs, commit))?;
+        // Not `act`: its tick would start the new attempt's first nodes before its documents view
+        // exists, and they would read the previous attempt's view.
+        self.load_runs_once(cx);
+        let settings = WorkflowsSettings::get_global(cx).clone();
+        let restarted = {
+            let mut lifecycle = self.lifecycle();
+            lifecycle.set_settings(settings);
+            lifecycle.restart(run, dirs, commit)
+        };
+        let restarted = match restarted {
+            Ok(restarted) => restarted,
+            Err(refusal) => {
+                self.tick_runs(cx);
+                self.publish(cx);
+                return Err(refusal);
+            }
+        };
         if let Err(reason) = self.start_documents_view(&restarted, cx) {
             self.lifecycle().cancel(&restarted).ok();
             Self::graph_edits_stopped(&restarted, cx);
+            self.tick_runs(cx);
+            self.publish(cx);
             return Err(Self::documents_view_refusal(reason));
         }
+        self.tick_runs(cx);
+        self.publish(cx);
         self.record_start_fingerprint(&restarted, cx);
         // The earlier attempt's changes (a run-end landing waiting for approval) are its own.
         Self::graph_edits_stopped(run, cx);
