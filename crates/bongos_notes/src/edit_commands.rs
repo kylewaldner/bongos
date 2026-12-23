@@ -17,8 +17,8 @@ use bongos_work_model::slug::slugify;
 use bongos_work_model::store::WorkTree;
 use bongos_work_model::{PersonAtKeyboard, Visibility};
 use db::kvp::KeyValueStore;
-use editor::Editor;
-use gpui::{App, Entity, EntityId, TaskExt as _, Window};
+use editor::{Editor, MultiBufferOffset, SelectionEffects};
+use gpui::{App, Entity, EntityId, Task, TaskExt as _, Window};
 use settings::Settings as _;
 use workspace::item::ItemHandle;
 use workspace::{Pane, SaveIntent, Workspace};
@@ -444,59 +444,131 @@ fn renamed(
         });
     }
     rewrite_references(&scope_dir(scope), old_path, new_path, cx);
-    reopen_editors(workspace, old_path, new_path, window, cx);
+    reopen_editors(workspace, old_path, new_path, window, cx).detach_and_log_err(cx);
 }
 
-/// Closes the clean editors of `old` and opens `new` in the same panes at the same tab indexes.
-fn reopen_editors(
+/// A clean tab of a note: its pane, its index there, the item and its cursor.
+pub struct OpenNoteTab {
+    pane: Entity<Pane>,
+    index: usize,
+    item_id: EntityId,
+    cursor: Option<MultiBufferOffset>,
+}
+
+/// The tabs of the workspace that show the file at `path` with no unsaved changes, with their
+/// cursors, for [`reopen_tabs`].
+pub fn clean_tabs_of(workspace: &Entity<Workspace>, path: &Path, cx: &mut App) -> Vec<OpenNoteTab> {
+    let items: Vec<(Entity<Pane>, usize, Box<dyn ItemHandle>)> =
+        open_items(workspace.read(cx), path, cx)
+            .into_iter()
+            .filter(|(_, _, item)| !item.is_dirty(cx))
+            .collect();
+    items
+        .into_iter()
+        .map(|(pane, index, item)| {
+            let cursor = item.act_as::<Editor>(cx).map(|editor| {
+                editor.update(cx, |editor, cx| {
+                    let snapshot = editor.display_snapshot(cx);
+                    editor
+                        .selections
+                        .newest::<MultiBufferOffset>(&snapshot)
+                        .head()
+                })
+            });
+            OpenNoteTab {
+                pane,
+                index,
+                item_id: item.item_id(),
+                cursor,
+            }
+        })
+        .collect()
+}
+
+/// Closes the clean editors of `old` and opens `new` in the same panes at the same tab indexes,
+/// with the same cursors. The task ends once every pane has been handled.
+pub fn reopen_editors(
     workspace: &Entity<Workspace>,
     old: &Path,
     new: &Path,
     window: &mut Window,
     cx: &mut App,
-) {
-    let items: Vec<(Entity<Pane>, usize, EntityId)> = open_items(workspace.read(cx), old, cx)
-        .into_iter()
-        .filter(|(_, _, item)| !item.is_dirty(cx))
-        .map(|(pane, index, item)| (pane, index, item.item_id()))
-        .collect();
-    for (pane, index, old_id) in items {
+) -> Task<anyhow::Result<()>> {
+    let tabs = clean_tabs_of(workspace, old, cx);
+    reopen_tabs(workspace, tabs, new, window, cx)
+}
+
+/// Opens `new` in place of each of `tabs` (gathered by [`clean_tabs_of`] before the file moved),
+/// at the same index with the same cursor, and closes the old item. The task ends once every
+/// pane has been handled; the first failure is returned.
+pub fn reopen_tabs(
+    workspace: &Entity<Workspace>,
+    tabs: Vec<OpenNoteTab>,
+    new: &Path,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<anyhow::Result<()>> {
+    let mut reopening = Vec::new();
+    for tab in tabs {
         let workspace = workspace.clone();
         let found = workspace.update(cx, |workspace, cx| {
             workspace.project().update(cx, |project, cx| {
                 project.find_or_create_worktree(new, false, cx)
             })
         });
-        window
-            .spawn(cx, async move |cx| -> anyhow::Result<()> {
-                let (worktree, rel) = found.await?;
-                let worktree_id = cx.update(|_, cx| worktree.read(cx).id())?;
-                let opened = cx.update(|window, cx| {
-                    workspace.update(cx, |workspace, cx| {
-                        workspace.open_path(
-                            project::ProjectPath {
-                                worktree_id,
-                                path: rel,
-                            },
-                            Some(pane.downgrade()),
-                            true,
+        reopening.push(window.spawn(cx, async move |cx| -> anyhow::Result<()> {
+            let OpenNoteTab {
+                pane,
+                index,
+                item_id: old_id,
+                cursor,
+            } = tab;
+            let (worktree, rel) = found.await?;
+            let worktree_id = cx.update(|_, cx| worktree.read(cx).id())?;
+            let opened = cx.update(|window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    workspace.open_path(
+                        project::ProjectPath {
+                            worktree_id,
+                            path: rel,
+                        },
+                        Some(pane.downgrade()),
+                        true,
+                        window,
+                        cx,
+                    )
+                })
+            })?;
+            let item = opened.await?;
+            cx.update(|window, cx| {
+                pane.update(cx, |pane, cx| {
+                    pane.close_item_by_id(old_id, SaveIntent::Skip, window, cx)
+                        .detach_and_log_err(cx);
+                    pane.add_item(item.boxed_clone(), true, true, Some(index), window, cx);
+                });
+                if let (Some(cursor), Some(editor)) = (cursor, item.act_as::<Editor>(cx)) {
+                    editor.update(cx, |editor, cx| {
+                        editor.change_selections(
+                            SelectionEffects::default(),
                             window,
                             cx,
+                            |selections| selections.select_ranges([cursor..cursor]),
                         )
-                    })
-                })?;
-                let item = opened.await?;
-                cx.update(|window, cx| {
-                    pane.update(cx, |pane, cx| {
-                        pane.close_item_by_id(old_id, SaveIntent::Skip, window, cx)
-                            .detach_and_log_err(cx);
-                        pane.add_item(item, true, true, Some(index), window, cx);
-                    })
-                })?;
-                Ok(())
-            })
-            .detach_and_log_err(cx);
+                    });
+                }
+            })?;
+            Ok(())
+        }));
     }
+    window.spawn(cx, async move |_| {
+        let mut first_error = None;
+        for task in reopening {
+            if let Err(error) = task.await {
+                first_error.get_or_insert(error);
+            }
+        }
+        first_error.map_or(Ok(()), Err)
+    })
 }
 
 /// The text notes of the scope other than `entry`, as candidates for the new default.
