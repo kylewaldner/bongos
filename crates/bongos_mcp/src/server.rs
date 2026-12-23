@@ -209,6 +209,7 @@ pub fn node_identity(node: &NodeLaunchInfo) -> SessionIdentity {
                 McpScope::Task => Scope::Task,
                 McpScope::Project => Scope::Project,
             },
+            own_subtree_edits: node.own_subtree_edits,
         },
         project: node.project.as_deref().and_then(dir_name),
         task: Some(node.task.clone()),

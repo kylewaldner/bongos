@@ -119,6 +119,7 @@ pub(super) fn step(task: &str) -> SessionIdentity {
             node: "n1".into(),
             workflow: "w".into(),
             scope: Scope::Task,
+            own_subtree_edits: false,
         },
         Some(task),
     )
@@ -170,7 +171,7 @@ pub(super) async fn harness(cx: &mut TestAppContext, seed: impl FnOnce(&Path)) -
     }
 }
 
-fn start_call(
+pub(super) fn start_call(
     cx: &mut TestAppContext,
     host: &Entity<ToolHost>,
     who: &SessionIdentity,
