@@ -312,7 +312,8 @@ pub enum WorktreeError {
     Git(#[from] GitError),
 }
 
-/// The remote a group run's branch is fetched from.
+/// The remote a group run's branch is fetched from. Fixed: a workflow whose built-in nodes name
+/// another remote (`with.remote`) is not honored at start, only by those nodes.
 pub const GROUP_REMOTE: &str = "origin";
 
 /// Creates the run worktree of attempt `attempt` of the group run `run_id` of the branch group
