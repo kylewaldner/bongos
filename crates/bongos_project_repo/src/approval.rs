@@ -22,8 +22,8 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_approvals_model::{
     ApprovalGrant, ApprovalStatement, Expected, GrantScope, LandedApproval, Method, ProofPolicy,
     ProofRefusal, ProofVerb, RowState, SignError, SignedApproval, SignedGrant,
-    SignedProtectedChange, UnverifiedReason, WeakerReason, WeakerRule as ProofWeakerRule,
-    plan_handoff_digest, verify_grant, verify_person_proof,
+    SignedProtectedChange, TrustedApprovers, UnverifiedReason, WeakerReason,
+    WeakerRule as ProofWeakerRule, plan_handoff_digest, verify_grant, verify_person_proof,
 };
 use bongos_project_repo_model::authority::{AuthorityRecord, GITHUB, LOCAL, parse_handoff_trailer};
 use bongos_project_repo_model::checks::{
@@ -34,6 +34,7 @@ use bongos_project_repo_model::checks::{
 use bongos_project_repo_model::hosted_approvals::{unattended_approvals, unattended_line};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, GITHUB_DIR, PROJECT_FILE};
 use bongos_project_repo_model::{AuthorKind, ChangeMeta, ChangeSummary, DefinitionTree, RelPath};
+use bongos_work_model::ProjectFile;
 use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, SecondsFormat, SubsecRound as _, Utc};
 use serde::{Deserialize, Serialize};
@@ -244,6 +245,32 @@ pub(crate) enum GrantOrigin {
     /// change carries the line, and the landing check verifies it again against the change
     /// ([`ProjectRepo::handoff_proof_state`]). Nothing is signed here.
     HandoffProof { line: String },
+}
+
+/// The definitions change of an authority handoff ([`ProjectRepo::handoff_between`]).
+struct HandoffSpan {
+    /// The commit the change is based on.
+    base: String,
+    /// The `[authority]` records before and after the change.
+    old: AuthorityRecord,
+    new: AuthorityRecord,
+}
+
+/// What [`ProjectRepo::handoff_proof_between`] checks a hand-over proof line against.
+pub(crate) struct HandoffProofCheck<'a> {
+    /// The commit the change is based on (master before it lands) and the change's tip (or the
+    /// commit it landed as).
+    pub(crate) base: &'a str,
+    pub(crate) tip: &'a str,
+    pub(crate) line: &'a str,
+    /// The approver the land approval names.
+    pub(crate) claimed_by: &'a str,
+    pub(crate) trusted: Option<&'a dyn TrustedApprovers>,
+    pub(crate) pinned_root: Option<&'a str>,
+    pub(crate) policy: Option<&'a ApprovalPolicy>,
+    /// Whether `tip` is the commit the change landed as, not its branch's tip (see
+    /// [`ProjectRepo::handoff_between`]).
+    pub(crate) landed: bool,
 }
 
 impl PersonGrant {
@@ -722,28 +749,38 @@ impl ProjectRepo {
     /// `[authority]` table, raise the handoff number by exactly one, and carry a
     /// `Bongos-Handoff` trailer naming the new number.
     pub(crate) async fn is_handoff_change(&self, row: &ChangeRow) -> Result<bool> {
-        Ok(self.handoff_authorities(row).await?.is_some())
+        let (base, tip) = self.handoff_range(row).await?;
+        Ok(self.handoff_between(&base, &tip, true).await?.is_some())
     }
 
-    /// The `[authority]` records before and after `row`, as its branch is now, when it is the
-    /// definitions change of an authority handoff ([`Self::is_handoff_change`]); else `None`.
-    async fn handoff_authorities(
-        &self,
-        row: &ChangeRow,
-    ) -> Result<Option<(AuthorityRecord, AuthorityRecord)>> {
-        let repository = &self.location.repository;
+    /// The commits `row`'s branch, as it is now, spans: its fork point from master and its tip.
+    async fn handoff_range(&self, row: &ChangeRow) -> Result<(String, String)> {
         let tip = self.branch_tip(row).await?;
         let master = self.shown_commit().await?.0;
         let base = self
             .git
-            .run(repository, &["merge-base", &master, &tip])
+            .run(&self.location.repository, &["merge-base", &master, &tip])
             .await?;
+        Ok((base.trim().to_string(), tip))
+    }
+
+    /// The handoff `base..tip` makes, when it is the definitions change of an authority handoff
+    /// ([`Self::is_handoff_change`]); else `None`. With `branch` false, `tip` is the commit a
+    /// squashed landing made, whose message the engine wrote without the change's `Bongos-`
+    /// trailers, so no `Bongos-Handoff` trailer is asked for: the number the record raises to is.
+    async fn handoff_between(
+        &self,
+        base: &str,
+        tip: &str,
+        branch: bool,
+    ) -> Result<Option<HandoffSpan>> {
+        let repository = &self.location.repository;
         let project = format!("{DEFINITIONS_DIR}/{PROJECT_FILE}");
         let changed = self
             .git
             .run(
                 repository,
-                &["diff", "--name-only", "--no-renames", &base, &tip, "--"],
+                &["diff", "--name-only", "--no-renames", base, tip, "--"],
             )
             .await?;
         if !changed.lines().eq([project.as_str()]) {
@@ -756,9 +793,10 @@ impl ProjectRepo {
                 &["log", "--format=%B%x00", &format!("{base}..{tip}")],
             )
             .await?;
-        let Some(trailer) = messages.split('\0').find_map(parse_handoff_trailer) else {
+        let trailer = messages.split('\0').find_map(parse_handoff_trailer);
+        if branch && trailer.is_none() {
             return Ok(None);
-        };
+        }
         let mut tables = self
             .git
             .cat_file_batch(
@@ -788,25 +826,42 @@ impl ProjectRepo {
         }
         Ok(match (old_authority, new_authority) {
             (Some(old), Some(new))
-                if old.handoff.checked_add(1) == Some(new.handoff) && trailer == new.handoff =>
+                if old.handoff.checked_add(1) == Some(new.handoff)
+                    && (!branch || trailer == Some(new.handoff)) =>
             {
-                Some((old, new))
+                Some(HandoffSpan {
+                    base: base.to_string(),
+                    old,
+                    new,
+                })
             }
             _ => None,
         })
     }
 
+    /// The `[approval]` rule of the project file at `commit`: the rule the landing check of a
+    /// change based on `commit` read from master. A file that is missing or does not read gives
+    /// the strict rule.
+    pub(crate) async fn approval_policy_at(&self, commit: &str) -> ApprovalPolicy {
+        let object = format!("{commit}:{DEFINITIONS_DIR}/{PROJECT_FILE}");
+        let text = match self
+            .git
+            .cat_file_batch(&self.location.repository, &[object])
+            .await
+        {
+            Ok(mut contents) => contents.pop().flatten(),
+            Err(_) => None,
+        };
+        text.and_then(|bytes| String::from_utf8(bytes).ok())
+            .and_then(|text| toml::from_str::<ProjectFile>(&text).ok())
+            .and_then(|project| ApprovalPolicy::parse(Some(&project)).ok())
+            .unwrap_or_else(ApprovalPolicy::strict)
+    }
+
     /// The state of `line`, a protected-change proof carried by `claimed_by`'s land approval of
-    /// `row` ([`GrantOrigin::HandoffProof`]), at `now`. It counts only while `row`, as its branch
-    /// is now, is the definitions change of an authority handoff
-    /// ([`Self::handoff_authorities`]) and the proof is of exactly that handoff: this project,
-    /// the verb `hand-over`, the handoff number the change makes, and the plan digest of its
-    /// direction and remote (to github: the new record's remote; to local: the old one's). The
-    /// proof must then verify against the trusted approvers and the project's pinned root as
-    /// `claimed_by`'s, by a key not retired by `now`, under `policy` (master's `[approval]` rule,
-    /// agents counted as unconfined, as the engine host counts them); with no `policy` the rule
-    /// is not asked (the landing check asks it). An accepted proof is weaker: it was signed on
-    /// another machine.
+    /// `row` ([`GrantOrigin::HandoffProof`]), at `now`, with `row` as its branch is now: see
+    /// [`Self::handoff_proof_between`], against the trusted approvers and the root this project
+    /// pinned. With no `policy` the `[approval]` rule is not asked (the landing check asks it).
     pub(crate) async fn handoff_proof_state(
         &self,
         row: &ChangeRow,
@@ -815,6 +870,51 @@ impl ProjectRepo {
         policy: Option<&ApprovalPolicy>,
         now: DateTime<Utc>,
     ) -> Result<RowState> {
+        let (base, tip) = self.handoff_range(row).await?;
+        let trusted = self.approval_verifiers();
+        let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
+        self.handoff_proof_between(
+            HandoffProofCheck {
+                base: &base,
+                tip: &tip,
+                line,
+                claimed_by,
+                trusted: trusted.as_deref(),
+                pinned_root: pinned_root.as_deref(),
+                policy,
+                landed: false,
+            },
+            now,
+        )
+        .await
+    }
+
+    /// The state of `check.line`, a protected-change proof carried by `check.claimed_by`'s land
+    /// approval of the change `check.base..check.tip`, at `now`. It counts only while that range
+    /// is the definitions change of an authority handoff ([`Self::handoff_between`]) and the
+    /// proof is of exactly that handoff: this project, the verb `hand-over`, the handoff number
+    /// the change makes, the plan digest of its direction and remote (to github: the new
+    /// record's remote; to local: the old one's), and the definitions commit the change is
+    /// based on (which fixes what the plan replaces). The proof must then verify against
+    /// `check.trusted` and `check.pinned_root` as `check.claimed_by`'s, by a key not retired by
+    /// `now`, under `check.policy` (master's `[approval]` rule, agents counted as unconfined, as
+    /// the engine host counts them); with no policy the rule is not asked. An accepted proof is
+    /// weaker: it was signed on another machine. Anything else is unverified.
+    pub(crate) async fn handoff_proof_between(
+        &self,
+        check: HandoffProofCheck<'_>,
+        now: DateTime<Utc>,
+    ) -> Result<RowState> {
+        let HandoffProofCheck {
+            base,
+            tip,
+            line,
+            claimed_by,
+            trusted,
+            pinned_root,
+            policy,
+            landed,
+        } = check;
         let unverified = |reason| RowState::Unverified {
             claimed_by: claimed_by.to_string(),
             reason,
@@ -822,9 +922,10 @@ impl ProjectRepo {
         let Ok(signed) = SignedProtectedChange::from_line(line) else {
             return Ok(unverified(UnverifiedReason::SignatureMismatch));
         };
-        let Some((old, new)) = self.handoff_authorities(row).await? else {
+        let Some(span) = self.handoff_between(base, tip, !landed).await? else {
             return Ok(unverified(UnverifiedReason::OtherChange));
         };
+        let HandoffSpan { base, old, new } = span;
         let (direction, remote) = match new.system.as_str() {
             GITHUB => ("to-github", new.remote.as_deref()),
             LOCAL => ("to-local", old.remote.as_deref()),
@@ -835,13 +936,12 @@ impl ProjectRepo {
             statement.plan_digest == plan_handoff_digest(direction, new.handoff, remote)
         }) && statement.project_id == self.location.id
             && statement.verb == ProofVerb::HandOver
-            && statement.handoff == Some(new.handoff);
+            && statement.handoff == Some(new.handoff)
+            && statement.definitions_commit == base;
         if !binds {
             return Ok(unverified(UnverifiedReason::OtherChange));
         }
-        let trusted = self.approval_verifiers();
-        let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
-        if root_changed(trusted.as_deref(), pinned_root.as_deref()) {
+        if root_changed(trusted, pinned_root) {
             return Ok(unverified(UnverifiedReason::RootChanged));
         }
         let Some(trusted) = trusted else {
@@ -865,32 +965,26 @@ impl ProjectRepo {
                 agents_confined: true,
             },
         };
-        let verified = match verify_person_proof(
-            line,
-            statement,
-            &*trusted,
-            pinned_root.as_deref(),
-            &proof_policy,
-            now,
-        ) {
-            Ok(verified) => verified,
-            Err(refusal) => {
-                return Ok(unverified(match refusal {
-                    ProofRefusal::NoProjectPin | ProofRefusal::PinMismatch { .. } => {
-                        UnverifiedReason::RootChanged
-                    }
-                    ProofRefusal::NoApproversChain => UnverifiedReason::NoValidChain,
-                    ProofRefusal::RetiredKey { .. } => UnverifiedReason::KeyRetired,
-                    ProofRefusal::BadSignature | ProofRefusal::NotAProof => {
-                        UnverifiedReason::SignatureMismatch
-                    }
-                    ProofRefusal::StatementDiffers => UnverifiedReason::OtherChange,
-                    ProofRefusal::UntrustedKey { .. }
-                    | ProofRefusal::NotAPairedKey { .. }
-                    | ProofRefusal::WeakerRefused { .. } => UnverifiedReason::UnknownKey,
-                }));
-            }
-        };
+        let verified =
+            match verify_person_proof(line, statement, trusted, pinned_root, &proof_policy, now) {
+                Ok(verified) => verified,
+                Err(refusal) => {
+                    return Ok(unverified(match refusal {
+                        ProofRefusal::NoProjectPin | ProofRefusal::PinMismatch { .. } => {
+                            UnverifiedReason::RootChanged
+                        }
+                        ProofRefusal::NoApproversChain => UnverifiedReason::NoValidChain,
+                        ProofRefusal::RetiredKey { .. } => UnverifiedReason::KeyRetired,
+                        ProofRefusal::BadSignature | ProofRefusal::NotAProof => {
+                            UnverifiedReason::SignatureMismatch
+                        }
+                        ProofRefusal::StatementDiffers => UnverifiedReason::OtherChange,
+                        ProofRefusal::UntrustedKey { .. }
+                        | ProofRefusal::NotAPairedKey { .. }
+                        | ProofRefusal::WeakerRefused { .. } => UnverifiedReason::UnknownKey,
+                    }));
+                }
+            };
         if verified.approver() != claimed_by {
             return Ok(unverified(UnverifiedReason::ApproverMismatch));
         }
