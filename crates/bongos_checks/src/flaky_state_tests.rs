@@ -173,6 +173,7 @@ fn closing_rows_round_trip() {
     let row = ClosingRow {
         record_ids: vec!["r7".to_string()],
         attempts: 2,
+        ..ClosingRow::default()
     };
     store
         .transact(|tx| {

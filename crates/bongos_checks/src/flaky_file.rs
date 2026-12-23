@@ -514,8 +514,22 @@ impl Filer {
         }
     }
 
+    /// Whether the change `change_id` of `project`, sent as a pull request, still waits for it.
+    pub(crate) fn waits_for_request(
+        &self,
+        project: &str,
+        change_id: &str,
+        cx: &mut AsyncApp,
+    ) -> Result<bool, String> {
+        cx.update(|cx| self.repo.waits_for_request(project, change_id, cx))
+    }
+
     /// Master's registry of `project`; `None` when it has none.
-    async fn master(&self, project: &str, cx: &mut AsyncApp) -> Result<Option<Registry>, String> {
+    pub(crate) async fn master(
+        &self,
+        project: &str,
+        cx: &mut AsyncApp,
+    ) -> Result<Option<Registry>, String> {
         let text = cx
             .update(|cx| self.repo.master_registry(project, cx))
             .await?;
@@ -538,7 +552,7 @@ impl Filer {
 
     /// Lands `change`, whose proof is `record_ids`, through the project's writer, then prunes the
     /// proofs master holds; what the writer did.
-    async fn apply(
+    pub(crate) async fn apply(
         &self,
         project: &str,
         state: &Arc<StateWriter>,
@@ -656,9 +670,9 @@ impl ChecksEngine {
         .detach();
     }
 
-    /// At engine start for `project` (its state writer taken): prunes the proofs master holds and
-    /// retries the pending filings, and from the first project on retries them whenever the fix
-    /// queue changes.
+    /// At engine start for `project` (its state writer taken): prunes the proofs master holds,
+    /// retries the pending filings and runs the closer ([`crate::flaky_close`]), and from the
+    /// first project on does both again whenever the fix queue changes.
     pub(crate) fn start_flaky(
         &mut self,
         project: &str,
@@ -673,10 +687,14 @@ impl ChecksEngine {
             let engine = cx.entity().downgrade();
             FlakyQueueRegistry::get(cx).changed(Box::new(move |cx| {
                 engine
-                    .update(cx, |engine, cx| engine.retry_flaky_everywhere(cx))
+                    .update(cx, |engine, cx| {
+                        engine.retry_flaky_everywhere(cx);
+                        engine.close_flaky_everywhere(cx);
+                    })
                     .ok();
             }));
         }
+        self.close_flaky(project, state, cx);
         let filer = self.flaky_filer(cx);
         let queue = FlakyQueueRegistry::get(cx);
         let project = project.to_string();

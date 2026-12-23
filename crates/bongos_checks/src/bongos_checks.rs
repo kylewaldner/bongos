@@ -24,6 +24,7 @@ pub mod edit;
 pub mod engine;
 mod evidence_store;
 mod exporter;
+mod flaky_close;
 mod flaky_file;
 pub mod flaky_guard;
 mod flaky_history;
@@ -150,6 +151,8 @@ mod engine_tests;
 mod evidence_store_tests;
 #[cfg(test)]
 mod exporter_tests;
+#[cfg(test)]
+mod flaky_close_tests;
 #[cfg(test)]
 mod flaky_file_tests;
 #[cfg(test)]

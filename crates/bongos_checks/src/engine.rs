@@ -31,6 +31,9 @@
 //! the outcome is written onto its record. With `task_checks.flaky_registry` off, or no registry
 //! at the pin, nothing of that runs. A finished check, failed or passed, also appends one entry to
 //! the flake history of each registered test it included ([`crate::flaky_history`]).
+//! The fix item of a flaky test whose fix landed closes after repeat runs at the head of the base
+//! branch ([`crate::flaky_close`]); a closing that found the task's run live is tried again when
+//! that run ends.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -472,6 +475,9 @@ pub struct ChecksEngine {
     pub(crate) flaky_filer: Option<Rc<crate::flaky_file::Filer>>,
     /// Whether the engine follows the changes of the fix queue.
     pub(crate) flaky_watching: bool,
+    /// Closes the fix items of flaky tests after repeat runs ([`crate::flaky_close`]), made at
+    /// first use.
+    pub(crate) flaky_closer: Option<Rc<crate::flaky_close::Closer>>,
 }
 
 /// Reads the `(run, key)` of a checks node's tries in flight.
@@ -510,6 +516,7 @@ impl ChecksEngine {
             node_tries: Vec::new(),
             flaky_filer: None,
             flaky_watching: false,
+            flaky_closer: None,
         }
     }
 
@@ -851,6 +858,8 @@ impl ChecksEngine {
                 engine.active.remove(&id);
                 engine.live_rows.release(&id);
                 engine.tell_idle();
+                // A closing the task's run kept waiting is tried again now that it ended.
+                engine.flaky_close_after_run(&id, cx);
                 cx.emit(ChecksEvent::Changed {
                     task_id: id.clone(),
                 });
@@ -1616,7 +1625,7 @@ pub(crate) fn at_commits(repos: &[&str], at: &str) -> Result<Vec<String>, String
 
 /// The base commits as a record keeps them: the commit for one repository, else
 /// `<repository>=<commit>` pairs separated by spaces.
-fn base_text(tips: &[RepoTree], commits: &[String]) -> String {
+pub(crate) fn base_text(tips: &[RepoTree], commits: &[String]) -> String {
     match commits {
         [commit] => commit.clone(),
         _ => tips
