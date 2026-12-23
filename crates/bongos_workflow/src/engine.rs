@@ -1359,6 +1359,107 @@ impl WorkflowEngine {
         self.runs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Lands a document for `node` of `run` in the task's folder or its group's folder, through
+    /// the document sink, with the run's documents view as its base. What the `document-write`
+    /// built-in and the document MCP tool share. Refusals are failures of the node.
+    pub fn write_document(
+        &self,
+        run: &str,
+        node: &NodeKey,
+        path: &str,
+        folder: bongos_project_repo_model::documents::DocumentFolder,
+        content: String,
+        cx: &mut App,
+    ) -> gpui::Task<Result<crate::project_writes::DocumentReceipt, bongos_workflow_model::Failure>>
+    {
+        let Some(binding) = self.lifecycle().binding(run) else {
+            return gpui::Task::ready(Err(bongos_workflow_model::Failure::new(
+                bongos_workflow_model::FailureReason::DocumentRefused,
+                Some(node.clone()),
+                format!("{run} is not a loaded run"),
+            )));
+        };
+        crate::builtin_document_write::write_in_view(
+            crate::builtin_document_write::ViewWrite {
+                run_dir: binding.run_dir.clone(),
+                run: run.to_string(),
+                key: node.clone(),
+                attempt: crate::builtin_document_write::attempt_of_dir(&binding.attempt_dir),
+                path: path.to_string(),
+                folder,
+                content,
+            },
+            cx,
+        )
+    }
+
+    /// Builds the documents view of `run`'s new attempt when `workflows.project_writes` is on and
+    /// the run's task is in an open project, and removes any view an earlier attempt left in every
+    /// other case, so a restart never keeps the previous attempt's view or base. Never on a
+    /// resume. An error is why a view that should exist could not be read: the run does not start.
+    fn start_documents_view(&self, run: &str, cx: &mut App) -> Result<(), String> {
+        use bongos_project_repo_model::documents::TaskFolder;
+        let Some(binding) = self.lifecycle().binding(run) else {
+            return Ok(());
+        };
+        let none = |binding: &crate::runtime::RunBinding| {
+            crate::documents_view::remove_view(&binding.run_dir);
+            Ok(())
+        };
+        if !WorkflowsSettings::get_global(cx).project_writes {
+            return none(&binding);
+        }
+        let loaded = bongos_work::OpenProjectRepos::global(cx)
+            .list()
+            .into_iter()
+            .find(|loaded| {
+                binding
+                    .task_dir
+                    .starts_with(&loaded.repo().location().files)
+            });
+        let Some(loaded) = loaded else {
+            return none(&binding);
+        };
+        let tree = loaded.definitions();
+        let Some(node) = tree.node(&binding.task_id) else {
+            return none(&binding);
+        };
+        let Some(task_folder) = TaskFolder::new(&node.folder) else {
+            return none(&binding);
+        };
+        let trees: Vec<PathBuf> = std::iter::once(binding.worktree.path.clone())
+            .chain(binding.setup.trees.iter().map(|tree| tree.path.clone()))
+            .collect();
+        let source: Arc<dyn crate::project_writes::DocumentsSource> =
+            match crate::project_writes::documents_source(cx) {
+                Some(source) => source,
+                None => Arc::new(crate::documents_source::RepoDocumentsSource::new(
+                    loaded.repo().clone(),
+                )),
+            };
+        // The reads are blocking git reads on the app's thread: the view must exist before the
+        // run's first node starts, and `materialize` takes a synchronous source.
+        if let Err(failure) = crate::documents_view::materialize(
+            &binding.run_dir,
+            &trees,
+            source.as_ref(),
+            &task_folder,
+            !node.children.is_empty(),
+        ) {
+            crate::documents_view::remove_view(&binding.run_dir);
+            return Err(failure.to_string());
+        }
+        Ok(())
+    }
+
+    fn documents_view_refusal(reason: String) -> Refusal {
+        Refusal::new(
+            RefusalKind::Invalid,
+            format!("The run's documents could not be read: {reason}"),
+            "Try again; the project repository could not be read.",
+        )
+    }
+
     /// Whether `run` has a record on disk: it is loaded, or a task or project of the loaded work
     /// tree has a `runs/<id>` directory for it (a run whose log could not be loaded still has one).
     /// `None` when no work tree is loaded, so it cannot be told.
@@ -1663,6 +1764,19 @@ impl WorkflowEngine {
                 .insert(run.clone(), pin);
         }
         if let Ok(run) = &result {
+            if let Err(reason) = self.start_documents_view(run, cx) {
+                let run = run.clone();
+                let waiter = self
+                    .landing_waiters
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&run);
+                *reply = waiter.or(reply.take());
+                self.lifecycle().cancel(&run).ok();
+                Self::graph_edits_stopped(&run, cx);
+                self.publish(cx);
+                return Err(Self::documents_view_refusal(reason));
+            }
             self.gate_start(run, cx);
             self.link_start(run, cx);
             self.keep_mcp_fresh(cx);
@@ -2068,7 +2182,32 @@ impl WorkflowEngine {
             Some(task_dirs) => (&task_dirs.dirs, task_dirs.commit.clone()),
             None => (&self.dirs, None),
         };
-        let restarted = self.act(cx, |lifecycle, _| lifecycle.restart(run, dirs, commit))?;
+        // Not `act`: its tick would start the new attempt's first nodes before its documents view
+        // exists, and they would read the previous attempt's view.
+        self.load_runs_once(cx);
+        let settings = WorkflowsSettings::get_global(cx).clone();
+        let restarted = {
+            let mut lifecycle = self.lifecycle();
+            lifecycle.set_settings(settings);
+            lifecycle.restart(run, dirs, commit)
+        };
+        let restarted = match restarted {
+            Ok(restarted) => restarted,
+            Err(refusal) => {
+                self.tick_runs(cx);
+                self.publish(cx);
+                return Err(refusal);
+            }
+        };
+        if let Err(reason) = self.start_documents_view(&restarted, cx) {
+            self.lifecycle().cancel(&restarted).ok();
+            Self::graph_edits_stopped(&restarted, cx);
+            self.tick_runs(cx);
+            self.publish(cx);
+            return Err(Self::documents_view_refusal(reason));
+        }
+        self.tick_runs(cx);
+        self.publish(cx);
         self.record_start_fingerprint(&restarted, cx);
         // The earlier attempt's changes (a run-end landing waiting for approval) are its own.
         Self::graph_edits_stopped(run, cx);

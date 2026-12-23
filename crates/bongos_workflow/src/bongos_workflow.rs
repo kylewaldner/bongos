@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod admission;
 pub mod agent_confinement;
+pub mod builtin_document_write;
 pub mod builtin_group_give_back;
 pub mod builtin_group_guard;
 pub mod builtin_group_update;
@@ -26,6 +27,7 @@ pub mod detached;
 pub mod dispatch;
 mod dispatch_agent;
 mod dispatch_program;
+pub mod documents_source;
 pub mod documents_view;
 pub mod engine;
 pub mod env_waits;
@@ -162,6 +164,8 @@ fn init_test_job_roots() {
 
 #[cfg(test)]
 mod admission_tests;
+#[cfg(test)]
+mod builtin_document_write_tests;
 #[cfg(test)]
 mod builtin_group_give_back_tests;
 #[cfg(test)]
