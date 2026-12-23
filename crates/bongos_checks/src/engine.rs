@@ -1304,7 +1304,7 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
         // Before the next row, so before the row's `or_accepted` check runs or is read.
         let mut classifying_stopped = false;
         if let Some(record) = &ended
-            && plan.request.params.is_none()
+            && flaky_applies(&plan)
             && plan.settings.flaky_registry
         {
             let included = included_of(&plan.task.output_dir, record);
@@ -1316,6 +1316,7 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
                 // The flake history keeps a not-flaked entry for each registered test it ran.
                 record_passed(PassedRow {
                     enabled: true,
+                    parameterized: plan.settings.flaky_parameterized,
                     decl: &row.decl,
                     pin: &pin,
                     writer: &plan.writer,
@@ -1341,7 +1342,7 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
         }
     }
     // What earlier filings of this project still owe is tried again after each run.
-    if plan.settings.flaky_registry && plan.request.params.is_none() {
+    if plan.settings.flaky_registry && flaky_applies(&plan) {
         let project = plan.task.project.location().id.clone();
         this.update(cx, |engine, cx| {
             engine.retry_flaky(&project, &plan.writer, cx)
@@ -1379,6 +1380,16 @@ async fn drive(
     result
 }
 
+/// Whether the flaky registry speaks for `plan`'s run: a whole run always; a parameterized one
+/// (which satisfies nothing, but a workflow node routes on it) only with
+/// `task_checks.flaky_parameterized` on, and never a flaky rerun itself.
+fn flaky_applies(plan: &Plan) -> bool {
+    match &plan.request.params {
+        None => true,
+        Some(params) => plan.settings.flaky_parameterized && !params.flaky_rerun,
+    }
+}
+
 /// Classifies the failing tests of `record`, the fail `row` just ended with, against the flaky
 /// registry at `pin` (see [`crate::flaky_run`]); its reruns run inside this run of the task.
 async fn classify_failed_row(
@@ -1390,12 +1401,12 @@ async fn classify_failed_row(
     this: &WeakEntity<ChecksEngine>,
     cx: &mut AsyncApp,
 ) -> Classified {
-    // A parameterized run satisfies nothing, so there is nothing to clear.
-    if plan.request.params.is_some() {
+    if !flaky_applies(plan) {
         return Classified::NotApplicable;
     }
     let failed = FailedRow {
         enabled: plan.settings.flaky_registry,
+        parameterized: plan.settings.flaky_parameterized,
         decl: &row.decl,
         pin,
         writer: &plan.writer,

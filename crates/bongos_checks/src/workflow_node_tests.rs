@@ -766,3 +766,77 @@ fn the_status_line_carries_the_flaky_note_of_a_check() {
         "checks starting"
     );
 }
+
+/// A fail of `tests` naming `t::a`, whose reruns judged it known; a run of shard `shard` when
+/// given, else a whole run.
+fn cleared_record(id: &str, shard: Option<&str>) -> bongos_checks_model::evidence::EvidenceRecord {
+    use bongos_checks_model::flaky::TestVerdict;
+    let mut record = flaky_record(
+        id,
+        vec![(
+            "t::a",
+            TestVerdict::Known {
+                reruns: vec!["r1".into()],
+            },
+        )],
+    );
+    record.failing = vec!["t::a".to_string()];
+    record.variant.params = shard.map(|shard| bongos_checks_model::evidence::Params {
+        items: vec![shard.to_string()],
+        repeat_index: None,
+        tree: None,
+        at: None,
+        flaky_rerun: false,
+    });
+    record
+}
+
+fn failed_result(id: &str) -> crate::engine::CheckResult {
+    crate::engine::CheckResult {
+        check: "tests".to_string(),
+        verdict: bongos_checks_model::verdict::Verdict::Fail,
+        record_id: Some(id.to_string()),
+    }
+}
+
+#[test]
+fn a_cleared_parameterized_node_passes_with_the_note_and_the_cleared_tests() {
+    let record = cleared_record("1", Some("7"));
+    let cleared = crate::workflow_node::cleared_verdict(&record).expect("cleared");
+    assert_eq!(cleared.tests, ["tests: t::a (7)"]);
+    let result = crate::workflow_node::node_result(&[failed_result("1")], &[record]);
+    assert_eq!(result["verdict"], "pass", "{result}");
+    assert_eq!(result["failing"], serde_json::json!([]), "{result}");
+    assert_eq!(
+        result["summary"],
+        "1 of 1 checks passed; tests: pass, 1 flaky (rerun and passed)",
+        "{result}"
+    );
+    assert_eq!(
+        result["cleared"],
+        serde_json::json!(["tests: t::a (7)"]),
+        "{result}"
+    );
+}
+
+#[test]
+fn an_uncleared_or_whole_run_record_routes_as_before() {
+    use bongos_checks_model::flaky::TestVerdict;
+    // A whole run cleared by its reruns: its row decides, the node's route is unchanged.
+    let whole = cleared_record("1", None);
+    assert_eq!(crate::workflow_node::cleared_verdict(&whole), None);
+    let result = crate::workflow_node::node_result(&[failed_result("1")], &[whole]);
+    assert_eq!(result["verdict"], "fail", "{result}");
+    assert_eq!(result["failing"], serde_json::json!(["tests"]), "{result}");
+    assert_eq!(result["summary"], "0 of 1 checks passed", "{result}");
+    assert!(result.get("cleared").is_none(), "{result}");
+    // A shard whose reruns did not clear it fails.
+    let mut regressed = cleared_record("2", Some("7"));
+    regressed.flaky.as_mut().unwrap().tests[0].verdict = TestVerdict::Regression {
+        rerun: "r2".into(),
+    };
+    assert_eq!(crate::workflow_node::cleared_verdict(&regressed), None);
+    let result = crate::workflow_node::node_result(&[failed_result("2")], &[regressed]);
+    assert_eq!(result["verdict"], "fail", "{result}");
+    assert!(result.get("cleared").is_none(), "{result}");
+}

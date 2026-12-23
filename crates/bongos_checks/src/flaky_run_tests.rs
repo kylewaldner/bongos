@@ -25,8 +25,8 @@ use tempfile::TempDir;
 use crate::evidence_store::{scan_records, store_record, task_prefix};
 use crate::flaky_history::Included;
 use crate::flaky_run::{
-    BASE_UNAVAILABLE, Classified, FailedRow, TREE_CHANGED, budget_reached, cap_first_time,
-    classify_failed,
+    BASE_UNAVAILABLE, Classified, FailedRow, NOT_REGISTERED, TREE_CHANGED, budget_reached,
+    cap_first_time, classify_failed, rerun_params,
 };
 use crate::pin::Pin;
 use crate::pools_tests::FakeClock;
@@ -119,7 +119,13 @@ fn row(decl: &CheckDecl) -> Row {
 
 /// A finished fail of `tests` on `tree-1` naming `failing`, as stored in the fixture.
 fn failed(fx: &Fixture, failing: &[&str]) -> EvidenceRecord {
+    failed_with(fx, None, failing)
+}
+
+/// [`failed`] with `params`.
+fn failed_with(fx: &Fixture, params: Option<Params>, failing: &[&str]) -> EvidenceRecord {
     let mut failed = record(TASK, TREE, CHECK, FAILED_ID);
+    failed.variant.params = params;
     failed.variant.scope = Scope::Unscoped;
     failed.verdict = Verdict::Fail;
     failed.exit = Some(Exit::Code(1));
@@ -209,7 +215,7 @@ fn classify(
 ) -> (Classified, Vec<(Params, StartedBy)>) {
     classify_on(
         fx,
-        enabled,
+        (enabled, false),
         false,
         &FakeClock::manual(),
         decl,
@@ -219,12 +225,34 @@ fn classify(
     )
 }
 
-/// [`classify`] on `clock`, on the hosted runner when `hosted`, each rerun answered by the
-/// future `answer` gives for its params and stop handle.
+/// [`classify`] with `task_checks.flaky_registry` on and `parameterized` as
+/// `task_checks.flaky_parameterized`.
+fn classify_parameterized(
+    fx: &Fixture,
+    parameterized: bool,
+    decl: &CheckDecl,
+    failed: &EvidenceRecord,
+    mut answer: impl FnMut(&Params) -> Option<Answer>,
+) -> (Classified, Vec<(Params, StartedBy)>) {
+    classify_on(
+        fx,
+        (true, parameterized),
+        false,
+        &FakeClock::manual(),
+        decl,
+        failed,
+        &StopHandle::default(),
+        |params, _| std::future::ready(answer(params)),
+    )
+}
+
+/// [`classify`] on `clock`, with `(flaky_registry, flaky_parameterized)` as `settings`, on the
+/// hosted runner when `hosted`, each rerun answered by the future `answer` gives for its params
+/// and stop handle.
 #[allow(clippy::too_many_arguments)]
 fn classify_on<Fut>(
     fx: &Fixture,
-    enabled: bool,
+    (enabled, parameterized): (bool, bool),
     hosted: bool,
     clock: &FakeClock,
     decl: &CheckDecl,
@@ -239,6 +267,7 @@ where
     let classified = block_on(classify_failed(
         FailedRow {
             enabled,
+            parameterized,
             decl,
             pin: &fx.pin,
             writer: &fx.writer,
@@ -389,6 +418,7 @@ fn two_registered_tests_rerun_and_pass_and_the_check_passes_with_the_note() {
     for (params, started_by) in &asked {
         assert_eq!(params.tree, Some(TreeKind::Tip));
         assert_eq!(params.at, None);
+        assert!(params.flaky_rerun, "a rerun is marked so it is never classified");
         assert_eq!(*started_by, failed.started_by);
     }
 
@@ -990,7 +1020,7 @@ fn on_the_hosted_runner_the_base_phase_is_stopped_at_its_budget() {
     let stops = Rc::new(RefCell::new(Vec::new()));
     let (classified, asked) = classify_on(
         &fx,
-        true,
+        (true, false),
         true,
         &clock,
         &decl,
@@ -1021,7 +1051,7 @@ fn off_the_hosted_runner_no_budget_bounds_the_base_phase() {
     let stops = Rc::new(RefCell::new(Vec::new()));
     let (classified, asked) = classify_on(
         &fx,
-        true,
+        (true, false),
         false,
         &clock,
         &decl,
@@ -1185,7 +1215,7 @@ fn a_stop_during_a_base_rerun_stops_it_and_writes_no_outcome() {
     let stops = RefCell::new(Vec::new());
     let (classified, asked) = classify_on(
         &fx,
-        true,
+        (true, false),
         false,
         &FakeClock::manual(),
         &decl,
@@ -1214,4 +1244,150 @@ fn a_stop_during_a_base_rerun_stops_it_and_writes_no_outcome() {
     assert_eq!(base_asked(&asked).len(), 1);
     assert!(stops.borrow()[0].is_stopped());
     assert_eq!(stored_failed(&fx).flaky, None);
+}
+
+/// The params of a run of shard `shard`.
+fn shard_params(shard: &str) -> Params {
+    Params {
+        items: vec![shard.to_string()],
+        repeat_index: None,
+        tree: None,
+        at: None,
+        flaky_rerun: false,
+    }
+}
+
+/// [`failed`], but a run of shard `shard`, as stored in the fixture.
+fn failed_shard(fx: &Fixture, shard: &str, failing: &[&str]) -> EvidenceRecord {
+    failed_with(fx, Some(shard_params(shard)), failing)
+}
+
+#[test]
+fn rerun_params_keep_a_parents_items_and_always_mark_the_rerun() {
+    let whole = rerun_params(None, RETRY, 2, TreeKind::Tip, None);
+    assert_eq!(
+        whole,
+        Params {
+            items: vec![RETRY.to_string()],
+            repeat_index: Some(2),
+            tree: Some(TreeKind::Tip),
+            at: None,
+            flaky_rerun: true,
+        }
+    );
+    let parent = Params {
+        repeat_index: Some(4),
+        ..shard_params("7")
+    };
+    let shard = rerun_params(
+        Some(&parent),
+        RETRY,
+        1,
+        TreeKind::Base,
+        Some(BASE_COMMIT.to_string()),
+    );
+    assert_eq!(
+        shard,
+        Params {
+            items: vec!["7".to_string()],
+            repeat_index: Some(1),
+            tree: Some(TreeKind::Base),
+            at: Some(BASE_COMMIT.to_string()),
+            flaky_rerun: true,
+        }
+    );
+}
+
+#[test]
+fn a_registered_test_is_known_under_every_shard_and_its_reruns_carry_the_shard() {
+    for shard in ["1", "7"] {
+        let fx = fixture(Some(REGISTRY));
+        let failed = failed_shard(&fx, shard, &[RETRY]);
+        let (classified, asked) =
+            classify_parameterized(&fx, true, &decl(), &failed, |_| pass());
+        let outcome = written(classified);
+        assert_eq!(
+            *verdict_of(&outcome, RETRY),
+            TestVerdict::Known {
+                reruns: vec!["rerun-1".into(), "rerun-2".into(), "rerun-3".into()]
+            },
+            "shard {shard}"
+        );
+        assert_eq!(outcome.tests[0].signature, flaky::signature(CHECK, RETRY));
+        let expected: Vec<Params> = (1..=3)
+            .map(|n| Params {
+                repeat_index: Some(n),
+                tree: Some(TreeKind::Tip),
+                flaky_rerun: true,
+                ..shard_params(shard)
+            })
+            .collect();
+        let seen: Vec<Params> = asked.into_iter().map(|(params, _)| params).collect();
+        assert_eq!(seen, expected, "shard {shard}");
+        let stored = stored_failed(&fx);
+        assert_eq!(stored.verdict, Verdict::Fail, "the verdict stays a fail");
+        assert!(stored.flaky.as_ref().unwrap().clears(&stored.failing));
+    }
+}
+
+#[test]
+fn a_rerun_record_of_a_shard_is_matched_and_never_classified_itself() {
+    let fx = fixture(Some(REGISTRY));
+    let failed = failed_shard(&fx, "3", &[RETRY]);
+    // Each rerun's record carries the params it was asked with, so it is judged.
+    let (classified, _) = classify_parameterized(&fx, true, &decl(), &failed, |_| pass());
+    assert!(matches!(
+        verdict_of(&written(classified), RETRY),
+        TestVerdict::Known { .. }
+    ));
+    let rerun = records(&fx)
+        .into_iter()
+        .find(|record| record.id == "rerun-1")
+        .unwrap();
+    assert!(rerun.variant.params.as_ref().unwrap().flaky_rerun);
+    // A failing rerun record is never classified again, even with the setting on.
+    let failing_rerun = EvidenceRecord {
+        verdict: Verdict::Fail,
+        failing: vec![RETRY.to_string()],
+        ..rerun
+    };
+    let (classified, asked) =
+        classify_parameterized(&fx, true, &decl(), &failing_rerun, |_| pass());
+    assert_eq!(classified, Classified::NotApplicable);
+    assert!(asked.is_empty());
+}
+
+#[test]
+fn an_unregistered_failure_in_a_shard_stays_failing() {
+    let fx = fixture(Some(REGISTRY));
+    let failed = failed_shard(&fx, "1", &[RETRY, INVOICE]);
+    let (classified, asked) = classify_parameterized(&fx, true, &decl(), &failed, |_| pass());
+    let outcome = written(classified);
+    assert!(matches!(
+        verdict_of(&outcome, RETRY),
+        TestVerdict::Known { .. }
+    ));
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        TestVerdict::NotAccepted {
+            why: NOT_REGISTERED.to_string()
+        }
+    );
+    // Only the registered test's three tip reruns ran; none at the base.
+    assert_eq!(asked.len(), 3);
+    assert!(base_asked(&asked).is_empty());
+    let stored = stored_failed(&fx);
+    assert_eq!(stored.verdict, Verdict::Fail);
+    assert!(!stored.flaky.as_ref().unwrap().clears(&stored.failing));
+    assert!(stored.flaky.as_ref().unwrap().blocks_accepting());
+}
+
+#[test]
+fn with_the_parameterized_setting_off_a_shard_is_not_classified() {
+    let fx = fixture(Some(REGISTRY));
+    let failed = failed_shard(&fx, "1", &[RETRY]);
+    let (classified, asked) = classify_parameterized(&fx, false, &decl(), &failed, |_| pass());
+    assert_eq!(classified, Classified::NotApplicable);
+    assert!(asked.is_empty());
+    assert_eq!(stored_failed(&fx), failed);
 }
