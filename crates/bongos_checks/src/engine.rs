@@ -61,6 +61,7 @@ use crate::changed_files::merge_base;
 use crate::command_logic::dump_text;
 use crate::evidence_store::{scan_records, task_prefix};
 use crate::flaky_run::{self, Classified, FailedRow};
+use crate::flaky_seams::HostedRunner;
 use crate::live::{Flush, LiveRow, LiveRows};
 use crate::pin::{Pin, master_definitions};
 use crate::pools::{CheckClock, CheckPoolsRegistry, ExecutorClock};
@@ -258,8 +259,8 @@ struct Plan {
 
 impl Plan {
     /// The plan of one rerun of a check of this run for the flaky registry: clean, with
-    /// `params` and `started_by`, on the same trees, stop, leases and settings.
-    fn rerun(&self, params: Params, started_by: StartedBy) -> Plan {
+    /// `params` and `started_by`, stopped through `stop`, on the same trees, leases and settings.
+    fn rerun(&self, params: Params, started_by: StartedBy, stop: StopHandle) -> Plan {
         Plan {
             request: RunChecksRequest {
                 task_id: self.request.task_id.clone(),
@@ -273,7 +274,7 @@ impl Plan {
             rows: Vec::new(),
             tree: self.tree.clone(),
             writer: self.writer.clone(),
-            stop: self.stop.clone(),
+            stop,
             // One try per rerun: a rerun with no verdict is inconclusive, not paused and retried.
             settings: TaskChecksSettings {
                 no_verdict_reruns: 0,
@@ -1359,28 +1360,35 @@ async fn classify_failed_row(
         writer: &plan.writer,
         record,
         stop: &plan.stop,
+        clock: plan.clock.as_ref(),
+        hosted: cx.update(|cx| HostedRunner::get(cx)),
     };
-    flaky_run::classify_failed(failed, |params, started_by| {
+    let classified = flaky_run::classify_failed(failed, |params, started_by, stop| {
         let this = this.clone();
         let mut cx = cx.clone();
-        async move { run_rerun(plan, row, pin, params, started_by, &this, &mut cx).await }
+        async move { run_rerun(plan, row, pin, params, started_by, stop, &this, &mut cx).await }
     })
-    .await
+    .await;
+    // Each rerun lets go of its second trees when it ends; none is held past the reruns.
+    plan.leases.borrow_mut().clear();
+    classified
 }
 
 /// One rerun of `row` for the flaky registry: a clean run on the same pin with `params` and
-/// `started_by`. Its temporary trees and leases go when it ends, as for any check. The record it
-/// wrote, or `None` when it wrote none.
+/// `started_by`, stopped through `stop`. Its temporary trees and leases go when it ends, as for
+/// any check. The record it wrote, or `None` when it wrote none.
+#[allow(clippy::too_many_arguments)]
 async fn run_rerun(
     plan: &Plan,
     row: &Row,
     pin: &Arc<Pin>,
     params: Params,
     started_by: StartedBy,
+    stop: StopHandle,
     this: &WeakEntity<ChecksEngine>,
     cx: &mut AsyncApp,
 ) -> Option<EvidenceRecord> {
-    let rerun = plan.rerun(params, started_by);
+    let rerun = plan.rerun(params, started_by, stop);
     let name = &row.decl.name;
     let (sender, messages) = mpsc::unbounded();
     let mut leftovers = Leftovers::default();
