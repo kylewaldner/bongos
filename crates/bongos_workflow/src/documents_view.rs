@@ -30,6 +30,7 @@ pub const VIEW_DIR: &str = "documents";
 /// The record of the view in the run's directory.
 pub const VIEW_RECORD: &str = "documents.json";
 const PARTIAL_DIR: &str = "documents.partial";
+const RECORD_TEMP: &str = "documents.json.tmp";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ViewRecord {
@@ -57,19 +58,30 @@ fn failure(detail: String) -> Failure {
 #[cfg(unix)]
 fn set_dir_mode(dir: &Path, writable: bool) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
+    if fs::symlink_metadata(dir)?.file_type().is_symlink() {
+        return Ok(());
+    }
     let mode = if writable { 0o755 } else { 0o555 };
     fs::set_permissions(dir, fs::Permissions::from_mode(mode))
 }
 
 #[cfg(not(unix))]
 fn set_dir_mode(dir: &Path, writable: bool) -> std::io::Result<()> {
+    if fs::symlink_metadata(dir)?.file_type().is_symlink() {
+        return Ok(());
+    }
     let mut permissions = fs::metadata(dir)?.permissions();
     permissions.set_readonly(!writable);
     fs::set_permissions(dir, permissions)
 }
 
 fn set_file_readonly(file: &Path, readonly: bool) -> std::io::Result<()> {
-    let mut permissions = fs::metadata(file)?.permissions();
+    let metadata = fs::symlink_metadata(file)?;
+    if metadata.file_type().is_symlink() {
+        // Never change what a link points at.
+        return Ok(());
+    }
+    let mut permissions = metadata.permissions();
     #[allow(clippy::permissions_set_readonly_false)]
     permissions.set_readonly(readonly);
     fs::set_permissions(file, permissions)
@@ -81,9 +93,10 @@ fn walk(root: &Path, dirs: &mut Vec<PathBuf>, files: &mut Vec<PathBuf>) -> std::
     for entry in fs::read_dir(root)? {
         let entry = entry?;
         let path = entry.path();
-        if entry.file_type()?.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
             walk(&path, dirs, files)?;
-        } else {
+        } else if !kind.is_symlink() {
             files.push(path);
         }
     }
@@ -125,9 +138,25 @@ fn unlock_tree(root: &Path) -> std::io::Result<()> {
 
 /// Removes `dir` whatever its permissions; a missing one is fine.
 fn remove_tree(dir: &Path) {
-    if dir.exists() {
-        let _ = unlock_tree(dir);
-        let _ = fs::remove_dir_all(dir);
+    match fs::symlink_metadata(dir) {
+        Ok(metadata) if metadata.file_type().is_symlink() => {
+            let _ = fs::remove_file(dir);
+        }
+        Ok(_) => {
+            let _ = unlock_tree(dir);
+            let _ = fs::remove_dir_all(dir);
+        }
+        Err(_) => {}
+    }
+}
+
+/// Removes everything the view keeps in `run_dir`: the view, a partial one and the record. What
+/// is not there is fine; a symlink is removed, never followed.
+pub fn remove_view(run_dir: &Path) {
+    remove_tree(&run_dir.join(VIEW_DIR));
+    remove_tree(&run_dir.join(PARTIAL_DIR));
+    for name in [VIEW_RECORD, RECORD_TEMP] {
+        let _ = fs::remove_file(run_dir.join(name));
     }
 }
 
@@ -201,16 +230,21 @@ pub fn materialize(
         }
     };
     let dir = run_dir.join(VIEW_DIR);
+    // An older record never outlives its view, so `load` never names paths that are gone.
     remove_tree(&dir);
+    for name in [VIEW_RECORD, RECORD_TEMP] {
+        let _ = fs::remove_file(run_dir.join(name));
+    }
     let finish = || -> Result<(), String> {
-        fs::rename(&partial, &dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let text = serde_json::to_string_pretty(&record).map_err(|error| error.to_string())?;
+        let temp = run_dir.join(RECORD_TEMP);
+        fs::write(&temp, text).map_err(|error| format!("{}: {error}", temp.display()))?;
+        fs::rename(&partial, &dir).map_err(|error| format!("{}: {error}", dir.display()))?;
         let file = run_dir.join(VIEW_RECORD);
-        fs::write(&file, text).map_err(|error| format!("{}: {error}", file.display()))
+        fs::rename(&temp, &file).map_err(|error| format!("{}: {error}", file.display()))
     };
     if let Err(message) = finish() {
-        remove_tree(&partial);
-        remove_tree(&dir);
+        remove_view(run_dir);
         return Err(failure(format!(
             "the documents view could not be placed: {message}"
         )));
@@ -313,7 +347,10 @@ impl MaterializedView {
         }
         let target = root.join(rel);
         let io = |error: std::io::Error| format!("{}: {error}", target.display());
-        unlock_tree(&root).map_err(io)?;
+        if let Err(error) = unlock_tree(&root) {
+            let _ = lock_tree(&root);
+            return Err(io(error));
+        }
         let written = (|| {
             if let Some(parent) = target.parent() {
                 fs::create_dir_all(parent)?;

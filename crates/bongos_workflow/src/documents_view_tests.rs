@@ -46,6 +46,15 @@ impl DocumentsSource for FakeSource {
     }
 }
 
+/// Removes the view when a test ends, so no read-only directory is left in the temp directory.
+struct Unlock(std::path::PathBuf);
+
+impl Drop for Unlock {
+    fn drop(&mut self) {
+        remove_view(&self.0);
+    }
+}
+
 fn folder(name: &str) -> TaskFolder {
     TaskFolder::new(name).expect("a task folder")
 }
@@ -61,6 +70,7 @@ fn an_empty_state_gives_an_empty_view_with_its_variables() {
         commit: "c1".into(),
         ..Default::default()
     };
+    let _unlock = Unlock(dir.path().to_path_buf());
     let view = materialize(dir.path(), &[], &source, &folder("tasks/a/tasks/b"), false).unwrap();
     assert_eq!(view.view().commit, "c1");
     assert!(view.task_dir().is_dir());
@@ -93,6 +103,7 @@ fn a_task_with_no_group_has_an_empty_group_variable() {
         "tasks/a".into(),
         vec![("notes/one.md".into(), "one".into())],
     );
+    let _unlock = Unlock(dir.path().to_path_buf());
     let view = materialize(dir.path(), &[], &source, &folder("tasks/a"), false).unwrap();
     assert_eq!(view.group_dir(), None);
     assert_eq!(view.read_roots(), vec![view.task_dir()]);
@@ -142,6 +153,7 @@ fn view_files_are_read_only_and_never_inside_a_worktree() {
     source
         .folders
         .insert("tasks/a".into(), vec![("deep/x.md".into(), "x".into())]);
+    let _unlock = Unlock(run_dir.clone());
     let view = materialize(
         &run_dir,
         std::slice::from_ref(&worktree),
@@ -170,7 +182,8 @@ fn view_files_are_read_only_and_never_inside_a_worktree() {
 }
 
 fn is_root() -> bool {
-    std::fs::read_dir("/proc/1/root").is_ok()
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() == 0 }
 }
 
 #[test]
@@ -186,6 +199,7 @@ fn the_view_is_a_read_root_that_agent_confinement_never_makes_writable() {
         commit: "c1".into(),
         ..Default::default()
     };
+    let _unlock = Unlock(run_dir.clone());
     let view = materialize(&run_dir, &[], &source, &folder("tasks/a"), true).unwrap();
     let mut job = AgentJob {
         scratch: root.path().join("scratch"),
@@ -253,6 +267,7 @@ fn an_own_write_updates_the_view_file_and_the_recorded_commit() {
         .folders
         .insert("tasks/a".into(), vec![("plan.md".into(), "old".into())]);
     let task = folder("tasks/a");
+    let _unlock = Unlock(dir.path().to_path_buf());
     let mut view = materialize(dir.path(), &[], &source, &task, true).unwrap();
     let receipt = |commit: &str| DocumentReceipt {
         path: "x".into(),
@@ -286,9 +301,89 @@ fn an_own_write_updates_the_view_file_and_the_recorded_commit() {
     );
     // A run with no group has nowhere to write a group document.
     let solo = tempfile::tempdir().unwrap();
+    let _unlock_solo = Unlock(solo.path().to_path_buf());
     let mut view = materialize(solo.path(), &[], &source, &folder("tasks/a"), false).unwrap();
     assert!(
         view.apply_write(DocumentFolder::Group, &plan, &receipt("c4"), "x")
             .is_err()
+    );
+}
+
+#[test]
+fn a_source_listing_a_name_outside_the_folder_is_refused() {
+    for name in ["../x", "/etc/x", "a/../../x"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut source = FakeSource {
+            commit: "c1".into(),
+            ..Default::default()
+        };
+        source
+            .folders
+            .insert("tasks/a".into(), vec![(name.into(), "x".into())]);
+        let failure =
+            materialize(dir.path(), &[], &source, &folder("tasks/a"), false).expect_err(name);
+        assert_eq!(failure.reason, FailureReason::WorktreeUnavailable);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0, "{name}");
+        assert!(!dir.path().parent().unwrap().join("x").exists());
+    }
+}
+
+#[test]
+fn removing_a_run_directory_removes_its_read_only_view_and_record() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("run-1");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let _unlock = Unlock(run_dir.clone());
+    let mut source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    source
+        .folders
+        .insert("tasks/a".into(), vec![("deep/x.md".into(), "x".into())]);
+    materialize(&run_dir, &[], &source, &folder("tasks/a"), true).unwrap();
+    assert!(run_dir.join("documents.json").is_file());
+    crate::worktrees::remove_run_dir(&run_dir).unwrap();
+    assert!(!run_dir.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn locking_and_unlocking_never_follow_a_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("run-1");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let _unlock = Unlock(run_dir.clone());
+    let outside = dir.path().join("outside.txt");
+    std::fs::write(&outside, "o").unwrap();
+    let mut source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    source
+        .folders
+        .insert("tasks/a".into(), vec![("plan.md".into(), "old".into())]);
+    let task = folder("tasks/a");
+    let mut view = materialize(&run_dir, &[], &source, &task, false).unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let task_dir = view.task_dir();
+        std::fs::set_permissions(&task_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::os::unix::fs::symlink(&outside, task_dir.join("link")).unwrap();
+        std::fs::set_permissions(&task_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+    let receipt = DocumentReceipt {
+        path: "x".into(),
+        commit: "c2".into(),
+        replaced: true,
+    };
+    let plan = DocumentPath::parse(&task, "plan.md").unwrap();
+    view.apply_write(DocumentFolder::Task, &plan, &receipt, "new")
+        .unwrap();
+    assert!(
+        !std::fs::metadata(&outside)
+            .unwrap()
+            .permissions()
+            .readonly()
     );
 }
