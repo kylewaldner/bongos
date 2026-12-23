@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use bongos_approvals::keys::{ApprovalKeyStore as _, FakeKeyStore, KeyPair};
 use bongos_approvals::person_command::{AcquireSettings, NoPairing, acquire, proof_policy};
@@ -18,7 +19,7 @@ use chrono::{DateTime, Utc};
 use futures::executor::block_on;
 use serde_json::{Value, json};
 
-use super::{DECLINED, HEADLESS_OFF, spell_set_up};
+use super::{DECLINED, HEADLESS_OFF, spell_hand_over, spell_set_up};
 use crate::lanes_cli::{
     EXIT_DONE, EXIT_HOST_START, EXIT_PENDING, EXIT_REFUSED, EXIT_USAGE, Env, Outcome, PersonProof,
     ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure, WriterInfo, execute,
@@ -247,41 +248,7 @@ impl Env for Fake {
         if let Some(text) = &self.proof_not_started {
             return Err(ProofFailure::NotStarted(text.clone()));
         }
-        let store = FakeKeyStore::new();
-        let key = block_on(store.create(APPROVER)).unwrap();
-        store.set_unavailable(self.store_unavailable);
-        let root = KeyPair::generate().unwrap();
-        let trusted = FixedApprovers::new(vec![
-            FixedKey::trusted("root", root.public_key().to_vec()),
-            FixedKey::trusted(APPROVER, key.public_key().to_vec()),
-        ]);
-        let policy = proof_policy(
-            &ApprovalPolicy {
-                require_confined_agents: false,
-                ..ApprovalPolicy::default()
-            },
-            false,
-        );
-        let mut mode = String::new();
-        let proof = block_on(acquire(
-            statement(),
-            &store,
-            &NoPairing,
-            &AcquireSettings {
-                approver: APPROVER,
-                policy: &policy,
-                env: &self.process_env,
-                trusted: &trusted,
-                pinned_root: Some(root.key_id()),
-                now: now(),
-            },
-            &mut |line| mode = line.to_string(),
-        ))
-        .map_err(|refusal| ProofFailure::Refused(refusal.to_string()))?;
-        Ok(PersonProof {
-            line: proof.line(),
-            mode,
-        })
+        sign(statement(), self.store_unavailable, &self.process_env)
     }
 
     fn var(&self, name: &str) -> Option<String> {
@@ -294,6 +261,50 @@ impl Env for Fake {
         }
         self.shows
     }
+}
+
+/// The proof of [`APPROVER`] for `statement`, signed by the real person command code over a fake
+/// key store.
+fn sign(
+    statement: ProtectedChangeStatement,
+    store_unavailable: bool,
+    process_env: &HashMap<String, String>,
+) -> Result<PersonProof, ProofFailure> {
+    let store = FakeKeyStore::new();
+    let key = block_on(store.create(APPROVER)).unwrap();
+    store.set_unavailable(store_unavailable);
+    let root = KeyPair::generate().unwrap();
+    let trusted = FixedApprovers::new(vec![
+        FixedKey::trusted("root", root.public_key().to_vec()),
+        FixedKey::trusted(APPROVER, key.public_key().to_vec()),
+    ]);
+    let policy = proof_policy(
+        &ApprovalPolicy {
+            require_confined_agents: false,
+            ..ApprovalPolicy::default()
+        },
+        false,
+    );
+    let mut mode = String::new();
+    let proof = block_on(acquire(
+        statement,
+        &store,
+        &NoPairing,
+        &AcquireSettings {
+            approver: APPROVER,
+            policy: &policy,
+            env: process_env,
+            trusted: &trusted,
+            pinned_root: Some(root.key_id()),
+            now: now(),
+        },
+        &mut |line| mode = line.to_string(),
+    ))
+    .map_err(|refusal| ProofFailure::Refused(refusal.to_string()))?;
+    Ok(PersonProof {
+        line: proof.line(),
+        mode,
+    })
 }
 
 #[test]
@@ -618,4 +629,440 @@ fn the_listing_shows_before_the_question_and_the_mode_line_before_the_apply() {
     assert_eq!(log[4], format!("show {MODE_LINE}\n"));
     assert_eq!(log[5], "read_mode_input p1 hosted-setup set-up apply");
     assert!(outcome.stdout.starts_with("wrote "), "{outcome:?}");
+}
+
+// The hand over: a fake engine host that answers the `authority-handoff` commands of one
+// connection, and the same fake key store for the proof.
+
+const HAND_PLAN: &str = "Hand over authority to github\nThe remote state is created at handoff 2";
+
+fn hand_statement() -> ProtectedChangeStatement {
+    ProtectedChangeStatement {
+        project_id: "p1".into(),
+        verb: ProofVerb::HandOver,
+        definitions_commit: "c0ffee".into(),
+        plan_digest: "plan".into(),
+        before_digest: "before".into(),
+        handoff: Some(2),
+        nonce: "nonce-h".into(),
+        method: ProofMethod::Keyring,
+    }
+}
+
+/// The host's answer to `statement`, as the host's own document has it.
+fn hand_statement_document(direction: &str) -> Value {
+    let statement = hand_statement();
+    json!({
+        "dry_run": false,
+        "plan": HAND_PLAN,
+        "direction": direction,
+        "remote": "origin",
+        "expires_in_seconds": 600,
+        "statement": {
+            "project_id": statement.project_id,
+            "verb": "hand-over",
+            "definitions_commit": statement.definitions_commit,
+            "plan_digest": statement.plan_digest,
+            "before_digest": statement.before_digest,
+            "handoff": 2,
+            "nonce": statement.nonce,
+            "method": "keyring",
+            "signing_bytes_hex": statement
+                .signing_bytes()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>(),
+        },
+    })
+}
+
+/// The engine host of a project under the `current` authority.
+struct HandHost {
+    current: &'static str,
+    /// What `run` answers.
+    run: Result<Value, RequestError>,
+    /// Every command received, in order.
+    requests: RefCell<Vec<Value>>,
+}
+
+impl HandHost {
+    fn verbs(&self) -> Vec<String> {
+        self.requests
+            .borrow()
+            .iter()
+            .map(|command| {
+                let payload = &command["extension"]["payload"];
+                format!(
+                    "{} {} {}",
+                    command["extension"]["namespace"].as_str().unwrap_or("?"),
+                    payload["verb"].as_str().unwrap_or("?"),
+                    payload["direction"].as_str().unwrap_or("")
+                )
+                .trim_end()
+                .to_string()
+            })
+            .collect()
+    }
+}
+
+struct HandSession(Rc<HandHost>);
+
+impl Session for HandSession {
+    fn request(&self, command: Value) -> Result<Value, RequestError> {
+        let host = &self.0;
+        host.requests.borrow_mut().push(command.clone());
+        let payload = &command["extension"]["payload"];
+        match payload["verb"].as_str() {
+            Some("statement") => {
+                let direction = payload["direction"].as_str().unwrap_or("");
+                let allowed = matches!(
+                    (host.current, direction),
+                    ("local", "to-github") | ("github", "to-local")
+                );
+                if !allowed {
+                    return Err(RequestError::Refused(format!(
+                        "Hand over authority: this project's authority is `{}`; only a project \
+                         under the other authority can be handed over this way",
+                        host.current
+                    )));
+                }
+                if payload["dry_run"] == true {
+                    return Ok(json!({ "dry_run": true, "plan": HAND_PLAN }));
+                }
+                Ok(hand_statement_document(direction))
+            }
+            Some("run") => host.run.clone(),
+            other => panic!("unexpected verb {other:?}"),
+        }
+    }
+}
+
+struct HandFake {
+    headless: bool,
+    host: Rc<HandHost>,
+    answer: Option<String>,
+    store_unavailable: bool,
+    log: RefCell<Vec<String>>,
+}
+
+impl HandFake {
+    fn new(current: &'static str) -> Self {
+        Self {
+            headless: true,
+            host: Rc::new(HandHost {
+                current,
+                run: Ok(json!({
+                    "handed_over": true,
+                    "direction": if current == "local" { "to-github" } else { "to-local" },
+                    "handoff": 2,
+                    "remote": "origin",
+                    "landed": "abc123",
+                })),
+                requests: RefCell::new(Vec::new()),
+            }),
+            answer: Some("y\n".into()),
+            store_unavailable: false,
+            log: RefCell::new(Vec::new()),
+        }
+    }
+
+    fn with_run(mut self, run: Result<Value, RequestError>) -> Self {
+        self.host = Rc::new(HandHost {
+            current: self.host.current,
+            run,
+            requests: RefCell::new(Vec::new()),
+        });
+        self
+    }
+
+    fn run(&self, words: &str) -> Outcome {
+        let args: Vec<String> = words.split_whitespace().map(str::to_string).collect();
+        execute(&args, self)
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.borrow().clone()
+    }
+}
+
+impl Env for HandFake {
+    fn lanes_enabled(&self) -> bool {
+        true
+    }
+
+    fn pools_enabled(&self) -> bool {
+        true
+    }
+
+    fn projects(&self) -> Result<Vec<ProjectRef>, String> {
+        Ok(vec![ProjectRef {
+            id: "p1".into(),
+            name: "one".into(),
+            folder: PathBuf::from("/work/one"),
+            state: PathBuf::from("/state/p1"),
+            checkout: None,
+        }])
+    }
+
+    fn state_dir(&self) -> PathBuf {
+        PathBuf::from("/state")
+    }
+
+    fn current_dir(&self) -> PathBuf {
+        PathBuf::from("/elsewhere")
+    }
+
+    // A host of another process serves the project, so none is started or stopped.
+    fn writer(&self, _project: &ProjectRef) -> Option<WriterInfo> {
+        Some(WriterInfo {
+            pid: 7,
+            window: false,
+            socket: Some(PathBuf::from("/state/p1/host.sock")),
+        })
+    }
+
+    fn connect(&self, _socket: &Path) -> Result<Box<dyn Session>, RequestError> {
+        self.log.borrow_mut().push("connect".into());
+        Ok(Box::new(HandSession(self.host.clone())))
+    }
+
+    fn start_host(
+        &self,
+        _project: &ProjectRef,
+        _reason: &str,
+        _hand_over: bool,
+    ) -> Result<WriterInfo, StartFailure> {
+        panic!("a host serves the project already");
+    }
+
+    fn read_mode(&self, _project: &ProjectRef, _args: &[String]) -> Result<ReadOutput, String> {
+        panic!("the hand over uses no read mode");
+    }
+
+    fn work_enabled(&self) -> bool {
+        true
+    }
+
+    fn project_repository_enabled(&self) -> bool {
+        true
+    }
+
+    fn now(&self) -> String {
+        "2027-01-15T09:00:00+00:00".to_string()
+    }
+
+    fn record_miss(&self, _line: &str) -> Result<(), String> {
+        Ok(())
+    }
+
+    fn github_setup_headless(&self) -> bool {
+        self.headless
+    }
+
+    fn ask(&self, question: &str) -> Option<String> {
+        self.log.borrow_mut().push(format!("ask {question}"));
+        self.answer.clone()
+    }
+
+    fn person_proof(
+        &self,
+        _project: &ProjectRef,
+        plan: &Value,
+    ) -> Result<PersonProof, ProofFailure> {
+        self.log.borrow_mut().push("person_proof".into());
+        assert_eq!(
+            plan["statement"]["nonce"], "nonce-h",
+            "the host's statement"
+        );
+        assert_eq!(plan["statement"]["handoff"], 2);
+        sign(hand_statement(), self.store_unavailable, &HashMap::new())
+    }
+
+    fn var(&self, _name: &str) -> Option<String> {
+        None
+    }
+}
+
+#[test]
+fn a_hand_over_dry_run_prints_the_plan_and_changes_nothing() {
+    let fake = HandFake::new("local");
+    let outcome = fake.run("project hand-over --dry-run");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(outcome.stdout, format!("{HAND_PLAN}\n"));
+    assert_eq!(fake.host.verbs(), ["authority-handoff statement to-github"]);
+    assert_eq!(
+        fake.host.requests.borrow()[0]["extension"]["payload"]["dry_run"],
+        true
+    );
+    // No question, no proof, no run.
+    assert_eq!(fake.log(), ["connect"]);
+}
+
+#[test]
+fn naming_the_system_the_project_is_under_is_a_usage_error() {
+    for (current, to) in [("local", "local"), ("github", "github")] {
+        let fake = HandFake::new(current);
+        let outcome = fake.run(&format!("project hand-over --to {to} --yes"));
+        assert_eq!(outcome.code, EXIT_USAGE, "{current}: {outcome:?}");
+        assert!(
+            outcome
+                .stderr
+                .contains(&format!("under the {current} authority already")),
+            "{outcome:?}"
+        );
+        assert_eq!(outcome.stdout, "");
+        assert_eq!(fake.log(), ["connect"]);
+        assert_eq!(fake.host.requests.borrow().len(), 1);
+    }
+}
+
+#[test]
+fn no_proof_refuses_and_the_authority_is_unchanged() {
+    let fake = HandFake {
+        store_unavailable: true,
+        ..HandFake::new("local")
+    };
+    let outcome = fake.run("project hand-over --yes");
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert_eq!(outcome.stderr, format!("{NO_PROOF}\n"));
+    // `--yes` skipped the question, not the proof; the line was never sent.
+    assert_eq!(fake.log(), ["connect", "person_proof"]);
+    assert_eq!(fake.host.verbs(), ["authority-handoff statement to-github"]);
+}
+
+#[test]
+fn a_declined_question_changes_nothing() {
+    let fake = HandFake {
+        answer: Some("n\n".into()),
+        ..HandFake::new("local")
+    };
+    let outcome = fake.run("project hand-over");
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert_eq!(outcome.stderr, format!("{DECLINED}\n"));
+    assert!(outcome.stdout.contains(HAND_PLAN));
+    assert!(!fake.log().contains(&"person_proof".to_string()));
+    assert_eq!(fake.host.verbs(), ["authority-handoff statement to-github"]);
+}
+
+#[test]
+fn a_good_hand_over_prints_the_handed_over_line() {
+    for (current, other) in [("local", "github"), ("github", "local")] {
+        let fake = HandFake::new(current);
+        let outcome = fake.run("project hand-over");
+        assert_eq!(outcome.code, EXIT_DONE, "{current}: {outcome:?}");
+        let lines: Vec<&str> = outcome.stdout.lines().collect();
+        assert_eq!(&lines[..2], HAND_PLAN.lines().collect::<Vec<_>>());
+        assert_eq!(lines[2], MODE_LINE);
+        assert_eq!(
+            lines[3],
+            format!("handed over to {other}: handoff 2, remote origin, landed as abc123")
+        );
+        assert_eq!(lines.len(), 4, "{lines:?}");
+        assert_eq!(
+            fake.log(),
+            [
+                "connect".to_string(),
+                format!("ask Hand the authority over to {other}? [y/N] "),
+                "person_proof".to_string()
+            ]
+        );
+        // One connection; the line names the host's statement.
+        let verbs = fake.host.verbs();
+        assert_eq!(verbs.last().unwrap(), "authority-handoff run");
+        let sent = fake.host.requests.borrow().last().unwrap().clone();
+        let line = sent["extension"]["payload"]["line"].as_str().unwrap();
+        let signed = SignedProtectedChange::from_line(line).unwrap();
+        assert_eq!(signed.statement.nonce, "nonce-h");
+    }
+}
+
+#[test]
+fn without_to_the_direction_is_the_other_system() {
+    let fake = HandFake::new("github");
+    let outcome = fake.run("project hand-over --yes --to local");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(
+        fake.host.verbs(),
+        [
+            "authority-handoff statement to-local",
+            "authority-handoff run"
+        ]
+    );
+    let fake = HandFake::new("github");
+    assert_eq!(fake.run("project hand-over --yes").code, EXIT_DONE);
+    assert_eq!(
+        fake.host.verbs(),
+        [
+            "authority-handoff statement to-github",
+            "authority-handoff statement to-local",
+            "authority-handoff run"
+        ]
+    );
+}
+
+#[test]
+fn a_refusal_of_the_host_is_printed() {
+    let fake = HandFake::new("local").with_run(Err(RequestError::Refused(
+        "Refused: lanes are in the middle of a job".into(),
+    )));
+    let outcome = fake.run("project hand-over --yes");
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert_eq!(
+        outcome.stderr,
+        "Refused: lanes are in the middle of a job\n"
+    );
+    assert!(!outcome.stdout.contains("handed over"));
+}
+
+#[test]
+fn a_connection_lost_after_the_run_says_the_result_is_unknown() {
+    let fake = HandFake::new("local").with_run(Err(RequestError::Unreachable(
+        "the connection closed".into(),
+    )));
+    let outcome = fake.run("project hand-over --yes");
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert!(
+        outcome.stderr.contains("the result is unknown"),
+        "{outcome:?}"
+    );
+    assert!(
+        outcome
+            .stderr
+            .contains("`bongos project hand-over --dry-run`"),
+        "{outcome:?}"
+    );
+    assert!(!outcome.stdout.contains("handed over"));
+    assert_eq!(fake.host.verbs().last().unwrap(), "authority-handoff run");
+}
+
+#[test]
+fn hand_over_is_also_written_as_two_words() {
+    let words =
+        |text: &str| -> Vec<String> { text.split_whitespace().map(str::to_string).collect() };
+    assert_eq!(
+        spell_hand_over(&words("--project p1 project hand over --dry-run")),
+        words("--project p1 project hand-over --dry-run")
+    );
+    assert_eq!(
+        spell_hand_over(&words("project hand-over")),
+        words("project hand-over")
+    );
+    let fake = HandFake::new("local");
+    let outcome = fake.run("project hand over --dry-run");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert_eq!(outcome.stdout, format!("{HAND_PLAN}\n"));
+}
+
+#[test]
+fn the_hand_over_needs_the_headless_setting() {
+    let fake = HandFake {
+        headless: false,
+        ..HandFake::new("local")
+    };
+    for words in ["project hand-over --yes", "project hand over --dry-run"] {
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_REFUSED, "{words}: {outcome:?}");
+        assert_eq!(outcome.stderr, format!("{HEADLESS_OFF}\n"));
+    }
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
 }

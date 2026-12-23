@@ -40,9 +40,9 @@ mod github_job;
 mod hosted_setup_cli;
 
 /// The first words that make `bongos` run this module instead of opening paths.
-pub const WORDS: [&str; 11] = [
+pub const WORDS: [&str; 12] = [
     "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
-    "github",
+    "github", "project",
 ];
 
 /// What the engine host answers a request with when the writer moves to another process.
@@ -175,6 +175,35 @@ enum Word {
         #[command(subcommand)]
         verb: GithubWord,
     },
+    /// The project itself: its authority, handed over without a window.
+    Project {
+        #[command(subcommand)]
+        verb: ProjectWord,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum ProjectWord {
+    /// Hand the project's authority over to the other system (also written `hand over`), after a
+    /// proof of a person.
+    HandOver {
+        /// The system the authority moves to; it must be the other than the project's now.
+        #[arg(long, value_enum)]
+        to: Option<System>,
+        /// Do not ask before handing over; the proof of a person is still acquired.
+        #[arg(long)]
+        yes: bool,
+        /// Print the plan and stop.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
+/// A system that can hold a project's authority.
+#[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
+enum System {
+    Local,
+    Github,
 }
 
 #[derive(Subcommand, Debug)]
@@ -849,7 +878,8 @@ fn hoist_project(args: &[String]) -> Vec<String> {
 
 /// Runs the command `args` (the arguments after the program name) and says what it printed.
 pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
-    let args = hosted_setup_cli::spell_set_up(&hoist_project(args));
+    let args =
+        hosted_setup_cli::spell_hand_over(&hosted_setup_cli::spell_set_up(&hoist_project(args)));
     let parsed = match LanesCli::try_parse_from(
         std::iter::once("bongos".to_string()).chain(args.iter().cloned()),
     ) {
@@ -898,6 +928,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     if let Some(text) =
         setting_off(&parsed.word, env, runner.as_ref()).or_else(|| match &parsed.word {
             Word::Github { verb } => hosted_setup_cli::setting_off(verb, env, runner.as_ref()),
+            Word::Project { .. } => hosted_setup_cli::headless_off(env, runner.as_ref()),
             _ => None,
         })
     {
@@ -934,6 +965,9 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         && let Some(outcome) = hosted_setup_cli::run(&project, verb, env)
     {
         return outcome;
+    }
+    if let Word::Project { verb } = &parsed.word {
+        return hosted_setup_cli::hand_over(&project, verb, env);
     }
     if let Word::Github {
         verb: GithubWord::Job { kind, firing },
@@ -1435,6 +1469,8 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
                 .chain(args.clone())
                 .collect(),
         ),
+        // Taken by `hosted_setup_cli` before any command is made from this.
+        Word::Project { .. } => Command::HostStatus,
         // `job`, `dispatch`, `verify-job`, `finish` and `branch` are process modes of their own
         // (`github_job`, `github_dispatch`, `github_branch`), taken before this. The others answer through the
         // read mode, which asks the project's
@@ -1939,11 +1975,13 @@ const SLOW_ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 #[cfg_attr(not(unix), allow(dead_code))]
 fn answer_timeout(command: &Value) -> std::time::Duration {
     let extension = &command["extension"];
-    let slow = extension["namespace"] == "github"
+    let slow = (extension["namespace"] == "github"
         && matches!(
             extension["payload"]["verb"].as_str(),
             Some("give-back" | "prepare")
-        );
+        ))
+        // A hand over plans and runs against the remote's state.
+        || extension["namespace"] == "authority-handoff";
     let branch = extension["namespace"] == "github" && extension["payload"]["verb"] == "branch";
     if branch {
         github_branch::ANSWER_TIMEOUT
