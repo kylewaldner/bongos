@@ -731,11 +731,25 @@ fn a_snapshot_is_one_forced_push_that_replaces_the_last() {
     let tree = fixture.run_tree(&tip);
     let target = fixture.target();
     std::fs::write(tree.join("c.txt"), "one\n").unwrap();
-    let first = smol::block_on(snapshot_and_push(&target, "t1", &tree, "run1")).unwrap();
+    let first = smol::block_on(snapshot_and_push(
+        &target,
+        "t1",
+        &tree,
+        "run1",
+        &SnapshotGuard::default(),
+    ))
+    .unwrap();
     assert_eq!(fixture.remote_snapshot(), Some(first.clone()));
 
     std::fs::write(tree.join("c.txt"), "two\n").unwrap();
-    let second = smol::block_on(snapshot_and_push(&target, "t1", &tree, "run1")).unwrap();
+    let second = smol::block_on(snapshot_and_push(
+        &target,
+        "t1",
+        &tree,
+        "run1",
+        &SnapshotGuard::default(),
+    ))
+    .unwrap();
 
     assert_ne!(first, second);
     // Both stand on the run branch's tip, so the second is no descendant of the first: only a
@@ -773,6 +787,7 @@ fn a_failed_snapshot_push_is_dropped_and_the_next_pushes_a_newer_one() {
         &fixture.target(),
         "t1",
         &run_work(&tree),
+        SnapshotGuard::default,
         |pushed| {
             results.push(pushed.clone());
             // More work lands before the next tick.
@@ -806,6 +821,7 @@ fn no_timed_snapshot_is_taken_once_the_job_end_closed_the_gate() {
         &fixture.target(),
         "t1",
         &run_work(&tree),
+        SnapshotGuard::default,
         |_| reports += 1,
     ));
 
@@ -1199,6 +1215,76 @@ fn the_document_guard_passes_a_snapshot_with_no_guarded_path() {
         git(&fixture.remote, &["show", &format!("{snapshot}:plan.md")]),
         "code docs"
     );
+}
+
+#[test]
+fn a_timed_snapshot_holding_a_written_document_is_refused_and_not_pushed() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    let copied = tree.join(WRITTEN_DOCUMENT);
+    std::fs::create_dir_all(copied.parent().unwrap()).unwrap();
+    std::fs::write(&copied, "the plan\n").unwrap();
+    let mut results = Vec::new();
+
+    smol::block_on(snapshot_every(
+        futures::stream::iter([()]),
+        &SnapshotGate::default(),
+        &fixture.target(),
+        "t1",
+        &run_work(&tree),
+        || SnapshotGuard::new(None, [format!("./{WRITTEN_DOCUMENT}")]),
+        |pushed| results.push(pushed.clone()),
+    ));
+
+    assert_eq!(results.len(), 1);
+    let error = results[0].clone().unwrap_err();
+    assert_eq!(error.reason, FailureReason::ProtectedPath);
+    assert!(error.message.contains(WRITTEN_DOCUMENT), "{error}");
+    assert_eq!(fixture.remote_snapshot(), None, "no wip ref is pushed");
+}
+
+#[test]
+fn snapshot_guard_written_paths_are_compared_as_tree_paths() {
+    let guard = SnapshotGuard::new(
+        None,
+        [
+            "./definitions//tasks/t1/documents/./plan.md".to_string(),
+            "definitions/tasks/t1/documents/plan.md".to_string(),
+        ],
+    );
+    assert_eq!(guard.written, vec![WRITTEN_DOCUMENT.to_string()]);
+    let raw = SnapshotGuard {
+        view_dir: None,
+        written: vec![format!(".//{WRITTEN_DOCUMENT}")],
+    };
+    assert!(
+        raw.refusal(Path::new("/w"), [WRITTEN_DOCUMENT]).is_some(),
+        "a guard built by hand is normalized too"
+    );
+}
+
+#[test]
+fn a_relative_snapshot_view_dir_is_taken_inside_the_worktree() {
+    let base = tempfile::tempdir().unwrap();
+    let tree = base.path().join("tree");
+    std::fs::create_dir_all(tree.join("state/documents")).unwrap();
+    std::fs::create_dir_all(tree.join("other")).unwrap();
+    let guard = |view: &str| SnapshotGuard {
+        view_dir: Some(PathBuf::from(view)),
+        written: Vec::new(),
+    };
+    let refused = |view: &str, path: &str| guard(view).refusal(&tree, [path]).is_some();
+    assert!(refused("state/documents", "state/documents/task/notes.md"));
+    assert!(refused(
+        "./state/documents",
+        "state/documents/task/notes.md"
+    ));
+    assert!(refused("other/../state/documents", "state/documents"));
+    assert!(!refused("state/documents", "state/documentsx"));
+    // A relative view that leaves the worktree guards no path in it.
+    assert!(!refused("../outside", "outside/notes.md"));
+    assert!(!refused("../outside", "../outside/notes.md"));
 }
 
 fn repository(url: Option<&str>, token: Option<&str>) -> Repository {

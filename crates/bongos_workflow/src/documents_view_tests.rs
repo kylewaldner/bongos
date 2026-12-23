@@ -310,6 +310,72 @@ fn an_own_write_updates_the_view_file_and_the_recorded_commit() {
 }
 
 #[test]
+fn the_snapshot_guard_holds_the_view_and_every_document_the_run_wrote() {
+    let root = tempfile::tempdir().unwrap();
+    let run_dir = root.path().join("runs/run-1");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    let task = folder("tasks/a/tasks/b");
+    let _unlock = Unlock(run_dir.clone());
+    let mut view = materialize(&run_dir, &[], &source, &task, true).unwrap();
+    assert!(snapshot_guard(&run_dir).written.is_empty());
+    let receipt = DocumentReceipt {
+        path: "x".into(),
+        commit: "c2".into(),
+        replaced: false,
+    };
+    let plan = DocumentPath::parse(&task, "plan.md").unwrap();
+    for _ in 0..2 {
+        view.apply_write(DocumentFolder::Task, &plan, &receipt, "new")
+            .unwrap();
+    }
+    let group = folder("tasks/a/tasks/b");
+    let shared = DocumentPath::parse(&group, "notes/shared.md").unwrap();
+    view.apply_write(DocumentFolder::Group, &shared, &receipt, "shared")
+        .unwrap();
+
+    let guard = snapshot_guard(&run_dir);
+
+    assert_eq!(guard.view_dir, Some(run_dir.join(VIEW_DIR)));
+    assert_eq!(
+        guard.written,
+        vec![
+            "definitions/tasks/a/tasks/b/documents/notes/shared.md".to_string(),
+            "definitions/tasks/a/tasks/b/documents/plan.md".to_string(),
+        ]
+    );
+    assert_eq!(
+        MaterializedView::load(&run_dir).unwrap().written(),
+        guard.written.iter().rev().cloned().collect::<Vec<_>>()
+    );
+    assert!(
+        guard
+            .refusal(
+                root.path(),
+                ["definitions/tasks/a/tasks/b/documents/plan.md"]
+            )
+            .is_some(),
+        "a written document copied into a worktree is refused"
+    );
+}
+
+#[test]
+fn a_view_record_from_before_writes_were_recorded_loads_with_an_empty_snapshot_guard() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        dir.path().join(VIEW_RECORD),
+        r#"{"view":{"commit":"c1"},"task_path":"definitions/tasks/a/documents"}"#,
+    )
+    .unwrap();
+    let view = MaterializedView::load(dir.path()).expect("an older record loads");
+    assert!(view.written().is_empty());
+    assert!(snapshot_guard(dir.path()).written.is_empty());
+}
+
+#[test]
 fn a_source_listing_a_name_outside_the_folder_is_refused() {
     for name in ["../x", "/etc/x", "a/../../x"] {
         let dir = tempfile::tempdir().unwrap();
