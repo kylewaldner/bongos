@@ -233,7 +233,7 @@ impl Fixture {
         source: LandSource,
         retries: u32,
         checks: &Checks,
-        writer: &Writer,
+        writer: &dyn LandingResultWriter,
     ) -> LandOutcome {
         let outcome = smol::block_on(land(LandRequest {
             repo,
@@ -638,15 +638,11 @@ fn a_landing_pushed_but_unrecorded_only_writes_its_result() {
     assert_eq!(
         outcome,
         LandOutcome::Landed {
-            commit: later.clone(),
+            commit: merged.clone(),
             recovered: true
         }
     );
-    assert_eq!(
-        fixture.remote_tip(GROUP),
-        Some(later.clone()),
-        "no new push"
-    );
+    assert_eq!(fixture.remote_tip(GROUP), Some(later), "no new push");
     assert_eq!(checks.runs(), 0);
     let written = writer.written();
     assert_eq!(written.len(), 1);
@@ -654,7 +650,7 @@ fn a_landing_pushed_but_unrecorded_only_writes_its_result() {
         written[0].1.landed(),
         Some(Landed {
             into: GROUP.to_string(),
-            commit: later,
+            commit: merged,
             at: now(),
         })
     );
@@ -672,4 +668,156 @@ fn a_missing_source_branch_lands_nothing() {
     assert!(matches!(outcome, LandOutcome::Failed(_)), "{outcome:?}");
     assert!(writer.written().is_empty());
     assert_eq!(fixture.remote_tip(GROUP), Some(fixture.first));
+}
+
+/// Fails every write.
+struct FailingWriter;
+
+impl LandingResultWriter for FailingWriter {
+    fn write<'a>(
+        &'a self,
+        _task: &'a str,
+        _result: TaskResult,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        async { Err("the store is closed".to_string()) }.boxed()
+    }
+}
+
+#[test]
+fn a_result_that_cannot_be_written_is_unrecorded_after_the_push() {
+    let fixture = Fixture::new();
+    let leaf = fixture.leaf(LEAF, &fixture.first, "a.txt", "a\n");
+
+    let outcome = fixture.land(
+        &fixture.repo(),
+        leaf_source(),
+        0,
+        &Checks::default(),
+        &FailingWriter,
+    );
+
+    let head = fixture.remote_tip(GROUP).unwrap();
+    assert_eq!(
+        outcome,
+        LandOutcome::Unrecorded {
+            commit: head.clone(),
+            message: "the store is closed".to_string()
+        }
+    );
+    assert_eq!(
+        parents(&fixture.remote, &head),
+        [fixture.first.clone(), leaf]
+    );
+}
+
+#[test]
+fn a_name_that_could_be_an_option_is_rejected() {
+    let fixture = Fixture::new();
+    fixture.leaf(LEAF, &fixture.first, "a.txt", "a\n");
+    let checks = Checks::default();
+    let writer = Writer::default();
+
+    let bad_leaf = fixture.land(
+        &fixture.repo(),
+        LandSource::Leaf {
+            task: TASK.to_string(),
+            branch: "-leaf".to_string(),
+        },
+        0,
+        &checks,
+        &writer,
+    );
+    let repo = fixture.repo();
+    let bad_group = smol::block_on(land(LandRequest {
+        repo: &repo,
+        source: leaf_source(),
+        group_branch: "-group",
+        retries: 0,
+        checks: &checks,
+        writer: &writer,
+        run_directory: &fixture.run,
+        now: now(),
+    }));
+
+    assert!(
+        matches!(&bad_leaf, LandOutcome::Failed(message) if message.starts_with("not a source branch name")),
+        "{bad_leaf:?}"
+    );
+    assert!(
+        matches!(&bad_group, LandOutcome::Failed(message) if message.starts_with("not a group branch name")),
+        "{bad_group:?}"
+    );
+    assert_eq!(checks.runs(), 0);
+    assert!(writer.written().is_empty());
+    assert_eq!(fixture.remote_tip(GROUP), Some(fixture.first));
+}
+
+#[test]
+fn a_stacked_leaf_cut_inside_a_landed_leaf_has_nothing_to_land() {
+    let fixture = Fixture::new();
+    let first_commit = commit_file(&fixture.seed, &fixture.first, "a.txt", "a\n", "a one");
+    let tip_commit = commit_file(&fixture.seed, &first_commit, "a2.txt", "a2\n", "a two");
+    fixture.give_checkout("stack/a", &tip_commit);
+    let landed = fixture.land(
+        &fixture.repo(),
+        LandSource::Leaf {
+            task: "task-s".to_string(),
+            branch: "stack/a".to_string(),
+        },
+        0,
+        &Checks::default(),
+        &Writer::default(),
+    );
+    assert!(matches!(landed, LandOutcome::Landed { .. }), "{landed:?}");
+    let head = fixture.remote_tip(GROUP).unwrap();
+    // Cut from the landed leaf's first commit, with no commits of its own.
+    fixture.give_checkout(LEAF, &first_commit);
+    let checks = Checks::default();
+    let writer = Writer::default();
+
+    let outcome = fixture.land_leaf(0, &checks, &writer);
+
+    assert!(
+        matches!(outcome, LandOutcome::NothingToLand(_)),
+        "{outcome:?}"
+    );
+    assert!(writer.written().is_empty());
+    assert_eq!(checks.runs(), 0);
+    assert_eq!(fixture.remote_tip(GROUP), Some(head));
+}
+
+#[test]
+fn a_leaf_cut_from_a_base_brought_in_by_a_merge_has_nothing_to_land() {
+    let fixture = Fixture::new();
+    let older = commit_file(&fixture.seed, &fixture.first, "m1.txt", "m1\n", "base one");
+    let newer = commit_file(&fixture.seed, &older, "m2.txt", "m2\n", "base two");
+    let tree = git(&fixture.seed, &["rev-parse", &format!("{newer}^{{tree}}")]);
+    let updated = git(
+        &fixture.seed,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &fixture.first,
+            "-p",
+            &newer,
+            "-m",
+            "merge main into the group",
+        ],
+    );
+    set_remote(&fixture.seed, GROUP, &updated);
+    // Cut from a commit that came in through the merge's second parent.
+    fixture.give_checkout(LEAF, &older);
+    let checks = Checks::default();
+    let writer = Writer::default();
+
+    let outcome = fixture.land_leaf(0, &checks, &writer);
+
+    assert!(
+        matches!(outcome, LandOutcome::NothingToLand(_)),
+        "{outcome:?}"
+    );
+    assert!(writer.written().is_empty());
+    assert_eq!(checks.runs(), 0);
+    assert_eq!(fixture.remote_tip(GROUP), Some(updated));
 }

@@ -96,8 +96,8 @@ pub struct LandRequest<'a> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LandOutcome {
     /// The source is in the group branch at `commit`, the group branch's head on the remote: the
-    /// merge commit this landing pushed, or (`recovered`) the fetched head that already contained
-    /// the source, when an earlier landing pushed it but its result was not written.
+    /// merge commit this landing pushed, or (`recovered`) the merge commit of an earlier landing that
+    /// is already in the group branch, when that landing pushed but its result was not written.
     Landed { commit: String, recovered: bool },
     /// The merge conflicted in `files`; nothing was pushed.
     Conflict { files: Vec<String> },
@@ -167,14 +167,14 @@ pub fn landed_command(
 /// Lands `request.source` on the group branch (see the module documentation).
 ///
 /// Before merging, the fetched head `H` is compared with the source head `S`:
-/// - `S` reachable from `H` and on `H`'s first-parent chain (`S` is `H`, or a former head of the
-///   group branch): the source has no commits beyond where it was cut, so it is
-///   [`LandOutcome::NothingToLand`]. A source that is in no way reachable is merged, and one with
-///   no commit the group branch lacks never is.
-/// - `S` reachable from `H` but not on its first-parent chain: a landing merged it already (a
-///   landing's merge always brings the source in as a second parent), and its result may not have
-///   been written. Nothing is merged or pushed; a leaf's result is written with `H` as the commit,
-///   and the outcome is [`LandOutcome::Landed`] with `recovered` set.
+/// - `S` not reachable from `H`: it is merged.
+/// - `S` reachable from `H`, and some merge commit on `H`'s first-parent chain has `S` as its
+///   second parent: a landing merged it already (its result may not have been written). Nothing is
+///   merged or pushed; a leaf's result is written with that merge commit, and the outcome is
+///   [`LandOutcome::Landed`] with `recovered` set.
+/// - `S` reachable from `H` otherwise (`S` is `H`, a former head, or a commit that came in some
+///   other way): the source has no commits the group branch lacks, so it is
+///   [`LandOutcome::NothingToLand`].
 pub async fn land(request: LandRequest<'_>) -> LandOutcome {
     let repo = request.repo;
     let group = request.group_branch;
@@ -211,11 +211,11 @@ pub async fn land(request: LandRequest<'_>) -> LandOutcome {
             Err(error) => return from_group_error(error),
         };
         if repo.git.is_ancestor(&repo.directory, &source, &head).await {
-            return match on_first_parent_chain(repo, &source, &head).await {
-                Ok(true) => LandOutcome::NothingToLand(format!(
+            return match landing_merge(repo, &source, &head).await {
+                Ok(Some(merge)) => finish(&request, merge, true).await,
+                Ok(None) => LandOutcome::NothingToLand(format!(
                     "nothing to land: {branch} has no commits that {group} lacks"
                 )),
-                Ok(false) => finish(&request, head, true).await,
                 Err(outcome) => outcome,
             };
         }
@@ -270,18 +270,26 @@ async fn finish(request: &LandRequest<'_>, commit: String, recovered: bool) -> L
     LandOutcome::Landed { commit, recovered }
 }
 
-/// Whether `commit` is on the first-parent chain of `head`.
-async fn on_first_parent_chain(
+/// The merge commit on the first-parent chain of `head` that has `source` as its second parent
+/// (the shape of a landing's own merge), if there is one.
+async fn landing_merge(
     repo: &GroupRepo,
-    commit: &str,
+    source: &str,
     head: &str,
-) -> Result<bool, LandOutcome> {
-    let chain = repo
+) -> Result<Option<String>, LandOutcome> {
+    let merges = repo
         .git
-        .run(&repo.directory, &["rev-list", "--first-parent", head])
+        .run(
+            &repo.directory,
+            &["log", "--first-parent", "--merges", "--format=%H %P", head],
+        )
         .await
         .map_err(|error| LandOutcome::Failed(format!("reading the history of {head}: {error}")))?;
-    Ok(chain.lines().any(|line| line.trim() == commit))
+    Ok(merges.lines().find_map(|line| {
+        let mut fields = line.split_whitespace();
+        let merge = fields.next()?;
+        (fields.nth(1) == Some(source)).then(|| merge.to_string())
+    }))
 }
 
 /// Merges `source` onto `head` in a temporary worktree and runs a leaf's checks there; the merge
@@ -311,11 +319,24 @@ async fn merge_and_check(
             path.display()
         )));
     };
+    // Best effort: a stale record of a removed scratch worktree must not block the add.
+    if let Err(error) = repo.git.run(&repo.directory, &["worktree", "prune"]).await {
+        log::warn!("group landing: pruning worktree records: {error}");
+    }
     let merged = match repo
         .git
         .run(
             &repo.directory,
-            &["worktree", "add", "--quiet", "--detach", &shown, head],
+            &[
+                "-c",
+                "core.hooksPath=/dev/null",
+                "worktree",
+                "add",
+                "--quiet",
+                "--detach",
+                &shown,
+                head,
+            ],
         )
         .await
     {
@@ -360,6 +381,8 @@ async fn merge_in(
             &[
                 "-c",
                 "core.hooksPath=/dev/null",
+                "-c",
+                "commit.gpgsign=false",
                 "-c",
                 &name,
                 "-c",
