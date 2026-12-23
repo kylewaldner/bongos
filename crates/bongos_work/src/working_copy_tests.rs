@@ -407,26 +407,26 @@ async fn project_land_lands_the_working_copy_of_the_current_buffer(cx: &mut Test
     dispatch(cx, "project::Land");
     fixture.type_text(cx, "Write the plan").await;
     let repository = fixture.repo.location().repository.clone();
-    // The state says landed before `main` moves and the checkout follows.
+    // Wait for the `Landed` event, which is emitted only after the checkout update and the
+    // read-only protection of master files; the landing result and the file content turn true
+    // earlier, while the checkout is still being finished.
     let landed = || {
         matches!(
-            fixture.repo.landing_result(&copy.change_id).unwrap(),
-            Some(LandingResult::Landed { .. })
-        ) && std::fs::read_to_string(repository.join("definitions/plan.md"))
-            .is_ok_and(|text| text == "the plan\n")
+            fixture.repo.landing_status(&copy.change_id),
+            Some(bongos_project_repo::LandingEvent::Landed { .. })
+        )
     };
     wait_until(cx, "the landing", |_| landed()).await;
     assert_eq!(
         std::fs::read_to_string(repository.join("definitions/plan.md")).unwrap(),
         "the plan\n"
     );
-    let subject = futures::executor::block_on(
-        fixture
-            .repo
-            .git()
-            .run(&repository, &["log", "-1", "--format=%s", "main"]),
-    )
-    .unwrap();
+    let subject = fixture
+        .repo
+        .git()
+        .run(&repository, &["log", "-1", "--format=%s", "main"])
+        .await
+        .unwrap();
     assert_eq!(subject, "Write the plan");
     // The landed file in master is read-only again; the other master file is unchanged.
     assert!(
