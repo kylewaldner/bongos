@@ -61,7 +61,7 @@ use crate::locations::table_lane_ids;
 use crate::pick_extension::{
     ExtensionPick, Holds, JobChange, PickContext, PickExtension, PickExtensions, PickPoint,
     extension_holds, extension_job_changed, extension_pick, instance_use, lane_after_unstarted,
-    merge_holds, with_parts, with_pick_context,
+    merge_holds, with_parts, with_pick_context, with_pick_extensions,
 };
 use crate::profile::LaneProfiles;
 use crate::remote_claims::{ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority, Skipped};
@@ -430,6 +430,15 @@ pub trait JobEngine {
     fn run_workflow(&self, _run: &str) -> Option<String> {
         None
     }
+    /// How many tasks the run's landed graph edits created; `None` for a run the engine does not
+    /// know. By default the engine knows of none.
+    fn run_created(&self, _run: &str) -> Option<u32> {
+        None
+    }
+    /// The nodes the run is running now. By default the engine knows of none.
+    fn running_nodes(&self, _run: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// The project the run is in. By default the engine knows of none.
     fn run_project(&self, _run: &str) -> Option<String> {
         None
@@ -524,6 +533,28 @@ impl JobEngine for WorkflowEngine {
         self.lifecycle()
             .record(run)
             .map(|record| record.workflow.clone())
+    }
+
+    fn run_created(&self, run: &str) -> Option<u32> {
+        let lifecycle = self.lifecycle();
+        let events = lifecycle.runtime().events(run)?;
+        let created = events
+            .iter()
+            .map(|event| match event {
+                bongos_workflow_model::record::Event::GraphEditsLanded { created, .. } => {
+                    created.len()
+                }
+                _ => 0,
+            })
+            .sum::<usize>();
+        Some(u32::try_from(created).unwrap_or(u32::MAX))
+    }
+
+    fn running_nodes(&self, run: &str) -> Vec<String> {
+        self.lifecycle()
+            .state(run)
+            .map(|state| state.running.keys().map(|key| key.node.clone()).collect())
+            .unwrap_or_default()
     }
 
     fn run_project(&self, run: &str) -> Option<String> {
@@ -1957,7 +1988,9 @@ impl Dispatcher {
                         JobCommit::Wait(_) | JobCommit::StopFirst(_) => None,
                     },
                 };
-                with_pick_context(context, transact)
+                with_pick_context(context, || {
+                    with_pick_extensions(extensions.clone(), transact)
+                })
             };
             let step = match step {
                 Ok(step) => step,
@@ -2262,6 +2295,7 @@ impl Dispatcher {
                 self.stop_at_boundary(tx, &state, &updated, now)?;
                 Ok(LaneStep::Nothing)
             }
+            ExtensionPick::Fail(text) => Err(anyhow::anyhow!("a pick extension failed: {text}")),
             ExtensionPick::Pass => Ok(LaneStep::Nothing),
         }
     }
