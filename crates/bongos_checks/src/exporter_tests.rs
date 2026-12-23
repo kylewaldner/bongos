@@ -1,4 +1,4 @@
-use bongos_checks_model::evidence::StartedBy;
+use bongos_checks_model::evidence::{Origin, Params, StartedBy};
 use bongos_project_repo::{StateExporter, StateRead};
 use tempfile::TempDir;
 use util::rel_path::{RelPath, RelPathBuf};
@@ -218,6 +218,52 @@ fn checks_a_malformed_snapshot_is_refused_and_leaves_the_state_alone() {
         assert!(result.is_err(), "{} was accepted", bad.0.as_unix_str());
         assert_eq!(target.read(|read| Ok(rows(read))).unwrap(), before);
     }
+}
+
+#[test]
+fn checks_remote_evidence_origin_and_flaky_rerun_round_trip_through_the_exporter() {
+    let root = TempDir::new().unwrap();
+    let source = writer(&root);
+    let mut hosted = record("t1", "tree1", "tests", "r1");
+    hosted.origin = Some(Origin {
+        request: "req-1".to_string(),
+        index: 3,
+        round: 2,
+    });
+    hosted.variant.params = Some(Params {
+        items: vec!["suite::case".to_string()],
+        repeat_index: Some(1),
+        tree: None,
+        at: None,
+        flaky_rerun: true,
+    });
+    let plain = record("t1", "tree1", "tests", "r2");
+    source
+        .transact(|tx| {
+            store_record(tx, &hosted)?;
+            store_record(tx, &plain)
+        })
+        .unwrap();
+    let files = source.read(|read| ChecksExporter.export(read)).unwrap();
+    let text = &files[0].1;
+    assert!(text.contains("flaky_rerun = true"), "{text}");
+    assert!(text.contains("request = \"req-1\""), "{text}");
+    // Unset, the fields are not written at all.
+    assert_eq!(text.matches("flaky_rerun").count(), 1, "{text}");
+    assert_eq!(text.matches("request =").count(), 1, "{text}");
+
+    let other_root = TempDir::new().unwrap();
+    let target = writer(&other_root);
+    target
+        .transact(|tx| ChecksExporter.import(tx, &files))
+        .unwrap();
+    target
+        .read(|read| {
+            let found = scan_records(read, &evidence_prefix("t1", "tree1", "tests"))?;
+            assert_eq!(found, [hosted.clone(), plain.clone()]);
+            Ok(())
+        })
+        .unwrap();
 }
 
 fn flaky_rows(read: &StateRead) -> Vec<(String, String, toml::Value)> {
