@@ -41,10 +41,10 @@ pub use pairing::{
     PairingError, pairing_code, parse_request, parse_response, request_line, response_line,
 };
 pub use person_proof::{
-    CheckedProof, ProofMethod, ProofRefusal, ProofVerb, ProtectedChangeStatement,
-    SignedProtectedChange, before_files_digest, before_switch_digest, content_digest,
-    plan_files_digest, plan_handoff_digest, plan_switch_digest, sign_protected_change_with,
-    verify_person_proof,
+    ProofMethod, ProofMode, ProofPolicy, ProofRefusal, ProofVerb, ProtectedChangeStatement,
+    SignedProtectedChange, VerifiedPersonProof, WeakerRule, before_files_digest,
+    before_switch_digest, content_digest, plan_files_digest, plan_handoff_digest,
+    plan_switch_digest, sign_protected_change_with, verify_person_proof,
 };
 pub use promise::{Platform, promise};
 pub use signer::{ApprovalSigner, SignError};

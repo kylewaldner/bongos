@@ -29,6 +29,62 @@ fn at_keyboard_is_a_person_whose_attestation_is_taken_once_and_never_cloned() {
     assert!(context.take_attestation().is_none());
 }
 
+#[cfg(feature = "person-proof")]
+#[test]
+fn a_verified_proof_is_consumed_into_one_person() {
+    use bongos_approvals_model::{
+        FixedApprovers, FixedKey, ProofMethod, ProofMode, ProofPolicy, ProofVerb,
+        ProtectedChangeStatement, WeakerRule, generate_pkcs8, key_id, public_key,
+        sign_protected_change_with, verify_person_proof,
+    };
+
+    let now = chrono::DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+    let root = public_key(&generate_pkcs8().unwrap()).unwrap();
+    let person_pkcs8 = generate_pkcs8().unwrap();
+    let person = public_key(&person_pkcs8).unwrap();
+    let trusted = FixedApprovers::new(vec![
+        FixedKey::trusted("root", root.clone()),
+        FixedKey::trusted("alice", person.clone()),
+    ]);
+    let statement = ProtectedChangeStatement {
+        project_id: "project-1".into(),
+        verb: ProofVerb::Enable,
+        definitions_commit: "c0ffee".into(),
+        plan_digest: "plan".into(),
+        before_digest: "before".into(),
+        handoff: None,
+        nonce: "nonce-1".into(),
+        method: ProofMethod::Keyring,
+    };
+    let line = sign_protected_change_with(&person_pkcs8, statement.clone())
+        .unwrap()
+        .to_line();
+    let policy = ProofPolicy {
+        weaker: WeakerRule::Count,
+        require_confined_agents: true,
+        paired_key_ids: Vec::new(),
+        agents_confined: true,
+    };
+    let proof = verify_person_proof(
+        &line,
+        &statement,
+        &trusted,
+        Some(&key_id(&root)),
+        &policy,
+        now,
+    )
+    .unwrap();
+    assert_eq!(proof.mode(), ProofMode::Verified);
+    assert_eq!(proof.key_id(), key_id(&person));
+
+    // `from_proof` takes the proof by value, and the proof cannot be cloned: it makes one
+    // person, whose attestation is taken once.
+    let mut context = Context::at_keyboard(PersonAtKeyboard::from_proof(proof));
+    assert_eq!(context.author.kind(), AuthorKind::Person);
+    assert!(context.take_attestation().is_some());
+    assert!(context.take_attestation().is_none());
+}
+
 #[test]
 fn with_author_sets_the_author_and_by() {
     let mut author = Author::workflow("linear sync");
