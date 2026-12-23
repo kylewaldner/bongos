@@ -14,7 +14,7 @@
 //!   branch of `to` per entry of the list field. A list longer than `width` (default
 //!   [`Limits::fan_out_width`]) fails the fan-out node `branch limit exceeded`. Branch `i` of fan
 //!   node `f` adds `(f, i)` to the key's branch. With [`Limits::place_spread`], a fan-out whose
-//!   route sets `spread` is first offered whole for placement ([`Command::Spread`]); its keys
+//!   route sets `spread` (a list `to` or a `fan_out`) is first offered whole for placement ([`Command::Spread`]); its keys
 //!   start here only once the log keeps it (`FanKept`), and a placed key (`FanPlaced`) counts as
 //!   running but holds no session or branch slot.
 //! - Joins: a branch that routes to a node with `join` arrives there. `all` waits until every
@@ -90,7 +90,7 @@ pub struct Limits {
     pub loop_bound: u32,
     /// `workflows.run_max_cost_usd`: the cost cap of one run; `None` is no cap.
     pub run_max_cost_usd: Option<f64>,
-    /// Whether a spreading fan-out (`fan_out.spread`) is offered for placement elsewhere
+    /// Whether a spreading fan-out (`fan_out.spread`, or `spread` on a list `to`) is offered for placement elsewhere
     /// ([`Command::Spread`]) before its branches start here. Off: a spreading fan-out runs as a
     /// plain one.
     pub place_spread: bool,
@@ -1113,7 +1113,7 @@ impl<'a> Walk<'a> {
                 self.enter(chain.scope.clone(), branch, Some(&chain.key), &target, time)
             }
             Some(Target::Many(targets)) => {
-                self.spawn_fan(chain, targets.clone(), None, time, false);
+                self.spawn_fan(chain, targets.clone(), None, time, route.spread);
                 None
             }
             None => {

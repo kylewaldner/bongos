@@ -1443,3 +1443,129 @@ fn a_resume_never_reruns_a_placed_key() {
     assert_eq!(state.placed.len(), 2);
     assert_eq!(resume_set(&state), Vec::<NodeKey>::new());
 }
+
+/// [`FIXED`] with `spread = true` on its list route.
+fn spread_list_text() -> String {
+    let route = r#"routes = [{ to = ["left", "right"] }]"#;
+    assert_eq!(FIXED.matches(route).count(), 1);
+    FIXED.replace(
+        route,
+        r#"routes = [{ to = ["left", "right"], spread = true }]"#,
+    )
+}
+
+fn list_scripted(run: &mut FakeRunner) {
+    run.script("split", [ok(json!({ "ready": "yes" }))])
+        .script("left", [ok(json!({ "summary": "l" }))])
+        .script("right", [ok(json!({ "summary": "r" }))])
+        .script("gather", [ok(json!({ "status": "joined" }))]);
+}
+
+/// The branch keys of the spread list fan, in list order.
+fn list_keys() -> Vec<NodeKey> {
+    vec![item("left", "split", 0), item("right", "split", 1)]
+}
+
+/// The log of a spreading list run whose `split` finished, before any branch started.
+fn split_log() -> Vec<Event> {
+    let split = key("split", 1);
+    vec![
+        Event::Created,
+        started(&split),
+        finished(&split, json!({ "ready": "yes" })),
+    ]
+}
+
+#[test]
+fn a_spread_list_fan_without_place_spread_runs_as_a_plain_one() {
+    let mut plain = runner(FIXED);
+    list_scripted(&mut plain);
+    assert_succeeded(&plain.run());
+    let mut spread = runner(&spread_list_text());
+    list_scripted(&mut spread);
+    assert_succeeded(&spread.run());
+    assert_eq!(spread.commands, plain.commands);
+    assert_eq!(spread.events, plain.events);
+    assert_eq!(spreads(&spread.commands), 0);
+}
+
+#[test]
+fn place_spread_offers_a_list_fan_in_list_order_and_starts_none() {
+    let definition = definition(&spread_list_text());
+    let state = replay(&split_log());
+    let expected = vec![Command::Spread {
+        fan: key("split", 1),
+        keys: list_keys(),
+    }];
+    assert_eq!(step(&definition, &state, &spreading(), 6), expected);
+    let plain = step(&definition, &state, &Limits::default(), 6);
+    assert_eq!(
+        plain,
+        list_keys()
+            .into_iter()
+            .map(Command::Start)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn a_kept_spread_list_fan_starts_its_keys_as_plain_keys() {
+    let mut run = FakeRunner::new(definition(&spread_list_text()), spreading());
+    list_scripted(&mut run);
+    assert_succeeded(&run.run());
+    assert_eq!(spreads(&run.commands), 1);
+    for key in list_keys() {
+        assert_eq!(run.tries(&key), 1);
+    }
+    let kept_at = position(&run.events, |event| matches!(event, Event::FanKept { .. }));
+    let first_branch = position(
+        &run.events,
+        |event| matches!(event, Event::NodeStarted { key, .. } if key.node == "left" || key.node == "right"),
+    );
+    assert!(kept_at < first_branch);
+}
+
+#[test]
+fn a_spread_list_returned_key_starts_again_at_try_one() {
+    let definition = definition(&spread_list_text());
+    let keys = list_keys();
+    let mut events = split_log();
+    events.push(Event::FanPlaced {
+        fan: key("split", 1),
+        request: "request-1".to_string(),
+        keys: keys.clone(),
+    });
+    events.push(returned(&keys[1]));
+    let state = replay(&events);
+    assert_eq!(
+        step(&definition, &state, &spreading(), 6),
+        vec![Command::Start(keys[1].clone())]
+    );
+    let mut run = FakeRunner::with_events(definition, spreading(), events);
+    run.script("right", [ok(json!({ "summary": "r" }))]);
+    assert!(run.apply_step());
+    assert_eq!(run.started, vec![keys[1].clone()]);
+    assert_eq!(run.tries(&keys[1]), 1);
+}
+
+#[test]
+fn a_spread_list_fan_merges_in_list_order_at_the_join() {
+    let mut run = FakeRunner::new(definition(&spread_list_text()), spreading());
+    list_scripted(&mut run);
+    assert_succeeded(&run.run());
+    let merged: Vec<_> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::BranchMerged { join, branch, .. } => Some((join.clone(), branch.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        merged,
+        vec![
+            ("gather".to_string(), vec![("split".to_string(), 0)]),
+            ("gather".to_string(), vec![("split".to_string(), 1)]),
+        ]
+    );
+}
