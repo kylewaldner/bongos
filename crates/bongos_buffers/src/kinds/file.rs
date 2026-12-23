@@ -238,7 +238,7 @@ struct FileBuffers {
 impl Global for FileBuffers {}
 
 /// Registers every singleton editor over a file as a file buffer when a pane of any workspace
-/// gets it, while `buffers.enabled` is on.
+/// gets it.
 pub(crate) fn init(cx: &mut App) {
     cx.set_global(FileBuffers::default());
     cx.observe_new(
@@ -269,9 +269,6 @@ fn item_added(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !live::enabled(cx) {
-        return;
-    }
     let Some(editor) = item.downcast::<Editor>() else {
         return;
     };

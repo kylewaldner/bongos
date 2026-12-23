@@ -1,5 +1,3 @@
-/// Default for `BuffersSettings::enabled`.
-pub const DEFAULT_ENABLED: bool = true;
 /// Default for `BuffersSettings::max_hidden_live_processes`.
 pub const DEFAULT_MAX_HIDDEN_LIVE_PROCESSES: usize = 8;
 /// Default for `BuffersSettings::keep_parsed_hidden_files`.
@@ -12,8 +10,6 @@ pub const MAX_HIDDEN_LIVE_PROCESSES: usize = 64;
 /// Settings for the buffer list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BuffersSettings {
-    /// Whether the buffer list is on.
-    pub enabled: bool,
     /// How many hidden buffers may keep a live process.
     pub max_hidden_live_processes: usize,
     /// How many hidden clean file buffers keep their parsed state.
@@ -23,7 +19,6 @@ pub struct BuffersSettings {
 impl Default for BuffersSettings {
     fn default() -> Self {
         Self {
-            enabled: DEFAULT_ENABLED,
             max_hidden_live_processes: DEFAULT_MAX_HIDDEN_LIVE_PROCESSES,
             keep_parsed_hidden_files: DEFAULT_KEEP_PARSED_HIDDEN_FILES,
         }

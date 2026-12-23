@@ -391,18 +391,11 @@ async fn test_run_in_terminal_makes_a_terminal_buffer_while_buffers_are_enabled(
     executor: BackgroundExecutor,
     cx: &mut TestAppContext,
 ) {
-    use gpui::BorrowAppContext as _;
-
     // The debugger launches a terminal, which starts a background PTY.
     cx.executor().allow_parking();
     init_test(cx);
     cx.update(|cx| {
         bongos_buffers_core::init(cx);
-        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
-            });
-        });
     });
 
     let fs = FakeFs::new(executor.clone());

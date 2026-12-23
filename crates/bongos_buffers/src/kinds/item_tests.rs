@@ -52,8 +52,8 @@ struct World {
     cx: VisualTestContext,
 }
 
-/// A window on `/root` with `a.txt`, where buffers are on.
-async fn setup(cx: &mut TestAppContext, enabled: bool) -> World {
+/// A window on `/root` with `a.txt`.
+async fn setup(cx: &mut TestAppContext) -> World {
     let params = cx.update(|cx| {
         let params = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -71,7 +71,6 @@ async fn setup(cx: &mut TestAppContext, enabled: bool) -> World {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
                 // An emptied window would show `*scratch*`, which these tests do not look at.
                 content.scratch_buffers.get_or_insert_default().enabled = Some(false);
             });
@@ -177,7 +176,7 @@ fn items_of(pane: &Entity<Pane>, world: &World) -> Vec<gpui::EntityId> {
 
 #[gpui::test]
 async fn project_search_registers_and_shows_twice(cx: &mut TestAppContext) {
-    let mut world = setup(cx, true).await;
+    let mut world = setup(cx).await;
     let search = world.open_search().await;
     let rows = world.rows();
     assert_eq!(rows.len(), 1);
@@ -203,7 +202,7 @@ async fn project_search_registers_and_shows_twice(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn diagnostics_is_listed_with_its_derived_mode(cx: &mut TestAppContext) {
-    let mut world = setup(cx, true).await;
+    let mut world = setup(cx).await;
     world.cx.dispatch_action(diagnostics::Deploy);
     world.cx.run_until_parked();
     let rows = world.rows();
@@ -215,7 +214,7 @@ async fn diagnostics_is_listed_with_its_derived_mode(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn an_item_without_can_split_moves(cx: &mut TestAppContext) {
-    let mut world = setup(cx, true).await;
+    let mut world = setup(cx).await;
     let item = world.add_plain("plain");
     let rows = world.rows();
     assert_eq!(rows.len(), 1);
@@ -235,7 +234,7 @@ async fn an_item_without_can_split_moves(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_closed_search_buffer_comes_back_with_its_results(cx: &mut TestAppContext) {
-    let mut world = setup(cx, true).await;
+    let mut world = setup(cx).await;
     let search = world.open_search().await;
     let matches = search.read_with(&world.cx, |view, cx| view.get_matches(cx).len());
     assert_eq!(matches, 1);
@@ -289,7 +288,7 @@ fn other_restore(
 
 #[gpui::test]
 async fn a_type_with_no_restorer_rebuilds_empty(cx: &mut TestAppContext) {
-    let mut world = setup(cx, true).await;
+    let mut world = setup(cx).await;
     let item = world.add_plain("typed text");
     let id = world.rows()[0].id;
     let record = world
@@ -356,12 +355,4 @@ async fn a_type_with_no_restorer_rebuilds_empty(cx: &mut TestAppContext) {
         .expect("the restorer rebuilds");
     let text = world.cx.update(|_, cx| rebuilt.tab_content_text(0, cx));
     assert_eq!(text.as_ref(), "7");
-}
-
-#[gpui::test]
-async fn with_buffers_off_nothing_registers(cx: &mut TestAppContext) {
-    let mut world = setup(cx, false).await;
-    world.add_plain("plain");
-    world.open_search().await;
-    assert!(world.rows().is_empty());
 }

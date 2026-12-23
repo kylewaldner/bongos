@@ -94,10 +94,7 @@ fn parse_auto_compact_threshold(raw: &str) -> anyhow::Result<AutoCompactThreshol
 pub struct AgentSettings {
     pub enabled: bool,
     pub button: bool,
-    pub flexible: bool,
     pub sidebar_side: SidebarPlacement,
-    pub default_width: Pixels,
-    pub default_height: Pixels,
     pub max_content_width: Option<Pixels>,
     pub default_model: Option<LanguageModelSelection>,
     pub subagent_model: Option<LanguageModelSelection>,
@@ -558,14 +555,11 @@ impl Settings for AgentSettings {
             enabled: agent.enabled.unwrap(),
             button: agent.button.unwrap(),
             sidebar_side: agent.sidebar_side.unwrap(),
-            default_width: px(agent.default_width.unwrap()),
-            default_height: px(agent.default_height.unwrap()),
             max_content_width: if agent.limit_content_width.unwrap() {
                 Some(px(agent.max_content_width.unwrap()))
             } else {
                 None
             },
-            flexible: agent.flexible.unwrap(),
             default_model: Some(agent.default_model.unwrap()),
             subagent_model: agent.subagent_model,
             inline_assistant_model: agent.inline_assistant_model,

@@ -25,8 +25,7 @@ struct World {
     cx: VisualTestContext,
 }
 
-/// A window on `/root` with `a.kt`, `b.kt` and `notes.dat`, where Kotlin is the only language and
-/// buffers are on.
+/// A window on `/root` with `a.kt`, `b.kt` and `notes.dat`, where Kotlin is the only language.
 async fn setup(cx: &mut TestAppContext) -> World {
     let params = cx.update(|cx| {
         let params = AppState::test(cx);
@@ -43,7 +42,6 @@ async fn setup(cx: &mut TestAppContext) -> World {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
                 // An emptied window would show `*scratch*`, which these tests do not look at.
                 content.scratch_buffers.get_or_insert_default().enabled = Some(false);
             });

@@ -187,7 +187,6 @@ async fn app(cx: &mut TestAppContext, files: serde_json::Value) -> Entity<Projec
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
                 content.scratch_buffers.get_or_insert_default().enabled = Some(false);
             });
         });
@@ -712,24 +711,6 @@ async fn shown_buffers_are_not_saved(cx: &mut TestAppContext) {
         world.stored().is_empty(),
         "the pane's items come back with it"
     );
-}
-
-#[gpui::test]
-async fn with_buffers_off_nothing_is_written_or_restored(cx: &mut TestAppContext) {
-    let mut world = world(cx, vec![note_row(1)]).await;
-    world.cx.update(|_, cx| {
-        cx.default_global::<Notes>().0.insert(1, "one".to_string());
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(false);
-            });
-        });
-    });
-    let report = world.restore().await;
-    assert_eq!(report, RestoreReport::default());
-    assert!(world.rows().is_empty());
-    world.flush().await;
-    assert_eq!(world.stored(), vec![note_row(1)]);
 }
 
 #[gpui::test]

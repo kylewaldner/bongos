@@ -131,9 +131,10 @@ fn init_test(cx: &mut TestAppContext, keep_parsed: usize) -> Arc<AppState> {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                let buffers = content.buffers.get_or_insert_default();
-                buffers.enabled = Some(true);
-                buffers.keep_parsed_hidden_files = Some(keep_parsed);
+                content
+                    .buffers
+                    .get_or_insert_default()
+                    .keep_parsed_hidden_files = Some(keep_parsed);
             });
         });
     });

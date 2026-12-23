@@ -441,11 +441,6 @@ mod live {
         let (workspace, cx_visual) = setup(cx).await;
         cx.update(|cx| {
             bongos_buffers_core::init(cx);
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |content| {
-                    content.buffers.get_or_insert_default().enabled = Some(true);
-                });
-            });
         });
         (workspace, cx_visual)
     }

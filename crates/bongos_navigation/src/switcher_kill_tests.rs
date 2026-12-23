@@ -994,21 +994,8 @@ impl BufferKind for DocKind {
     }
 }
 
-fn set_buffers_enabled(enabled: bool, cx: &mut VisualTestContext) {
-    cx.update(|_, cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
-            });
-        });
-    });
-    cx.run_until_parked();
-}
-
 #[gpui::test]
-async fn ctrl_k_kills_a_live_buffer_through_the_registry_only_while_buffers_are_enabled(
-    cx: &mut TestAppContext,
-) {
+async fn ctrl_k_kills_a_live_buffer_through_the_registry(cx: &mut TestAppContext) {
     let (workspace, mut cx, _) = setup(cx).await;
     let cx = &mut cx;
     let asked = Rc::new(RefCell::new(Vec::<Vec<BufferId>>::new()));
@@ -1027,21 +1014,7 @@ async fn ctrl_k_kills_a_live_buffer_through_the_registry_only_while_buffers_are_
     let id = cx
         .update(|_, cx| live::register(kind, None, cx))
         .expect("the registry is installed");
-    set_buffers_enabled(false, cx);
     let pane = active_pane(&workspace, cx);
-    cx.update(|window, cx| live::show(id, &workspace, &pane, window, cx));
-    cx.run_until_parked();
-    assert_eq!(items(&pane, cx).len(), 1);
-
-    // Off: unchanged, the item closes and the registry's kill is never asked.
-    open_switcher(&workspace, cx);
-    answer("ctrl-k", cx);
-    assert_eq!(items(&pane, cx), []);
-    assert!(asked.borrow().is_empty());
-    assert!(cx.read(|cx| live::list(cx)).iter().any(|row| row.id == id));
-
-    // On: the registry kills it.
-    set_buffers_enabled(true, cx);
     cx.update(|window, cx| live::show(id, &workspace, &pane, window, cx));
     cx.run_until_parked();
     let handle = open_switcher(&workspace, cx);

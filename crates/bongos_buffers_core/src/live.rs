@@ -23,15 +23,12 @@ use gpui::{
     Subscription, Task, WeakEntity, Window, WindowId,
 };
 use project::{Project, ProjectPath};
-use settings::{Settings as _, SettingsStore};
 use workspace::{
     Pane, Toast, Workspace,
     item::{ItemHandle, WeakItemHandle},
     notifications::NotificationId,
     pane,
 };
-
-use crate::settings::LiveBuffersSettings;
 
 /// What the echo area says when `show` gets an id the registry does not know.
 pub const NO_SUCH_BUFFER: &str = "No such buffer";
@@ -177,7 +174,6 @@ pub struct LiveBuffers {
     panes: HashMap<EntityId, WatchedPane>,
     kill_handler: Option<KillHandler>,
     empty_window_fallback: Option<EmptyWindowFallback>,
-    hook_installed: bool,
     /// The buffers a kill is under way for, with the shows that wait for its result.
     killing: HashMap<BufferId, Vec<PendingShow>>,
     /// The number of show requests made of each pane, so a show that waited on a load runs only
@@ -325,8 +321,12 @@ pub fn restorer(kind_name: &str, cx: &App) -> Option<KindRestorer> {
     cx.try_global::<KindRestorers>()?.0.get(kind_name).cloned()
 }
 
-/// Installs the registry and the hidden dirty items hook, follows window closes and keeps the
-/// hide hook in step with `buffers.enabled`.
+/// Installs the registry, the hidden dirty items hook and the hide hook, and follows window
+/// closes.
+///
+/// The hide hook answers true for any view the registry tracks, including the weakly tracked
+/// older views of a `Twice` buffer, so closing one of them only drops it with no save prompt.
+/// Kinds must therefore keep all unsaved state in the model, never in a view.
 pub fn init(cx: &mut App) {
     let registry = cx.new(|_| LiveBuffers {
         entries: HashMap::new(),
@@ -335,7 +335,6 @@ pub fn init(cx: &mut App) {
         panes: HashMap::new(),
         kill_handler: None,
         empty_window_fallback: None,
-        hook_installed: false,
         killing: HashMap::new(),
         show_requests: HashMap::new(),
         #[cfg(test)]
@@ -345,37 +344,7 @@ pub fn init(cx: &mut App) {
     cx.on_window_closed(|cx, window_id| window_closed(window_id, cx))
         .detach();
     crate::quit::install(cx);
-    sync_hook(cx);
-    cx.observe_global::<SettingsStore>(sync_hook).detach();
-}
-
-/// Whether `buffers.enabled` is on.
-pub fn enabled(cx: &App) -> bool {
-    cx.has_global::<SettingsStore>() && LiveBuffersSettings::get_global(cx).enabled
-}
-
-/// Installs the hide hook while `buffers.enabled` is on and removes it while it is off.
-///
-/// The hook answers true for any view the registry tracks, including the weakly tracked older
-/// views of a `Twice` buffer, so closing one of them only drops it with no save prompt. Kinds
-/// must therefore keep all unsaved state in the model, never in a view.
-fn sync_hook(cx: &mut App) {
-    if !cx.has_global::<SettingsStore>() {
-        return;
-    }
-    let enabled = enabled(cx);
-    let Some(registry) = LiveBuffers::global(cx) else {
-        return;
-    };
-    if registry.read(cx).hook_installed == enabled {
-        return;
-    }
-    registry.update(cx, |this, _| this.hook_installed = enabled);
-    if enabled {
-        workspace::buffers::set_hide_hook(|item, cx| id_for_item(item, cx).is_some(), cx);
-    } else {
-        workspace::buffers::clear_hide_hook(cx);
-    }
+    workspace::buffers::set_hide_hook(|item, cx| id_for_item(item, cx).is_some(), cx);
 }
 
 /// Every buffer with unsaved changes that no pane of any window shows, most recent first, each
@@ -850,12 +819,11 @@ fn leave_other_windows(
     shown.into_iter().map(|(left, _)| left).collect()
 }
 
-/// Fills a pane a `Moves` buffer `moved` left without tabs, while `buffers.enabled` is on: with
-/// the most recent other buffer no pane of its OS window shows (one shown elsewhere only when it
-/// can be shown twice, so it is not pulled out of another window), else the empty window
-/// fallback.
+/// Fills a pane a `Moves` buffer `moved` left without tabs: with the most recent other buffer no
+/// pane of its OS window shows (one shown elsewhere only when it can be shown twice, so it is not
+/// pulled out of another window), else the empty window fallback.
 fn fill_left_pane(registry: &Entity<LiveBuffers>, moved: BufferId, left: LeftPane, cx: &mut App) {
-    if !enabled(cx) || left.pane.read(cx).items_len() > 0 {
+    if left.pane.read(cx).items_len() > 0 {
         return;
     }
     let other = list(cx).into_iter().find(|row| {
@@ -1091,7 +1059,7 @@ pub fn release_views(id: BufferId, cx: &mut App) -> bool {
     true
 }
 
-/// Installs the hook called, while `buffers.enabled` is on, with the workspace of a pane a
+/// Installs the hook called with the workspace of a pane a
 /// `Moves` move or a hide left without tabs. With none set, nothing happens. Replaces any hook
 /// set before.
 pub fn set_empty_window_fallback(
@@ -1136,8 +1104,8 @@ pub fn window_closed(window_id: WindowId, cx: &mut App) {
         dropped
     });
     drop(dropped);
-    // Also while `buffers.enabled` is off: a buffer kept from before it was turned off must not
-    // lose its last view, or the quit could no longer ask about it.
+    // A buffer with unsaved changes must not lose its last view, or the quit could no longer ask
+    // about it.
     rehome_unsaved(&registry, cx);
 }
 
@@ -1322,7 +1290,7 @@ fn on_pane_event(pane: Entity<Pane>, event: &pane::Event, cx: &mut App) {
                     });
                 }
             }
-            if registered && pane_empty && enabled(cx) {
+            if registered && pane_empty {
                 run_empty_window_fallback(&registry, &pane, found.map(|f| (f.1, f.2)), cx);
             }
         }

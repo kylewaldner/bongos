@@ -6263,23 +6263,9 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
-    fn buffers_section() -> [SettingsPageItem; 4] {
+    fn buffers_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Buffers"),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Enable Buffer List",
-                description: "Whether the buffer list is on. While it is on, closing a tab of a listed buffer only hides it.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("buffers.enabled"),
-                    pick: |settings_content| settings_content.buffers.as_ref()?.enabled.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.buffers.get_or_insert_default().enabled = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
             SettingsPageItem::SettingItem(SettingItem {
                 title: "Hidden Live Processes",
                 description: "How many hidden buffers may keep a live process. Values are kept between 1 and 64.",
@@ -9231,7 +9217,7 @@ fn panels_page() -> SettingsPage {
         ]
     }
 
-    fn agent_panel_section() -> [SettingsPageItem; 6] {
+    fn agent_panel_section() -> [SettingsPageItem; 3] {
         [
             SettingsPageItem::SectionHeader("Agent Panel"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -9243,55 +9229,6 @@ fn panels_page() -> SettingsPage {
                     pick: |settings_content| settings_content.agent.as_ref()?.button.as_ref(),
                     write: |settings_content, value, _| {
                         settings_content.agent.get_or_insert_default().button = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Agent Panel Flexible Sizing",
-                description: "Whether the agent panel should use flexible (proportional) sizing.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("agent.flexible"),
-                    pick: |settings_content| settings_content.agent.as_ref()?.flexible.as_ref(),
-                    write: |settings_content, value, _| {
-                        settings_content.agent.get_or_insert_default().flexible = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Agent Panel Default Width",
-                description: "Default width of the agent panel.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("agent.default_width"),
-                    pick: |settings_content| {
-                        settings_content.agent.as_ref()?.default_width.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content.agent.get_or_insert_default().default_width = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Agent Panel Default Height",
-                description: "Default height of the agent panel.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("agent.default_height"),
-                    pick: |settings_content| {
-                        settings_content.agent.as_ref()?.default_height.as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .agent
-                            .get_or_insert_default()
-                            .default_height = value;
                     },
                 }),
                 metadata: None,

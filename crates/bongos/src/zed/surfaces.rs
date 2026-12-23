@@ -1,19 +1,15 @@
-//! Zed's project tree, outline, debugger and git panel as surface buffers. While
-//! `buffers.enabled` is on, each workspace gets a hidden `project-tree-mode` buffer over a
-//! `ProjectPanel`, an `outline-mode` buffer over an `OutlinePanel`, a `debugger-mode` buffer over a
+//! Zed's project tree, outline, debugger and git panel as surface buffers. Each workspace gets a
+//! hidden `project-tree-mode` buffer over a `ProjectPanel`, an `outline-mode` buffer over an `OutlinePanel`, a `debugger-mode` buffer over a
 //! `DebugPanel` and a `git-mode` buffer over a `GitPanel` instead of the docked panels, and the
 //! show commands put them in a side window at their default width (the tree, outline and git panel
 //! on the right). The
-//! settings are a `settings-mode` buffer over the settings view: while buffers are enabled the
-//! open-settings command shows it in the active window, and makes it only then, so no workspace
+//! settings are a `settings-mode` buffer over the settings view: the open-settings command shows
+//! it in the active window, and makes it only then, so no workspace
 //! holds one until the command is run.
 
 use std::{rc::Rc, sync::Arc};
 
-use bongos_buffers_core::{
-    live,
-    surface::{self, Side, SurfaceSize, SurfaceSpec},
-};
+use bongos_buffers_core::surface::{self, Side, SurfaceSize, SurfaceSpec};
 use collections::HashMap;
 use debugger_ui::debugger_panel::DebugPanel;
 use git_ui::{git_panel::GitPanel, git_panel_settings::GitPanelSettings};
@@ -151,20 +147,11 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// While buffers are enabled, shows the settings in the workspace's window and returns true; while
-/// they are off, returns false and the settings open in a window of their own.
-fn show_settings(
-    workspace: &mut Workspace,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> bool {
-    if !live::enabled(cx) {
-        return false;
-    }
+/// Shows the settings as a buffer in the workspace's window.
+fn show_settings(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     cx.set_global(SettingsRequested);
     workspace::buffers::show_surface::<SettingsWindow>(workspace, true, window, cx);
     cx.remove_global::<SettingsRequested>();
-    true
 }
 
 fn register_settings(cx: &mut App) {

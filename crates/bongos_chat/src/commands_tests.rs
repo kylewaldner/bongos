@@ -472,7 +472,6 @@ pub(super) async fn command_window<'a>(
         crate::buffer::register_mode(cx);
         SettingsStore::update_global(cx, |store: &mut SettingsStore, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
                 // No prompts window beside a shown chat: the tests read the center's editors.
                 content.chats.get_or_insert_default().prompt_pane = Some(false);
             });

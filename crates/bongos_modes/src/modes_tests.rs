@@ -6,12 +6,11 @@ use bongos_buffers_core::{
 };
 use bongos_buffers_model::ModeName;
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter,
-    FocusHandle, Focusable, IntoElement, KeyBinding, KeyContext, Keymap, Render, SharedString,
-    TestAppContext, Window, actions,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, KeyBinding, KeyContext, Keymap, Render, SharedString, TestAppContext, Window,
+    actions,
 };
 use project::{FakeFs, Project};
-use settings::SettingsStore;
 use theme::LoadThemes;
 use workspace::{AppState, Workspace, item::Item};
 
@@ -79,16 +78,6 @@ fn init_test(cx: &mut TestAppContext) {
         editor::init(cx);
         bongos_buffers_core::init(cx);
         crate::init(cx);
-    });
-}
-
-fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
-            });
-        });
     });
 }
 
@@ -180,7 +169,6 @@ fn described() -> Described {
 #[gpui::test]
 async fn indicator_shows_the_active_items_modes_and_follows_focus(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window, workspace) = open_window(cx).await;
     let indicator = add_indicator(&workspace, window, cx);
     add_view(
@@ -220,19 +208,6 @@ async fn with_the_default_settings_the_indicator_shows(cx: &mut TestAppContext) 
         indicator_text(&indicator, cx).as_deref(),
         Some("rust-mode (auto-save)")
     );
-}
-
-#[gpui::test]
-async fn indicator_renders_nothing_while_buffers_are_off(cx: &mut TestAppContext) {
-    init_test(cx);
-    set_enabled(cx, false);
-    let (window, workspace) = open_window(cx).await;
-    let indicator = add_indicator(&workspace, window, cx);
-    add_view(&workspace, window, "rust-mode", &["auto-save"], cx);
-    assert_eq!(indicator_text(&indicator, cx), None);
-
-    set_enabled(cx, true);
-    assert!(indicator_text(&indicator, cx).is_some());
 }
 
 #[gpui::test]
@@ -286,7 +261,6 @@ fn describe_mode_lists_the_c_x_commands_with_their_keys(cx: &mut TestAppContext)
 #[gpui::test]
 async fn describing_a_mode_twice_reuses_one_help_buffer(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window, workspace) = open_window(cx).await;
     add_view(&workspace, window, "rust-mode", &["auto-save"], cx);
 
@@ -320,7 +294,6 @@ async fn describing_a_mode_twice_reuses_one_help_buffer(cx: &mut TestAppContext)
 #[gpui::test]
 async fn the_help_buffer_is_read_only(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window, workspace) = open_window(cx).await;
     add_view(&workspace, window, "rust-mode", &[], cx);
     run_describe_mode(&workspace, window, cx);

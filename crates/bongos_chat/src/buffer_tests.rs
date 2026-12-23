@@ -104,7 +104,6 @@ async fn setup(cx: &mut TestAppContext) -> World {
         app_state
     });
     set_chat_settings(cx, true, 60);
-    set_buffers(true, cx);
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
@@ -167,16 +166,6 @@ async fn setup(cx: &mut TestAppContext) -> World {
         messages,
         cx,
     }
-}
-
-fn set_buffers(enabled: bool, cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
-            });
-        });
-    });
 }
 
 fn record_file(scope: &Path, id: &str) -> PathBuf {

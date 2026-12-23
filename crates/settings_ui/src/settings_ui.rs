@@ -464,8 +464,8 @@ pub fn init(cx: &mut App) {
                 if let Some(hook) = cx
                     .try_global::<EmbedSettingsHook>()
                     .map(|hook| hook.0.clone())
-                    && hook(workspace, window, cx)
                 {
+                    hook(workspace, window, cx);
                     return;
                 }
                 let window_handle = window.window_handle().downcast::<MultiWorkspace>();
@@ -1774,15 +1774,15 @@ impl Focusable for SettingsWindow {
     }
 }
 
-/// Shows the settings in `workspace` instead of in a window of their own; returns whether it did.
-pub type EmbedSettings = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>) -> bool>;
+/// Shows the settings in `workspace` instead of in a window of their own.
+pub type EmbedSettings = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
 
 struct EmbedSettingsHook(EmbedSettings);
 
 impl Global for EmbedSettingsHook {}
 
-/// Sets what the open-settings command does in a workspace before it opens a window: when `hook`
-/// returns true the command is done.
+/// Sets what the open-settings command does in a workspace: with a hook set it runs the hook and
+/// opens no window of its own.
 pub fn set_embed_hook(hook: EmbedSettings, cx: &mut App) {
     cx.set_global(EmbedSettingsHook(hook));
 }
@@ -6603,7 +6603,6 @@ pub mod test {
         assert_eq!(
             paths,
             [
-                "buffers.enabled",
                 "buffers.max_hidden_live_processes",
                 "buffers.keep_parsed_hidden_files"
             ]

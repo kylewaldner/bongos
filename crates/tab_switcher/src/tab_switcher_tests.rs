@@ -686,8 +686,7 @@ mod live_buffers {
     use anyhow::Result;
     use bongos_buffers_core::live::BufferKind;
     use bongos_buffers_model::{KillCheck, ModeName, RestoreRecord, ShowRule};
-    use gpui::{BorrowAppContext as _, SharedString};
-    use settings::SettingsStore;
+    use gpui::SharedString;
     use std::rc::Rc;
 
     /// A registry buffer of a made-up kind whose views are test items.
@@ -736,23 +735,9 @@ mod live_buffers {
         }
     }
 
-    fn set_enabled(enabled: bool, cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |content| {
-                    content.buffers.get_or_insert_default().enabled = Some(enabled);
-                });
-            });
-        });
-    }
-
-    async fn setup(
-        enabled: bool,
-        cx: &mut TestAppContext,
-    ) -> (Entity<Workspace>, VisualTestContext) {
+    async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
         let app_state = init_test(cx);
         cx.update(bongos_buffers_core::init);
-        set_enabled(enabled, cx);
         let project = Project::test(app_state.fs.clone(), [], cx).await;
         let (multi_workspace, cx) =
             cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
@@ -779,7 +764,7 @@ mod live_buffers {
 
     #[gpui::test]
     async fn all_panes_list_shows_a_hidden_registry_buffer(cx: &mut TestAppContext) {
-        let (workspace, mut cx) = setup(true, cx).await;
+        let (workspace, mut cx) = setup(cx).await;
         let cx = &mut cx;
         add_tab(&workspace, cx);
         let kind: Rc<dyn BufferKind> = Rc::new(FakeKind);
@@ -799,24 +784,6 @@ mod live_buffers {
             );
             assert_eq!(picker.delegate.match_count(), 1);
             assert!(picker.delegate.matches.is_empty());
-        });
-    }
-
-    #[gpui::test]
-    async fn all_panes_list_comes_from_panes_while_buffers_are_off(cx: &mut TestAppContext) {
-        let (workspace, mut cx) = setup(false, cx).await;
-        let cx = &mut cx;
-        add_tab(&workspace, cx);
-        add_tab(&workspace, cx);
-        let kind: Rc<dyn BufferKind> = Rc::new(FakeKind);
-        cx.update(|_, cx| bongos_buffers_core::live::register(kind, None, cx))
-            .expect("the registry is installed");
-
-        let picker = open_all_panes(&workspace, cx);
-
-        picker.read_with(cx, |picker, _| {
-            assert!(picker.delegate.live.is_none());
-            assert_eq!(picker.delegate.matches.len(), 2, "the pane's two tabs");
         });
     }
 }

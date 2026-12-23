@@ -1,5 +1,4 @@
-//! Limits on what hidden buffers keep, checked after each buffer switch while `buffers.enabled`
-//! is on.
+//! Limits on what hidden buffers keep, checked after each buffer switch.
 //!
 //! When more hidden buffers hold a live process than `buffers.max_hidden_live_processes`, the
 //! minibuffer asks whether to kill the oldest of them; yes kills it through `buffer: kill buffer`
@@ -110,9 +109,6 @@ fn hidden_live(rows: &[BufferRow], cx: &App) -> Vec<BufferId> {
 
 /// A change of buffer `id` is a switch when it is now the most recent buffer and a pane shows it.
 fn changed(id: BufferId, cx: &mut App) {
-    if !live::enabled(cx) {
-        return;
-    }
     let rows = live::list(cx);
     let Some(top) = rows.first() else {
         return;

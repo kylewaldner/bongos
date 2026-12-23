@@ -40,17 +40,6 @@ fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
     });
 }
 
-/// Turns the buffer list off, so closing a tab closes the buffer as it always did.
-fn set_buffers_off(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(false);
-            });
-        });
-    });
-}
-
 /// Opens a window on a new project with no worktrees.
 async fn open_window(
     app_state: &Arc<AppState>,
@@ -281,23 +270,6 @@ async fn revealing_in_a_second_window_adds_a_new_editor_of_the_same_buffer(
 }
 
 #[gpui::test]
-async fn an_empty_buffer_closed_in_its_last_pane_is_dropped(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    set_buffers_off(cx);
-    let (workspace, mut cx) = open_window(&app_state, cx).await;
-    create(&workspace, "*notes*", &mut cx);
-    let pane = active_pane(&workspace, &mut cx);
-    let shown = reveal(&workspace, &pane, "*notes*", &mut cx);
-    close(&pane, &shown, &mut cx).await;
-    assert!(names(&mut cx).is_empty(), "the name is free");
-    assert_eq!(held_editor("*notes*", &mut cx), None);
-
-    // The name can be taken again.
-    create(&workspace, "*notes*", &mut cx);
-    assert_eq!(names(&mut cx), ["*notes*"]);
-}
-
-#[gpui::test]
 async fn kill_closes_the_buffer_in_two_workspaces_and_frees_the_name(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let (first, mut first_cx) = open_window(&app_state, cx).await;
@@ -330,36 +302,6 @@ async fn on_killed_drops_a_non_empty_entry(cx: &mut TestAppContext) {
     insert(&held, "kept text", &mut cx);
     let buffer = cx.update(|_, cx| buffer_of(&held, cx));
     cx.update(|_, cx| ScratchBuffers::on_killed(&buffer, cx));
-    assert!(names(&mut cx).is_empty());
-}
-
-#[gpui::test]
-async fn a_buffer_shown_in_two_panes_is_kept_until_both_close(cx: &mut TestAppContext) {
-    let app_state = init(cx);
-    set_buffers_off(cx);
-    let (workspace, mut cx) = open_window(&app_state, cx).await;
-    let held = create(&workspace, "*notes*", &mut cx);
-    let left = active_pane(&workspace, &mut cx);
-    assert_eq!(reveal(&workspace, &left, "*notes*", &mut cx), held);
-    let right = workspace.update_in(&mut cx, |workspace, window, cx| {
-        workspace.split_pane(left.clone(), SplitDirection::Right, window, cx)
-    });
-    cx.run_until_parked();
-    let clone = reveal(&workspace, &right, "*notes*", &mut cx);
-    assert_ne!(
-        clone, held,
-        "the same window gets a clone while the held editor is shown"
-    );
-    assert_eq!(
-        cx.update(|_, cx| buffer_of(&clone, cx)),
-        cx.update(|_, cx| buffer_of(&held, cx))
-    );
-    assert_eq!(title(&clone, &mut cx), "*notes*");
-    assert!(clone.read_with(&cx, |editor, _| editor.addon::<ScratchAddon>().is_some()));
-
-    close(&left, &held, &mut cx).await;
-    assert_eq!(names(&mut cx), ["*notes*"], "the right pane still shows it");
-    close(&right, &clone, &mut cx).await;
     assert!(names(&mut cx).is_empty());
 }
 

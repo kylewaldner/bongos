@@ -18,7 +18,7 @@ struct World {
     cx: VisualTestContext,
 }
 
-/// A window on `/root` with `a.kt`, where buffers and scratch buffers are on.
+/// A window on `/root` with `a.kt`, where scratch buffers are on.
 async fn setup(cx: &mut TestAppContext) -> World {
     let params = cx.update(|cx| {
         let params = AppState::test(cx);
@@ -35,7 +35,6 @@ async fn setup(cx: &mut TestAppContext) -> World {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
                 content.scratch_buffers.get_or_insert_default().enabled = Some(true);
             });
         });

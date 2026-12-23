@@ -26,28 +26,18 @@ use crate::{GlobalWorkStore, WorkDirs, WorkSettings, WorkStore};
 
 const WIDTH: f32 = 280.;
 
-/// A window on a seeded tree with the Work view set up the way the app does, and buffers on when
-/// `buffers` is true.
+/// A window on a seeded tree with the Work view set up the way the app does.
 struct Harness {
     workspace: Entity<Workspace>,
     _temp: TempDir,
 }
 
-async fn harness(buffers: bool, cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
-    harness_with(Some(buffers), cx).await
+async fn harness(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+    harness_full(true, cx).await
 }
 
-/// [`harness`] with `buffers.enabled` left at its default when `buffers` is `None`.
-async fn harness_with(
-    buffers: Option<bool>,
-    cx: &mut TestAppContext,
-) -> (Harness, &mut VisualTestContext) {
-    harness_full(buffers, true, cx).await
-}
-
-/// [`harness_with`] with `work.enabled` set to `work_enabled` before the window opens.
+/// [`harness`] with `work.enabled` set to `work_enabled` before the window opens.
 async fn harness_full(
-    buffers: Option<bool>,
     work_enabled: bool,
     cx: &mut TestAppContext,
 ) -> (Harness, &mut VisualTestContext) {
@@ -73,9 +63,6 @@ async fn harness_full(
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
-                if buffers.is_some() {
-                    content.buffers.get_or_insert_default().enabled = buffers;
-                }
                 content.work.get_or_insert_default().default_width = Some(WIDTH);
                 let minibuffer = content.minibuffer.get_or_insert_default();
                 minibuffer.enabled_for =
@@ -174,7 +161,7 @@ fn surface_rows(cx: &mut VisualTestContext) -> usize {
 
 #[gpui::test]
 async fn enabling_work_creates_the_view(cx: &mut TestAppContext) {
-    let (harness, cx) = harness_full(Some(true), false, cx).await;
+    let (harness, cx) = harness_full(false, cx).await;
     cx.run_until_parked();
     assert!(work_of(&harness, cx).is_none(), "no view while disabled");
 
@@ -185,7 +172,7 @@ async fn enabling_work_creates_the_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn show_opens_the_work_view_in_a_window_on_the_left(cx: &mut TestAppContext) {
-    let (harness, cx) = harness(true, cx).await;
+    let (harness, cx) = harness(cx).await;
     assert!(work_of(&harness, cx).is_some(), "made hidden");
     assert_eq!(center_panes(&harness, cx).len(), 1);
     let main = center_panes(&harness, cx)[0].clone();
@@ -204,7 +191,7 @@ async fn show_opens_the_work_view_in_a_window_on_the_left(cx: &mut TestAppContex
 
 #[gpui::test]
 async fn split_window_in_the_work_view_moves_it(cx: &mut TestAppContext) {
-    let (harness, cx) = harness(true, cx).await;
+    let (harness, cx) = harness(cx).await;
     dispatch(cx, "work::Show");
     let view = work_of(&harness, cx).expect("the view");
     assert_eq!(work_panes(&harness, cx), 1);
@@ -225,7 +212,7 @@ async fn split_window_in_the_work_view_moves_it(cx: &mut TestAppContext) {
 async fn kill_buffer_then_show_makes_the_work_view_again_with_the_same_tree(
     cx: &mut TestAppContext,
 ) {
-    let (harness, cx) = harness(true, cx).await;
+    let (harness, cx) = harness(cx).await;
     dispatch(cx, "work::Show");
     let first = work_of(&harness, cx).expect("the view");
     wait_until(cx, "the view to show the tree", |cx| {
@@ -259,7 +246,7 @@ async fn kill_buffer_then_show_makes_the_work_view_again_with_the_same_tree(
 
 #[gpui::test]
 async fn the_buffer_switcher_shows_the_work_view(cx: &mut TestAppContext) {
-    let (harness, cx) = harness(true, cx).await;
+    let (harness, cx) = harness(cx).await;
     assert_eq!(work_panes(&harness, cx), 0, "hidden");
 
     // What `C-x b` runs.
@@ -275,7 +262,7 @@ async fn the_buffer_switcher_shows_the_work_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_filter_command_reaches_the_hidden_work_view(cx: &mut TestAppContext) {
-    let (harness, cx) = harness(true, cx).await;
+    let (harness, cx) = harness(cx).await;
     let view = work_of(&harness, cx).expect("hidden");
     assert_eq!(work_panes(&harness, cx), 0, "hidden");
 
@@ -290,7 +277,7 @@ async fn a_filter_command_reaches_the_hidden_work_view(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn with_the_default_settings_the_view_is_made(cx: &mut TestAppContext) {
-    let (harness, cx) = harness_with(None, cx).await;
+    let (harness, cx) = harness(cx).await;
 
     assert!(work_of(&harness, cx).is_some(), "made hidden");
     assert_eq!(work_panes(&harness, cx), 0, "hidden");

@@ -570,9 +570,6 @@ mod tests {
         AgentSettings {
             enabled: true,
             button: true,
-            flexible: true,
-            default_width: px(300.),
-            default_height: px(600.),
             max_content_width: Some(px(850.)),
             default_model: None,
             subagent_model: None,

@@ -9,12 +9,11 @@ use bongos_emacs::actions::UniversalArgument;
 use bongos_emacs::prefix_arg;
 use bongos_minibuffer::minibuffer_for_window;
 use gpui::{
-    Action, App, AppContext as _, Axis, BorrowAppContext as _, Context, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, Render,
-    SharedString, Styled as _, Task, TestAppContext, VisualTestContext, Window, WindowHandle, div,
+    Action, App, AppContext as _, Axis, Context, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, KeyBinding, Render, SharedString, Styled as _,
+    Task, TestAppContext, VisualTestContext, Window, WindowHandle, div,
 };
 use project::{Fs as _, Project, ProjectPath};
-use settings::SettingsStore;
 use workspace::{
     AppState, MultiWorkspace, Pane, SplitDirection, Workspace, WorkspaceHandle as _,
     item::{Item, ItemHandle},
@@ -341,7 +340,7 @@ async fn test_delete_window_moves_tabs_to_sibling_and_ends_dedication(cx: &mut T
 
 #[gpui::test]
 async fn test_delete_window_in_side_window_hides_its_buffer(cx: &mut TestAppContext) {
-    let (workspace, paths, mut cx) = buffers_setup(true, cx).await;
+    let (workspace, paths, mut cx) = buffers_setup(cx).await;
     let cx = &mut cx;
     let center = center_panes(&workspace, cx).remove(0);
     open_in(&workspace, &center, &paths[0], cx).await;
@@ -376,7 +375,7 @@ async fn test_delete_window_in_side_window_hides_its_buffer(cx: &mut TestAppCont
     assert_eq!(echoed(cx), Vec::<String>::new());
 }
 
-// While `buffers.enabled` is on, window commands follow the buffer's show rule.
+// Window commands follow the buffer's show rule.
 
 /// The model of a test buffer, shared by all its views.
 struct TestModel {
@@ -483,20 +482,12 @@ fn new_kind(name: &'static str, rule: ShowRule, cx: &mut App) -> Rc<TestKind> {
     })
 }
 
-/// [`setup`] with the live buffer registry installed and `buffers.enabled` set to `enabled`.
+/// [`setup`] with the live buffer registry installed.
 async fn buffers_setup(
-    enabled: bool,
     cx: &mut TestAppContext,
 ) -> (Entity<Workspace>, [ProjectPath; 3], VisualTestContext) {
     let (workspace, paths, mut cx) = setup(cx).await;
-    cx.update(|_, cx| {
-        bongos_buffers_core::init(cx);
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
-            });
-        });
-    });
+    cx.update(|_, cx| bongos_buffers_core::init(cx));
     cx.run_until_parked();
     (workspace, paths, cx)
 }
@@ -607,7 +598,7 @@ fn scratch_fallback(cx: &mut VisualTestContext) -> Rc<RefCell<Vec<BufferId>>> {
 
 #[gpui::test]
 async fn test_split_of_twice_buffer_adds_a_view_with_its_own_point(cx: &mut TestAppContext) {
-    let (workspace, _, mut cx) = buffers_setup(true, cx).await;
+    let (workspace, _, mut cx) = buffers_setup(cx).await;
     let cx = &mut cx;
     let pane = center_panes(&workspace, cx).remove(0);
     let (id, kind, first) = show_new("file", ShowRule::Twice, &workspace, &pane, cx);
@@ -638,7 +629,7 @@ async fn test_split_of_twice_buffer_adds_a_view_with_its_own_point(cx: &mut Test
 
 #[gpui::test]
 async fn test_split_of_moves_buffer_moves_its_view(cx: &mut TestAppContext) {
-    let (workspace, _, mut cx) = buffers_setup(true, cx).await;
+    let (workspace, _, mut cx) = buffers_setup(cx).await;
     let cx = &mut cx;
     let fallbacks = scratch_fallback(cx);
     let pane = center_panes(&workspace, cx).remove(0);
@@ -665,8 +656,8 @@ async fn test_split_of_moves_buffer_moves_its_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_public_split_pane_does_not_move_a_moves_buffer(cx: &mut TestAppContext) {
-    // Diagram focus mode splits with this function while `buffers.enabled` is on.
-    let (workspace, _, mut cx) = buffers_setup(true, cx).await;
+    // Diagram focus mode splits with this function.
+    let (workspace, _, mut cx) = buffers_setup(cx).await;
     let cx = &mut cx;
     let pane = center_panes(&workspace, cx).remove(0);
     let (term, kind, item) = show_new("term", ShowRule::Moves, &workspace, &pane, cx);
@@ -695,7 +686,7 @@ async fn test_public_split_pane_does_not_move_a_moves_buffer(cx: &mut TestAppCon
 
 #[gpui::test]
 async fn test_delete_window_keeps_every_buffer(cx: &mut TestAppContext) {
-    let (workspace, _, mut cx) = buffers_setup(true, cx).await;
+    let (workspace, _, mut cx) = buffers_setup(cx).await;
     let cx = &mut cx;
     let fallbacks = scratch_fallback(cx);
     let first = center_panes(&workspace, cx).remove(0);
@@ -720,7 +711,7 @@ async fn test_delete_window_keeps_every_buffer(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn test_delete_other_windows_and_back_keeps_every_buffer(cx: &mut TestAppContext) {
-    let (workspace, _, mut cx) = buffers_setup(true, cx).await;
+    let (workspace, _, mut cx) = buffers_setup(cx).await;
     let cx = &mut cx;
     let first = center_panes(&workspace, cx).remove(0);
     let (a, _, _) = show_new("a", ShowRule::Twice, &workspace, &first, cx);
@@ -741,7 +732,7 @@ async fn test_delete_other_windows_and_back_keeps_every_buffer(cx: &mut TestAppC
 
 #[gpui::test]
 async fn test_window_emptied_by_a_move_shows_the_fallback(cx: &mut TestAppContext) {
-    let (workspace, _, mut cx) = buffers_setup(true, cx).await;
+    let (workspace, _, mut cx) = buffers_setup(cx).await;
     let cx = &mut cx;
     let fallbacks = scratch_fallback(cx);
     let pane = center_panes(&workspace, cx).remove(0);
@@ -760,7 +751,7 @@ async fn test_window_emptied_by_a_move_shows_the_fallback(cx: &mut TestAppContex
 
 #[gpui::test]
 async fn test_move_buffer_to_pane_moves_the_view_with_its_point(cx: &mut TestAppContext) {
-    let (workspace, _, mut cx) = buffers_setup(true, cx).await;
+    let (workspace, _, mut cx) = buffers_setup(cx).await;
     let cx = &mut cx;
     let first = center_panes(&workspace, cx).remove(0);
     let (hidden, _) = register("hidden", ShowRule::Twice, cx);
@@ -783,30 +774,4 @@ async fn test_move_buffer_to_pane_moves_the_view_with_its_point(cx: &mut TestApp
     let left = cx.update(|_, cx| first.read(cx).active_item().expect("a buffer is shown"));
     cx.update(|_, cx| assert_eq!(live::id_for_item(left.as_ref(), cx), Some(hidden)));
     assert_eq!(listed(cx), sorted(vec![hidden, other, a]));
-}
-
-#[gpui::test]
-async fn test_split_with_buffers_off_clones_as_before(cx: &mut TestAppContext) {
-    let (workspace, paths, mut cx) = buffers_setup(false, cx).await;
-    let cx = &mut cx;
-    let pane = center_panes(&workspace, cx).remove(0);
-    let (term, kind, term_item) = show_new("term", ShowRule::Moves, &workspace, &pane, cx);
-    open_in(&workspace, &pane, &paths[0], cx).await;
-
-    run(SplitWindowRight, cx);
-    let panes = center_panes(&workspace, cx);
-    assert_eq!(panes.len(), 2);
-    // The listed buffer that cannot be cloned stays where it was.
-    assert!(item_ids(&panes[0], cx).contains(&term_item.item_id()));
-    assert_eq!(kind.views_made.get(), 1);
-    assert_eq!(active_path(&panes[0], cx), Some(paths[0].clone()));
-    assert_eq!(active_path(&panes[1], cx), Some(paths[0].clone()));
-    let ids = cx.update(|_, cx| {
-        panes
-            .iter()
-            .map(|pane| pane.read(cx).active_item().map(|item| item.item_id()))
-            .collect::<Vec<_>>()
-    });
-    assert_ne!(ids[0], ids[1], "the new pane shows a clone");
-    assert_eq!(listed(cx), vec![term]);
 }

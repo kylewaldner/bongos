@@ -2,8 +2,7 @@
 //! shows a clone of a recent item in the new window, and a deleted window hands its tabs to its
 //! neighbor.
 //!
-//! While `buffers.enabled` is on, a split and a move of a listed buffer follow the buffer's show
-//! rule instead: a buffer shown twice gets a new view in the new window, and a buffer shown once
+//! A split and a move of a listed buffer follow the buffer's show rule instead: a buffer shown twice gets a new view in the new window, and a buffer shown once
 //! moves its one view there. A window a move leaves without tabs shows the most recent other
 //! buffer, else the registry's empty window fallback.
 
@@ -63,8 +62,7 @@ fn split_focused(
 /// nothing, or `pane` left the center before it resolved, no pane is added. The new pane is
 /// focused unless `keep_focus`, which leaves focus in `pane`. Resolves to the new pane.
 ///
-/// This is the plain split, whatever `buffers.enabled` says; the window commands use
-/// [`split_pane_by_show_rule`].
+/// This is the plain split; the window commands use [`split_pane_by_show_rule`].
 pub fn split_pane(
     workspace: &mut Workspace,
     pane: Entity<Pane>,
@@ -76,8 +74,7 @@ pub fn split_pane(
     split_pane_with(workspace, pane, direction, keep_focus, false, window, cx)
 }
 
-/// [`split_pane`] for the window commands: while `buffers.enabled` is on and the item to show
-/// belongs to a listed buffer, the new pane shows the buffer by its show rule instead (see
+/// [`split_pane`] for the window commands: when the item to show belongs to a listed buffer, the new pane shows the buffer by its show rule instead (see
 /// [`split_showing_buffer`]).
 pub(crate) fn split_pane_by_show_rule(
     workspace: &mut Workspace,
@@ -100,7 +97,6 @@ fn split_pane_with(
     cx: &mut Context<Workspace>,
 ) -> Task<Option<Entity<Pane>>> {
     if by_show_rule
-        && live::enabled(cx)
         && let Some(item) = recent_other_buffer_item(workspace, &pane, cx)
         && let Some(id) = live::id_for_item(item.as_ref(), cx)
     {
@@ -240,8 +236,8 @@ fn show_other_buffer_if_empty(
     }
 }
 
-/// Picks another window and moves the focused window's current tab into it. While
-/// `buffers.enabled` is on and the tab is a view of a listed buffer, the view itself moves, with
+/// Picks another window and moves the focused window's current tab into it. When the tab is a
+/// view of a listed buffer, the view itself moves, with
 /// its point, and a source window left without tabs shows the most recent other buffer (see
 /// [`show_other_buffer_if_empty`]); otherwise it is the plain tab move of
 /// [`layout::move_buffer_to_pane`].
@@ -253,7 +249,7 @@ pub(crate) fn move_buffer_to_pane(
 ) {
     let source = workspace.active_pane().clone();
     let current = source.read(cx).active_item();
-    let listed = current.filter(|_| live::enabled(cx)).and_then(|item| {
+    let listed = current.and_then(|item| {
         let id = live::id_for_item(item.as_ref(), cx)?;
         Some((item.boxed_clone(), item.item_id(), id))
     });
@@ -299,8 +295,7 @@ pub(crate) fn move_buffer_to_pane(
 /// Un-zooms, then closes the focused window: it hands its tabs to its neighbor, which gets
 /// focus, and its dedication ends with it. A side window hides its surface buffers instead of
 /// handing them over: they stay listed, and no window shows them. No buffer is killed: the tabs
-/// move, and while `buffers.enabled` is on a neighbor left without tabs shows the most recent
-/// buffer. The only center window stays, and the echo area says so.
+/// move, and a neighbor left without tabs shows the most recent buffer. The only center window stays, and the echo area says so.
 pub(crate) fn delete_window(
     workspace: &mut Workspace,
     _: &DeleteWindow,
@@ -334,17 +329,14 @@ pub(crate) fn delete_window(
     if closed.is_some() {
         current.update(cx, |pane, cx| pane.set_dedicated(false, cx));
         window.focus(&sibling.focus_handle(cx), cx);
-        let fill = live::enabled(cx);
-        if !to_hide.is_empty() || (fill && sibling.read(cx).items_len() == 0) {
+        if !to_hide.is_empty() || sibling.read(cx).items_len() == 0 {
             let workspace = cx.entity();
             // The registry updates the workspace, so this waits for its update to end.
             window.defer(cx, move |window, cx| {
                 for item in &to_hide {
                     live::hide(item.as_ref(), window, cx);
                 }
-                if fill {
-                    show_other_buffer_if_empty(&workspace, &sibling, None, window, cx);
-                }
+                show_other_buffer_if_empty(&workspace, &sibling, None, window, cx);
             });
         }
     }

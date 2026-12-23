@@ -53,8 +53,7 @@ pub(crate) struct BufferTarget {
     buffer: Entity<Buffer>,
 }
 
-/// What a registry row stands for while `buffers.enabled` is on: showing the buffer by its show
-/// rule.
+/// What a registry row stands for: showing the buffer by its show rule.
 pub(crate) struct LiveTarget {
     pub(crate) id: BufferId,
 }
@@ -368,7 +367,7 @@ fn activate(
 /// One row per item of every pane, previous item first and the current one last, then the
 /// recently closed files when the setting asks for them.
 pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
-    if LiveBuffers::global(cx).is_some() && live::enabled(cx) {
+    if LiveBuffers::global(cx).is_some() {
         return live_candidates(workspace, cx);
     }
     let current = workspace
@@ -459,7 +458,7 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
     rows
 }
 
-/// While `buffers.enabled` is on: one row per buffer of the registry, shown and hidden, most
+/// With the registry installed: one row per buffer of the registry, shown and hidden, most
 /// recent first, then the recently closed files. The session's buffers are the registry's, so
 /// they get no rows of their own.
 fn live_candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {

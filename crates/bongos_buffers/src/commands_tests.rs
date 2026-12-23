@@ -603,57 +603,6 @@ async fn the_switcher_marks_a_scratch_buffer_with_scratch(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn the_switcher_lists_a_hidden_scratch_buffer_and_confirming_it_reveals_it(
-    cx: &mut TestAppContext,
-) {
-    let mut world = setup(cx).await;
-    // Closing a tab drops an empty scratch buffer only while the buffer list is off.
-    world.cx.update(|_, cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(false);
-            });
-        });
-    });
-    world.open("notes.txt").await;
-    world.run(NewScratch);
-    world.answer("*sql*");
-    world.insert("select 1");
-    let rows = |world: &mut World| {
-        world.cx.read(|cx| {
-            ScratchSwitcher
-                .hidden_rows(world.workspace.read(cx), cx)
-                .into_iter()
-                .map(|row| (row.label.to_string(), row.kind.to_string()))
-                .collect::<Vec<_>>()
-        })
-    };
-    assert!(rows(&mut world).is_empty(), "a shown buffer is not hidden");
-
-    world.close_active_item();
-    world.run(NewScratch);
-    world.answer("*other*");
-    world.close_active_item();
-    let pane = world.active_pane();
-    assert_eq!(world.titles(&pane), ["notes.txt"]);
-    // An empty scratch buffer that was shown is dropped when its last tab closes.
-    assert_eq!(world.names(), ["*sql*"]);
-    assert_eq!(
-        rows(&mut world),
-        [("*sql*".to_string(), "scratch".to_string())]
-    );
-
-    world.run(SwitchBuffer);
-    world.cx.simulate_input("sql");
-    world.cx.run_until_parked();
-    world.run(minibuffer::Confirm);
-
-    assert_eq!(world.titles(&pane), ["notes.txt", "*sql*"]);
-    assert_eq!(world.active_text(), "select 1");
-    assert!(rows(&mut world).is_empty());
-}
-
-#[gpui::test]
 async fn ctrl_k_in_the_switcher_kills_a_scratch_buffer_without_asking(cx: &mut TestAppContext) {
     let mut world = setup(cx).await;
     world.open("notes.txt").await;

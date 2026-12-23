@@ -197,24 +197,10 @@ pub struct AgentSettingsContent {
     ///
     /// Default: true
     pub button: Option<bool>,
-    /// Whether the agent panel should use flexible (proportional) sizing.
-    ///
-    /// Default: true
-    pub flexible: Option<bool>,
     /// Where to position the threads sidebar.
     ///
     /// Default: left
     pub sidebar_side: Option<SidebarPlacement>,
-    /// Default width in pixels for the agent panel.
-    ///
-    /// Default: 640
-    #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
-    pub default_width: Option<f32>,
-    /// Default height in pixels for the agent panel.
-    ///
-    /// Default: 320
-    #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
-    pub default_height: Option<f32>,
     /// Whether to limit the content width in the agent panel. When enabled,
     /// content will be constrained to `max_content_width` and centered when
     /// the panel is wider than that value, for optimal readability.
@@ -346,10 +332,6 @@ pub struct AgentSettingsContent {
 impl AgentSettingsContent {
     pub fn set_sidebar_side(&mut self, position: SidebarPlacement) {
         self.sidebar_side = Some(position);
-    }
-
-    pub fn set_flexible_size(&mut self, flexible: bool) {
-        self.flexible = Some(flexible);
     }
 
     pub fn set_model(&mut self, language_model: LanguageModelSelection) {

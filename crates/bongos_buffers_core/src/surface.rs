@@ -6,9 +6,8 @@
 //! `show_surface`. The buffer holds the view itself, so a hidden surface keeps its state, and
 //! each pane shows it through a [`SurfaceItem`] wrapping that view.
 //!
-//! While `buffers.enabled` is on, every registered type answers `workspace::buffers::surface`,
-//! `show_surface` and `close_surface` through a surface hook; while it is off the hooks are
-//! absent and those calls read the docks as before.
+//! Every registered type answers `workspace::buffers::surface`, `show_surface` and
+//! `close_surface` through a surface hook.
 
 use std::{
     any::{Any, TypeId},
@@ -26,7 +25,6 @@ use gpui::{
     WeakEntity, Window, div,
 };
 use project::Project;
-use settings::SettingsStore;
 use workspace::{
     ItemId, Pane, Workspace, WorkspaceId,
     buffers::SurfaceHook,
@@ -591,8 +589,6 @@ struct Registered {
     /// The type's `Rc<SurfaceSpec<V>>`.
     spec: Rc<dyn Any>,
     create_hidden: fn(&Entity<Workspace>, &mut Window, &mut App),
-    install_hook: fn(&mut App),
-    clear_hook: fn(&mut App),
 }
 
 /// A workspace's surface buffer of one type, alive or killed.
@@ -609,7 +605,6 @@ struct Surfaces {
     /// The workspaces whose release drops their entries of `made`.
     watched: HashSet<EntityId>,
     side_handler: Option<SideHandler>,
-    hooks_installed: bool,
     /// The surface types a session saves, by type and by kind.
     restorers: HashMap<TypeId, SurfaceRestorer>,
     restorer_kinds: HashMap<&'static str, TypeId>,
@@ -617,39 +612,9 @@ struct Surfaces {
 
 impl Global for Surfaces {}
 
-/// Keeps the surface hooks in step with `buffers.enabled`.
+/// Installs the surface registry.
 pub fn init(cx: &mut App) {
     cx.default_global::<Surfaces>();
-    sync_hooks(cx);
-    cx.observe_global::<SettingsStore>(sync_hooks).detach();
-}
-
-/// Installs the surface hook of every registered type while `buffers.enabled` is on and removes
-/// them while it is off.
-fn sync_hooks(cx: &mut App) {
-    if !cx.has_global::<SettingsStore>() {
-        return;
-    }
-    let enabled = live::enabled(cx);
-    let surfaces = cx.default_global::<Surfaces>();
-    if surfaces.hooks_installed == enabled {
-        return;
-    }
-    surfaces.hooks_installed = enabled;
-    let hooks: Vec<fn(&mut App)> = surfaces
-        .registered
-        .values()
-        .map(|registered| {
-            if enabled {
-                registered.install_hook
-            } else {
-                registered.clear_hook
-            }
-        })
-        .collect();
-    for hook in hooks {
-        hook(cx);
-    }
 }
 
 /// Makes `V` a surface type. Replaces an earlier registration of `V`; workspaces keep the
@@ -662,22 +627,14 @@ pub fn register_surface<V: Render + Focusable>(spec: SurfaceSpec<V>, cx: &mut Ap
         Registered {
             spec,
             create_hidden: create_hidden_of::<V>,
-            install_hook: install_hook::<V>,
-            clear_hook: workspace::buffers::clear_surface_hook::<V>,
         },
     );
-    if surfaces.hooks_installed {
-        install_hook::<V>(cx);
-    }
+    install_hook::<V>(cx);
 }
 
 /// Makes one hidden surface buffer in `workspace` for every registered type that has none yet.
 /// A surface killed in the workspace is not made again; only showing it does that.
-/// Does nothing while `buffers.enabled` is off.
 pub fn create_hidden(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
-    if !live::enabled(cx) {
-        return;
-    }
     let creators: Vec<fn(&Entity<Workspace>, &mut Window, &mut App)> = cx
         .try_global::<Surfaces>()
         .map(|surfaces| {

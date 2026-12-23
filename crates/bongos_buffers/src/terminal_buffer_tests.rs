@@ -5,11 +5,9 @@ use bongos_buffers_model::BufferId;
 use bongos_minibuffer::ReadKeyView;
 use bongos_window::actions::SplitWindowRight;
 use gpui::{
-    AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
-    VisualTestContext, WeakEntity,
+    AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, WeakEntity,
 };
 use project::Project;
-use settings::SettingsStore;
 use terminal::{Terminal, TerminalBuilder, terminal_settings::AlternateScroll};
 use terminal_view::{
     TerminalView,
@@ -39,13 +37,6 @@ async fn setup(cx: &mut TestAppContext) -> World {
         crate::init(cx);
         cx.default_global::<MinibufferRouting>();
         params
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
-            });
-        });
     });
     let project = Project::test(params.fs.clone(), [], cx).await;
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));

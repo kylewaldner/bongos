@@ -315,7 +315,6 @@ impl ScratchBuffers {
             .retain(|tracked| tracked.workspace.upgrade().is_some());
         let events = cx.subscribe(&workspace, |this, _, event, cx| match event {
             workspace::Event::ItemAdded { item } => this.mark_shown(item.as_ref(), cx),
-            workspace::Event::ItemRemoved { .. } => this.drop_closed_empty(cx),
             _ => {}
         });
         let released_id = workspace.entity_id();
@@ -428,41 +427,6 @@ impl ScratchBuffers {
         self.all_panes(current, cx)
             .iter()
             .any(|pane| pane.read(cx).items().any(|item| item.item_id() == item_id))
-    }
-
-    /// Drops every shown, empty scratch buffer that no pane holds an editor of.
-    fn drop_closed_empty(&mut self, cx: &mut Context<Self>) {
-        // While buffers are on, closing a tab hides the buffer; only a kill drops it.
-        if bongos_buffers_core::live::enabled(cx) {
-            return;
-        }
-        let panes = self.all_panes(None, cx);
-        let mut held = HashSet::new();
-        for pane in &panes {
-            for item in pane.read(cx).items() {
-                for entry in self.entries.values() {
-                    let buffer_id = entry.buffer.entity_id();
-                    if editor_of(item.as_ref(), buffer_id, cx).is_some() {
-                        held.insert(buffer_id);
-                    }
-                }
-            }
-        }
-        let mut dropped = Vec::new();
-        self.entries.retain(|name, entry| {
-            let keep = !entry.shown
-                || held.contains(&entry.buffer.entity_id())
-                || entry.buffer.read(cx).len() > 0;
-            if !keep {
-                dropped.push(name.clone());
-            }
-            keep
-        });
-        // Text queued for a closed buffer is dropped, as for a killed one.
-        for name in dropped {
-            crate::append::fail_killed(&name, cx);
-            crate::kinds::scratch::forget_later(&name, cx);
-        }
     }
 
     /// Turns the scratch buffer `buffer`, which now has a file, into a file buffer: it is no

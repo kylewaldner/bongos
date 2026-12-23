@@ -395,10 +395,9 @@ pub(crate) fn editor_buffer(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Bu
         .as_singleton()
 }
 
-/// Whether the live buffer registry is installed and `buffers.enabled` is on.
-fn live_registry_enabled(cx: &App) -> bool {
+/// Whether the live buffer registry is installed.
+fn live_registry_installed(cx: &App) -> bool {
     bongos_buffers_core::live::LiveBuffers::global(cx).is_some()
-        && bongos_buffers_core::live::enabled(cx)
 }
 
 /// What the session lends the workspace crate.
@@ -410,7 +409,7 @@ impl SessionBuffers for Provider {
             return Vec::new();
         };
         let held = session.read(cx).buffers_by_recency(cx);
-        if !live_registry_enabled(cx) {
+        if !live_registry_installed(cx) {
             return held;
         }
         // The live registry's recency decides the order, so the switcher and the session agree;

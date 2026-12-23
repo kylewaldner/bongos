@@ -25,7 +25,7 @@ use workspace::{Toast, Workspace, item::ItemHandle};
 use crate::{TerminalView, default_working_directory, first_project_directory, terminals};
 
 /// The major mode of every terminal buffer, and the `major_mode` value of a terminal view's key
-/// context while buffers are enabled.
+/// context.
 pub const TERMINAL_MODE: &str = "terminal-mode";
 
 /// Why a kill asks first while the terminal's process runs.
@@ -225,12 +225,6 @@ pub fn register_mode(cx: &mut App) {
             ))
             .log_err();
     }
-}
-
-/// Whether the open terminal commands open terminal buffers: `buffers.enabled` is on and the
-/// live buffer registry is installed.
-pub fn buffers_enabled(cx: &App) -> bool {
-    live::enabled(cx) && LiveBuffers::global(cx).is_some()
 }
 
 /// Adds `terminal` to the live buffer registry as a terminal buffer, with no view yet.

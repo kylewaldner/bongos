@@ -6,7 +6,7 @@
 //! archive, restore, rename and delete, the offer to archive a finished task's chats
 //! ([`lifecycle`]), fork and fork to task ([`fork`]), the artifacts view with its stale marker
 //! ([`artifacts_view`]), the session type files command ([`types_cmd`]) and chat buffers, which
-//! show chats in windows while the buffer model is on ([`buffer`]). Everything is off
+//! show chats in windows ([`buffer`]). Everything is off
 //! while `chats.enabled` is false. The file formats and pure rules live in `bongos_chat_model`.
 
 mod actions;

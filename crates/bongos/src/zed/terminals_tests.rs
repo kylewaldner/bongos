@@ -9,16 +9,6 @@ use workspace::{AppState, MultiWorkspace, Workspace};
 
 use super::tests::init_test;
 
-fn set_buffers_enabled(enabled: bool, cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
-            });
-        });
-    });
-}
-
 /// Opens a window on an empty project and waits for its panels to load.
 async fn new_workspace(app_state: &AppState, cx: &mut TestAppContext) -> Entity<Workspace> {
     let project = Project::test(app_state.fs.clone(), [], cx).await;
@@ -29,28 +19,40 @@ async fn new_workspace(app_state: &AppState, cx: &mut TestAppContext) -> Entity<
         .expect("the window holds a workspace")
 }
 
-/// A fresh profile has no terminal until one is opened, whatever `buffers.enabled` says: the
-/// terminal panel is gone, so a new workspace has neither it nor a terminal buffer.
+/// A fresh profile has no terminal until one is opened: the terminal panel is gone, so a new
+/// workspace has neither it nor a terminal buffer, and its other panels are surface buffers.
 #[gpui::test]
 async fn a_new_workspace_has_no_terminal(cx: &mut TestAppContext) {
     let app_state = init_test(cx);
     cx.update(bongos_buffers_core::init);
 
-    set_buffers_enabled(false, cx);
-    let off = new_workspace(&app_state, cx).await;
-    off.read_with(cx, |workspace, cx| {
-        assert!(
-            terminals::terminal_views(workspace, cx).is_empty(),
-            "with buffers off a workspace has no terminal"
-        );
-    });
+    let workspace = new_workspace(&app_state, cx).await;
+    assert_buffers_on(&workspace, cx);
+}
 
-    set_buffers_enabled(true, cx);
-    let enabled = new_workspace(&app_state, cx).await;
-    enabled.read_with(cx, |workspace, cx| {
+/// A `buffers.enabled` key left in a user settings file from before the setting was removed is
+/// ignored: the file still parses and the workspace behaves as on a fresh profile.
+#[gpui::test]
+async fn a_removed_buffers_enabled_key_is_ignored(cx: &mut TestAppContext) {
+    let app_state = init_test(cx);
+    cx.update(bongos_buffers_core::init);
+    let parsed = cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.set_user_settings(r#"{"buffers": {"enabled": false}}"#, cx)
+        })
+    });
+    assert_eq!(parsed.parse_error(), None);
+
+    let workspace = new_workspace(&app_state, cx).await;
+    assert_buffers_on(&workspace, cx);
+}
+
+/// The workspace's panels are surface buffers and it has no terminal, in no form.
+fn assert_buffers_on(workspace: &Entity<Workspace>, cx: &mut TestAppContext) {
+    workspace.read_with(cx, |workspace, cx| {
         assert!(
             workspace::buffers::surface::<ProjectPanel>(workspace, cx).is_some(),
-            "the other panels load"
+            "the project tree is a surface buffer"
         );
         assert!(
             terminals::terminal_views(workspace, cx).is_empty(),

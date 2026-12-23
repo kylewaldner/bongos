@@ -21,16 +21,9 @@ fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
     cx.run_until_parked();
 }
 
-/// Turns the buffer model on, which `init_test` leaves off: the Runs view is a surface buffer.
+/// Installs the buffer registry, which `init_test` leaves out: the Runs view is a surface buffer.
 fn enable_buffers(cx: &mut TestAppContext) {
     cx.update(bongos_buffers_core::init);
-    cx.update(|cx| {
-        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
-            });
-        });
-    });
 }
 
 #[gpui::test]

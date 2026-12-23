@@ -11,8 +11,7 @@
 //! registry's whole hidden set, so whichever window's change wrote last, the table holds a whole
 //! set and never a mix of two. Writes follow registry changes after [`WRITE_DEBOUNCE`] on the
 //! foreground executor, and the app's quit writes once more at once. Nothing is written before the
-//! restore of the start has run, so an early change cannot replace the saved set, and nothing is
-//! written or restored while `buffers.enabled` is off.
+//! restore of the start has run, so an early change cannot replace the saved set.
 //!
 //! A row comes back by its kind: a file (or prompt) opens its path, with its unsaved text when
 //! `session.restore_unsaved_buffers` is on (dirty) and from disk when it is off (clean); a file gone
@@ -208,7 +207,7 @@ struct RestoreState {
 impl Global for RestoreState {}
 
 /// Writes the hidden set after each registry change and at quit, and restores the saved set in
-/// the first workspace window that opens while `buffers.enabled` is on.
+/// the first workspace window that opens.
 pub fn init(cx: &mut App) {
     cx.default_global::<RestoreState>();
     if let Some(subscription) = live::subscribe(cx, |event, cx| {
@@ -253,10 +252,9 @@ pub fn init(cx: &mut App) {
     .detach();
 }
 
-/// Whether hidden buffers are saved and restored: `buffers.enabled` is on and the app has its
-/// database.
+/// Whether hidden buffers are saved and restored: the app has its database.
 fn active(cx: &App) -> bool {
-    live::enabled(cx) && cx.has_global::<db::AppDatabase>() && cx.has_global::<RestoreState>()
+    cx.has_global::<db::AppDatabase>() && cx.has_global::<RestoreState>()
 }
 
 fn schedule_write(cx: &mut App) {

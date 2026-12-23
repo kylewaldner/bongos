@@ -5,7 +5,7 @@
 //! cancel. Only a successful save closes the item, so no edit is lost; whatever the answer, the
 //! switcher then reopens where it was. The kept input and row live only in the reopened session.
 //!
-//! While `buffers.enabled` is on, an item that is a view of a live buffer is killed through the
+//! An item that is a view of a live buffer is killed through the
 //! live buffer registry instead, which asks what the kill of that buffer calls for: the switcher
 //! stays open for a buffer that asks nothing, and otherwise closes and reopens around the question.
 
@@ -123,9 +123,7 @@ pub fn kill(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
         refresh(&active, workspace, window, cx);
         return;
     };
-    if live::enabled(cx)
-        && let Some(id) = live::id_for_item(item.as_ref(), cx)
-    {
+    if let Some(id) = live::id_for_item(item.as_ref(), cx) {
         kill_live(&active, id, window, cx);
         return;
     }

@@ -1037,16 +1037,8 @@
     "enabled": true,
     // Whether to show the agent panel button in the status bar.
     "button": true,
-    // Whether the agent panel should use flexible (proportional) sizing.
-    //
-    // Default: true
-    "flexible": true,
     // Where to position the threads sidebar. Can be 'left' or 'right'.
     "sidebar_side": "left",
-    // Default width of the agent panel.
-    "default_width": 640,
-    // Default height of the agent panel.
-    "default_height": 320,
     // Whether to limit the content width in the agent panel. When enabled,
     // content will be constrained to `max_content_width` and centered when
     // the panel is wider, for optimal readability.
@@ -2750,10 +2742,6 @@
   },
   // Settings for the buffer list: every buffer kept alive whether or not a pane shows it.
   "buffers": {
-    // Whether the buffer list is on. While it is on, closing a tab of a listed buffer only
-    // hides it. The project tree, outline and git panels have no off path: their show commands
-    // do nothing while it is off.
-    "enabled": true,
     // How many hidden buffers may keep a live process. Kept between 1 and 64.
     "max_hidden_live_processes": 8,
     // How many hidden clean file buffers keep their parsed state.

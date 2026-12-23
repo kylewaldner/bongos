@@ -231,7 +231,7 @@ impl BufferKind for ItemBuffer {
 }
 
 /// Registers every pane item no other kind claims as an item buffer when a pane of any workspace
-/// gets it, while `buffers.enabled` is on.
+/// gets it.
 pub(crate) fn init(cx: &mut App) {
     cx.default_global::<ItemTables>();
     cx.observe_new(
@@ -257,9 +257,6 @@ fn item_added(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !live::enabled(cx) {
-        return;
-    }
     // The other kinds claim their items as the event reaches them; this one looks after they have.
     let window_handle = window.window_handle();
     let workspace = entity.downgrade();
@@ -282,10 +279,7 @@ fn claim(
 ) {
     // Editors are the file and scratch kinds' to claim; one neither claims (a multibuffer) is no
     // buffer of its own.
-    if !live::enabled(cx)
-        || item.downcast::<Editor>().is_some()
-        || live::id_for_item(item.as_ref(), cx).is_some()
-    {
+    if item.downcast::<Editor>().is_some() || live::id_for_item(item.as_ref(), cx).is_some() {
         return;
     }
     let Some(pane) = workspace

@@ -796,7 +796,7 @@
     },
   },
   {
-    // Chat buffers (chat-mode, while buffers.enabled is on) take the chat terminal keys too:
+    // Chat buffers (chat-mode) take the chat terminal keys too:
     // ctrl-c stays pending, so the C-c c keys work and C-c C-c sends the interrupt at once, and
     // the C-x buffer and window keys of the Workspace block still reach the buffer.
     "context": "ChatBuffer > Terminal",

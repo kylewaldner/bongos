@@ -95,8 +95,7 @@ actions!(
     [
         /// Closes the git panel.
         Close,
-        /// Toggles the git panel. While buffers are enabled it only shows the git surface,
-        /// focused, in its side window.
+        /// Toggles the git panel: shows the git surface, focused, in its side window.
         Toggle,
         /// Opens the git panel menu.
         OpenMenu,

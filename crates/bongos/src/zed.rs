@@ -985,30 +985,23 @@ fn show_software_emulation_warning_if_needed(
 
 fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<anyhow::Result<()>> {
     cx.spawn_in(window, async move |workspace_handle, cx| {
-        // While buffers are enabled the project tree, the outline, the debugger and the git panel
-        // are surface buffers, made hidden here, and none of their panels is added. The
-        // debugger's actions and session provider are installed first, so a debug session
-        // started before any show lands in its hidden surface. The git surface is made once its
-        // panel has loaded with its saved state.
-        let buffers_enabled = cx.update(|_, cx| bongos_buffers_core::live::enabled(cx))?;
-        if buffers_enabled {
-            let workspace = workspace_handle.upgrade().context("workspace dropped")?;
-            workspace.update(cx, |workspace, _| DebugPanel::install(workspace));
-            cx.update(|window, cx| {
-                surfaces::begin_git_load(workspace.entity_id(), cx);
-                bongos_buffers_core::surface::create_hidden(&workspace, window, cx)
-            })?;
-        }
-        let git_panel =
-            buffers_enabled.then(|| GitPanel::load(workspace_handle.clone(), cx.clone()));
+        // The project tree, the outline, the debugger and the git panel are surface buffers,
+        // made hidden here, and none of their panels is added. The debugger's actions and session
+        // provider are installed first, so a debug session started before any show lands in its
+        // hidden surface. The git surface is made once its panel has loaded with its saved state.
+        let workspace = workspace_handle.upgrade().context("workspace dropped")?;
+        workspace.update(cx, |workspace, _| DebugPanel::install(workspace));
+        cx.update(|window, cx| {
+            surfaces::begin_git_load(workspace.entity_id(), cx);
+            bongos_buffers_core::surface::create_hidden(&workspace, window, cx)
+        })?;
+        drop(workspace);
+        let git_panel = GitPanel::load(workspace_handle.clone(), cx.clone());
 
         let git = {
             let workspace_handle = workspace_handle.clone();
             let mut cx = cx.clone();
             async move {
-                let Some(git_panel) = git_panel else {
-                    return;
-                };
                 let loaded = git_panel.await.context("failed to load panel").log_err();
                 if let Some(workspace) = workspace_handle.upgrade() {
                     cx.update(|window, cx| {
@@ -4013,15 +4006,10 @@ mod tests {
     #[gpui::test]
     async fn test_open_paths(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
-        // The project tree is a surface buffer, made only while buffers are enabled.
+        // The project tree is a surface buffer.
         cx.update(|cx| {
             bongos_buffers_core::init(cx);
             bongos_buffers::init(cx);
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |content| {
-                    content.buffers.get_or_insert_default().enabled = Some(true);
-                });
-            });
         });
 
         app_state
@@ -6259,10 +6247,6 @@ mod tests {
                         .language_extensions
                         .get_or_insert_default()
                         .enabled = Some(false);
-                    // These tests open project, outline and terminal panels in docks; with buffers
-                    // on, those are buffers instead and no panel is added. Tests of the buffer list
-                    // turn it on themselves.
-                    settings.buffers.get_or_insert_default().enabled = Some(false);
                 });
             });
             initialize_workspace(app_state.clone(), cx);

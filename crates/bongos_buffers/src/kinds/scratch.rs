@@ -1,5 +1,5 @@
 //! Scratch buffers on the live buffer registry: every scratch buffer of feature 71's registry is
-//! mirrored as an entry of the live registry while `buffers.enabled` is on. Closing a tab hides
+//! mirrored as an entry of the live registry. Closing a tab hides
 //! the buffer; only a kill drops it, and a kill asks nothing and frees the name.
 //!
 //! A pane or window emptied by a hide or a move shows `*scratch*` while `scratch_buffers.enabled`
@@ -143,8 +143,7 @@ fn show_scratch(workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App
     });
 }
 
-/// Mirrors scratch buffer `name` into the live registry while `buffers.enabled` is on, unless it
-/// is mirrored already, and makes the editors that panes of `window` show its held views.
+/// Mirrors scratch buffer `name` into the live registry, unless it is mirrored already, and makes the editors that panes of `window` show its held views.
 pub(crate) fn mirror(
     name: &str,
     buffer_id: EntityId,
@@ -152,7 +151,7 @@ pub(crate) fn mirror(
     window: Option<&Window>,
     cx: &mut App,
 ) -> Option<BufferId> {
-    if !live::enabled(cx) || cx.try_global::<ScratchLive>().is_none() {
+    if cx.try_global::<ScratchLive>().is_none() {
         return None;
     }
     let known = cx.global::<ScratchLive>().ids.get(name).copied();
@@ -203,9 +202,6 @@ fn item_added(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !live::enabled(cx) {
-        return;
-    }
     let Some(editor) = item.downcast::<Editor>() else {
         return;
     };
