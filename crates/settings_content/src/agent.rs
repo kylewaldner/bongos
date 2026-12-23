@@ -7,8 +7,6 @@ use std::{borrow::Cow, path::PathBuf};
 
 use crate::ExtendingVec;
 
-use crate::DockPosition;
-
 /// Where to position the threads sidebar.
 #[derive(
     Clone,
@@ -25,7 +23,7 @@ use crate::DockPosition;
     strum::VariantNames,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum SidebarDockPosition {
+pub enum SidebarPlacement {
     /// Always show the sidebar on the left side.
     #[default]
     Left,
@@ -199,10 +197,6 @@ pub struct AgentSettingsContent {
     ///
     /// Default: true
     pub button: Option<bool>,
-    /// Where to dock the agent panel.
-    ///
-    /// Default: left (Agentic layout), right (Classic layout)
-    pub dock: Option<DockPosition>,
     /// Whether the agent panel should use flexible (proportional) sizing.
     ///
     /// Default: true
@@ -210,13 +204,13 @@ pub struct AgentSettingsContent {
     /// Where to position the threads sidebar.
     ///
     /// Default: left
-    pub sidebar_side: Option<SidebarDockPosition>,
-    /// Default width in pixels when the agent panel is docked to the left or right.
+    pub sidebar_side: Option<SidebarPlacement>,
+    /// Default width in pixels for the agent panel.
     ///
     /// Default: 640
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     pub default_width: Option<f32>,
-    /// Default height in pixels when the agent panel is docked to the bottom.
+    /// Default height in pixels for the agent panel.
     ///
     /// Default: 320
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
@@ -350,11 +344,7 @@ pub struct AgentSettingsContent {
 }
 
 impl AgentSettingsContent {
-    pub fn set_dock(&mut self, dock: DockPosition) {
-        self.dock = Some(dock);
-    }
-
-    pub fn set_sidebar_side(&mut self, position: SidebarDockPosition) {
+    pub fn set_sidebar_side(&mut self, position: SidebarPlacement) {
         self.sidebar_side = Some(position);
     }
 

@@ -714,3 +714,75 @@ fn the_terminal_panel_scan_tells_a_type_from_a_context_string() {
     assert!(!context.replace(&quoted, "").contains(&needle));
     assert!(usage.replace(&quoted, "").contains(&needle));
 }
+
+/// The names of the actions that toggle a panel dock, and the removed dock settings.
+const DOCK_SETUP_NEEDLES: [&str; 6] = [
+    "ToggleLeftDock",
+    "ToggleRightDock",
+    "ToggleBottomDock",
+    "ToggleAllDocks",
+    "bottom_dock_layout",
+    "resize_all_panels_in_dock",
+];
+
+/// Uses of the workspace dock API or of a panel dock action or setting in `text`; comments are
+/// ignored. The operating system's dock menu is no panel dock and matches nothing here.
+fn dock_setup_uses(text: &str) -> Vec<&'static str> {
+    let mut found = workspace_dock_api_uses(text);
+    let code: String = text
+        .lines()
+        .map(|line| match line.find("//") {
+            Some(at) => &line[..at],
+            None => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    found.extend(
+        DOCK_SETUP_NEEDLES
+            .into_iter()
+            .filter(|needle| code.contains(needle)),
+    );
+    found
+}
+
+/// The app setup (`main`, the visual test runner, the app menus and the action inventory test) sets
+/// up no panel dock: it names no dock action, no dock setting and no dock API of the workspace.
+#[test]
+fn app_setup_and_the_visual_test_runner_set_up_no_docks() {
+    let setup = [
+        "crates/bongos/src/main.rs",
+        "crates/bongos/src/visual_test_runner.rs",
+        "crates/bongos/src/zed/app_menus.rs",
+        "crates/bongos/src/zed/bongos_tests.rs",
+    ];
+    let sources = workspace_sources();
+    let mut violations = Vec::new();
+    for path in setup {
+        let (_, text) = sources
+            .iter()
+            .find(|(name, _)| name == path)
+            .unwrap_or_else(|| panic!("{path} is not among the workspace sources"));
+        for needle in dock_setup_uses(text) {
+            violations.push(format!("{path}: sets up a dock (`{needle}`)"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "the app setup sets up docks:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// The scan of the test above sees a dock action or setting and ignores the operating system's
+/// dock menu.
+#[test]
+fn the_dock_setup_scan_tells_a_panel_dock_from_the_os_dock_menu() {
+    assert!(
+        dock_setup_uses("MenuItem::action(\"x\", workspace::ToggleLeftDock)")
+            .contains(&"ToggleLeftDock")
+    );
+    assert!(dock_setup_uses("content.bottom_dock_layout = None;").contains(&"bottom_dock_layout"));
+    assert!(dock_setup_uses("workspace.bottom_dock().update(cx, f)").contains(&".bottom_dock("));
+    assert!(dock_setup_uses("cx.perform_dock_menu_action(index); // ToggleLeftDock").is_empty());
+    assert!(dock_setup_uses("OpenRequestKind::DockMenuAction { dock_action: Some(1) }").is_empty());
+}

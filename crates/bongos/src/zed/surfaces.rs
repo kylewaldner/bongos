@@ -15,7 +15,6 @@ use bongos_buffers_core::{
     surface::{self, Side, SurfaceSize, SurfaceSpec},
 };
 use collections::HashMap;
-use dap::debugger_settings::DebuggerSettings;
 use debugger_ui::debugger_panel::DebugPanel;
 use git_ui::{git_panel::GitPanel, git_panel_settings::GitPanelSettings};
 use gpui::{
@@ -24,7 +23,7 @@ use gpui::{
 use outline_panel::{OutlinePanel, outline_panel_settings::OutlinePanelSettings};
 use project::{Fs, Project, ProjectEntryId, WorktreeId};
 use project_panel::{ProjectPanel, project_panel_settings::ProjectPanelSettings};
-use settings::{DockPosition, Settings as _, SettingsStore};
+use settings::{Settings as _, SettingsStore};
 use settings_ui::SettingsWindow;
 use workspace::{ModeName, ShowRule, Workspace, dock::PanelEvent};
 
@@ -194,14 +193,6 @@ fn register_settings(cx: &mut App) {
 /// The side the project tree, outline and git surfaces open on.
 const SIDE: Side = Side::Right;
 
-fn side_of(position: DockPosition) -> Side {
-    match position {
-        DockPosition::Left => Side::Left,
-        DockPosition::Right => Side::Right,
-        DockPosition::Bottom => Side::Bottom,
-    }
-}
-
 fn size(width: Pixels) -> SurfaceSize {
     SurfaceSize::Pixels(f32::from(width))
 }
@@ -210,12 +201,11 @@ fn size(width: Pixels) -> SurfaceSize {
 fn register_surfaces(cx: &mut App) {
     let tree = ProjectPanelSettings::get_global(cx);
     let outline = OutlinePanelSettings::get_global(cx);
-    let debugger = DebuggerSettings::get_global(cx);
     let git = GitPanelSettings::get_global(cx);
     let placements = [
         (SIDE, size(tree.default_width)),
         (SIDE, size(outline.default_width)),
-        (side_of(debugger.dock), SurfaceSize::Pixels(DEBUGGER_SIZE)),
+        (SIDE, SurfaceSize::Pixels(DEBUGGER_SIZE)),
         (SIDE, size(git.default_width)),
     ];
     let surfaces = cx.default_global::<Surfaces>();
