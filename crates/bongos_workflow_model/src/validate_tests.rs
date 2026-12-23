@@ -1737,17 +1737,17 @@ fn kinds_context(work_minutes: Option<(u32, &str)>) -> ValidationContext {
 
 #[test]
 fn spread_kinds_validate_when_on() {
-    let rows = [
+    let rows: [(&str, &[&str]); 2] = [
         // A checks branch.
-        ("[\"unit\"]", LIST_CHECKS),
+        ("[\"unit\"]", &[LIST_CHECKS]),
         // A mixed list: agent, program and checks.
         (
             "[\"implement_item\", \"lint\", \"unit\"]",
-            "\n[nodes.unit]\nkind = \"program\"\nuse = \"checks\"\nroutes = [{ to = \"test\" }]\n\n[nodes.lint]\nkind = \"program\"\nscript = \"run_tests.py\"\nlanguage = \"python\"\npermissions = { commands = [\"cargo\"], network = [], mcp = [] }\noutput = { status = { type = \"choice\", values = [\"pass\", \"fail\"] } }\nroutes = [{ to = \"test\" }]\n",
+            &[LIST_PROGRAM, LIST_CHECKS],
         ),
     ];
     for (targets, nodes) in rows {
-        let text = list_text(&format!("{{ to = {targets}, spread = true }}"), &[nodes]);
+        let text = list_text(&format!("{{ to = {targets}, spread = true }}"), nodes);
         let found = diagnostics_with(&text, &kinds_context(None));
         assert!(!has_errors(&found), "{targets}:\n{}", render(&found));
     }
