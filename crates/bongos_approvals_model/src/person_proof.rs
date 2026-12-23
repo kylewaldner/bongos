@@ -272,6 +272,12 @@ pub enum ProofRefusal {
     },
     /// The signature is not the key's over the proof.
     BadSignature,
+    /// Agents are unconfined, the definitions require confined agents, and the signing key is
+    /// not one of the project's paired keys.
+    NotAPairedKey { key_id: String },
+    /// Agents are unconfined and `weaker = "refuse"`: neither a paired nor a weaker proof
+    /// counts.
+    WeakerRefused { key_id: String },
 }
 
 impl fmt::Display for ProofRefusal {
@@ -310,47 +316,128 @@ impl fmt::Display for ProofRefusal {
             ProofRefusal::BadSignature => {
                 write!(f, "the proof's signature does not verify")
             }
+            ProofRefusal::NotAPairedKey { key_id } => write!(
+                f,
+                "Refused: agents are unconfined and key {key_id} is not in this project's paired keys ([approval] paired_key_ids)."
+            ),
+            ProofRefusal::WeakerRefused { key_id } => write!(
+                f,
+                "Refused: agents are unconfined and this project refuses paired and weaker proofs ([approval] weaker = \"refuse\"), so key {key_id} cannot prove a person while agents are unconfined."
+            ),
         }
     }
 }
 
 impl std::error::Error for ProofRefusal {}
 
-/// A proof line that passed [`verify_person_proof`]: who signed it, with which key and how.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct CheckedProof {
-    key_id: String,
-    approver: String,
-    method: ProofMethod,
+/// Whether a paired or weaker proof counts while agents are unconfined: the `[approval]`
+/// `weaker` setting of the definitions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WeakerRule {
+    /// `weaker = "count"`, the default.
+    #[default]
+    Count,
+    /// `weaker = "refuse"`: while agents are unconfined no proof counts, paired or weaker.
+    Refuse,
 }
 
-impl CheckedProof {
-    pub fn key_id(&self) -> &str {
-        &self.key_id
+/// The rule a proof is held to, beyond its signature. `weaker`, `require_confined_agents` and
+/// `paired_key_ids` are the `[approval]` settings of the definitions at the statement's
+/// definitions commit; `agents_confined` is whether this machine's agents are confined now. The
+/// caller reads all four; this crate reads nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProofPolicy {
+    pub weaker: WeakerRule,
+    /// `require_confined_agents`; anything but `false` requires them.
+    pub require_confined_agents: bool,
+    /// `paired_key_ids`: the public key ids that may prove a person while agents are
+    /// unconfined.
+    pub paired_key_ids: Vec<String>,
+    pub agents_confined: bool,
+}
+
+/// How a proof was accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProofMode {
+    /// Signed by a chained key while agents are confined.
+    Verified,
+    /// Agents are unconfined, and the key is one of the project's paired keys.
+    Paired,
+    /// Agents are unconfined, the key is a chained key not among the paired keys, and the
+    /// definitions set `require_confined_agents = false`.
+    Weaker,
+}
+
+/// A proof line that passed [`verify_person_proof`]: who signed it, with which key, and how it
+/// was accepted. Only [`verify_person_proof`] makes one, and it cannot be cloned, so one proof
+/// makes one person.
+#[derive(Debug)]
+pub struct VerifiedPersonProof {
+    mode: ProofMode,
+    approver: String,
+    key_id: String,
+}
+
+impl VerifiedPersonProof {
+    pub fn mode(&self) -> ProofMode {
+        self.mode
     }
 
     pub fn approver(&self) -> &str {
         &self.approver
     }
 
-    pub fn method(&self) -> ProofMethod {
-        self.method
+    pub fn key_id(&self) -> &str {
+        &self.key_id
     }
 }
 
-/// Checks a proof line for `expected`, the statement this command makes now.
+/// The mode `policy` accepts a proof by the chained key `key_id` in, from the public key id
+/// alone; the statement's `method` never counts.
+///
+/// - Agents confined: [`ProofMode::Verified`], whatever `weaker` says.
+/// - Agents unconfined, the key not in `paired_key_ids` and `require_confined_agents` not
+///   `false`: refused as [`ProofRefusal::NotAPairedKey`] (so with no paired keys every line is).
+/// - Otherwise, agents unconfined: refused as [`ProofRefusal::WeakerRefused`] when
+///   `weaker = "refuse"`; else [`ProofMode::Paired`] for a listed key and [`ProofMode::Weaker`]
+///   for an unlisted one.
+fn proof_mode(policy: &ProofPolicy, key_id: &str) -> Result<ProofMode, ProofRefusal> {
+    if policy.agents_confined {
+        return Ok(ProofMode::Verified);
+    }
+    let listed = policy.paired_key_ids.iter().any(|id| id == key_id);
+    if !listed && policy.require_confined_agents {
+        return Err(ProofRefusal::NotAPairedKey {
+            key_id: key_id.to_string(),
+        });
+    }
+    if policy.weaker == WeakerRule::Refuse {
+        return Err(ProofRefusal::WeakerRefused {
+            key_id: key_id.to_string(),
+        });
+    }
+    Ok(if listed {
+        ProofMode::Paired
+    } else {
+        ProofMode::Weaker
+    })
+}
+
+/// Checks a proof line for `expected`, the statement this command makes now, under `policy`.
 ///
 /// In order: the project has a pinned approvers root, there is an approvers chain, and its root
 /// is the pinned one (so every line is refused, naming which, when either is missing); the line
 /// parses as a proof; its statement is byte for byte `expected`; its key is trusted by the chain
-/// at `now`; its signature is the key's; the key was not retired by `now`.
+/// at `now`; its signature is the key's; the key was not retired by `now`; and `policy` accepts
+/// the key (see [`ProofMode`]).
 pub fn verify_person_proof(
     line: &str,
     expected: &ProtectedChangeStatement,
     trusted: &dyn TrustedApprovers,
     pinned_root: Option<&str>,
+    policy: &ProofPolicy,
     now: DateTime<Utc>,
-) -> Result<CheckedProof, ProofRefusal> {
+) -> Result<VerifiedPersonProof, ProofRefusal> {
     let pinned = pinned_root.ok_or(ProofRefusal::NoProjectPin)?;
     let chain_root = trusted
         .root_key_id()
@@ -399,10 +486,11 @@ pub fn verify_person_proof(
             retired_at,
         });
     }
-    Ok(CheckedProof {
-        key_id: signed.key_id,
+    let mode = proof_mode(policy, &signed.key_id)?;
+    Ok(VerifiedPersonProof {
+        mode,
         approver,
-        method: signed.statement.method,
+        key_id: signed.key_id,
     })
 }
 
@@ -558,16 +646,231 @@ mod tests {
             .to_line()
     }
 
+    /// The default definitions, with agents confined.
+    fn confined() -> ProofPolicy {
+        ProofPolicy {
+            weaker: WeakerRule::Count,
+            require_confined_agents: true,
+            paired_key_ids: Vec::new(),
+            agents_confined: true,
+        }
+    }
+
+    /// The default definitions with `paired` listed, with agents unconfined.
+    fn unconfined(paired: &[&Key]) -> ProofPolicy {
+        ProofPolicy {
+            paired_key_ids: paired.iter().map(|key| key.id()).collect(),
+            agents_confined: false,
+            ..confined()
+        }
+    }
+
+    fn statement_by(method: ProofMethod) -> ProtectedChangeStatement {
+        ProtectedChangeStatement {
+            method,
+            ..statement()
+        }
+    }
+
+    const METHODS: [ProofMethod; 2] = [ProofMethod::Keyring, ProofMethod::Paired];
+
+    #[test]
+    fn agents_confined_a_chained_key_verifies_as_verified() {
+        let (root, person) = (Key::new(), Key::new());
+        let trusted = chain(&root, &person);
+        for method in METHODS {
+            let proof = verify_person_proof(
+                &line(&person, statement_by(method)),
+                &statement_by(method),
+                &trusted,
+                Some(&root.id()),
+                &confined(),
+                now(),
+            )
+            .unwrap();
+            assert_eq!(proof.mode(), ProofMode::Verified);
+            assert_eq!(proof.approver(), "alice");
+            assert_eq!(proof.key_id(), person.id());
+        }
+        // `weaker = "refuse"` does not touch a confined proof.
+        let refuse = ProofPolicy {
+            weaker: WeakerRule::Refuse,
+            ..confined()
+        };
+        let proof = verify_person_proof(
+            &line(&person, statement()),
+            &statement(),
+            &trusted,
+            Some(&root.id()),
+            &refuse,
+            now(),
+        )
+        .unwrap();
+        assert_eq!(proof.mode(), ProofMode::Verified);
+    }
+
+    #[test]
+    fn agents_unconfined_an_unlisted_chained_key_refuses_whatever_its_method() {
+        let (root, person, other) = (Key::new(), Key::new(), Key::new());
+        let trusted = chain(&root, &person);
+        // No paired keys (as by default), or only another key: every line refuses.
+        for policy in [unconfined(&[]), unconfined(&[&other])] {
+            for method in METHODS {
+                let refusal = verify_person_proof(
+                    &line(&person, statement_by(method)),
+                    &statement_by(method),
+                    &trusted,
+                    Some(&root.id()),
+                    &policy,
+                    now(),
+                )
+                .unwrap_err();
+                assert_eq!(
+                    refusal,
+                    ProofRefusal::NotAPairedKey {
+                        key_id: person.id()
+                    }
+                );
+                assert_eq!(
+                    refusal.to_string(),
+                    format!(
+                        "Refused: agents are unconfined and key {} is not in this project's \
+                         paired keys ([approval] paired_key_ids).",
+                        person.id()
+                    )
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_key_minted_into_the_chain_by_a_chained_key_refuses_while_unconfined() {
+        // `alice` signs a new key into the chain; the root stays the pinned one, so the chain
+        // trusts the new key, but it is not a paired key.
+        let (root, person, minted) = (Key::new(), Key::new(), Key::new());
+        let trusted = FixedApprovers::new(vec![
+            FixedKey::trusted("root", root.public.clone()),
+            FixedKey::trusted("alice", person.public.clone()),
+            FixedKey::trusted("mallory", minted.public.clone()),
+        ]);
+        assert_eq!(trusted.root_key_id(), Some(root.id()));
+        for method in METHODS {
+            assert_eq!(
+                verify_person_proof(
+                    &line(&minted, statement_by(method)),
+                    &statement_by(method),
+                    &trusted,
+                    Some(&root.id()),
+                    &unconfined(&[&person]),
+                    now(),
+                )
+                .unwrap_err(),
+                ProofRefusal::NotAPairedKey {
+                    key_id: minted.id()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn agents_unconfined_a_listed_key_verifies_as_paired() {
+        let (root, person) = (Key::new(), Key::new());
+        let trusted = chain(&root, &person);
+        for method in METHODS {
+            let proof = verify_person_proof(
+                &line(&person, statement_by(method)),
+                &statement_by(method),
+                &trusted,
+                Some(&root.id()),
+                &unconfined(&[&person]),
+                now(),
+            )
+            .unwrap();
+            assert_eq!(proof.mode(), ProofMode::Paired);
+            assert_eq!(proof.approver(), "alice");
+            assert_eq!(proof.key_id(), person.id());
+        }
+    }
+
+    #[test]
+    fn an_unlisted_key_passes_as_weaker_once_confined_agents_are_not_required() {
+        let (root, person, other) = (Key::new(), Key::new(), Key::new());
+        let trusted = chain(&root, &person);
+        let not_required = |paired: &[&Key]| ProofPolicy {
+            require_confined_agents: false,
+            ..unconfined(paired)
+        };
+        let verify = |policy: &ProofPolicy| {
+            verify_person_proof(
+                &line(&person, statement()),
+                &statement(),
+                &trusted,
+                Some(&root.id()),
+                policy,
+                now(),
+            )
+        };
+        assert_eq!(
+            verify(&not_required(&[&other])).unwrap().mode(),
+            ProofMode::Weaker
+        );
+        assert_eq!(verify(&not_required(&[])).unwrap().mode(), ProofMode::Weaker);
+        assert_eq!(
+            verify(&not_required(&[&person])).unwrap().mode(),
+            ProofMode::Paired
+        );
+    }
+
+    #[test]
+    fn weaker_refuse_refuses_paired_mode() {
+        let (root, person, other) = (Key::new(), Key::new(), Key::new());
+        let trusted = chain(&root, &person);
+        let refuse = |policy: ProofPolicy| ProofPolicy {
+            weaker: WeakerRule::Refuse,
+            ..policy
+        };
+        let verify = |policy: &ProofPolicy| {
+            verify_person_proof(
+                &line(&person, statement()),
+                &statement(),
+                &trusted,
+                Some(&root.id()),
+                policy,
+                now(),
+            )
+        };
+        let weaker_refused = ProofRefusal::WeakerRefused {
+            key_id: person.id(),
+        };
+        // A listed key, which would be paired.
+        assert_eq!(
+            verify(&unconfined(&[&person])).unwrap().mode(),
+            ProofMode::Paired
+        );
+        let refusal = verify(&refuse(unconfined(&[&person]))).unwrap_err();
+        assert_eq!(refusal, weaker_refused);
+        assert!(refusal.to_string().contains("weaker = \"refuse\""));
+        // An unlisted key with confined agents not required, which would be weaker.
+        let not_required = ProofPolicy {
+            require_confined_agents: false,
+            ..unconfined(&[&other])
+        };
+        assert_eq!(
+            verify(&refuse(not_required)).unwrap_err(),
+            weaker_refused
+        );
+    }
+
     #[test]
     fn a_good_proof_line_verifies() {
         let (root, person) = (Key::new(), Key::new());
         let trusted = chain(&root, &person);
         let line = line(&person, statement());
         let checked =
-            verify_person_proof(&line, &statement(), &trusted, Some(&root.id()), now()).unwrap();
+            verify_person_proof(&line, &statement(), &trusted, Some(&root.id()), &confined(), now()).unwrap();
         assert_eq!(checked.key_id(), person.id());
         assert_eq!(checked.approver(), "alice");
-        assert_eq!(checked.method(), ProofMethod::Keyring);
+        assert_eq!(checked.mode(), ProofMode::Verified);
         assert!(
             SignedProtectedChange::from_line(&line)
                 .unwrap()
@@ -593,7 +896,7 @@ mod tests {
         for change in changes {
             let mut expected = statement();
             change(&mut expected);
-            let refusal = verify_person_proof(&line, &expected, &trusted, Some(&root.id()), now())
+            let refusal = verify_person_proof(&line, &expected, &trusted, Some(&root.id()), &confined(), now())
                 .unwrap_err();
             assert_eq!(refusal, ProofRefusal::StatementDiffers);
             assert!(
@@ -655,7 +958,7 @@ mod tests {
         ];
         for line in lines {
             assert_eq!(
-                verify_person_proof(&line, &statement(), &trusted, Some(&root.id()), now()),
+                verify_person_proof(&line, &statement(), &trusted, Some(&root.id()), &confined(), now()),
                 Err(ProofRefusal::NotAProof)
             );
         }
@@ -670,7 +973,7 @@ mod tests {
         let (root, person, stranger) = (Key::new(), Key::new(), Key::new());
         let trusted = chain(&root, &person);
         let line = line(&stranger, statement());
-        let refusal = verify_person_proof(&line, &statement(), &trusted, Some(&root.id()), now())
+        let refusal = verify_person_proof(&line, &statement(), &trusted, Some(&root.id()), &confined(), now())
             .unwrap_err();
         assert_eq!(
             refusal,
@@ -693,6 +996,7 @@ mod tests {
             &statement(),
             &rewritten,
             Some(&pinned_root.id()),
+            &confined(),
             now(),
         )
         .unwrap_err();
@@ -713,7 +1017,7 @@ mod tests {
         let trusted = chain(&root, &person);
         for line in [line(&person, statement()), "not a line".to_string()] {
             let refusal =
-                verify_person_proof(&line, &statement(), &trusted, None, now()).unwrap_err();
+                verify_person_proof(&line, &statement(), &trusted, None, &confined(), now()).unwrap_err();
             assert_eq!(refusal, ProofRefusal::NoProjectPin);
             assert_eq!(
                 refusal.to_string(),
@@ -725,6 +1029,7 @@ mod tests {
                     &statement(),
                     &FixedApprovers::default(),
                     Some(&root.id()),
+                    &confined(),
                     now()
                 ),
                 Err(ProofRefusal::NoApproversChain)
@@ -744,6 +1049,7 @@ mod tests {
                 &statement(),
                 &trusted,
                 Some(&root.id()),
+                &confined(),
                 now()
             ),
             Err(ProofRefusal::BadSignature)
@@ -763,7 +1069,7 @@ mod tests {
         ]);
         let line = line(&person, statement());
         assert_eq!(
-            verify_person_proof(&line, &statement(), &trusted, Some(&root.id()), now()),
+            verify_person_proof(&line, &statement(), &trusted, Some(&root.id()), &confined(), now()),
             Err(ProofRefusal::RetiredKey {
                 key_id: person.id(),
                 retired_at,
@@ -776,6 +1082,7 @@ mod tests {
                 &statement(),
                 &trusted,
                 Some(&root.id()),
+                &confined(),
                 retired_at - Duration::minutes(1)
             )
             .is_ok()

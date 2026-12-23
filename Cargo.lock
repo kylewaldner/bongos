@@ -4672,6 +4672,7 @@ dependencies = [
 name = "bongos_work_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_approvals_model",
  "chrono",
  "gpui",
  "serde",
