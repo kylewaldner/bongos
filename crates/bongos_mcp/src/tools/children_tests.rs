@@ -1,9 +1,11 @@
 //! `create_children` through `ToolHost::call` against a fake graph edit sink that keeps each
 //! request and lands it at once; nothing waits on a timer.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+use futures::channel::oneshot;
 
 use bongos_graph_model::{GraphEditBatch, GraphOp, TaskRef};
 use bongos_mcp_model::{Scope, SessionIdentity, SessionKind};
@@ -15,7 +17,9 @@ use gpui::{App, Entity, TestAppContext, UpdateGlobal as _};
 use serde_json::{Value, json};
 use settings::{Settings as _, SettingsStore};
 
-use super::tasks_write_tests::{Harness, call, harness, project, task_toml, write};
+use super::tasks_write_tests::{
+    Harness, call, harness, project, result_of, start_call, task_toml, write,
+};
 use super::{ChildrenRun, ChildrenRunSource, ToolHost};
 
 const RUN: &str = "run-1";
@@ -25,6 +29,7 @@ const GROUP: &str = "t-9";
 /// What the fake sink saw of one request.
 #[derive(Clone, Debug)]
 struct Seen {
+    field: String,
     batch: Value,
     scope: EditScope,
     land_at: LandAt,
@@ -67,6 +72,7 @@ impl GraphEditSink for FakeGithubSink {
         }
         let mut seen = self.seen.borrow_mut();
         seen.push(Seen {
+            field: request.field.clone(),
             batch: request.batch.clone(),
             scope,
             land_at: request.land_at,
@@ -93,9 +99,54 @@ impl GraphEditSink for FakeGithubSink {
     }
 }
 
-/// The facts of the run of the calling step.
+/// A sink that keeps each request until the test answers it, to show which calls reached it.
+#[derive(Default)]
+struct HeldSink {
+    held: RefCell<Vec<(Value, oneshot::Sender<GraphEditReceipt>)>>,
+}
+
+impl HeldSink {
+    /// The batches that reached the sink, in order.
+    fn batches(&self) -> Vec<Value> {
+        self.held
+            .borrow()
+            .iter()
+            .map(|(batch, _)| batch.clone())
+            .collect()
+    }
+
+    /// Lands the request at `index` as `change-<index + 1>`.
+    fn land(&self, index: usize) {
+        let (_, sender) = self.held.borrow_mut().remove(index);
+        let number = index + 1;
+        sender
+            .send(GraphEditReceipt::Landed {
+                project: "proj-a".into(),
+                change_id: format!("change-{number}"),
+                commit: format!("commit-{number}"),
+                created: BTreeMap::new(),
+            })
+            .ok();
+    }
+}
+
+impl GraphEditSink for HeldSink {
+    fn submit(&self, request: GraphEditRequest, cx: &mut App) -> gpui::Task<GraphEditReceipt> {
+        let (sender, receiver) = oneshot::channel();
+        self.held.borrow_mut().push((request.batch, sender));
+        cx.foreground_executor().spawn(async move {
+            receiver.await.unwrap_or(GraphEditReceipt::Refused {
+                change: None,
+                cause: "dropped".into(),
+            })
+        })
+    }
+}
+
+/// The facts of the run of the calling step; the test may change them between calls.
 struct FakeRun {
-    running: bool,
+    running: Cell<bool>,
+    landing: Cell<bool>,
     scope: EditScope,
 }
 
@@ -118,7 +169,8 @@ impl ChildrenRunSource for FakeRun {
             }),
             definition_hash: "hash".into(),
             layer: "shipped".into(),
-            running: self.running,
+            running: self.running.get(),
+            landing: self.landing.get(),
         })
     }
 }
@@ -158,15 +210,31 @@ fn seed(root: &std::path::Path) {
 struct World {
     h: Harness,
     sink: Rc<FakeGithubSink>,
+    run: Rc<FakeRun>,
 }
 
 async fn world(cx: &mut TestAppContext, branches: bool, running: bool) -> World {
-    let h = harness(cx, seed).await;
     let sink = FakeGithubSink::new();
-    let source: Rc<dyn ChildrenRunSource> = Rc::new(FakeRun {
-        running,
+    let mut world = world_with(cx, branches, running, sink.clone()).await;
+    world.sink = sink;
+    world
+}
+
+/// A world whose graph edit sink is `sink` (the returned `sink` field is then unused).
+async fn world_with(
+    cx: &mut TestAppContext,
+    branches: bool,
+    running: bool,
+    sink: Rc<dyn GraphEditSink>,
+) -> World {
+    let h = harness(cx, seed).await;
+    let run = Rc::new(FakeRun {
+        running: Cell::new(running),
+        landing: Cell::new(false),
         scope: EditScope::OwnSubtree,
     });
+    let source: Rc<dyn ChildrenRunSource> = run.clone();
+    let fake = FakeGithubSink::new();
     cx.update(|cx| {
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
@@ -174,11 +242,11 @@ async fn world(cx: &mut TestAppContext, branches: bool, running: bool) -> World 
             });
         });
         assert_eq!(TaskGroupsSettings::get_global(cx).branches, branches);
-        GraphEditSinks::set(sink.clone(), cx);
+        GraphEditSinks::set(sink, cx);
     });
     h.host
         .update(cx, |host, _| host.set_children_run_source(Some(source)));
-    World { h, sink }
+    World { h, sink: fake, run }
 }
 
 async fn create(
@@ -238,6 +306,65 @@ async fn two_calls_land_as_two_changes_in_order(cx: &mut TestAppContext) {
     assert_eq!(seen.len(), 2);
     assert_eq!(seen[0].batch["ops"][0]["ref"], "a");
     assert_eq!(seen[1].batch["ops"][0]["ref"], "b");
+    // Each call is its own submission: the sink never takes one for a re-submission of the other.
+    assert!(seen.iter().all(|seen| seen.field.starts_with("create_children#")));
+    assert_ne!(seen[0].field, seen[1].field);
+}
+
+#[gpui::test]
+async fn a_steps_calls_reach_the_sink_one_at_a_time_in_order(cx: &mut TestAppContext) {
+    let sink = Rc::new(HeldSink::default());
+    let w = world_with(cx, true, true, sink.clone()).await;
+    let who = step(GROUP, true);
+    let first = json!({ "children": [{ "ref": "a", "goal": "A" }] });
+    let second = json!({ "children": [{ "ref": "b", "goal": "B" }] });
+    let one = start_call(cx, &w.h.host, &who, "create_children", first);
+    let two = start_call(cx, &w.h.host, &who, "create_children", second);
+    cx.run_until_parked();
+    // The second waits while the first lands.
+    let batches = sink.batches();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0]["ops"][0]["ref"], "a");
+
+    sink.land(0);
+    let one = result_of(&one.await).unwrap();
+    assert_eq!(one["change"], "change-1");
+    cx.run_until_parked();
+    let batches = sink.batches();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0]["ops"][0]["ref"], "b");
+    sink.land(0);
+    assert_eq!(result_of(&two.await).unwrap()["change"], "change-1");
+}
+
+#[gpui::test]
+async fn a_call_waiting_on_an_earlier_one_is_refused_once_the_step_finished(
+    cx: &mut TestAppContext,
+) {
+    let sink = Rc::new(HeldSink::default());
+    let w = world_with(cx, true, true, sink.clone()).await;
+    let who = step(GROUP, true);
+    let one = start_call(cx, &w.h.host, &who, "create_children", eight());
+    let two = start_call(cx, &w.h.host, &who, "create_children", eight());
+    cx.run_until_parked();
+    // The try finishes while the first call lands: its fields are landing now.
+    w.run.landing.set(true);
+    sink.land(0);
+    result_of(&one.await).unwrap();
+    let error = result_of(&two.await).unwrap_err();
+    assert!(error.contains("graph edits are landing"), "{error}");
+    assert!(sink.batches().is_empty());
+}
+
+#[gpui::test]
+async fn a_step_whose_graph_edits_are_landing_is_refused(cx: &mut TestAppContext) {
+    let w = world(cx, true, true).await;
+    w.run.landing.set(true);
+    let error = create(cx, &w.h.host, &step(GROUP, true), eight())
+        .await
+        .unwrap_err();
+    assert!(error.contains("graph edits are landing"), "{error}");
+    assert!(w.sink.seen().is_empty());
 }
 
 #[gpui::test]

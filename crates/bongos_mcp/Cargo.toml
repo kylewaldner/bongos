@@ -24,6 +24,7 @@ bongos_work_model.workspace = true
 bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true
 chrono.workspace = true
+futures.workspace = true
 gpui.workspace = true
 log.workspace = true
 parking_lot.workspace = true

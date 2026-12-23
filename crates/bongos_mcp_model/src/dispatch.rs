@@ -171,6 +171,14 @@ fn tools_call(
             &format!("unknown tool `{name}`; call tools/list"),
         ));
     };
+    // A step tool called by another session is refused for that first; the group tool says first
+    // that writes are off.
+    if tool.callers != Callers::GroupStep && !tool.callers.allows(identity) {
+        return Dispatch::Reply(tool_error_reply(
+            &id,
+            &format!("{} is for workflow steps", tool.name),
+        ));
+    }
     if tool.write && flags.writes_disabled {
         return Dispatch::Reply(tool_error_reply(
             &id,
@@ -178,15 +186,14 @@ fn tools_call(
         ));
     }
     if !tool.callers.allows(identity) {
-        let message = match tool.callers {
-            Callers::GroupStep => format!(
-                "{} is offered only to a workflow step that declares graph edits of scope \
-                 own-subtree",
+        return Dispatch::Reply(tool_error_reply(
+            &id,
+            &format!(
+                "{} is offered only to a step of a workflow that declares graph edits of \
+                 scope own-subtree",
                 tool.name
             ),
-            _ => format!("{} is for workflow steps", tool.name),
-        };
-        return Dispatch::Reply(tool_error_reply(&id, &message));
+        ));
     }
     let input = params
         .get("arguments")

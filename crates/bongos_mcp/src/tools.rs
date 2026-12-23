@@ -195,6 +195,8 @@ pub struct ToolHost {
     reporter: Option<std::rc::Rc<dyn OutcomeReporter>>,
     /// Where `create_children` reads the facts of a run; the workflow engine's live runs when unset.
     children_runs: Option<std::rc::Rc<dyn ChildrenRunSource>>,
+    /// The last `create_children` call of each step, which the step's next call waits for.
+    children_calls: children::ChildrenCalls,
 }
 
 impl ToolHost {
@@ -207,6 +209,7 @@ impl ToolHost {
             liveness: None,
             reporter: None,
             children_runs: None,
+            children_calls: Default::default(),
         }
     }
 
@@ -227,6 +230,10 @@ impl ToolHost {
 
     pub(crate) fn children_run_source(&self) -> Option<std::rc::Rc<dyn ChildrenRunSource>> {
         self.children_runs.clone()
+    }
+
+    pub(crate) fn children_calls(&self) -> children::ChildrenCalls {
+        self.children_calls.clone()
     }
 
     pub(crate) fn outcome_reporter(&self) -> Option<std::rc::Rc<dyn OutcomeReporter>> {
