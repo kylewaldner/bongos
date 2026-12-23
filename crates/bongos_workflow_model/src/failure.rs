@@ -142,10 +142,14 @@ pub enum FailureReason {
     /// A task of a branch-owning group starts from the group's branch on the remote, and the
     /// remote has no such branch.
     GroupBranchMissing,
+    /// A write to a branch-owning group's branch lost more races to other writes (landings,
+    /// updates, give-backs) than it tolerates; nothing was pushed by it. Retried like any task
+    /// failure: the branch settles once the other writes are done.
+    LandingContended,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 55] = [
+    pub const ALL: [FailureReason; 56] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -201,6 +205,7 @@ impl FailureReason {
         Self::PushRejected,
         Self::ProtectedPath,
         Self::GroupBranchMissing,
+        Self::LandingContended,
     ];
 
     /// The text the run view and the run record show.
@@ -261,6 +266,7 @@ impl FailureReason {
             Self::PushRejected => "push rejected",
             Self::ProtectedPath => "protected path touched",
             Self::GroupBranchMissing => "group branch missing",
+            Self::LandingContended => "landing contended",
         }
     }
 
@@ -313,7 +319,8 @@ impl FailureReason {
             | Self::NoOutcomeReported
             | Self::PushRejected
             | Self::ProtectedPath
-            | Self::GroupBranchMissing => FailureClass::Task,
+            | Self::GroupBranchMissing
+            | Self::LandingContended => FailureClass::Task,
             Self::AgentNotInstalledOrLoggedOut
             | Self::ProgramInterpreterMissing
             | Self::McpServerUnavailable
