@@ -44,6 +44,23 @@ impl Direction {
             Direction::ToLocal => LOCAL,
         }
     }
+
+    /// The direction as one word: `to-github` or `to-local`.
+    pub fn as_word(self) -> &'static str {
+        match self {
+            Direction::ToGithub => "to-github",
+            Direction::ToLocal => "to-local",
+        }
+    }
+
+    /// Reads [`Self::as_word`]'s form, or the name of the target system.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "to-github" | GITHUB => Some(Direction::ToGithub),
+            "to-local" | LOCAL => Some(Direction::ToLocal),
+            _ => None,
+        }
+    }
 }
 
 /// What a handoff will do or did, whichever way it goes.

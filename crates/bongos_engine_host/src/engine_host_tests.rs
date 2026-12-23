@@ -966,6 +966,82 @@ async fn an_extension_handler_is_told_the_project_it_serves(cx: &mut TestAppCont
     assert_eq!(answer, json!({ "project": "project-1" }));
 }
 
+// A handler registered with its connection is told which connection each command came on (one
+// id per connection, never another's), and hears once the connection closes; the writer's own
+// calls come as the local connection.
+#[gpui::test]
+async fn a_connection_handler_is_told_its_connection_and_its_close(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = fixture();
+    let _host = start_writer(&fixture, true, cx);
+    let closed = Rc::new(RefCell::new(Vec::<(String, crate::ConnectionId)>::new()));
+    let log = closed.clone();
+    cx.update(|cx| {
+        HostCommands::register_with_connection(
+            "probe-connection",
+            Rc::new(|_, _, connection: crate::ConnectionId, cx: &mut App| {
+                Task::ready(Ok(json!({
+                    "connection": connection.0,
+                    "project": HostCommands::dispatching_project(cx),
+                })))
+            }),
+            Rc::new(move |project: &str, connection, _: &mut App| {
+                log.borrow_mut().push((project.to_string(), connection))
+            }),
+            cx,
+        )
+    });
+    let id_of = |answer: serde_json::Value| {
+        assert_eq!(answer["project"], json!("project-1"));
+        crate::ConnectionId(answer["connection"].as_u64().expect("an id"))
+    };
+
+    let first = fixture.connect(ClientKind::Cli, cx);
+    let second = fixture.connect(ClientKind::Cli, cx);
+    let a = id_of(
+        first
+            .extension("probe-connection", json!({}))
+            .await
+            .unwrap(),
+    );
+    let again = id_of(
+        first
+            .extension("probe-connection", json!({}))
+            .await
+            .unwrap(),
+    );
+    let b = id_of(
+        second
+            .extension("probe-connection", json!({}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(a, again);
+    assert_ne!(a, b);
+    assert!(a != crate::ConnectionId::LOCAL && b != crate::ConnectionId::LOCAL);
+
+    let local = EngineAccess::Local(fixture.repo.clone());
+    let answer = cx
+        .update(|cx| local.extension("probe-connection", json!({}), cx))
+        .await
+        .unwrap();
+    assert_eq!(id_of(answer), crate::ConnectionId::LOCAL);
+    assert!(closed.borrow().is_empty());
+
+    drop(first);
+    wait_for(cx, |_| !closed.borrow().is_empty());
+    assert_eq!(*closed.borrow(), [("project-1".to_string(), a)]);
+    // The other connection still answers as itself.
+    let still = id_of(
+        second
+            .extension("probe-connection", json!({}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(still, b);
+    assert_eq!(closed.borrow().len(), 1);
+}
+
 // ---- The engine host process and `ensure_host` ----
 
 const IDLE_EXIT: Duration = Duration::from_secs(300);

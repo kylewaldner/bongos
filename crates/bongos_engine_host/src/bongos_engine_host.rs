@@ -6,6 +6,7 @@
 
 mod access;
 mod attach;
+mod authority_handoff;
 pub mod checkout;
 mod checks;
 mod client;
@@ -25,12 +26,16 @@ mod writer_host;
 
 pub use access::{EngineAccess, EngineAccesses};
 pub use attach::{OpenedState, open_state, open_state_with_hooks};
+pub use authority_handoff::register_authority_handoff;
 pub use checks::{checks_handler, register_checks};
 pub use client::{
     ANSWER_TIMEOUT, ClientOptions, HostClient, MOVING_RETRY, MOVING_TIMEOUT, Welcomed,
     not_answering,
 };
-pub use commands::{HostCommands, HostHandler, VerbHandler, local_identity};
+pub use commands::{
+    ConnectionClosed, ConnectionHandler, ConnectionId, HostCommands, HostHandler, VerbHandler,
+    local_identity,
+};
 pub use ensure::{
     Attach, ENGINE_HOST_FLAG, EnsureHost, HostSpawner, POLL_INTERVAL, ProgramSpawner, SpawnedHost,
     ensure_host,
@@ -67,9 +72,11 @@ pub use workflow::{install_workflow_remote, register_workflow};
 pub use writer_host::{WriterHost, WriterOptions};
 
 /// Registers the commands this feature serves in the writer (task checks' `checks`, the
-/// workflow engine's commands) and routes this process's workflow commands to a writer elsewhere.
+/// workflow engine's commands, the handoff of a project's authority) and routes this process's
+/// workflow commands to a writer elsewhere.
 pub fn init(cx: &mut gpui::App) {
     register_checks(cx);
+    register_authority_handoff(cx);
     register_workflow(cx);
     install_workflow_remote(cx);
 }

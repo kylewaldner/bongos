@@ -55,6 +55,8 @@ pub enum ProofVerb {
     Enable,
     Disable,
     Regenerate,
+    /// A handoff of the project's authority, run by the engine host.
+    HandOver,
 }
 
 impl ProofVerb {
@@ -64,6 +66,7 @@ impl ProofVerb {
             ProofVerb::Enable => "enable",
             ProofVerb::Disable => "disable",
             ProofVerb::Regenerate => "regenerate",
+            ProofVerb::HandOver => "hand-over",
         }
     }
 
@@ -73,6 +76,7 @@ impl ProofVerb {
             "enable" => ProofVerb::Enable,
             "disable" => ProofVerb::Disable,
             "regenerate" => ProofVerb::Regenerate,
+            "hand-over" => ProofVerb::HandOver,
             _ => return None,
         })
     }
