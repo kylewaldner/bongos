@@ -9,6 +9,7 @@
 //! ([`RecordKey::Task`]), so a take-over or release of the group's task leaves its run record as
 //! it was. A group with no record reads as [`GroupRecord::default`].
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow};
@@ -131,6 +132,37 @@ impl GroupStore {
                     Some(record) => parse_record(&record.body),
                     None => Ok(GroupRecord::default()),
                 }
+            }
+        }
+    }
+
+    /// The records of the groups `groups` at once (one fresh read under a remote authority); a
+    /// group with no record reads as the default. Any record that cannot be read fails it all.
+    pub async fn read_all(&self, groups: &[String]) -> Result<BTreeMap<String, GroupRecord>> {
+        match &self.backing {
+            Backing::Local(writer) => writer.read(|read| {
+                groups
+                    .iter()
+                    .map(|group| Ok((group.clone(), read_from(read, group)?)))
+                    .collect()
+            }),
+            Backing::Remote { state, .. } => {
+                let keys = groups
+                    .iter()
+                    .map(|group| group_record_key(group))
+                    .collect::<Result<Vec<_>>>()?;
+                let fresh = state.read_fresh(&keys).await?;
+                groups
+                    .iter()
+                    .zip(&keys)
+                    .map(|(group, key)| {
+                        let record = match fresh.get(key) {
+                            Some(record) => parse_record(&record.body)?,
+                            None => GroupRecord::default(),
+                        };
+                        Ok((group.clone(), record))
+                    })
+                    .collect()
             }
         }
     }

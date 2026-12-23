@@ -520,6 +520,12 @@ pub fn register_project_repo_following(
         .map(|writer| writer.subscribe())
         .or(changes);
     loaded.repo().use_registered_checks(cx);
+    // The prefetch is handed the repository at each landing, so it holds nothing of `loaded`.
+    loaded
+        .repo()
+        .add_live_prefetch(Arc::new(crate::group_live::GroupFinishPrefetch::new(
+            cx.background_executor().clone(),
+        )));
     DefinitionWriters::register(
         Arc::new(RepoWriter {
             name: name.clone(),
