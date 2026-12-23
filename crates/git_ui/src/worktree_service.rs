@@ -18,9 +18,7 @@ use project::trusted_worktrees::{PathTrust, TrustedWorktrees};
 use remote::RemoteConnectionOptions;
 use settings::Settings;
 use ui::prelude::*;
-use workspace::{
-    MultiWorkspace, OpenMode, PreviousWorkspaceState, ToastView, Workspace,
-};
+use workspace::{MultiWorkspace, OpenMode, PreviousWorkspaceState, ToastView, Workspace};
 use zed_actions::NewWorktreeBranchTarget;
 
 use git::repository::{FetchOptions, Remote};

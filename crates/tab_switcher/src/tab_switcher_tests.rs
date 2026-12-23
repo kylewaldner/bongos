@@ -644,7 +644,11 @@ async fn test_lists_side_window_buffers(cx: &mut gpui::TestAppContext) {
 
     let tab_switcher = open_tab_switcher(false, &workspace, cx);
     tab_switcher.update(cx, |tab_switcher, _| {
-        assert_eq!(tab_switcher.delegate.matches.len(), 2, "the side window's two buffers");
+        assert_eq!(
+            tab_switcher.delegate.matches.len(),
+            2,
+            "the side window's two buffers"
+        );
         for tab_match in &tab_switcher.delegate.matches {
             assert_eq!(tab_match.pane, side.downgrade());
         }
@@ -665,7 +669,11 @@ async fn test_lists_side_window_buffers(cx: &mut gpui::TestAppContext) {
             .iter()
             .map(|tab_match| tab_match.item.item_id())
             .collect();
-        assert_eq!(ids.len(), 3, "the main pane's and the side window's buffers");
+        assert_eq!(
+            ids.len(),
+            3,
+            "the main pane's and the side window's buffers"
+        );
         assert!(ids.contains(&main_item.entity_id()));
         for item in &side_items {
             assert!(ids.contains(&item.entity_id()));

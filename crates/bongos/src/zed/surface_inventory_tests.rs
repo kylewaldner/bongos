@@ -485,7 +485,10 @@ fn moved_zed_crates_name_no_dock_api() {
     let mut scanned = 0;
     let mut violations = Vec::new();
     for (path, text) in workspace_sources() {
-        if !MOVED_OFF_DOCKS.iter().any(|prefix| path.starts_with(prefix)) {
+        if !MOVED_OFF_DOCKS
+            .iter()
+            .any(|prefix| path.starts_with(prefix))
+        {
             continue;
         }
         scanned += 1;
@@ -496,14 +499,22 @@ fn moved_zed_crates_name_no_dock_api() {
             violations.push(format!("{path}: uses the dock API (`{needle}`)"));
         }
     }
-    assert!(scanned >= MOVED_OFF_DOCKS.len(), "only {scanned} sources scanned");
+    assert!(
+        scanned >= MOVED_OFF_DOCKS.len(),
+        "only {scanned} sources scanned"
+    );
     assert!(
         violations.is_empty(),
         "the dock API is used by sources moved off docks:\n{}",
         violations.join("\n")
     );
-    assert!(workspace_dock_api_uses("workspace.left_dock().update(cx, f)").contains(&".left_dock("));
-    assert!(workspace_dock_api_uses("use workspace::{dock::DockPosition};").contains(&"dock::DockPosition"));
+    assert!(
+        workspace_dock_api_uses("workspace.left_dock().update(cx, f)").contains(&".left_dock(")
+    );
+    assert!(
+        workspace_dock_api_uses("use workspace::{dock::DockPosition};")
+            .contains(&"dock::DockPosition")
+    );
     assert!(workspace_dock_api_uses("use settings::DockPosition; // workspace::dock").is_empty());
     assert!(workspace_dock_api_uses("json_path: Some(\"bottom_dock_layout\")").is_empty());
 }

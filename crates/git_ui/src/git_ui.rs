@@ -101,12 +101,7 @@ pub fn init(cx: &mut App) {
             let project = workspace.project().clone();
             let workspace_handle = workspace.weak_handle();
             workspace.toggle_modal(window, cx, |window, cx| {
-                worktree_picker::WorktreePicker::new_modal(
-                    project,
-                    workspace_handle,
-                    window,
-                    cx,
-                )
+                worktree_picker::WorktreePicker::new_modal(project, workspace_handle, window, cx)
             });
         });
 
