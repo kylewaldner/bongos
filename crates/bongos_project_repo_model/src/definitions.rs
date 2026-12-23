@@ -301,7 +301,7 @@ fn is_task_folder(folder: &str) -> bool {
 }
 
 /// The task folder holding the task folder `folder`; `None` for the top group.
-fn parent_task_folder(folder: &str) -> Option<&str> {
+pub(crate) fn parent_task_folder(folder: &str) -> Option<&str> {
     if folder.is_empty() {
         return None;
     }
