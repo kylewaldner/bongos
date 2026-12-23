@@ -210,6 +210,7 @@ impl World {
             output_dir: self.root.path().join("output").join(id),
             index_dir: self.root.path().join("index"),
             code_repositories: vec![self.app.clone()],
+            state: None,
         };
         self.source.tasks.borrow_mut().insert(id.to_string(), task);
     }
