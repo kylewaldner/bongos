@@ -19,8 +19,8 @@
 //! the statement expired finds nothing and asks for a new statement. The line must name that
 //! statement's nonce. The plan is then made again now, through the same path as `statement`,
 //! with the same nonce and the method the line's statement carries, and the line is checked with
-//! [`verify_person_proof`] against the statement made now (a line for another plan is refused), the approvers chain of this
-//! machine's approvals directory ([`FileApprovers`], public key ids only: the key store is never
+//! [`verify_person_proof`] against the statement made now (a line for another plan is refused),
+//! the approvers chain of this machine's approvals directory ([`FileApprovers`], public key ids only: the key store is never
 //! opened), the project's pinned approvers root and the `[approval]` rule of the definitions at
 //! the statement's definitions commit. Agents count as unconfined here (chat agents are never
 //! confined), so with the shipped defaults only a key in `[approval] paired_key_ids` passes, and
