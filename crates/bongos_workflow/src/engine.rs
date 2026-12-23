@@ -1393,6 +1393,42 @@ impl WorkflowEngine {
         )
     }
 
+    /// Pushes an item onto `queue` for `node` of `run` through the queue push sink, as the run's
+    /// workflow, with the run's unattended state. What the `queue-push` built-in and the queue
+    /// MCP tool share. Refusals are failures of the node.
+    pub fn push_queue_item(
+        &self,
+        run: &str,
+        node: &NodeKey,
+        queue: String,
+        fields: std::collections::BTreeMap<String, String>,
+        before: Vec<String>,
+        after: Vec<String>,
+        cx: &mut App,
+    ) -> gpui::Task<Result<crate::builtin_queue_push::PushOutcome, bongos_workflow_model::Failure>>
+    {
+        let Some(binding) = self.lifecycle().binding(run) else {
+            return gpui::Task::ready(Err(bongos_workflow_model::Failure::new(
+                bongos_workflow_model::FailureReason::QueuePushRefused,
+                Some(node.clone()),
+                format!("{run} is not a loaded run"),
+            )));
+        };
+        crate::builtin_queue_push::push(
+            crate::builtin_queue_push::PushRequest {
+                run: run.to_string(),
+                workflow: binding.workflow.clone(),
+                key: node.clone(),
+                unattended: binding.setup.facts.unattended,
+                queue,
+                fields,
+                before,
+                after,
+            },
+            cx,
+        )
+    }
+
     /// Builds the documents view of `run`'s new attempt when `workflows.project_writes` is on and
     /// the run's task is in an open project, and removes any view an earlier attempt left in every
     /// other case, so a restart never keeps the previous attempt's view or base. Never on a
