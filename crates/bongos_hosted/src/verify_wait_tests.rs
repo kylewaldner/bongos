@@ -418,3 +418,63 @@ fn a_host_read_that_fails_transiently_is_retried_a_bounded_number_of_times() {
     assert!(failed.lines[0].starts_with("verify: FAILED, reading the files on"));
     assert_eq!(clock.sleeps.get(), READ_ATTEMPTS - 1);
 }
+
+#[test]
+fn the_window_text_does_not_retry_a_transient_host_read() {
+    let forge = forge_on_main();
+    forge.push_repo_view(Err(ForgeError::Offline));
+    let clock = clock();
+    let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
+    let text = run(&forge, &mut read, &clock, "n-window", false);
+    assert!(
+        text.starts_with("verify: FAILED, reading the default branch"),
+        "{text}"
+    );
+    assert_eq!(clock.sleeps.get(), 0);
+    assert!(dispatches(&forge).is_empty());
+
+    let files_down = forge_on_main();
+    files_down.default_file_view(Err(ForgeError::Offline));
+    let clock = self::clock();
+    let text = run(&files_down, &mut read, &clock, "n-window", false);
+    assert!(
+        text.starts_with("verify: FAILED, reading the files on"),
+        "{text}"
+    );
+    assert_eq!(clock.sleeps.get(), 0);
+}
+
+#[test]
+fn retries_of_the_files_wait_share_one_deadline() {
+    let times = VerifyTimes::from_seconds(60, 60, 10);
+    let forge = forge_on_main();
+    forge.default_file_view(Err(ForgeError::NotFound));
+    // Four polls find nothing, the fifth read fails transiently, then nothing lands.
+    for _ in 0..4 {
+        forge.push_file_view(Err(ForgeError::NotFound));
+    }
+    forge.push_file_view(Err(ForgeError::Offline));
+    let clock = clock();
+    let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
+    let ended = after_set_up_outcome(
+        &*forge,
+        &CallOptions::default(),
+        &host(),
+        &host_files(),
+        &mut read,
+        &clock,
+        &WaitOptions {
+            times: &times,
+            nonce: "n-deadline",
+            no_wait: false,
+        },
+    );
+    assert_eq!(ended.kind, VerifyKind::NotStarted);
+    assert!(clock.sleeps.get() > 4);
+    // A fresh limit for the retry would end near 40s + backoff + 60s.
+    assert!(
+        clock.now() <= times.files_limit + times.files_poll + BACKOFF,
+        "{:?}",
+        clock.now()
+    );
+}

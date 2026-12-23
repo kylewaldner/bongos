@@ -677,6 +677,12 @@ pub fn parse_call(args: &[String]) -> Result<(PlanVerb, Call, bool), ReadExit> {
     Ok((verb, call, no_wait))
 }
 
+/// Adds the `verify` key to the document of a read-mode plan, scrubbed. It sits outside the
+/// statement, so the statement and its signing bytes are what they were.
+pub(crate) fn attach_verify_line(output: &mut PlanOutput, line: &str) {
+    output.document["verify"] = json!(output.scrub.text(line));
+}
+
 fn hosted_setup_mode(
     args: &[String],
     _reader: &bongos_project_repo::StateReader,
@@ -737,7 +743,7 @@ fn hosted_setup_mode(
             });
         let line = last_verify_line(record.as_deref(), &current);
         let mut output = output;
-        output.document["verify"] = json!(output.scrub.text(&line));
+        attach_verify_line(&mut output, &line);
         Ok(output.render())
     })
 }

@@ -2,7 +2,7 @@
 //! Every wait runs on a fake clock that only moves when the code sleeps; no test reads the wall
 //! clock or the network.
 
-use std::cell::{Cell, RefCell};
+use std::cell::Cell;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -473,6 +473,29 @@ fn a_dispatch_that_fails_for_good_exits_1() {
 }
 
 #[test]
+fn the_verify_lines_are_scrubbed() {
+    const TOKEN: &str = "ghp_Zx9SECRETvalue0123456789";
+    let mut world = green(false);
+    world.env = Box::new(|name| (name == "APP_TOKEN").then(|| TOKEN.to_string()));
+    world.hub.fail(
+        "workflow_dispatch",
+        ForgeError::Other(format!("denied for the token {TOKEN}")),
+    );
+    let mut read = || Ok(None);
+    let (output, _) = verifying(&world, false, "n-secret", &mut read);
+    let text = output.stdout.join("\n");
+    assert!(
+        has_line(
+            &output,
+            "verify: FAILED, bongos-verify.yml could not be dispatched"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains(TOKEN), "{text}");
+    assert!(text.contains(bongos_hosted::scrub::SECRET), "{text}");
+}
+
+#[test]
 fn a_record_read_that_fails_is_retried_then_pending() {
     let world = green(false);
     let reads = Cell::new(0u32);
@@ -539,26 +562,28 @@ fn a_rerun_finds_the_record_of_the_files_on_the_host() {
     assert_eq!(dispatched(&world), ["n-crashed"]);
     assert_eq!(first.code, 5, "{first:?}");
 
-    // The job finished meanwhile; the rerun does not know the nonce and needs none: the record
-    // verified the files the host holds now.
+    // The job finished meanwhile; the rerun does not know the nonce. The record verified the
+    // files the host holds now: it is reported, but it is not the answer, so the rerun dispatches
+    // its own verify and, with no record of its nonce, ends pending.
     let files = host_files(&world);
     let body = record("n-crashed", true, &files);
-    let seen = RefCell::new(0u32);
-    let mut read = || {
-        *seen.borrow_mut() += 1;
-        Ok(Some(body.clone()))
-    };
-    let (second, clock) = verifying(&world, false, "n-rerun", &mut read);
+    let mut read = || Ok(Some(body.clone()));
+    let (second, _) = verifying(&world, false, "n-rerun", &mut read);
     assert!(
-        has_line(&second, "verify: passed, the record of nonce n-crashed"),
+        has_line(
+            &second,
+            "last verify of these files: passed (nonce n-crashed)"
+        ),
         "{second:?}"
     );
-    // Nothing dispatched again, and nothing waited.
-    assert_eq!(dispatched(&world), ["n-crashed"]);
-    assert_eq!(clock.sleeps(), 0);
-    assert_eq!(second.code, 0, "{second:?}");
+    assert_eq!(dispatched(&world), ["n-crashed", "n-rerun"]);
+    assert_eq!(
+        last(&second),
+        "verify: PENDING, dispatched with nonce n-rerun"
+    );
+    assert_eq!(second.code, 5, "{second:?}");
 
-    // A record of changed files is no answer: the rerun dispatches its own.
+    // A record of changed files is not even reported.
     let stale = record(
         "n-crashed",
         true,
@@ -566,7 +591,8 @@ fn a_rerun_finds_the_record_of_the_files_on_the_host() {
     );
     let mut read = || Ok(Some(stale.clone()));
     let (third, _) = verifying(&world, false, "n-again", &mut read);
-    assert_eq!(dispatched(&world), ["n-crashed", "n-again"]);
+    assert_eq!(dispatched(&world), ["n-crashed", "n-rerun", "n-again"]);
+    assert!(!has_line(&third, "last verify of these files"), "{third:?}");
     assert_eq!(
         last(&third),
         "verify: PENDING, dispatched with nonce n-again"

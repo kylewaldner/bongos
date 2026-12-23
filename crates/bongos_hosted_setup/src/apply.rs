@@ -326,10 +326,12 @@ pub fn apply_plan_with(
             {
                 continue;
             }
+            // The line "verify: FAILED" already says it.
             (_, Some(VerifyKind::Verified { passed: false }))
                 if requirement.kind == Kind::Verify =>
             {
                 requirements_fail = true;
+                continue;
             }
             (Presence::Missing, _) if waits_for_pr(&requirement) => requirements_wait = true,
             (Presence::Missing, _) => requirements_fail = true,

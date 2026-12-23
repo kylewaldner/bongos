@@ -81,7 +81,8 @@ impl JobClock for RealClock {
     }
 }
 
-/// A nonce no other verify shares: 128 bits from the operating system's random source.
+/// A nonce no other verify shares: 128 bits from the thread random generator, which is a CSPRNG
+/// seeded from the operating system.
 pub fn new_nonce() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
@@ -145,13 +146,14 @@ pub fn after_set_up(
     clock: &dyn JobClock,
     options: &WaitOptions<'_>,
 ) -> String {
-    let outcome = after_set_up_outcome(forge, call, host, files, read_record, clock, options);
+    let outcome = wait_outcome(forge, call, host, files, read_record, clock, options, 1);
     let mut text = outcome.lines.join("\n");
     text.push('\n');
     text
 }
 
-/// [`after_set_up`] with the way the wait ended, for a caller that exits by it.
+/// [`after_set_up`] with the way the wait ended, for a caller that exits by it. Unlike the text
+/// form, a transient failure of a read of the host is tried [`READ_ATTEMPTS`] times in all.
 pub fn after_set_up_outcome(
     forge: &dyn Forge,
     call: &CallOptions,
@@ -160,6 +162,29 @@ pub fn after_set_up_outcome(
     read_record: &mut dyn FnMut() -> Result<Option<String>, String>,
     clock: &dyn JobClock,
     options: &WaitOptions<'_>,
+) -> VerifyOutcome {
+    wait_outcome(
+        forge,
+        call,
+        host,
+        files,
+        read_record,
+        clock,
+        options,
+        READ_ATTEMPTS,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wait_outcome(
+    forge: &dyn Forge,
+    call: &CallOptions,
+    host: &RepoRef,
+    files: &[GeneratedFile],
+    read_record: &mut dyn FnMut() -> Result<Option<String>, String>,
+    clock: &dyn JobClock,
+    options: &WaitOptions<'_>,
+    read_attempts: u32,
 ) -> VerifyOutcome {
     let WaitOptions {
         times,
@@ -171,7 +196,7 @@ pub fn after_set_up_outcome(
     let git_ref = loop {
         match forge.repo_view(call, host) {
             Ok(info) => break info.default_branch,
-            Err(error) if is_transient(&error) && attempt < READ_ATTEMPTS => {
+            Err(error) if is_transient(&error) && attempt < read_attempts => {
                 clock.sleep(BACKOFF * attempt);
                 attempt += 1;
             }
@@ -187,14 +212,19 @@ pub fn after_set_up_outcome(
     };
     if !no_wait {
         let mut attempt = 1;
+        let started = clock.now();
         loop {
+            // One deadline for all the tries: a retry waits only for what is left of the limit.
+            let remaining = times
+                .files_limit
+                .saturating_sub(clock.now().saturating_sub(started));
             let mut on_host = || files_on_host(forge, call, host, &git_ref, files);
-            match wait_for_files(&mut on_host, clock, times.files_poll, times.files_limit) {
+            match wait_for_files(&mut on_host, clock, times.files_poll, remaining) {
                 FilesWait::OnHost => break,
                 FilesWait::TimedOut => {
                     return ended(VerifyKind::NotStarted, vec![files_not_landed_line(host)]);
                 }
-                FilesWait::Failed(error) if is_transient(&error) && attempt < READ_ATTEMPTS => {
+                FilesWait::Failed(error) if is_transient(&error) && attempt < read_attempts => {
                     clock.sleep(BACKOFF * attempt);
                     attempt += 1;
                 }

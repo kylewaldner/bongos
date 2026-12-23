@@ -16,9 +16,10 @@
 //! A read of the host (its default branch, its files) that fails transiently is tried
 //! [`bongos_hosted::verify_wait::READ_ATTEMPTS`] times in all and then ends the wait as a failure;
 //! a read of the record that fails is waited past until the limit, then the verify is pending.
-//! Before dispatching, a rerun looks for a passed record that verified the files the host holds
-//! now ([`crate::verify::record_for_files`]); one that is there is the answer and nothing is
-//! dispatched again.
+//! A rerun always dispatches again: a record that verified the files the host holds now
+//! ([`crate::verify::record_for_files`]) is only reported as a line (the verify also checks the
+//! secrets, the runner, the tokens and the profile install), and until the record of the rerun's
+//! own nonce comes the verify is pending.
 
 use bongos_forge::{CallOptions, Forge, RepoRef};
 use bongos_hosted::job::JobClock;
@@ -64,20 +65,26 @@ pub fn run_verify(
             lines: vec![files_not_landed_line(host)],
         };
     }
-    if !verify.no_wait
-        && let Ok(Some(current)) = host_files_now(forge, call, host, files)
-        && let Ok(Some(body)) = (verify.read_record)()
-        && let Some(record) = record_for_files(&body, &current)
-        && record.passed
-    {
-        return VerifyOutcome {
-            kind: VerifyKind::Verified { passed: true },
-            lines: vec![format!(
-                "verify: passed, the record of nonce {} verified the files on {host} as they are now",
-                record.nonce
-            )],
-        };
-    }
+    // An earlier verify of these very files is only reported: the verify also checks the secrets,
+    // the runner, the tokens and the profile install, so its record says nothing of now.
+    let earlier = if verify.no_wait {
+        None
+    } else {
+        host_files_now(forge, call, host, files)
+            .ok()
+            .flatten()
+            .and_then(|current| {
+                let body = (verify.read_record)().ok().flatten()?;
+                record_for_files(&body, &current)
+            })
+            .map(|record| {
+                format!(
+                    "last verify of these files: {} (nonce {})",
+                    if record.passed { "passed" } else { "FAILED" },
+                    record.nonce
+                )
+            })
+    };
     let mut outcome = after_set_up_outcome(
         forge,
         call,
@@ -91,6 +98,9 @@ pub fn run_verify(
             no_wait: verify.no_wait,
         },
     );
+    if let Some(line) = earlier {
+        outcome.lines.insert(0, line);
+    }
     if outcome.kind == VerifyKind::DispatchFailed {
         // The window calls it pending (its record may still come); here the command says no verify
         // is running and exits 1.
