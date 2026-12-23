@@ -23,6 +23,7 @@ use futures::executor::block_on;
 use tempfile::TempDir;
 
 use crate::evidence_store::{scan_records, store_record, task_prefix};
+use crate::flaky_history::Included;
 use crate::flaky_run::{
     BASE_UNAVAILABLE, Classified, FailedRow, TREE_CHANGED, budget_reached, cap_first_time,
     classify_failed,
@@ -245,6 +246,7 @@ where
             stop,
             clock,
             hosted,
+            included: &Included::All,
         },
         |params, started_by, stop| {
             asked
