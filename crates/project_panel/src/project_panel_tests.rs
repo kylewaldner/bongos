@@ -6055,8 +6055,11 @@ async fn test_reveal_in_project_panel_fallback(cx: &mut gpui::TestAppContext) {
             .workspace
             .update(cx, |workspace, cx| {
                 assert!(
-                    workspace.active_item(cx).is_none(),
-                    "Workspace should not have an active item."
+                    workspace
+                        .active_item(cx)
+                        .and_then(|item| item.project_path(cx))
+                        .is_none(),
+                    "Workspace should not have an active file."
                 );
             })
             .unwrap();
@@ -6124,13 +6127,19 @@ async fn test_reveal_in_project_panel_fallback(cx: &mut gpui::TestAppContext) {
         );
     });
 
-    // Focus again on the center pane so we're sure that the focus doesn't
+    // Focus again on the editors' pane so we're sure that the focus doesn't
     // remain on the project panel, otherwise later assertions wouldn't matter.
     panel.update_in(cx, |panel, window, cx| {
         panel
             .workspace
             .update(cx, |workspace, cx| {
-                workspace.focus_center_pane(window, cx);
+                let editors = workspace
+                    .panes()
+                    .iter()
+                    .find(|pane| !pane.read(cx).is_dedicated())
+                    .cloned()
+                    .unwrap();
+                editors.update(cx, |pane, cx| pane.focus_active_item(window, cx));
             })
             .log_err();
 

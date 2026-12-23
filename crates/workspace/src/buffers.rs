@@ -215,8 +215,9 @@ pub mod test {
     /// `workspace`, keeping the active pane active, so opened files go elsewhere, and answers the
     /// surface calls for `V` from such items: `surface::<V>` finds the view a workspace shows,
     /// `show_surface::<V>` activates its item and focuses the view when asked, and
-    /// `close_surface::<V>` keeps it. Returns the new pane.
-    pub fn show_in_center<V: Render + Focusable>(
+    /// `close_surface::<V>` keeps it. The view's `SurfaceEvent::Show` shows and focuses it, as
+    /// the app's surfaces do. Returns the new pane.
+    pub fn show_in_center<V: Render + Focusable + EventEmitter<SurfaceEvent>>(
         workspace: &mut Workspace,
         view: Entity<V>,
         window: &mut Window,
@@ -244,6 +245,17 @@ pub mod test {
             },
             cx,
         );
+        cx.subscribe_in(
+            &view,
+            window,
+            |workspace, _, event: &SurfaceEvent, window, cx| match event {
+                SurfaceEvent::Show => {
+                    show_surface::<V>(workspace, true, window, cx);
+                }
+                SurfaceEvent::Close => close_surface::<V>(workspace, window, cx),
+            },
+        )
+        .detach();
         let focus_handle = view.focus_handle(cx);
         let name = SharedString::from(std::any::type_name::<V>());
         let item = cx.new(|_| CenterSurface {
@@ -254,7 +266,7 @@ pub mod test {
         let active_pane = workspace.active_pane().clone();
         let pane = workspace.split_pane_at_edge(crate::SplitDirection::Down, 0.3, window, cx);
         pane.update(cx, |pane, cx| {
-            pane.add_item(Box::new(item), true, false, None, window, cx);
+            pane.add_item(Box::new(item), false, false, None, window, cx);
             pane.set_dedicated(true, cx);
         });
         workspace.set_active_pane(&active_pane, window, cx);
