@@ -69,7 +69,7 @@ fn repo_info(visibility: &str) -> RepoInfo {
 }
 
 /// A private host whose every read answers well.
-fn healthy() -> Arc<FakeForge> {
+pub(crate) fn healthy() -> Arc<FakeForge> {
     let forge = FakeForge::new();
     forge.default_secret_names(Ok(ALL_SECRETS.iter().map(|s| s.to_string()).collect()));
     forge.default_repo_view(Ok(repo_info("private")));

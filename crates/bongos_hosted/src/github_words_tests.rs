@@ -30,6 +30,7 @@ fn loaded() -> Loaded {
         },
         current_hash: Box::new(|_, _| None),
         live: None,
+        limits: Default::default(),
     }
 }
 
@@ -171,7 +172,7 @@ fn requirements_json_lists_the_fixture_with_where_keys() {
         || Ok(loaded()),
         forge.as_ref(),
     )
-    .unwrap();
+    .unwrap_or_else(|refusal| refusal.message);
     let list: serde_json::Value = serde_json::from_str(&text).unwrap();
     let list = list.as_array().unwrap();
     assert!(!list.is_empty());
@@ -189,7 +190,7 @@ fn requirements_text_has_one_block_per_requirement() {
         || Ok(loaded()),
         forge.as_ref(),
     )
-    .unwrap();
+    .unwrap_or_else(|refusal| refusal.message);
     assert!(text.contains("    where: "));
     assert!(text.contains("AGENT_TOKEN"));
 }
@@ -462,4 +463,119 @@ fn status_is_unchanged_with_self_healing_off_or_no_ending() {
     loaded.hosted.self_healing.enabled = true;
     loaded.live = Some(LiveCounts::from_records(&planned, 0, &task_record("")));
     assert!(!status_text(&loaded, false).contains("ending:"));
+}
+
+fn private_host_loaded() -> Loaded {
+    let fixture = bongos_hosted_model::plan::fixtures::private_with_host();
+    Loaded {
+        enabled: true,
+        plan: fixture.build().unwrap(),
+        hosted: fixture.hosted,
+        options: PresenceOptions {
+            project_repository: RepoRef::parse("owner/hub"),
+            ..PresenceOptions::default()
+        },
+        current_hash: Box::new(|_, _| None),
+        live: None,
+        limits: Default::default(),
+    }
+}
+
+fn requirements_of(
+    loaded: Loaded,
+    forge: &FakeForge,
+    args: &[&str],
+) -> Result<String, crate::github_words::Refusal> {
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    answer("requirements", &args, false, || Ok(loaded), forge)
+}
+
+#[test]
+fn requirements_exit_zero_when_everything_checkable_is_present() {
+    let forge = crate::requirements_api_tests::healthy();
+    let text = requirements_of(private_host_loaded(), &forge, &[]).unwrap();
+    assert!(text.contains("Check by hand"), "{text}");
+}
+
+#[test]
+fn requirements_exit_one_with_the_report_when_one_is_missing() {
+    let forge = crate::requirements_api_tests::healthy();
+    forge.default_secret_names(Ok(vec!["PROJECT_TOKEN".to_string()]));
+    let refusal = requirements_of(private_host_loaded(), &forge, &[]).unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert!(refusal.report);
+    assert!(
+        refusal.message.contains("fail: missing"),
+        "{}",
+        refusal.message
+    );
+    assert!(
+        refusal.message.contains("Check by hand"),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn requirements_exit_one_when_a_read_stays_unknown_after_the_retries() {
+    let forge = crate::requirements_api_tests::healthy();
+    forge.default_repo_view(Err(bongos_forge::ForgeError::Offline));
+    let mut loaded = private_host_loaded();
+    // One attempt: the real clock must not pause between tries in a test.
+    loaded.limits = crate::requirements_api::ApiLimits {
+        attempts: 1,
+        timeout_seconds: 0,
+    };
+    let refusal = requirements_of(loaded, &forge, &[]).unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert!(refusal.report);
+    assert!(refusal.message.contains("unknown"), "{}", refusal.message);
+}
+
+#[test]
+fn requirements_json_keeps_its_keys_and_adds_by_hand() {
+    let forge = crate::requirements_api_tests::healthy();
+    let text = requirements_of(private_host_loaded(), &forge, &["--json"]).unwrap();
+    let items: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+    let plain: Vec<serde_json::Value> = serde_json::from_str(
+        &bongos_hosted_model::requirements::render_json(&requirements_list(
+            &private_host_loaded(),
+            &*crate::requirements_api_tests::healthy(),
+        )),
+    )
+    .unwrap();
+    assert_eq!(items.len(), plain.len());
+    for (item, old) in items.iter().zip(&plain) {
+        let mut without = item.clone();
+        let flag = without.as_object_mut().unwrap().remove("by_hand");
+        assert!(flag.is_some_and(|flag| flag.is_boolean()), "{item}");
+        let keys = |value: &serde_json::Value| -> Vec<String> {
+            value.as_object().unwrap().keys().cloned().collect()
+        };
+        assert_eq!(keys(&without), keys(old));
+        assert_eq!(without["kind"], old["kind"]);
+    }
+    assert!(items.iter().any(|item| item["by_hand"] == true));
+    assert!(items.iter().any(|item| item["by_hand"] == false));
+}
+
+#[test]
+fn requirements_hide_every_other_repository_with_a_workflow_host() {
+    let forge = crate::requirements_api_tests::healthy();
+    for args in [&[][..], &["--json"][..]] {
+        let text = requirements_of(private_host_loaded(), &forge, args).unwrap();
+        assert!(!text.contains("owner/app"), "{text}");
+        assert!(!text.contains("owner/hub"), "{text}");
+        assert!(text.contains("<repository"), "{text}");
+        assert!(text.contains("owner/actions-host"), "{text}");
+    }
+}
+
+#[test]
+fn requirements_of_a_plan_without_a_hosted_kind_exit_zero() {
+    let mut loaded = loaded();
+    loaded.plan = Default::default();
+    let forge = FakeForge::new();
+    let text = requirements_of(loaded, &forge, &[]).unwrap();
+    assert!(text.contains("no hosted declaration"), "{text}");
 }

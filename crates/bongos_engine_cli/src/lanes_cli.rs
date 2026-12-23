@@ -1672,11 +1672,16 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                     );
                 }
             };
-            send(
+            // A reply that names an `exit` (a report that found something failing) ends with it.
+            let exit = std::cell::Cell::new(EXIT_DONE);
+            let mut outcome = send(
                 env,
                 &writer,
                 json!({ "extension": { "namespace": namespace, "payload": payload } }),
                 |reply| {
+                    if let Some(code) = reply.get("exit").and_then(Value::as_i64) {
+                        exit.set(code as i32);
+                    }
                     match doc {
                     Some(doc) => render_document(doc, reply.get(doc.key()), as_json),
                     // `wait explain --json` prints the structured answer the writer sends.
@@ -1689,7 +1694,11 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                     None => message_of(&reply),
                 }
                 },
-            )
+            );
+            if outcome.code == EXIT_DONE {
+                outcome.code = exit.get();
+            }
+            outcome
         }
         Command::Read(args) => read_outcome(env, project, &args),
         Command::CancelRun(run) => match writer {
