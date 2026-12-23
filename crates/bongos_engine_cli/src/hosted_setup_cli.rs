@@ -16,16 +16,17 @@
 //! Every line printed is scrubbed of the values of the token variables, on top of the read
 //! mode's own scrub. Exit codes: 0 done and every checkable requirement passes; 1 refused, a step
 //! failed or a checkable requirement fails (the report printed first); 2 usage or project not
-//! found; 3 the read mode did not start (nothing written); 5 ([`super::EXIT_PENDING`]) nothing failed but a
+//! found; 3 the read mode or the proof's process did not start (nothing written); 5 ([`super::EXIT_PENDING`]) nothing failed but a
 //! step is pending (a pull request to merge, a verify to answer).
 
+use bongos_approvals_model::{inside_job_text, job_run};
 use bongos_hosted::scrub::Scrub;
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
 use serde_json::Value;
 
 use super::{
     EXIT_DONE, EXIT_HOST_START, EXIT_PROTOCOL, EXIT_REFUSED, Env, GithubWord, OnOff, Outcome,
-    ProjectRef, ReadOutput, line,
+    ProjectRef, ProofFailure, ReadOutput, line,
 };
 
 /// The refusal while `github_lanes.setup.headless` is off.
@@ -268,6 +269,11 @@ fn flow(
     printed: Printed,
 ) -> Result<Outcome, Outcome> {
     let verb = request.verb;
+    // A job is never the person: refused before the plan, the listing or the question, even for
+    // `--dry-run`. The proof's own process checks again.
+    if let Some(run) = job_run(&|name| env.var(name)) {
+        return Err(printed.end(EXIT_REFUSED, &inside_job_text(&run)));
+    }
     let (planned, mut printed) = ran(
         env.read_mode(project, &request.mode_args("plan")),
         verb,
@@ -301,7 +307,15 @@ fn flow(
     // `--yes` skips only the question: the proof is always acquired.
     let proof = match env.person_proof(project, &plan) {
         Ok(proof) => proof,
-        Err(refusal) => return Err(printed.end(EXIT_REFUSED, &refusal)),
+        Err(ProofFailure::Refused(refusal)) => return Err(printed.end(EXIT_REFUSED, &refusal)),
+        Err(ProofFailure::NotStarted(text)) => {
+            return Err(printed.end(
+                EXIT_HOST_START,
+                &format!(
+                    "github {verb}: the proof's process did not start, so nothing was written: {text}"
+                ),
+            ));
+        }
     };
     printed.say(&proof.mode);
     printed.flush(env);

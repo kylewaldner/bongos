@@ -786,9 +786,6 @@ fn hosted_setup_mode(
         let line = last_verify_line(record.as_deref(), &current);
         let mut output = output;
         attach_verify_line(&mut output, &line);
-        // What a person's command acquires the proof under; outside the statement too.
-        output.document[crate::person::PERSON_KEY] =
-            crate::person::person_context(&repo, &input.options.definitions_commit).await;
         Ok(output.render())
     })
 }

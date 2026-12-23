@@ -653,6 +653,15 @@ pub struct PersonProof {
     pub mode: String,
 }
 
+/// Why a person's command has no proof of a person.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProofFailure {
+    /// The proof's process answered with a refusal, with its text.
+    Refused(String),
+    /// The proof's process did not start, with why.
+    NotStarted(String),
+}
+
 /// Everything the commands need from the machine.
 pub trait Env {
     /// `lanes.enabled` of the user settings.
@@ -743,10 +752,16 @@ pub trait Env {
     }
     /// Acquires the proof of a person for the statement of `plan` (the document of a
     /// `hosted-setup` plan) in a person's command: this machine's keyring, or pairing at the
-    /// terminal. Writes nothing. The refusal's text on failure.
-    fn person_proof(&self, project: &ProjectRef, plan: &Value) -> Result<PersonProof, String> {
+    /// terminal. Writes nothing.
+    fn person_proof(
+        &self,
+        project: &ProjectRef,
+        plan: &Value,
+    ) -> Result<PersonProof, ProofFailure> {
         let _ = (project, plan);
-        Err("Refused: no proof of a person (this program cannot acquire one).".to_string())
+        Err(ProofFailure::Refused(
+            "Refused: no proof of a person (this program cannot acquire one).".to_string(),
+        ))
     }
     /// Prints `text` on standard output now, before the command ends; whether it did. What it did
     /// not print stays in the command's [`Outcome`].
@@ -2307,7 +2322,8 @@ pub(crate) mod real {
 
     use super::{
         ANSWER_TIMEOUT, CheckoutInfo, Env, GITHUB_LANES_DEFAULT, MOVING_REFUSAL, PersonProof,
-        ProjectRef, ReadOutput, RequestError, Session, StartFailure, WriterInfo, answer_timeout,
+        ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure, WriterInfo,
+        answer_timeout,
     };
 
     const DEFAULT_START_TIMEOUT: Duration = Duration::from_secs(15);
@@ -2666,7 +2682,11 @@ pub(crate) mod real {
         // The person's terminal stays the child's standard input and error: pairing reads and
         // prints there. Its standard output is the answer.
         #[allow(clippy::disallowed_methods)]
-        fn person_proof(&self, _project: &ProjectRef, plan: &Value) -> Result<PersonProof, String> {
+        fn person_proof(
+            &self,
+            _project: &ProjectRef,
+            plan: &Value,
+        ) -> Result<PersonProof, ProofFailure> {
             let output = std::process::Command::new(&self.program)
                 .arg("--person-proof")
                 .arg(plan.to_string())
@@ -2674,19 +2694,26 @@ pub(crate) mod real {
                 .stderr(Stdio::inherit())
                 .stdout(Stdio::piped())
                 .output()
-                .map_err(|error| format!("running {}: {error}", self.program.display()))?;
+                .map_err(|error| {
+                    ProofFailure::NotStarted(format!("running {}: {error}", self.program.display()))
+                })?;
             let answer: Value = serde_json::from_slice(&output.stdout).map_err(|_| {
-                "Refused: no proof of a person (the proof's process gave no answer).".to_string()
+                ProofFailure::Refused(
+                    "Refused: no proof of a person (the proof's process gave no answer)."
+                        .to_string(),
+                )
             })?;
             match (answer["line"].as_str(), answer["mode"].as_str()) {
                 (Some(line), Some(mode)) if output.status.success() => Ok(PersonProof {
                     line: line.to_string(),
                     mode: mode.to_string(),
                 }),
-                _ => Err(answer["refused"]
-                    .as_str()
-                    .unwrap_or("Refused: no proof of a person.")
-                    .to_string()),
+                _ => Err(ProofFailure::Refused(
+                    answer["refused"]
+                        .as_str()
+                        .unwrap_or("Refused: no proof of a person.")
+                        .to_string(),
+                )),
             }
         }
     }
