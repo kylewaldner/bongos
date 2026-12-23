@@ -54,9 +54,9 @@ use anyhow::{Context as _, Result, anyhow};
 use bongos_lanes_model::group_jobs::GroupSlot;
 use bongos_lanes_model::rank::rank_key;
 use bongos_lanes_model::{
-    AssignedWork, Assignment, BehindFact, BusyUnit, Chains, GROUP_JOB_KIND, GroupChild, GroupJob, GroupWait,
-    GroupWaitReason, GroupWorkflows, JobRecord, LaneId, LaneTable, LanesState, PickGraph,
-    PickGroup, PickOptions, RunSubject, TaskId, short_run,
+    AssignedWork, Assignment, BehindFact, BusyUnit, Chains, GROUP_JOB_KIND, GroupChild, GroupJob,
+    GroupWait, GroupWaitReason, GroupWorkflows, JobRecord, LaneId, LaneTable, LanesState,
+    PickGraph, PickGroup, PickOptions, RunSubject, TaskId, short_run,
 };
 use bongos_project_repo::{SharedState, SharedWrites, StateRead, StateTx, StateWriter};
 use bongos_project_repo_model::authority::RecordKey;
@@ -961,7 +961,10 @@ impl GroupJobs {
                 if let Some((_, branches)) = due.get_mut(&found.path) {
                     branches.insert(branch);
                 } else if state.behind.take_due(&found.path, now, interval) {
-                    due.insert(found.path.clone(), (found.clone(), BTreeSet::from([branch])));
+                    due.insert(
+                        found.path.clone(),
+                        (found.clone(), BTreeSet::from([branch])),
+                    );
                 }
             }
         }

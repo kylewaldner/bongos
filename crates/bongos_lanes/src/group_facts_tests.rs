@@ -70,12 +70,21 @@ async fn a_repository_is_fetched_once_per_interval_for_all_of_its_groups(cx: &mu
     set_count(&groups, "/repo", "one", 4);
     let jobs = GroupJobs::new(groups.clone());
 
-    assert!(refresh(&jobs, cx).await, "the first counts change the cache");
+    assert!(
+        refresh(&jobs, cx).await,
+        "the first counts change the cache"
+    );
     assert_eq!(fetches(&groups), [PathBuf::from("/repo")]);
     assert_eq!(groups.counted.lock().unwrap().len(), 2);
     let path = PathBuf::from("/repo");
-    assert_eq!(jobs.behind_fact(&path, "one").map(|fact| fact.count), Some(4));
-    assert_eq!(jobs.behind_fact(&path, "two").map(|fact| fact.count), Some(0));
+    assert_eq!(
+        jobs.behind_fact(&path, "one").map(|fact| fact.count),
+        Some(4)
+    );
+    assert_eq!(
+        jobs.behind_fact(&path, "two").map(|fact| fact.count),
+        Some(0)
+    );
 
     assert!(!refresh(&jobs, cx).await);
     cx.executor()
@@ -88,7 +97,10 @@ async fn a_repository_is_fetched_once_per_interval_for_all_of_its_groups(cx: &mu
     assert!(refresh(&jobs, cx).await);
     assert_eq!(fetches(&groups).len(), 2, "one fetch for both groups");
     assert_eq!(groups.counted.lock().unwrap().len(), 4);
-    assert_eq!(jobs.behind_fact(&path, "one").map(|fact| fact.count), Some(5));
+    assert_eq!(
+        jobs.behind_fact(&path, "one").map(|fact| fact.count),
+        Some(5)
+    );
 }
 
 // Two repositories are each fetched once, and the interval is kept per repository.
@@ -123,7 +135,11 @@ async fn each_repository_is_fetched_once_on_its_own_interval(cx: &mut TestAppCon
     refresh(&jobs, cx).await;
     assert_eq!(
         fetches(&groups),
-        [PathBuf::from("/a"), PathBuf::from("/b"), PathBuf::from("/a")]
+        [
+            PathBuf::from("/a"),
+            PathBuf::from("/b"),
+            PathBuf::from("/a")
+        ]
     );
 }
 
@@ -147,10 +163,18 @@ async fn a_failed_fetch_or_count_keeps_the_last_fact(cx: &mut TestAppContext) {
     cx.executor().advance_clock(INTERVAL);
     assert!(!refresh(&jobs, cx).await);
     assert_eq!(fetches(&groups).len(), 2);
-    assert_eq!(groups.counted.lock().unwrap().len(), 1, "no count after a failed fetch");
+    assert_eq!(
+        groups.counted.lock().unwrap().len(),
+        1,
+        "no count after a failed fetch"
+    );
     assert_eq!(jobs.behind_fact(&path, "one"), Some(first.clone()));
     assert!(!refresh(&jobs, cx).await);
-    assert_eq!(fetches(&groups).len(), 2, "a failing repository waits its interval");
+    assert_eq!(
+        fetches(&groups).len(),
+        2,
+        "a failing repository waits its interval"
+    );
 
     groups.fail_fetch.store(false, Ordering::SeqCst);
     groups.fail_count.store(true, Ordering::SeqCst);
@@ -195,12 +219,9 @@ async fn a_threshold_update_is_offered_once_the_count_reaches_the_threshold(
     let harness = local(&groups, PROJECT, group_graph(&[]), 1);
     register(&groups, cx);
 
-    let started = crate::dispatcher_tests::start(
-        &harness,
-        crate::dispatcher_tests::start_request(),
-        cx,
-    )
-    .await;
+    let started =
+        crate::dispatcher_tests::start(&harness, crate::dispatcher_tests::start_request(), cx)
+            .await;
     cx.run_until_parked();
     assert!(started_workflows(&harness).is_empty(), "2 is under 3");
     assert_eq!(fetches(&groups).len(), 1);
@@ -208,8 +229,15 @@ async fn a_threshold_update_is_offered_once_the_count_reaches_the_threshold(
     set_count(&groups, "/repo", BRANCH, 3);
     pick_now(&started, cx);
     pick_now(&started, cx);
-    assert!(started_workflows(&harness).is_empty(), "the cache still says 2");
-    assert_eq!(fetches(&groups).len(), 1, "no pass or pick fetches before the interval");
+    assert!(
+        started_workflows(&harness).is_empty(),
+        "the cache still says 2"
+    );
+    assert_eq!(
+        fetches(&groups).len(),
+        1,
+        "no pass or pick fetches before the interval"
+    );
 
     cx.executor().advance_clock(INTERVAL);
     pick_now(&started, cx);
