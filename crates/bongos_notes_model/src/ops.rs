@@ -146,6 +146,18 @@ pub fn taken_note_names(dir: &Path) -> io::Result<Vec<String>> {
 /// SHA-256 digest (a mismatch removes it), and given the source's modified time. Sidecars are
 /// not copied.
 pub fn copy_note_as(src_dir: &Path, rel: &str, dst_dir: &Path, name: &str) -> io::Result<PathBuf> {
+    copy_note_as_with(src_dir, rel, dst_dir, name, &|path| fs::read(path))
+}
+
+/// [`copy_note_as`] with the read-back of the copy, which its digest is checked on, given by the
+/// caller.
+pub fn copy_note_as_with(
+    src_dir: &Path,
+    rel: &str,
+    dst_dir: &Path,
+    name: &str,
+    readback: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+) -> io::Result<PathBuf> {
     let source = note_path(&src_dir.join(NOTES_DIR), rel)?;
     check_note_name(name)?;
     let suffix = if file_name_of(&source)?.ends_with(LINK_SUFFIX) {
@@ -160,8 +172,8 @@ pub fn copy_note_as(src_dir: &Path, rel: &str, dst_dir: &Path, name: &str) -> io
     check_name_free(&notes, name)?;
     let target = notes.join(format!("{name}{suffix}"));
     publish_new(&target, &bytes)?;
-    let finished = verify_copy(&target, &digest(&bytes), &|path| fs::read(path))
-        .and_then(|()| set_modified(&target, mtime));
+    let finished =
+        verify_copy(&target, &digest(&bytes), readback).and_then(|()| set_modified(&target, mtime));
     if let Err(error) = finished {
         fs::remove_file(&target).ok();
         return Err(error);
@@ -383,6 +395,7 @@ pub fn move_note_with(
         &target,
         &target_name,
         rename,
+        &|path| fs::read(path),
     )
 }
 
@@ -429,6 +442,21 @@ pub fn move_note_as_with(
     target_name: &str,
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<PathBuf> {
+    move_note_as_checked_with(src_dir, rel, dst_dir, target_name, rename, &|path| {
+        fs::read(path)
+    })
+}
+
+/// [`move_note_as_with`] with the read-back of a cross-device copy of the note, which its digest
+/// is checked on before the source is removed, given by the caller too.
+pub fn move_note_as_checked_with(
+    src_dir: &Path,
+    rel: &str,
+    dst_dir: &Path,
+    target_name: &str,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    readback: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+) -> io::Result<PathBuf> {
     let source = note_path(&src_dir.join(NOTES_DIR), rel)?;
     let name = file_name_of(&source)?;
     check_new_name(&name, target_name)?;
@@ -452,11 +480,12 @@ pub fn move_note_as_with(
         &target,
         target_name,
         rename,
+        readback,
     )
 }
 
-/// Moves `source` onto the reserved `target`, carries its sidecars, then clears the source's
-/// default when it was the moved note.
+/// Moves `source` onto the reserved `target` (a cross-device copy read back with `readback`),
+/// carries its sidecars, then clears the source's default when it was the moved note.
 fn finish_move(
     src_dir: &Path,
     source: &Path,
@@ -465,8 +494,9 @@ fn finish_move(
     target: &Path,
     target_name: &str,
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    readback: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
 ) -> io::Result<PathBuf> {
-    move_reserved(source, target, rename)?;
+    move_reserved_with(source, target, rename, readback)?;
     let folder = parent_of(target)?;
     let sidecar_error = carry_sidecars(sidecars, folder, target_name, rename);
     if was_default {

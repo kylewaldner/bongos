@@ -3333,6 +3333,7 @@ dependencies = [
  "bongos_notes_model",
  "bongos_save_flow_model",
  "bongos_scratch",
+ "bongos_scratch_model",
  "bongos_work",
  "chrono",
  "command_palette_hooks",

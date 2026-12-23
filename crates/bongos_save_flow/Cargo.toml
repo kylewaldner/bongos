@@ -15,11 +15,13 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 bongos_buffers.workspace = true
+bongos_emacs.workspace = true
 bongos_minibuffer.workspace = true
 bongos_notes.workspace = true
 bongos_notes_model.workspace = true
 bongos_save_flow_model.workspace = true
 bongos_scratch.workspace = true
+bongos_scratch_model.workspace = true
 bongos_work.workspace = true
 command_palette_hooks.workspace = true
 editor.workspace = true
@@ -33,7 +35,6 @@ text.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
-bongos_emacs.workspace = true
 bongos_work = { workspace = true, features = ["test-support"] }
 chrono.workspace = true
 command_palette_hooks.workspace = true

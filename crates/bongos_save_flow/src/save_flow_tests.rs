@@ -67,6 +67,8 @@ struct Options {
     blocked_scratch_store: bool,
     /// `scratch_buffers.save_flow` is on.
     save_flow: bool,
+    /// A second project `Payroll`, without a notes folder.
+    second_project: bool,
 }
 
 struct Env {
@@ -109,6 +111,18 @@ async fn setup(cx: &mut TestAppContext, options: Options) -> Env {
         write_file(
             &project_dir.join(layout::NOTES_DIR).join("todo.md"),
             "todo\n",
+        );
+    }
+    if options.second_project {
+        let project_dir = layout::project_dir(&work_root, "payroll");
+        write_file(
+            &layout::project_file(&project_dir),
+            "schema = 1\ntitle = \"Payroll\"\n",
+        );
+        write_file(
+            &layout::task_file(&project_dir),
+            "schema = 1\nid = \"g2\"\ngoal = \"Payroll\"\nkind = \"pr-ship\"\n\
+             status = \"open\"\ncreated = 2020-01-01T10:00:00Z\n",
         );
     }
     let scratch_root = if options.blocked_scratch_store {
@@ -1395,3 +1409,6 @@ async fn a_dropped_save_makes_its_editors_writable_again(cx: &mut TestAppContext
 
 #[path = "hook_tests.rs"]
 mod hook_tests;
+
+#[path = "project_note_move_tests.rs"]
+mod project_note_move_tests;
