@@ -8,9 +8,22 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
-use bongos_project_repo::Git;
+use bongos_project_repo::{
+    AuthoritySystem, EngineEnvironment, FetchedMain, Fresh, Git, HandoffSide, LandingRoute,
+    LedgerAppend, LocalAuthority, Location, MAIN_BRANCH, Missing, ProjectRepo, RecordWrite,
+    RefreshReport, RemoteLanding, RemoteLock, RemoteMain, SharedLocks, SharedState, SharedWrites,
+    StateApplyHooks, StateError, StateHandle, StateStore, Swapped, Versioned,
+};
+use bongos_project_repo_model::TaskStateRecord;
+use bongos_project_repo_model::authority::{
+    AuthorityRecord, EngineId, Provenance, RecordKey, RetryPolicy,
+};
+use bongos_project_repo_model::checks::LiveSource;
+use bongos_work::group_store::{GroupStore, group_record_key, record_body};
 use bongos_work::pr_watch::{Verdict, record};
 use bongos_work_model::fixtures::{ctx, file_mut, find, group, id_of, leaf, pr_ship, tree, update};
+use bongos_work_model::groups::{self, GroupRecord};
+use bongos_work_model::groups::{GroupRunId, Phase};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{
     Extra, GroupBranch, Landed, ResultKind, ResultState, Status, TaskFile, TaskResult,
@@ -21,7 +34,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::builtin_group_guard::{
-    GroupGuardNode, GroupSteps, GuardStep, NO_LANDED_STEPS, group_steps, refusal,
+    GroupGuardNode, GroupRead, GroupSteps, GuardStep, NO_LANDED_STEPS, group_steps, project_steps,
+    refusal,
 };
 use crate::builtin_nodes::{BuiltinNode, BuiltinStart};
 use crate::runtime::{RunBinding, RunSetup, TaskSource};
@@ -217,10 +231,25 @@ fn group_file() -> TaskFile {
     file
 }
 
+/// The group's finish running as this run.
+fn running() -> Phase {
+    Phase::Running {
+        run: GroupRunId(RUN.to_string()),
+    }
+}
+
 fn steps_of(tree: WorkTree) -> GroupSteps {
+    read_of(tree, running())
+}
+
+/// The steps of `tree` with the group's finish at `finish`.
+fn read_of(tree: WorkTree, finish: Phase) -> GroupSteps {
     Arc::new(move |_: &RunBinding| {
         let id = id_of(&tree, "group");
-        group_steps(&tree, &id)
+        Ok(GroupRead {
+            finish: finish.clone(),
+            steps: group_steps(&tree, &id)?,
+        })
     })
 }
 
@@ -425,4 +454,369 @@ fn the_refusal_reads_only_what_landed_and_never_passes_a_text_that_is_no_commit(
     assert_eq!(find(&tree, "a").slug, "a");
     let failure = failed(world.guard(steps_of(tree)));
     assert_eq!(failure.detail, format!("a is not in {GROUP}"));
+}
+
+#[test]
+fn a_run_that_is_not_the_groups_running_finish_fails_the_guard() {
+    let world = World::new();
+    let a = world.land("a.txt");
+    let other = Phase::Running {
+        run: GroupRunId("another-run".to_string()),
+    };
+    for finish in [
+        Phase::NotRun,
+        other,
+        Phase::Done { created: 0 },
+        Phase::Failed {
+            reason: "red".to_string(),
+            fix: None,
+        },
+    ] {
+        let tree = group_tree(vec![landed_leaf("a", &a)]);
+        let failure = failed(world.guard(read_of(tree, finish.clone())));
+        assert_eq!(
+            failure.reason,
+            FailureReason::ClaimNotVerified,
+            "{finish:?}"
+        );
+    }
+    let tree = group_tree(vec![landed_leaf("a", &a)]);
+    world
+        .guard(read_of(tree, running()))
+        .expect("the run the record names passes");
+}
+
+// The production read ([`project_steps`]) over a project repository whose `main` holds the group
+// with its step `a`, and whose remote main (fetched fresh) holds a step `b` as well.
+
+const DEFINED_AT: &str = "created = 2026-01-01T10:00:00Z\n";
+
+fn task_toml(id: &str) -> String {
+    format!("schema = 1\nid = \"{id}\"\ngoal = \"{id}\"\nkind = \"other\"\n{DEFINED_AT}")
+}
+
+/// Writes `files` under `definitions/` in `repository` and commits them; the commit.
+fn commit_definitions(repository: &Path, files: &[(&str, String)]) -> String {
+    for (path, text) in files {
+        let path = repository.join("definitions").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    git(repository, &["add", "-A"]);
+    git(repository, &["commit", "-q", "-m", "definitions"]);
+    git(repository, &["rev-parse", "HEAD"])
+}
+
+struct Project {
+    repo: ProjectRepo,
+    /// The remote main as a fresh fetch finds it: `main` with the step `b` added.
+    fresh: String,
+}
+
+/// The project of `world`: step `a` landed at `a` in this machine's state, the group's finish
+/// running as this run in its local record.
+fn project(world: &World, a: &str) -> Project {
+    let folder = world.base.join("project");
+    let location = Location {
+        id: "project-1".to_string(),
+        folder: folder.clone(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        state: folder.join("state"),
+        files: folder.join("files"),
+        remote: None,
+        converted_from: None,
+    };
+    for dir in [&location.repository, &location.state, &location.files] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let repository = location.repository.clone();
+    git(&repository, &["init", "-q", "-b", MAIN_BRANCH]);
+    commit_definitions(
+        &repository,
+        &[
+            (
+                "project.toml",
+                "schema = 1\nid = \"project-1\"\ntitle = \"P\"\n".to_string(),
+            ),
+            ("task.toml", task_toml("top")),
+            ("tasks/group/task.toml", task_toml("group")),
+            ("tasks/group/tasks/a/task.toml", task_toml("a")),
+        ],
+    );
+    git(&repository, &["checkout", "-q", "-b", "fresh"]);
+    let fresh = commit_definitions(
+        &repository,
+        &[("tasks/group/tasks/b/task.toml", task_toml("b"))],
+    );
+    git(&repository, &["checkout", "-q", MAIN_BRANCH]);
+    let writer =
+        Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
+    let mut result = TaskResult {
+        kind: ResultKind::Branch,
+        url: None,
+        state: Some(ResultState::Merged),
+        urls: Vec::new(),
+        extra: Extra::new(),
+    };
+    result.set_landed(Some(Landed {
+        into: GROUP.to_string(),
+        commit: a.to_string(),
+        at: ctx().at,
+    }));
+    let record = TaskStateRecord {
+        status: Status::Done,
+        result: Some(result),
+        ..TaskStateRecord::default()
+    };
+    writer
+        .transact(|tx| tx.set_task("a", record.clone()))
+        .unwrap();
+    let started =
+        futures::executor::block_on(GroupStore::local(writer.clone()).apply("group", |record| {
+            groups::finish_started(record, GroupRunId(RUN.to_string()))
+        }))
+        .unwrap();
+    assert!(started.is_ok(), "{started:?}");
+    let repo =
+        ProjectRepo::new(location, Git::at("git".into())).with_state(StateHandle::Writer(writer));
+    Project { repo, fresh }
+}
+
+fn production(repo: &ProjectRepo) -> GroupSteps {
+    let repo = repo.clone();
+    project_steps(Arc::new(move |_: &RunBinding| Ok(repo.clone())))
+}
+
+/// The remote's records: `None` when the remote does not answer.
+struct Records(Option<GroupRecord>);
+
+impl SharedState for Records {
+    fn read_fresh(&self, keys: &[RecordKey]) -> gpui::Task<anyhow::Result<Fresh>> {
+        let Some(record) = &self.0 else {
+            return gpui::Task::ready(Err(anyhow::anyhow!("the remote did not answer")));
+        };
+        let body = record_body(record).unwrap();
+        let records = keys
+            .iter()
+            .filter(|key| **key == group_record_key("group").unwrap())
+            .map(|key| {
+                let versioned = Versioned {
+                    version: "v1".to_string(),
+                    body: body.clone(),
+                };
+                (key.clone(), versioned)
+            })
+            .collect();
+        gpui::Task::ready(Ok(Fresh { records }))
+    }
+
+    fn swap(&self, _writes: Vec<RecordWrite>) -> gpui::Task<Result<Swapped, StateError>> {
+        gpui::Task::ready(Err(StateError::Denied(
+            "the guard writes nothing".to_string(),
+        )))
+    }
+
+    fn append(&self, _append: LedgerAppend) -> gpui::Task<Result<(), StateError>> {
+        gpui::Task::ready(Err(StateError::Denied(
+            "the guard writes nothing".to_string(),
+        )))
+    }
+}
+
+struct NoLive;
+
+impl LiveSource for NoLive {
+    fn name(&self) -> &str {
+        "none"
+    }
+
+    fn started(&self, _task_id: &str) -> bool {
+        false
+    }
+}
+
+/// The remote main a fetch finds: `None` when the fetch fails.
+struct FreshMain(Option<String>);
+
+impl RemoteLanding for FreshMain {
+    fn lock(
+        &self,
+        _main: &RemoteMain,
+        _limit: std::time::Duration,
+    ) -> gpui::Task<Result<RemoteLock, StateError>> {
+        gpui::Task::ready(Err(StateError::Denied(
+            "the guard lands nothing".to_string(),
+        )))
+    }
+
+    fn fetch(&self, _main: &RemoteMain) -> gpui::Task<Result<FetchedMain, StateError>> {
+        gpui::Task::ready(match &self.0 {
+            Some(main) => Ok(FetchedMain {
+                main: Some(main.clone()),
+                live: Arc::new(NoLive),
+            }),
+            None => Err(StateError::RemoteUnreachable("offline".to_string())),
+        })
+    }
+
+    fn push(
+        &self,
+        _main: &RemoteMain,
+        _commit: &str,
+        _expected: Option<&str>,
+    ) -> gpui::Task<Result<(), StateError>> {
+        gpui::Task::ready(Err(StateError::Denied(
+            "the guard lands nothing".to_string(),
+        )))
+    }
+
+    fn retry(&self) -> RetryPolicy {
+        RetryPolicy::default()
+    }
+
+    fn pause(&self, _retries: u32) -> gpui::Task<()> {
+        gpui::Task::ready(())
+    }
+}
+
+/// A remote authority: its shared state [`Records`], its main [`FreshMain`], the rest the local
+/// system's.
+struct Remote {
+    local: LocalAuthority,
+    records: Arc<Records>,
+    main: Arc<FreshMain>,
+}
+
+impl Remote {
+    fn open(repo: &ProjectRepo, record: Option<GroupRecord>, main: Option<String>) {
+        repo.use_authority(Arc::new(Remote {
+            local: LocalAuthority::new(EngineId::new("laptop").unwrap(), Default::default()),
+            records: Arc::new(Records(record)),
+            main: Arc::new(FreshMain(main)),
+        }));
+    }
+}
+
+impl AuthoritySystem for Remote {
+    fn engine_id(&self) -> &EngineId {
+        self.local.engine_id()
+    }
+
+    fn record(&self) -> &AuthorityRecord {
+        self.local.record()
+    }
+
+    fn sentence(&self) -> String {
+        "kept on a remote".to_string()
+    }
+
+    fn shared(&self) -> SharedWrites {
+        SharedWrites::Remote(self.records.clone())
+    }
+
+    fn landing(&self) -> LandingRoute {
+        LandingRoute::Remote(self.main.clone())
+    }
+
+    fn locks(&self) -> Option<Arc<dyn SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> Provenance {
+        self.local.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        false
+    }
+
+    fn readiness(&self, env: &EngineEnvironment) -> gpui::Task<Vec<Missing>> {
+        self.local.readiness(env)
+    }
+
+    fn refresh(&self) -> gpui::Task<anyhow::Result<RefreshReport>> {
+        self.local.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn HandoffSide> {
+        self.local.handoff()
+    }
+}
+
+fn running_record() -> GroupRecord {
+    GroupRecord {
+        finish: running(),
+        ..GroupRecord::default()
+    }
+}
+
+#[test]
+fn under_the_local_authority_the_group_is_read_from_this_machine() {
+    let world = World::new();
+    let a = world.land("a.txt");
+    let project = project(&world, &a);
+    let passed = world
+        .guard(production(&project.repo))
+        .expect("master's step landed in the group branch");
+    assert_eq!(passed["head"], a);
+}
+
+#[test]
+fn under_a_remote_authority_a_fresh_read_that_fails_fails_the_guard_and_never_reads_the_cache() {
+    let world = World::new();
+    let a = world.land("a.txt");
+    let project = project(&world, &a);
+    // The remote does not answer: this machine's record and main, which would pass, are not read.
+    Remote::open(&project.repo, None, Some(project.fresh.clone()));
+    let failure = failed(world.guard(production(&project.repo)));
+    assert_eq!(failure.reason, FailureReason::ServiceUnavailable);
+    assert!(
+        failure.detail.contains("did not answer"),
+        "{}",
+        failure.detail
+    );
+    // The remote main cannot be fetched.
+    let other = World::new();
+    let project_two = self::project(&other, &a);
+    Remote::open(&project_two.repo, Some(running_record()), None);
+    let failure = failed(world.guard(production(&project_two.repo)));
+    assert_eq!(failure.reason, FailureReason::ServiceUnavailable);
+    assert!(failure.detail.contains("remote main"), "{}", failure.detail);
+}
+
+#[test]
+fn under_a_remote_authority_a_step_on_the_fresh_main_absent_here_fails_the_guard() {
+    let world = World::new();
+    let a = world.land("a.txt");
+    let project = project(&world, &a);
+    Remote::open(
+        &project.repo,
+        Some(running_record()),
+        Some(project.fresh.clone()),
+    );
+    let failure = failed(world.guard(production(&project.repo)));
+    assert_eq!(failure.reason, FailureReason::UnfinishedWork);
+    assert_eq!(failure.detail, format!("b is not in {GROUP}"));
+}
+
+#[test]
+fn under_a_remote_authority_the_remote_record_decides_whose_finish_runs() {
+    let world = World::new();
+    let a = world.land("a.txt");
+    let project = project(&world, &a);
+    // Locally the finish runs as this run; the remote says another run took it.
+    let taken = GroupRecord {
+        finish: Phase::Running {
+            run: GroupRunId("another-run".to_string()),
+        },
+        ..GroupRecord::default()
+    };
+    let main = git(
+        &project.repo.location().repository,
+        &["rev-parse", MAIN_BRANCH],
+    );
+    Remote::open(&project.repo, Some(taken), Some(main));
+    let failure = failed(world.guard(production(&project.repo)));
+    assert_eq!(failure.reason, FailureReason::ClaimNotVerified);
 }
