@@ -6199,6 +6199,8 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             audio::init(cx);
             workspace::init(app_state.clone(), cx);
+            // The real app installs this through the buffers registry; closing a tab only hides it.
+            workspace::buffers::set_hide_hook(|_, _| true, cx);
             release_channel::init(Version::new(0, 0, 0), cx);
             command_palette::init(cx);
             editor::init(cx);
