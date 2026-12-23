@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_approvals.workspace = true
 bongos_approvals_model.workspace = true
 bongos_engine_host.workspace = true
 bongos_forge.workspace = true
@@ -23,12 +24,14 @@ bongos_lanes.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_work_model.workspace = true
+chrono.workspace = true
 gpui.workspace = true
+paths.workspace = true
 serde_json.workspace = true
 smol.workspace = true
 tempfile.workspace = true
+toml.workspace = true
 
 [dev-dependencies]
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
-toml.workspace = true
