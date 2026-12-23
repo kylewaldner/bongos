@@ -4,14 +4,17 @@
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use language::BufferSnapshot;
 use text::LineEnding;
 
 /// Writes a new project note `<dir>/notes/<name>.md` holding `text`, never over an existing file.
-pub(crate) type ProjectWriter = fn(&Path, &str, &str) -> io::Result<PathBuf>;
+pub(crate) type ProjectWriter =
+    Arc<dyn Fn(&Path, &str, &str) -> io::Result<PathBuf> + Send + Sync + 'static>;
 
-/// The project note write: publishes the note as a new file through the notes store.
+/// The project note write: publishes the note as a new file through the notes store, which makes
+/// the notes folder when it is missing (a quick project's first note).
 pub(crate) fn create_project_note(dir: &Path, name: &str, text: &str) -> io::Result<PathBuf> {
     bongos_notes_model::ops::create_named_note(dir, name, text, None)
 }
@@ -33,7 +36,7 @@ pub(crate) fn write_project_note(
     notes: &Path,
     name: &str,
     text: &str,
-    write: ProjectWriter,
+    write: &ProjectWriter,
 ) -> io::Result<PathBuf> {
     let path = notes.join(format!("{name}.md"));
     let existed = fs::symlink_metadata(&path).is_ok();
