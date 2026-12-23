@@ -1516,3 +1516,96 @@ fn job_without_a_firing_fires_nothing_and_a_failed_firing_still_runs_the_lane() 
     assert!(host.calls.contains(&"lanes start".to_string()));
     assert_no_task_text(&log);
 }
+
+/// What a group job's lane shows: the group branch, the group's workflows and a child goal. The
+/// job's log must hold none of it.
+const GROUP_BRANCH: &str = "group/zebra-harbor-migration";
+const GROUP_DESIGN_WORKFLOW: &str = "zebra-design-flow";
+const GROUP_FINISH_WORKFLOW: &str = "zebra-finish-flow";
+const CHILD_GOAL: &str = "Port the harbor ledger to the new schema";
+
+/// A status document whose lane `build-1` runs the design or finish job of a group with a group
+/// branch (`workflow` names the job's workflow), the way the host's status would show it.
+fn group_status(state: &str, run: Option<&str>, workflow: &str) -> Value {
+    let mut doc = status(state, run);
+    let lane = &mut doc["lanes"][0];
+    lane["reason"] = json!(format!("{workflow} on {GROUP_BRANCH}: {CHILD_GOAL}"));
+    lane["goal"] = json!(CHILD_GOAL);
+    lane["branch"] = json!(GROUP_BRANCH);
+    lane["workflow"] = json!(workflow);
+    lane["children"] = json!([{ "goal": CHILD_GOAL }]);
+    doc
+}
+
+fn assert_no_group_text(log: &[String]) {
+    assert_no_task_text(log);
+    for line in log {
+        for text in [
+            GROUP_BRANCH,
+            GROUP_DESIGN_WORKFLOW,
+            GROUP_FINISH_WORKFLOW,
+            CHILD_GOAL,
+        ] {
+            assert!(!line.contains(text), "group text in the job log: {line}");
+        }
+    }
+}
+
+/// A host whose lane runs the group job of `workflow` to its end, and whose answers carry the
+/// group's texts.
+fn group_host(workflow: &str) -> FakeHost {
+    FakeHost {
+        statuses: VecDeque::from([
+            Ok(group_status("running", Some("run-1"), workflow)),
+            Ok(group_status("running", Some("run-1"), workflow)),
+            Ok(group_status("idle", None, workflow)),
+        ]),
+        stopped_after_stop: Some(group_status("stopped", None, workflow)),
+        ..FakeHost::default()
+    }
+}
+
+#[test]
+fn job_group_design_and_finish_jobs_run_to_rest_with_ids_and_states_only() {
+    for workflow in [GROUP_DESIGN_WORKFLOW, GROUP_FINISH_WORKFLOW] {
+        let mut host = group_host(workflow);
+        let (code, log) = run(&mut host, &FakeClock::new());
+        assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+        assert_no_group_text(&log);
+        assert_eq!(
+            lane_states(&log),
+            ["working", "idle", "stopped"],
+            "{log:#?}"
+        );
+        assert!(
+            log.iter().all(|line| line.starts_with("github job: ")),
+            "{log:#?}"
+        );
+        assert!(
+            host.calls.contains(&"give-back end at rest".to_string()),
+            "{:?}",
+            host.calls
+        );
+    }
+}
+
+#[test]
+fn job_group_job_that_halts_and_one_cut_at_a_usage_limit_leak_no_group_text() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(group_status("halted", None, GROUP_FINISH_WORKFLOW))]),
+        ..FakeHost::default()
+    };
+    let (code, log) = run(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    assert_no_group_text(&log);
+
+    let mut limited = group_status("running", Some("run-1"), GROUP_DESIGN_WORKFLOW);
+    limited["lanes"][0][USAGE_LIMIT_KEY] = json!({ "until": 1_000_000 });
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(limited)]),
+        stopped_after_stop: Some(group_status("stopped", None, GROUP_DESIGN_WORKFLOW)),
+        ..FakeHost::default()
+    };
+    let (_, log) = run(&mut host, &FakeClock::new());
+    assert_no_group_text(&log);
+}
