@@ -8,9 +8,7 @@ use anyhow::Result;
 use bongos_work_engine::group_settings::TaskGroupsSettings;
 use bongos_work_model::commands::default_todos;
 use bongos_work_model::groups::{GroupJob, GroupRecord, Phase, Transition};
-use bongos_work_model::{
-    Extra, GroupBranch, Kind, LandingMode, Status, TaskFile, serialize_task,
-};
+use bongos_work_model::{Extra, GroupBranch, Kind, LandingMode, Status, TaskFile, serialize_task};
 use command_palette_hooks::CommandPaletteFilter;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -184,7 +182,10 @@ async fn own_phase(harness: &Harness, cx: &mut VisualTestContext) {
     let mut file = TaskFile::new("Phase", Kind::PrShip);
     file.id = "g2".to_string();
     file.group_branch = Some(Box::new(table("topic/phase")));
-    write(&layout::task_file(&harness.task_dir(&["phase"])), &toml_of(&file));
+    write(
+        &layout::task_file(&harness.task_dir(&["phase"])),
+        &toml_of(&file),
+    );
     wait_until(cx, "phase to own a branch", |cx| {
         harness.file(cx, &["phase"]).group_branch.is_some()
     })
@@ -199,7 +200,10 @@ async fn rewrite(
     text: String,
     done: impl Fn(&TaskFile) -> bool,
 ) {
-    write(&layout::task_file(&harness.task_dir(&["phase", child])), &text);
+    write(
+        &layout::task_file(&harness.task_dir(&["phase", child])),
+        &text,
+    );
     wait_until(cx, "the rewritten child", |cx| {
         done(&harness.file(cx, &["phase", child]))
     })
@@ -406,9 +410,13 @@ async fn ship_group_starts_the_finish_through_an_installed_starter(cx: &mut Test
     set_branches(cx, true);
     own_phase(&harness, cx).await;
     for (child, id) in [("alpha", "l2"), ("beta", "l3")] {
-        rewrite(&harness, cx, child, leaf_file(id, Status::Done, None), |file| {
-            file.status == Status::Done
-        })
+        rewrite(
+            &harness,
+            cx,
+            child,
+            leaf_file(id, Status::Done, None),
+            |file| file.status == Status::Done,
+        )
         .await;
     }
     harness
@@ -433,9 +441,13 @@ async fn ship_group_retakes_a_failed_finish_and_sets_the_request(cx: &mut TestAp
     set_branches(cx, true);
     own_phase(&harness, cx).await;
     for (child, id) in [("alpha", "l2"), ("beta", "l3")] {
-        rewrite(&harness, cx, child, leaf_file(id, Status::Done, None), |file| {
-            file.status == Status::Done
-        })
+        rewrite(
+            &harness,
+            cx,
+            child,
+            leaf_file(id, Status::Done, None),
+            |file| file.status == Status::Done,
+        )
         .await;
     }
     fakes.records.put(

@@ -34,8 +34,9 @@ use crate::task_at_point;
 use crate::{RepositorySource, WorkSettings, WorkStore, WriteError};
 use crate::{
     approval_key_commands, artifacts, authority_commands, backup_commands, convert_commands,
-    detail, filters, focus, group_branch_commands, landing_commands, links, modes, open, panel, projects, rebase,
-    repositories, restore_commands, structure, verify_commands, working_copy_commands, worktrees,
+    detail, filters, focus, group_branch_commands, landing_commands, links, modes, open, panel,
+    projects, rebase, repositories, restore_commands, structure, verify_commands,
+    working_copy_commands, worktrees,
 };
 
 /// The activity a task made with `task: new` goes under: it names no parent, and the Work view

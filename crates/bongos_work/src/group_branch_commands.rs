@@ -19,13 +19,13 @@ use bongos_work_engine::group_settings::TaskGroupsSettings;
 use bongos_work_engine::group_store::GroupStore;
 use bongos_work_model::commands as model;
 use bongos_work_model::groups::{
-    self, GroupJob, GroupRecord, Phase, ProjectGroupDefaults, Transition,
-    UpdateRequest, UserGroupDefaults,
+    self, GroupJob, GroupRecord, Phase, ProjectGroupDefaults, Transition, UpdateRequest,
+    UserGroupDefaults,
 };
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{Extra, GroupBranch, LandingMode, Status};
-use futures::future::BoxFuture;
 use futures::FutureExt as _;
+use futures::future::BoxFuture;
 use gpui::{App, AppContext as _, Context, Global, Window};
 use settings::Settings as _;
 use workspace::Workspace;
@@ -216,11 +216,7 @@ fn is_group_branch(task: &Task) -> bool {
     groups::is_branch_group(task)
 }
 
-fn say(
-    workspace: &gpui::WeakEntity<Workspace>,
-    message: String,
-    cx: &mut gpui::AsyncApp,
-) {
+fn say(workspace: &gpui::WeakEntity<Workspace>, message: String, cx: &mut gpui::AsyncApp) {
     workspace
         .update(cx, |workspace, cx| show_toast(workspace, message, cx))
         .ok();
@@ -325,7 +321,10 @@ fn ask_landing(
     if !is_valid_branch_name(&name) {
         return show_toast(workspace, format!("{name} is not a branch name"), cx);
     }
-    let selected = MODES.iter().position(|(_, mode)| *mode == default).unwrap_or(0);
+    let selected = MODES
+        .iter()
+        .position(|(_, mode)| *mode == default)
+        .unwrap_or(0);
     modals::pick(
         workspace,
         format!("How {name} lands (default {})", MODES[selected].0),
@@ -333,7 +332,14 @@ fn ask_landing(
         selected,
         Box::new(move |index, workspace, window, cx| {
             let landing = MODES[index].1;
-            check_name_then_write(id, name, (landing != default).then_some(landing), workspace, window, cx)
+            check_name_then_write(
+                id,
+                name,
+                (landing != default).then_some(landing),
+                workspace,
+                window,
+                cx,
+            )
         }),
         window,
         cx,

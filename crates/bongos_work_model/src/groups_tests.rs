@@ -524,4 +524,26 @@ mod record {
             })
         );
     }
+
+    #[test]
+    fn finish_requested_sets_the_request_unless_the_finish_started() {
+        let asked = finish_requested(&GroupRecord::default()).unwrap();
+        assert!(asked.finish_requested);
+        let done = GroupRecord {
+            finish: Phase::Done { created: 0 },
+            ..GroupRecord::default()
+        };
+        assert_eq!(
+            finish_requested(&done),
+            Err(GroupRefusal::AlreadyDone {
+                job: GroupJob::Finish
+            })
+        );
+        assert_eq!(
+            finish_requested(&failed(GroupJob::Finish, None)),
+            Err(GroupRefusal::StillFailed {
+                job: GroupJob::Finish
+            })
+        );
+    }
 }

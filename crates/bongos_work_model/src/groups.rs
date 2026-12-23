@@ -264,8 +264,16 @@ pub fn finish_requested(record: &GroupRecord) -> Transition {
                 run: run.clone(),
             });
         }
-        Phase::Done { .. } => return Err(GroupRefusal::AlreadyDone { job: GroupJob::Finish }),
-        Phase::Failed { .. } => return Err(GroupRefusal::StillFailed { job: GroupJob::Finish }),
+        Phase::Done { .. } => {
+            return Err(GroupRefusal::AlreadyDone {
+                job: GroupJob::Finish,
+            });
+        }
+        Phase::Failed { .. } => {
+            return Err(GroupRefusal::StillFailed {
+                job: GroupJob::Finish,
+            });
+        }
     }
     let mut next = record.clone();
     next.finish_requested = true;
