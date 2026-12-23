@@ -863,6 +863,7 @@ fn list_spec(text: &str) -> Result<FanSpec, String> {
         &state,
         &NodeKey::new("split", 1),
         &list_keys(),
+        false,
     )
 }
 
@@ -959,9 +960,287 @@ fn a_per_item_fan_spec_repeats_its_node_per_key() {
         &state,
         &NodeKey::new("split", 1),
         &keys(),
+        false,
     )
     .unwrap();
     assert_eq!(spec.node, "each");
     assert_eq!(spec.nodes, vec!["each", "each", "each"]);
     assert_eq!(spec.keys, keys());
+}
+
+/// [`SPREAD`] with `each` a program node that reads nothing through templates.
+fn program_spread() -> String {
+    let text = SPREAD.replace(
+        "[nodes.each]\nkind = \"agent\"\n",
+        "[nodes.each]\nkind = \"program\"\nscript = \"each.py\"\n",
+    );
+    assert_ne!(text, SPREAD);
+    text
+}
+
+fn node_finished(key: NodeKey, result: Value) -> Event {
+    Event::NodeFinished {
+        key,
+        try_number: 1,
+        result: Some(result),
+        failure: None,
+        cost_usd: 0.25,
+        turns: None,
+        elapsed_ms: 0,
+        session_id: None,
+        confinement_refusals: Vec::new(),
+        tokens: None,
+        stop: Default::default(),
+    }
+}
+
+/// A run where `triage` finished twice at the root, `split` spread three items and was kept, a
+/// node in a sibling branch finished and so did the first branch of the fan.
+fn frozen_state() -> bongos_workflow_model::RunState {
+    replay(&[
+        Event::Created,
+        node_finished(NodeKey::new("triage", 1), json!({ "mode": "first" })),
+        node_finished(NodeKey::new("triage", 2), json!({ "mode": "second" })),
+        node_finished(
+            NodeKey::new("side", 1).in_branch("other", 0),
+            json!({ "x": 1 }),
+        ),
+        node_finished(
+            NodeKey::new("split", 1),
+            json!({ "items": ["a", "b", "c"] }),
+        ),
+        Event::FanKept {
+            fan: NodeKey::new("split", 1),
+            reason: "no runner is free".to_string(),
+        },
+        node_finished(each(0), json!({ "status": "ok" })),
+    ])
+}
+
+fn frozen_inputs() -> Vec<bongos_workflow_model::inputs::Input> {
+    use bongos_workflow_model::inputs::{Input, InputValue};
+    vec![
+        Input {
+            name: "goal".to_string(),
+            value: Some(InputValue::Text("Ship it".to_string())),
+            source: "task.goal".to_string(),
+            missing: false,
+        },
+        Input {
+            name: "pr".to_string(),
+            value: None,
+            source: "task.pr".to_string(),
+            missing: false,
+        },
+    ]
+}
+
+fn frozen_binding(root: &Path) -> crate::runtime::RunBinding {
+    let mut binding = crate::dispatch_tests::binding(root, "spread");
+    binding.checkout.branch = Some("feature/parser".to_string());
+    binding.inputs = frozen_inputs();
+    binding
+}
+
+fn branch_paths() -> bongos_workflow_model::state_doc::Paths {
+    bongos_workflow_model::state_doc::Paths {
+        worktree: "/worktrees/each-1".into(),
+        scratch: "/scratch/each-1".into(),
+        trees: Default::default(),
+    }
+}
+
+fn settings() -> toml::Table {
+    toml::from_str("command = \"cargo test\"\n").unwrap()
+}
+
+#[test]
+fn a_program_branch_document_holds_every_input_and_only_the_enclosing_results() {
+    use bongos_workflow_model::state_doc::{build_branch, input_values};
+
+    let state = frozen_state();
+    let split = NodeKey::new("split", 1);
+    let frozen = fan_placement::frozen_branch(RUN, "spread", None, &state, &split, &each(1));
+    assert_eq!(frozen.label, "branch 1 of 'split'");
+    let doc = build_branch(
+        &input_values(&frozen_inputs()),
+        &frozen,
+        &settings(),
+        branch_paths(),
+    );
+    let value: Value = serde_json::from_str(&doc.to_json()).unwrap();
+    assert_eq!(value["inputs"], json!({ "goal": "Ship it", "pr": null }));
+    assert_eq!(
+        value["results"],
+        json!({
+            "split": { "items": ["a", "b", "c"] },
+            "triage": [
+                { "branch": "root", "pass": 1, "result": { "mode": "first" } },
+                { "branch": "root", "pass": 2, "result": { "mode": "second" } }
+            ]
+        }),
+        "a sibling branch's node and a branch of the fan itself are not read"
+    );
+    assert_eq!(value["run"]["id"], json!(RUN));
+    assert_eq!(value["run"]["todo"], Value::Null);
+    assert_eq!(value["run"]["task_dir"], json!("/scratch/each-1"));
+    assert_eq!(value["run"]["passes"], json!({}));
+    assert_eq!(value["run"]["cost_usd"], json!(0.0));
+    assert_eq!(value["graph_edits"], json!({}));
+}
+
+#[test]
+fn a_branch_document_from_the_spec_is_the_one_built_here() {
+    use bongos_workflow_model::state_doc::{build_branch, input_values};
+
+    let temp = TempDir::new().unwrap();
+    let binding = frozen_binding(temp.path());
+    let definition = parse(&program_spread()).unwrap();
+    let state = frozen_state();
+    let split = NodeKey::new("split", 1);
+    let spec = fan_placement::spec_for(
+        RUN,
+        &definition,
+        Some(&binding),
+        &state,
+        &split,
+        &keys(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        spec.inputs,
+        [
+            ("goal".to_string(), json!("Ship it")),
+            ("pr".to_string(), Value::Null)
+        ]
+        .into()
+    );
+    assert_eq!(
+        spec.results.keys().collect::<Vec<_>>(),
+        vec!["split", "triage"]
+    );
+    assert_eq!(spec.branch, "branch-1");
+    assert_eq!(spec.task_branch, "feature/parser");
+    assert_eq!(spec.task_id, "task");
+    for key in keys() {
+        let from_spec = build_branch(
+            &spec.inputs,
+            &spec.frozen_branch(&key),
+            &settings(),
+            branch_paths(),
+        );
+        let here = build_branch(
+            &input_values(&binding.inputs),
+            &fan_placement::frozen_branch(RUN, "spread", Some(&binding), &state, &split, &key),
+            &settings(),
+            branch_paths(),
+        );
+        assert_eq!(from_spec.to_json(), here.to_json());
+    }
+}
+
+#[test]
+fn a_kept_spread_program_fan_starts_its_branches_with_frozen_documents() {
+    use bongos_workflow_model::state_doc::{build_branch, input_values};
+
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().answer = Some(Placed::Kept("no runner is free".to_string()));
+    let mut runtime = runtime(temp.path(), &program_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    let binding = frozen_binding(temp.path());
+    runtime.bind(RUN, binding.clone());
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("no runner is free")
+    );
+    assert_eq!(
+        placement.seam().specs.len(),
+        1,
+        "the program fan is offered"
+    );
+    let starts = runtime.runner().frozen_starts.clone();
+    assert_eq!(
+        starts.iter().find(|(key, _)| key.node == "split"),
+        Some(&(NodeKey::new("split", 1), None))
+    );
+    let branches: Vec<_> = starts
+        .iter()
+        .filter(|(key, _)| key.node == "each")
+        .collect();
+    assert_eq!(
+        branches
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>(),
+        keys()
+    );
+    for (key, frozen) in branches {
+        let frozen = frozen.as_ref().expect("a spread program branch is frozen");
+        assert_eq!(
+            frozen.label,
+            format!("branch {} of 'split'", key.branch[0].1)
+        );
+        let doc = build_branch(
+            &input_values(&binding.inputs),
+            frozen,
+            &settings(),
+            branch_paths(),
+        );
+        let value: Value = serde_json::from_str(&doc.to_json()).unwrap();
+        assert_eq!(value["run"]["id"], json!(RUN));
+        assert_eq!(value["run"]["workflow"], json!("spread"));
+        assert_eq!(value["run"]["task_id"], json!("task"));
+        assert_eq!(value["run"]["branch"], json!("feature/parser"));
+        assert_eq!(value["run"]["run_branch"], json!("branch-1"));
+        assert_eq!(
+            value["results"],
+            json!({ "split": { "items": ["a", "b", "c"] } })
+        );
+    }
+    assert_eq!(
+        runtime.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+}
+
+#[test]
+fn with_fan_out_checks_off_a_program_fan_is_kept_and_reads_the_run_state() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &program_spread(), Some(&placement));
+    runtime.bind(RUN, frozen_binding(temp.path()));
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("node 'each' is a program node and reads the engine state")
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
+    assert!(
+        runtime
+            .runner()
+            .frozen_starts
+            .iter()
+            .all(|(_, frozen)| frozen.is_none())
+    );
+    let definition = parse(&program_spread()).unwrap();
+    assert_eq!(
+        fan_placement::spec_for(
+            RUN,
+            &definition,
+            None,
+            &frozen_state(),
+            &NodeKey::new("split", 1),
+            &keys(),
+            false,
+        ),
+        Err("node 'each' is a program node and reads the engine state".to_string())
+    );
 }

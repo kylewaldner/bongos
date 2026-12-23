@@ -956,9 +956,12 @@ impl WorkflowEngine {
                 .is_some_and(|settings| settings.enabled),
             Ordering::SeqCst,
         );
+        let fan_out_checks = bongos_project_repo::GithubLanesSettings::try_get(cx)
+            .is_some_and(|settings| settings.fan_out_checks);
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
+        lifecycle.runtime_mut().set_fan_out_checks(fan_out_checks);
         lifecycle
             .runtime_mut()
             .set_start_gates(crate::env_waits::NodeStartGates::any(cx));

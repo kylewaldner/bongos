@@ -211,25 +211,36 @@ impl NodeKind for ProgramNodes {
                 (tree.repo.clone(), path)
             })
             .collect();
-        let state = state_doc::build(
-            &binding.inputs,
-            node.state,
-            RunIdentity {
-                id: node.run.to_string(),
-                workflow: binding.workflow.clone(),
-                todo: binding.setup.project.is_none().then(|| todo_of(binding)),
-                task_id: binding.task_id.clone(),
-                task_dir: binding.task_dir.clone(),
-                branch: binding.checkout.branch.clone().unwrap_or_default(),
-                run_branch: binding.worktree.branch.clone(),
-            },
-            &program_settings(&definition_node.with, &binding.inputs, node.state),
-            Paths {
-                worktree: worktree.clone(),
-                scratch: scratch.clone(),
-                trees: trees.iter().cloned().collect(),
-            },
-        );
+        let settings = program_settings(&definition_node.with, &binding.inputs, node.state);
+        let paths = Paths {
+            worktree: worktree.clone(),
+            scratch: scratch.clone(),
+            trees: trees.iter().cloned().collect(),
+        };
+        // A branch of a spread fan-out reads what was frozen for it, not the run's state.
+        let state = match node.frozen {
+            Some(frozen) => state_doc::build_branch(
+                &state_doc::input_values(&binding.inputs),
+                frozen,
+                &settings,
+                paths,
+            ),
+            None => state_doc::build(
+                &binding.inputs,
+                node.state,
+                RunIdentity {
+                    id: node.run.to_string(),
+                    workflow: binding.workflow.clone(),
+                    todo: binding.setup.project.is_none().then(|| todo_of(binding)),
+                    task_id: binding.task_id.clone(),
+                    task_dir: binding.task_dir.clone(),
+                    branch: binding.checkout.branch.clone().unwrap_or_default(),
+                    run_branch: binding.worktree.branch.clone(),
+                },
+                &settings,
+                paths,
+            ),
+        };
         let try_dir = try_dir(&binding.attempt_dir, key, node.try_number);
         let (host_git, tree_git) = host_git(binding, &worktree)
             .map_err(|detail| fail(FailureReason::WorktreeUnavailable, detail))?;
