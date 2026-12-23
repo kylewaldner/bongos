@@ -19,8 +19,8 @@ use std::{
 use anyhow::Result;
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Entity, EntityId, EventEmitter, Global, SharedString,
-    Subscription, Task, WeakEntity, Window, WindowId,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global,
+    SharedString, Subscription, Task, WeakEntity, Window, WindowId,
 };
 use project::{Project, ProjectPath};
 use workspace::{
@@ -148,6 +148,8 @@ pub enum LiveBuffersEvent {
 
 type KillHandler =
     Rc<dyn Fn(Vec<BufferId>, &Entity<Workspace>, &mut Window, &mut App) -> Task<Result<()>>>;
+type CreateHandler =
+    Rc<dyn Fn(&str, &Entity<Pane>, &mut Workspace, &mut Window, &mut Context<Workspace>)>;
 type EmptyWindowFallback = Rc<dyn Fn(&Entity<Workspace>, &mut Window, &mut App)>;
 
 /// A pane the registry follows the events of.
@@ -173,6 +175,7 @@ pub struct LiveBuffers {
     counter: u64,
     panes: HashMap<EntityId, WatchedPane>,
     kill_handler: Option<KillHandler>,
+    create_handler: Option<CreateHandler>,
     empty_window_fallback: Option<EmptyWindowFallback>,
     /// The buffers a kill is under way for, with the shows that wait for its result.
     killing: HashMap<BufferId, Vec<PendingShow>>,
@@ -334,6 +337,7 @@ pub fn init(cx: &mut App) {
         counter: 0,
         panes: HashMap::new(),
         kill_handler: None,
+        create_handler: None,
         empty_window_fallback: None,
         killing: HashMap::new(),
         show_requests: HashMap::new(),
@@ -1081,6 +1085,34 @@ pub fn set_empty_window_fallback(
         registry.update(cx, |this, _| {
             this.empty_window_fallback = Some(Rc::new(fallback))
         });
+    }
+}
+
+/// Installs the handler [`create`] forwards to: it makes a buffer of a typed name shown in a pane.
+/// Replaces any handler set before.
+pub fn set_create_handler(
+    handler: impl Fn(&str, &Entity<Pane>, &mut Workspace, &mut Window, &mut Context<Workspace>)
+    + 'static,
+    cx: &mut App,
+) {
+    if let Some(registry) = LiveBuffers::global(cx) {
+        registry.update(cx, |this, _| this.create_handler = Some(Rc::new(handler)));
+    }
+}
+
+/// Makes a buffer named `name` shown in `pane` through the create handler, as the switcher does
+/// for a typed name that matches no row. Does nothing with none set.
+pub fn create(
+    name: &str,
+    pane: &Entity<Pane>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let handler =
+        LiveBuffers::global(cx).and_then(|registry| registry.read(cx).create_handler.clone());
+    if let Some(handler) = handler {
+        handler(name, pane, workspace, window, cx);
     }
 }
 

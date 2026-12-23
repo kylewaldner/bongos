@@ -8,26 +8,22 @@ use bongos_navigation::actions::{KillBuffer, SwitchBuffer};
 use editor::Editor;
 use gpui::{
     Action, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, KeyBinding,
-    SharedString, TestAppContext, VisualTestContext, WindowHandle,
+    TestAppContext, VisualTestContext, WindowHandle,
 };
 use project::{Fs, Project};
 use serde_json::json;
 use settings::SettingsStore;
 use workspace::{
-    AppState, CloseActiveItem, ItemHandle, MinibufferRouting, MultiWorkspace, Pane, SaveIntent,
-    SplitDirection, Workspace, WorkspaceHandle as _, item::test::TestItem,
+    AppState, CloseActiveItem, MinibufferRouting, MultiWorkspace, Pane, SaveIntent, SplitDirection,
+    Workspace, WorkspaceHandle as _, item::test::TestItem,
 };
 use zed_actions::minibuffer;
 
-use crate::actions::{
-    FundamentalMode, KillScratch, NewScratch, OFF_MESSAGE, Scratch, ToggleReadOnly,
-};
+use crate::actions::{FundamentalMode, NewScratch, OFF_MESSAGE, Scratch, ToggleReadOnly};
 use crate::commands::{
     EDITABLE_MESSAGE, FUNDAMENTAL_MESSAGE, NOT_A_TEXT_BUFFER, READ_ONLY_MESSAGE, name_taken_message,
 };
 use crate::registry::ScratchBuffers;
-use crate::switcher::ScratchSwitcher;
-use bongos_navigation::switcher::extensions::SwitcherExtension as _;
 
 struct World {
     workspace: Entity<Workspace>,
@@ -59,6 +55,7 @@ async fn setup_with(live: bool, cx: &mut TestAppContext) -> World {
         cx.bind_keys([
             KeyBinding::new("ctrl-u", UniversalArgument, Some("Editor")),
             KeyBinding::new("f2", Scratch, None),
+            KeyBinding::new("ctrl-x k", crate::actions::KillBuffer, None),
         ]);
         params
     });
@@ -497,31 +494,6 @@ async fn toggle_read_only_flips_the_buffer_and_says_which_way(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-async fn kill_scratch_kills_a_scratch_and_closes_any_other_item(cx: &mut TestAppContext) {
-    let mut world = setup(cx).await;
-    world.open("notes.txt").await;
-    world.run(Scratch);
-    world.insert("draft");
-    let pane = world.active_pane();
-    assert_eq!(world.titles(&pane), ["notes.txt", "*scratch*"]);
-
-    world.run(KillScratch);
-
-    assert!(
-        world.names().is_empty(),
-        "the buffer is dropped, text and all"
-    );
-    assert_eq!(world.titles(&pane), ["notes.txt"]);
-
-    world.run(KillScratch);
-
-    assert!(
-        world.titles(&pane).is_empty(),
-        "a file buffer closes as usual"
-    );
-}
-
-#[gpui::test]
 async fn every_command_only_echoes_while_scratch_buffers_are_off(cx: &mut TestAppContext) {
     let mut world = setup(cx).await;
     world.set_enabled(false);
@@ -529,10 +501,9 @@ async fn every_command_only_echoes_while_scratch_buffers_are_off(cx: &mut TestAp
     world.run(Scratch);
     world.run(NewScratch);
     world.run(FundamentalMode);
-    world.run(KillScratch);
     world.run(ToggleReadOnly);
 
-    assert_eq!(world.messages(), [OFF_MESSAGE; 5]);
+    assert_eq!(world.messages(), [OFF_MESSAGE; 4]);
     assert!(world.names().is_empty());
     assert!(!world.prompt_open());
     let pane = world.active_pane();
@@ -543,7 +514,7 @@ async fn every_command_only_echoes_while_scratch_buffers_are_off(cx: &mut TestAp
 async fn the_switcher_creates_a_scratch_buffer_for_a_name_that_matches_no_row(
     cx: &mut TestAppContext,
 ) {
-    let mut world = setup(cx).await;
+    let mut world = setup_with(true, cx).await;
     world.open("notes.txt").await;
     world.run(SwitchBuffer);
 
@@ -560,7 +531,7 @@ async fn the_switcher_creates_a_scratch_buffer_for_a_name_that_matches_no_row(
 
 #[gpui::test]
 async fn the_switcher_creates_nothing_for_a_blank_name(cx: &mut TestAppContext) {
-    let mut world = setup(cx).await;
+    let mut world = setup_with(true, cx).await;
     world.run(SwitchBuffer);
 
     world.answer("   ");
@@ -574,7 +545,7 @@ async fn the_switcher_creates_nothing_for_a_blank_name(cx: &mut TestAppContext) 
 async fn the_switcher_creates_nothing_for_a_new_name_while_scratch_buffers_are_off(
     cx: &mut TestAppContext,
 ) {
-    let mut world = setup(cx).await;
+    let mut world = setup_with(true, cx).await;
     world.set_enabled(false);
     world.run(SwitchBuffer);
 
@@ -587,27 +558,30 @@ async fn the_switcher_creates_nothing_for_a_new_name_while_scratch_buffers_are_o
 }
 
 #[gpui::test]
-async fn the_switcher_marks_a_scratch_buffer_with_scratch(cx: &mut TestAppContext) {
-    let mut world = setup(cx).await;
+async fn the_switcher_lists_scratch_buffers_from_the_registry(cx: &mut TestAppContext) {
+    let mut world = setup_with(true, cx).await;
     world.open("notes.txt").await;
     world.run(Scratch);
-    let pane = world.active_pane();
-    let annotations = world.cx.read(|cx| {
-        pane.read(cx)
-            .items()
-            .map(|item| ScratchSwitcher.annotate(item.as_ref(), cx))
-            .collect::<Vec<_>>()
-    });
-    assert_eq!(annotations, [None, Some(SharedString::from("scratch"))]);
+    world.run(NewScratch);
+    world.answer("*sql*");
+    world.close_active_item();
 
-    world.set_enabled(false);
-    let annotations = world.cx.read(|cx| {
-        pane.read(cx)
-            .items()
-            .map(|item| ScratchSwitcher.annotate(item.as_ref(), cx))
+    // One registry row per scratch buffer, shown or hidden, in scratch mode: the switcher lists
+    // exactly these rows (`live_candidates`).
+    let rows = world.cx.read(|cx| {
+        bongos_buffers_core::live::list(cx)
+            .into_iter()
+            .map(|row| (row.name.to_string(), row.mode.to_string()))
             .collect::<Vec<_>>()
     });
-    assert_eq!(annotations, [None, None]);
+    for name in ["*scratch*", "*sql*"] {
+        let found = rows
+            .iter()
+            .filter(|(row, _)| row == name)
+            .collect::<Vec<_>>();
+        assert_eq!(found.len(), 1, "{name}: {rows:?}");
+        assert_eq!(found[0].1, "scratch-mode", "{name}");
+    }
 }
 
 #[gpui::test]
@@ -653,7 +627,7 @@ async fn the_switcher_lists_a_hidden_scratch_buffer_and_confirming_it_reveals_it
 
 #[gpui::test]
 async fn ctrl_k_in_the_switcher_kills_a_scratch_buffer_without_asking(cx: &mut TestAppContext) {
-    let mut world = setup(cx).await;
+    let mut world = setup_with(true, cx).await;
     world.open("notes.txt").await;
     world.run(Scratch);
     world.insert("unsaved words");
@@ -677,31 +651,24 @@ async fn ctrl_k_in_the_switcher_kills_a_scratch_buffer_without_asking(cx: &mut T
 }
 
 #[gpui::test]
-async fn the_switcher_extension_does_nothing_while_scratch_buffers_are_off(
-    cx: &mut TestAppContext,
-) {
-    let mut world = setup(cx).await;
+async fn ctrl_x_k_in_a_scratch_buffer_kills_it_with_no_prompt(cx: &mut TestAppContext) {
+    let mut world = setup_with(true, cx).await;
+    world.open("notes.txt").await;
     world.run(Scratch);
-    world.insert("draft");
-    world.close_active_item();
-    world.run(Scratch);
-    let editor = world.active_editor().expect("the scratch is active");
-    let item: Box<dyn ItemHandle> = Box::new(editor);
+    world.insert("unsaved words");
+    let pane = world.active_pane();
+    assert_eq!(world.titles(&pane), ["notes.txt", "*scratch*"]);
 
-    world.set_enabled(false);
+    world.cx.simulate_keystrokes("ctrl-x k");
+    world.cx.run_until_parked();
 
-    world.cx.update(|window, cx| {
-        assert!(!ScratchSwitcher.kill(item.as_ref(), window, cx));
-    });
-    world.cx.read(|cx| {
-        assert!(ScratchSwitcher.annotate(item.as_ref(), cx).is_none());
-        assert!(
-            ScratchSwitcher
-                .hidden_rows(world.workspace.read(cx), cx)
-                .is_empty()
-        );
-    });
-    assert_eq!(world.names(), ["*scratch*"]);
+    assert!(
+        world.names().is_empty(),
+        "the buffer is dropped, text and all"
+    );
+    assert_eq!(world.titles(&pane), ["notes.txt"]);
+    assert!(!world.prompt_open());
+    assert!(!world.cx.has_pending_prompt());
 }
 
 #[gpui::test]
