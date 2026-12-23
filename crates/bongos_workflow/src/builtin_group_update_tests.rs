@@ -335,6 +335,24 @@ fn an_unreachable_remote_fails_as_the_environment_with_the_request_cleared_at_st
 }
 
 #[test]
+fn a_run_with_no_trusted_checkout_fails_and_never_reads_git_from_the_run_tree() {
+    let world = World::new();
+    let mut binding = world.binding(Vec::new(), Some(group_task()));
+    binding.checkout.worktree = None;
+
+    let outcome = world.try_update(&binding);
+
+    let failure = outcome.unwrap_err();
+    assert_eq!(failure.reason, FailureReason::WorktreeUnavailable);
+    assert!(
+        failure.detail.contains("no trusted checkout"),
+        "{}",
+        failure.detail
+    );
+    assert!(world.record().update.is_some(), "no update started");
+}
+
+#[test]
 fn a_task_with_no_group_branch_is_refused_and_keeps_its_request() {
     let world = World::new();
 

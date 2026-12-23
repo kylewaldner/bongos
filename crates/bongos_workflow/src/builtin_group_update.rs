@@ -148,11 +148,15 @@ impl GroupUpdateNode {
         let key = start.key;
         let binding = binding(start)?;
         let target = GroupTarget::read(start, self.retries.load(Ordering::SeqCst))?;
-        let directory = binding
-            .checkout
-            .worktree
-            .clone()
-            .unwrap_or_else(|| binding.worktree.path.clone());
+        // Git runs from the trusted checkout `start_group` set, never the run's tree: the run's
+        // agent wrote that tree, so a crafted `.git` there could run code or redirect pushes.
+        let directory = binding.checkout.worktree.clone().ok_or_else(|| {
+            failure(
+                FailureReason::WorktreeUnavailable,
+                key,
+                "the group run has no trusted checkout to update its branch from",
+            )
+        })?;
         let store = (self.stores)(binding).map_err(|error| {
             failure(
                 FailureReason::ServiceUnavailable,
