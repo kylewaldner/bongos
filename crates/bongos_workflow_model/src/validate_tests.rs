@@ -1794,6 +1794,34 @@ fn spread_branch_builtin_other_than_checks_is_refused() {
 }
 
 #[test]
+fn a_spread_list_route_naming_a_join_or_an_end_is_refused() {
+    for (target, line_needle) in [
+        ("test", "to = [\"unit\", \"test\"]"),
+        ("done", "to = [\"unit\", \"done\"]"),
+    ] {
+        let text = list_text(
+            &format!("{{ to = [\"unit\", \"{target}\"], spread = true }}"),
+            &[LIST_CHECKS],
+        );
+        assert_error_with(
+            &text,
+            &kinds_context(None),
+            Some("plan"),
+            line_needle,
+            &format!("spread: target '{target}' is a join/end, not a branch"),
+        );
+    }
+    // A plain list route may still name a join.
+    let text = list_text("{ to = [\"unit\", \"test\"] }", &[LIST_CHECKS]);
+    let found = diagnostics_with(&text, &kinds_context(None));
+    assert!(
+        !found.iter().any(|d| d.message.contains("join/end")),
+        "{}",
+        render(&found)
+    );
+}
+
+#[test]
 fn spread_route_shape_refusals() {
     let rows = [
         (
