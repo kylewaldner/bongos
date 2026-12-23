@@ -36,7 +36,7 @@ use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{MultiWorkspace, Toast, Workspace};
 
-use crate::queue_view::{HostQueueSource, QueueView, QueueViewEvent, show_queue_view};
+use crate::queue_view::{HostQueueSource, QueueSource, QueueView, QueueViewEvent, show_queue_view};
 use bongos_pools::hooks::{HOOKS_NAMESPACE, HookRecord};
 use bongos_pools::lanes_sections::{
     POOL_RELEASE, PoolsViewSource, QUEUE_SHOW, TRIGGER_SHOW, queue_names,
@@ -367,6 +367,44 @@ fn with_facts(
 }
 
 // ---- queue ----
+
+/// Opens the queue view of `queue` with the point on the item `seq` (a flaky test's item, for
+/// one), as `queue: show` would, once the queue has loaded.
+pub fn show_queue_item(
+    queue: &str,
+    seq: u64,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((_, access)) = gate(workspace, cx) else {
+        return;
+    };
+    let Some(facts) = source_of(workspace, cx) else {
+        return;
+    };
+    let reader = Rc::new(HostQueueSource { access, facts });
+    show_queue_item_from(queue, seq, reader, clock(cx), workspace, window, cx);
+}
+
+/// [`show_queue_item`] reading the queue through `reader`.
+pub fn show_queue_item_from(
+    queue: &str,
+    seq: u64,
+    reader: Rc<dyn QueueSource>,
+    clock: Rc<dyn Fn() -> DateTime<Utc>>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    show_queue_view(queue, reader, clock, workspace, window, cx);
+    let view = workspace
+        .items_of_type::<QueueView>(cx)
+        .find(|view| view.read(cx).queue() == queue);
+    if let Some(view) = view {
+        view.update(cx, |view, cx| view.point_at_item(seq, cx));
+    }
+}
 
 /// `queue: show`, and what the Lanes view's Queues section asks for with a queue's name.
 fn show_queue(
