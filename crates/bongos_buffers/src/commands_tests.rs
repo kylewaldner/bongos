@@ -39,6 +39,11 @@ struct World {
 /// A window on a project with `notes.txt` and `other.txt`, scratch buffers on, and the key `f2`
 /// bound to `buffer: scratch`. Messages of the echo area are collected.
 async fn setup(cx: &mut TestAppContext) -> World {
+    setup_with(false, cx).await
+}
+
+/// [`setup`], with the live buffer registry installed when `live` is true.
+async fn setup_with(live: bool, cx: &mut TestAppContext) -> World {
     let params = cx.update(|cx| {
         let params = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -47,6 +52,9 @@ async fn setup(cx: &mut TestAppContext) -> World {
         bongos_minibuffer::init(cx);
         bongos_emacs::init(cx);
         bongos_navigation::init(cx);
+        if live {
+            bongos_buffers_core::init(cx);
+        }
         crate::init(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-u", UniversalArgument, Some("Editor")),
@@ -600,6 +608,47 @@ async fn the_switcher_marks_a_scratch_buffer_with_scratch(cx: &mut TestAppContex
             .collect::<Vec<_>>()
     });
     assert_eq!(annotations, [None, None]);
+}
+
+#[gpui::test]
+async fn the_switcher_lists_a_hidden_scratch_buffer_and_confirming_it_reveals_it(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup_with(true, cx).await;
+    world.open("notes.txt").await;
+    world.run(NewScratch);
+    world.answer("*sql*");
+    world.insert("select 1");
+    // The registry rows of `*sql*`: whether it has one, and the windows that show it.
+    let sql = |world: &mut World| {
+        world.cx.read(|cx| {
+            bongos_buffers_core::live::list(cx)
+                .into_iter()
+                .find(|row| row.name.as_ref() == "*sql*")
+                .map(|row| row.shown_in.len())
+        })
+    };
+    assert_eq!(
+        sql(&mut world),
+        Some(1),
+        "a shown buffer is listed as shown"
+    );
+
+    world.close_active_item();
+    let pane = world.active_pane();
+    assert_eq!(world.titles(&pane), ["notes.txt"]);
+    // Closing its tab hides it: the scratch buffer and its registry entry stay.
+    assert_eq!(world.names(), ["*sql*"]);
+    assert_eq!(sql(&mut world), Some(0), "the hidden buffer is listed");
+
+    world.run(SwitchBuffer);
+    world.cx.simulate_input("sql");
+    world.cx.run_until_parked();
+    world.run(minibuffer::Confirm);
+
+    assert_eq!(world.titles(&pane), ["notes.txt", "*sql*"]);
+    assert_eq!(world.active_text(), "select 1");
+    assert_eq!(sql(&mut world), Some(1));
 }
 
 #[gpui::test]

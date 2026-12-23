@@ -484,6 +484,17 @@ pub fn file_paths(cx: &App) -> HashSet<ProjectPath> {
         .collect()
 }
 
+/// The ids of every buffer, shown and hidden, most recent first. Unlike [`list`] it reads no
+/// workspace or pane, so it may be called while one is being updated.
+pub fn ids_by_recency(cx: &App) -> Vec<BufferId> {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return Vec::new();
+    };
+    let mut entries: Vec<(&BufferId, &Entry)> = registry.read(cx).entries.iter().collect();
+    entries.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.recency));
+    entries.into_iter().map(|(id, _)| *id).collect()
+}
+
 /// Every buffer, shown and hidden, most recent first.
 pub fn list(cx: &App) -> Vec<BufferRow> {
     let Some(registry) = LiveBuffers::global(cx) else {

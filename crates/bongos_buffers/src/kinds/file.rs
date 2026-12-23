@@ -149,8 +149,13 @@ impl BufferKind for FileBuffer {
         }
     }
 
-    fn kill(&self, _window: &mut Window, _cx: &mut App) -> Task<Result<()>> {
-        // The registry drops this model with the entry, and the buffer handle with it.
+    fn kill(&self, _window: &mut Window, cx: &mut App) -> Task<Result<()>> {
+        // The registry drops this model with the entry, and the buffer handle with it. The
+        // session lets go of the buffer and its recovery file too: the kill already answered for
+        // any unsaved edits.
+        if let Some(buffer) = self.buffer() {
+            workspace::forget_killed_session_buffer(&buffer, cx);
+        }
         Task::ready(Ok(()))
     }
 
@@ -398,6 +403,15 @@ pub(crate) fn register_hidden(
 #[cfg(test)]
 pub(crate) fn buffer_of(id: BufferId, cx: &App) -> Option<Entity<Buffer>> {
     file_kind(id, cx)?.buffer()
+}
+
+/// The file buffer entry that holds `buffer`, while the registry has it.
+pub(crate) fn id_of(buffer: &Entity<Buffer>, cx: &App) -> Option<BufferId> {
+    let id = *cx
+        .try_global::<FileBuffers>()?
+        .ids
+        .get(&buffer.entity_id())?;
+    file_kind(id, cx).is_some().then_some(id)
 }
 
 fn file_kind(id: BufferId, cx: &App) -> Option<Rc<FileBuffer>> {

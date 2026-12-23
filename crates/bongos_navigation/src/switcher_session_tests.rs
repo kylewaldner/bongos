@@ -31,6 +31,10 @@ impl SessionBuffers for FakeSession {
     fn discard(&self, buffers: &[Entity<Buffer>], _: &mut App) {
         self.0.borrow_mut().retain(|held| !buffers.contains(held));
     }
+
+    fn forget_killed(&self, buffer: &Entity<Buffer>, _: &mut App) {
+        self.0.borrow_mut().retain(|held| held != buffer);
+    }
 }
 
 struct Windows {

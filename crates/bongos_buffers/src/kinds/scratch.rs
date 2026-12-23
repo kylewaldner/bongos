@@ -87,6 +87,13 @@ struct ScratchLive {
 
 impl Global for ScratchLive {}
 
+/// The live entry of the scratch buffer that holds `buffer`, once it is mirrored.
+pub(crate) fn id_of(buffer: &Entity<language::Buffer>, cx: &App) -> Option<BufferId> {
+    let registry = ScratchBuffers::global(cx)?;
+    let name = registry.read(cx).name_of(buffer)?;
+    cx.try_global::<ScratchLive>()?.ids.get(name).copied()
+}
+
 /// Registers `scratch-mode`, mirrors scratch buffers into the live registry as they are shown,
 /// and installs the empty window fallback.
 pub(crate) fn init(cx: &mut App) {

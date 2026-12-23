@@ -747,6 +747,8 @@ impl ScratchBuffers {
         };
         crate::append::fail_killed(name, cx);
         crate::kinds::scratch::forget(name, cx);
+        // The session, if one holds it, lets go of it and its recovery file too.
+        workspace::forget_killed_session_buffer(&entry.buffer, cx);
         let buffer_id = entry.buffer.entity_id();
         drop(entry);
         let workspaces = registry
