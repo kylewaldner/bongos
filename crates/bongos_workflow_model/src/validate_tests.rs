@@ -292,7 +292,7 @@ fn use_naming_no_shipped_program() {
         &text,
         Some("merge"),
         "use = ",
-        "'mrege' is not a shipped program node (shipped: checks, group-finish-guard, group-give-back, group-update, \
+        "'mrege' is not a shipped program node (shipped: checks, document-write, group-finish-guard, group-give-back, group-update, \
          heal-check, land-group, merge, publish, rebalance-analyze, rebalance-verify, slack-post, \
          slack-read, wait)",
     );
