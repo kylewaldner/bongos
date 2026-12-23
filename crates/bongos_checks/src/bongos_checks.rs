@@ -28,6 +28,7 @@ mod flaky_history;
 mod flaky_run;
 pub mod flaky_seams;
 pub mod flaky_state;
+pub mod flaky_writer;
 pub mod group_decider;
 pub mod holds;
 pub mod host;
@@ -150,6 +151,8 @@ mod flaky_run_tests;
 mod flaky_seams_tests;
 #[cfg(test)]
 mod flaky_state_tests;
+#[cfg(test)]
+mod flaky_writer_tests;
 #[cfg(test)]
 mod group_decider_tests;
 #[cfg(test)]

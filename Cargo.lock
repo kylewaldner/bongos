@@ -2469,6 +2469,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.17",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "util",
  "uuid",
  "which 6.0.3",
