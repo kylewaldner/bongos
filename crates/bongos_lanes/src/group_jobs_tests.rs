@@ -300,8 +300,12 @@ async fn a_design_job_runs_in_a_fresh_tree_at_the_group_head_and_records_its_cre
         let jobs = harness.engine.jobs.borrow();
         assert_eq!(jobs.len(), 1);
         let (request, seen) = &jobs[0];
-        let expected =
-            group_job_request(&TaskId::new(GROUP), "design", PathBuf::from("/repo"), BRANCH);
+        let expected = group_job_request(
+            &TaskId::new(GROUP),
+            "design",
+            PathBuf::from("/repo"),
+            BRANCH,
+        );
         assert_eq!(request.subject, expected.subject);
         assert_eq!(
             request.subject,
@@ -327,7 +331,7 @@ async fn a_design_job_runs_in_a_fresh_tree_at_the_group_head_and_records_its_cre
     }
     assert_eq!(record(&harness).design, running(&run));
 
-    harness.engine.created.borrow_mut().insert(run.clone(), 3);
+    harness.engine.created.borrow_mut().insert(run, 3);
     harness.set_run(GROUP, RunStatus::Succeeded, cx);
 
     assert_eq!(record(&harness).design, Phase::Done { created: 3 });
@@ -409,9 +413,15 @@ async fn a_failed_design_halts_the_owner(cx: &mut TestAppContext) {
     };
     assert!(text.contains("the design of group g failed"), "{text}");
     let Phase::Failed { reason, fix } = record(&harness).design else {
-        panic!("expected a failed design, got {:?}", record(&harness).design);
+        panic!(
+            "expected a failed design, got {:?}",
+            record(&harness).design
+        );
     };
-    assert!(reason.contains(&bongos_lanes_model::short_run(&run)), "{reason}");
+    assert!(
+        reason.contains(&bongos_lanes_model::short_run(&run)),
+        "{reason}"
+    );
     assert_eq!(fix, None);
     assert!(groups.done().is_empty());
 }
@@ -434,7 +444,10 @@ async fn the_recheck_refuses_a_finish_with_an_open_child(cx: &mut TestAppContext
     harness.host.release();
     cx.run_until_parked();
 
-    assert!(harness.engine.jobs.borrow().is_empty(), "no run was asked for");
+    assert!(
+        harness.engine.jobs.borrow().is_empty(),
+        "no run was asked for"
+    );
     assert_eq!(record(&harness).finish, Phase::NotRun);
     assert_eq!(job_entries(&harness), 0);
     let lane = harness.lane("build", 1);
@@ -582,7 +595,13 @@ async fn a_failed_finish_held_by_a_fix_is_taken_again_once_release_held_clears_i
     let groups = Arc::new(TestGroups::default());
     let shared = Arc::new(FakeRemote::default());
     groups.set_groups(PROJECT, vec![due_finish()]);
-    let harness = remote(&groups, &shared, PROJECT, group_graph(&[("c1", true)]), "laptop");
+    let harness = remote(
+        &groups,
+        &shared,
+        PROJECT,
+        group_graph(&[("c1", true)]),
+        "laptop",
+    );
     put_remote_record(
         &shared,
         &GroupRecord {
@@ -625,7 +644,13 @@ async fn a_failed_finish_with_no_fix_yet_is_not_retaken_by_refresh(cx: &mut Test
     let groups = Arc::new(TestGroups::default());
     let shared = Arc::new(FakeRemote::default());
     groups.set_groups(PROJECT, vec![due_finish()]);
-    let harness = remote(&groups, &shared, PROJECT, group_graph(&[("c1", true)]), "laptop");
+    let harness = remote(
+        &groups,
+        &shared,
+        PROJECT,
+        group_graph(&[("c1", true)]),
+        "laptop",
+    );
     let failed_finish = GroupRecord {
         finish: failed("checks failed", None),
         ..GroupRecord::default()

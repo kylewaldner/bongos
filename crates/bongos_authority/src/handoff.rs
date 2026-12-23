@@ -297,7 +297,10 @@ pub(crate) fn group_record(path: &str, text: &str) -> Result<(RecordKey, String)
         .ok_or_else(|| anyhow!("{path} is not a file of the groups state"))?;
     text.parse::<toml::Table>()
         .context("reading a group run record")?;
-    Ok((checked(RecordKey::Group(group.to_string()))?, text.to_string()))
+    Ok((
+        checked(RecordKey::Group(group.to_string()))?,
+        text.to_string(),
+    ))
 }
 
 /// The groups file of the group run record of `group`, for an import.

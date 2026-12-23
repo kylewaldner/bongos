@@ -245,7 +245,13 @@ impl Dispatcher {
                 Ok(setup) => {
                     let gate = cx.update(|cx| {
                         let extensions = PickExtensions::extensions(cx);
-                        extension_before_start(&extensions, &project, &pending.lane, &pending.job, cx)
+                        extension_before_start(
+                            &extensions,
+                            &project,
+                            &pending.lane,
+                            &pending.job,
+                            cx,
+                        )
                     });
                     match gate {
                         Some(gate) => gate.await.map(|()| setup).map_err(WaitReason::Other),
@@ -871,10 +877,7 @@ impl Dispatcher {
         else {
             return Ok(setup);
         };
-        if task.is_some()
-            && tree.repo.is_none()
-            && tree.base.is_none()
-            && tree.merge_into.is_none()
+        if task.is_some() && tree.repo.is_none() && tree.base.is_none() && tree.merge_into.is_none()
         {
             return Ok(setup);
         }

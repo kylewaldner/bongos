@@ -43,9 +43,9 @@ use anyhow::{Context as _, Result, anyhow};
 use bongos_lanes_model::group_jobs::GroupSlot;
 use bongos_lanes_model::rank::rank_key;
 use bongos_lanes_model::{
-    AssignedWork, Assignment, BusyUnit, Chains, GROUP_JOB_KIND, GroupChild, GroupJob,
-    GroupWait, GroupWaitReason, GroupWorkflows, JobRecord, LaneId, LaneTable, LanesState,
-    PickGraph, PickGroup, PickOptions, RunSubject, TaskId, short_run,
+    AssignedWork, Assignment, BusyUnit, Chains, GROUP_JOB_KIND, GroupChild, GroupJob, GroupWait,
+    GroupWaitReason, GroupWorkflows, JobRecord, LaneId, LaneTable, LanesState, PickGraph,
+    PickGroup, PickOptions, RunSubject, TaskId, short_run,
 };
 use bongos_project_repo::{SharedState, SharedWrites, StateRead, StateTx, StateWriter};
 use bongos_project_repo_model::authority::RecordKey;
@@ -490,7 +490,7 @@ impl GroupJobs {
                 group: candidate.group.0.clone(),
                 job: candidate.job.word().to_string(),
                 request: match candidate.job {
-                    GroupJob::Update => record.update.clone(),
+                    GroupJob::Update => record.update,
                     GroupJob::Design | GroupJob::Finish => None,
                 },
             };
@@ -738,13 +738,16 @@ impl GroupJobs {
                 entry.job
             ))));
         };
-        let group = TaskId::new(entry.group.clone());
+        let group = TaskId::new(entry.group);
         let decls = self.host.groups(project, cx);
         if let Err(refusal) = recheck(&decls, &group, kind) {
             self.note(
                 project,
                 &group,
-                format!("group {group} {}: refused at its start: {refusal}", kind.word()),
+                format!(
+                    "group {group} {}: refused at its start: {refusal}",
+                    kind.word()
+                ),
             );
             return Some(Task::ready(Err(refusal)));
         }
@@ -778,9 +781,7 @@ impl GroupJobs {
                 }))
             }
             Some(GroupBacking::Local(_)) | None => {
-                let record = match writer.read(|read| {
-                    groups_record(read, &group.0)
-                }) {
+                let record = match writer.read(|read| groups_record(read, &group.0)) {
                     Ok(record) => record,
                     Err(error) => {
                         return Some(Task::ready(Err(format!(
@@ -966,31 +967,30 @@ impl GroupJobs {
                 )
             };
             for job in [PhaseJob::Design, PhaseJob::Finish] {
-                let transition: Option<Box<dyn Fn(&GroupRecord) -> Transition>> =
-                    match record.phase(job) {
-                        Phase::Failed { fix: None, .. } => held_by.clone().map(|item| {
-                            Box::new(move |record: &GroupRecord| {
-                                groups::failed_held(record, job, &item)
-                            }) as Box<dyn Fn(&GroupRecord) -> Transition>
-                        }),
-                        Phase::Failed {
-                            fix: Some(item), ..
-                        } if held_by.as_deref() != Some(item.as_str()) => {
-                            let item = item.clone();
-                            Some(Box::new(move |record: &GroupRecord| {
-                                groups::failed_released(record, job, &item)
-                            }))
-                        }
-                        Phase::Running { run }
-                            if !claimed && !owes && !starting.contains(&run.0) =>
-                        {
-                            let run = run.0.clone();
-                            Some(Box::new(move |record: &GroupRecord| {
-                                written(record, job, &run, &PhaseWrite::Cleared)
-                            }))
-                        }
-                        _ => None,
-                    };
+                let transition: Option<Box<dyn Fn(&GroupRecord) -> Transition>> = match record
+                    .phase(job)
+                {
+                    Phase::Failed { fix: None, .. } => held_by.clone().map(|item| {
+                        Box::new(move |record: &GroupRecord| {
+                            groups::failed_held(record, job, &item)
+                        }) as Box<dyn Fn(&GroupRecord) -> Transition>
+                    }),
+                    Phase::Failed {
+                        fix: Some(item), ..
+                    } if held_by.as_deref() != Some(item.as_str()) => {
+                        let item = item.clone();
+                        Some(Box::new(move |record: &GroupRecord| {
+                            groups::failed_released(record, job, &item)
+                        }))
+                    }
+                    Phase::Running { run } if !claimed && !owes && !starting.contains(&run.0) => {
+                        let run = run.0.clone();
+                        Some(Box::new(move |record: &GroupRecord| {
+                            written(record, job, &run, &PhaseWrite::Cleared)
+                        }))
+                    }
+                    _ => None,
+                };
                 let Some(transition) = transition else {
                     continue;
                 };
@@ -1041,19 +1041,20 @@ impl GroupJobs {
             }
             stale
         };
-        let read_all = |read: &StateRead| -> Result<(BTreeMap<TaskId, GroupRecord>, BTreeSet<String>)> {
-            let state = crate::store::read_state(read)?;
-            let live = state
-                .lanes
-                .values()
-                .filter_map(|lane| lane.job.as_ref().map(|job| job.run_id.clone()))
-                .collect();
-            let mut records = BTreeMap::new();
-            for decl in groups {
-                records.insert(decl.id.clone(), groups_record(read, &decl.id.0)?);
-            }
-            Ok((records, live))
-        };
+        let read_all =
+            |read: &StateRead| -> Result<(BTreeMap<TaskId, GroupRecord>, BTreeSet<String>)> {
+                let state = crate::store::read_state(read)?;
+                let live = state
+                    .lanes
+                    .values()
+                    .filter_map(|lane| lane.job.as_ref().map(|job| job.run_id.clone()))
+                    .collect();
+                let mut records = BTreeMap::new();
+                for decl in groups {
+                    records.insert(decl.id.clone(), groups_record(read, &decl.id.0)?);
+                }
+                Ok((records, live))
+            };
         let (records, live) = writer.read(read_all)?;
         if stale(&records, &live).is_empty() {
             return Ok((records, false));
@@ -1181,12 +1182,12 @@ impl PickExtension for GroupJobs {
                     short_run(&job.run_id)
                 );
                 Some(match change {
-                    JobChange::Lifecycle(Lifecycle::Ended(EndState::Failed) | Lifecycle::Halted) => {
-                        LaneAfterJob::Halt(format!(
-                            "the group job of run {} failed",
-                            short_run(&job.run_id)
-                        ))
-                    }
+                    JobChange::Lifecycle(
+                        Lifecycle::Ended(EndState::Failed) | Lifecycle::Halted,
+                    ) => LaneAfterJob::Halt(format!(
+                        "the group job of run {} failed",
+                        short_run(&job.run_id)
+                    )),
                     JobChange::Lifecycle(
                         Lifecycle::Ended(EndState::Succeeded) | Lifecycle::Cancelled,
                     )

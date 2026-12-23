@@ -305,7 +305,10 @@ thread_local! {
 
 /// Runs `f` with `extensions` as the ones [`pick_holds`] merges. The dispatcher sets them around
 /// each lane's pick; a test of an extension sets them around its own calls.
-pub fn with_pick_extensions<R>(extensions: Vec<Arc<dyn PickExtension>>, f: impl FnOnce() -> R) -> R {
+pub fn with_pick_extensions<R>(
+    extensions: Vec<Arc<dyn PickExtension>>,
+    f: impl FnOnce() -> R,
+) -> R {
     struct Pop;
     impl Drop for Pop {
         fn drop(&mut self) {

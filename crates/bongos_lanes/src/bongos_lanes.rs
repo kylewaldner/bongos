@@ -36,8 +36,8 @@ pub mod fan_seam;
 mod fix_facts;
 mod gate_notify;
 mod github_branch;
-pub mod group_jobs;
 pub mod github_host;
+pub mod group_jobs;
 mod hooks;
 mod host;
 mod hosted_progress;
@@ -108,6 +108,7 @@ pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
 pub use fix_facts::{GraphFacts, fix_holds, queue_plan};
 pub use gate_notify::{notify_open_gates, observe_gates};
+pub use group_jobs::{GroupJobs, group_job_request};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
 pub use host::{
     HOST_PREFIX, HostDispatcher, LanesPayload, ParkedJobs, ParkedSource, ProjectLanesHost,
@@ -143,7 +144,6 @@ pub use locations::{
     Fallback, LaneLocation, LaneLocations, Layer, LocationInputs, Place, RepositoryPlace,
     binding_of, check_lanes, check_overlap, resolve_lane, table_lane_ids, tree_name, tree_slug,
 };
-pub use group_jobs::{GroupJobs, group_job_request};
 pub use pick_extension::{
     ExtensionPick, Holds, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
     instance_room, pick_context, pick_holds, run_at_node, run_created, run_failure,
