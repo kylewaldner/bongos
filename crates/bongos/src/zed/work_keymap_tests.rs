@@ -68,6 +68,7 @@ const WORK_KEYS: &[(&str, &str)] = &[
     ("ctrl-c w x x", "task::RunChecks"),
     ("ctrl-c w x r", "task::RunCheck"),
     ("ctrl-c w x k", "task::CancelChecks"),
+    ("ctrl-c w x f", "checks::FlakyTests"),
 ];
 
 /// The checks actions that stay in the palette with no key.
@@ -240,7 +241,7 @@ async fn checks_keys_are_emacs_only_and_two_actions_stay_unbound(cx: &mut TestAp
             .iter()
             .filter(|(input, _)| input.starts_with("ctrl-c w x "))
             .collect();
-        assert_eq!(checks_keys.len(), 6, "{emacs}");
+        assert_eq!(checks_keys.len(), 7, "{emacs}");
         for (input, action) in checks_keys {
             let (names, _) = resolve(&emacs_keymap, input, &["Workspace", "Pane"]);
             assert_eq!(names.first(), Some(action), "{emacs}: {input}");
@@ -546,5 +547,79 @@ async fn task_detail_view_keys(cx: &mut TestAppContext) {
             resolve(&keymap, "x", &["Workspace", "Pane"]).0.first(),
             Some(&"task::RunChecks")
         );
+    }
+}
+
+#[gpui::test]
+async fn the_flaky_tests_key_resolves_in_every_profile(cx: &mut TestAppContext) {
+    use super::keybinding_profile_tests::{VIM_NORMAL, load_profile};
+    use settings::BaseKeymap;
+
+    init_keymap_test(cx);
+    for (default, emacs) in [LINUX, MACOS] {
+        let (keymap, _) = load(&[default, emacs], cx);
+        let (names, pending) = resolve(&keymap, "ctrl-c w x f", &["Workspace", "Pane"]);
+        assert_eq!(names.first(), Some(&"checks::FlakyTests"), "{emacs}");
+        assert!(!pending, "{emacs}");
+    }
+    for macos in [false, true] {
+        let leader = if macos { "cmd-k b" } else { "ctrl-k b" };
+        let vscode = Keymap::new(load_profile(BaseKeymap::VSCode, false, macos, cx));
+        let input = format!("{leader} w x f");
+        let (names, pending) = resolve(&vscode, &input, &workspace());
+        assert_eq!(
+            names.first(),
+            Some(&"checks::FlakyTests"),
+            "macos={macos}: {input}"
+        );
+        assert!(!pending, "macos={macos}: {input}");
+        let vim = Keymap::new(load_profile(BaseKeymap::Vim, true, macos, cx));
+        let (names, pending) = resolve(&vim, "space w x f", &VIM_NORMAL);
+        assert_eq!(
+            names.first(),
+            Some(&"checks::FlakyTests"),
+            "vim macos={macos}"
+        );
+        assert!(!pending, "vim macos={macos}");
+    }
+}
+
+#[gpui::test]
+async fn flaky_tests_view_keys(cx: &mut TestAppContext) {
+    use super::keybinding_profile_tests::load_profile;
+    use settings::BaseKeymap;
+
+    init_keymap_test(cx);
+    let view = ["Workspace", "Pane", "FlakyTestsView"];
+    let rows = [
+        ("enter", "checks::FlakyOpenItem"),
+        ("e", "checks::FlakyEvidence"),
+        ("g", "checks::FlakyRefresh"),
+        ("n", "menu::SelectNext"),
+        ("p", "menu::SelectPrevious"),
+    ];
+    for macos in [false, true] {
+        for (base, vim) in [
+            (BaseKeymap::Emacs, false),
+            (BaseKeymap::VSCode, false),
+            (BaseKeymap::Vim, true),
+        ] {
+            let keymap = Keymap::new(load_profile(base, vim, macos, cx));
+            for (input, action) in rows {
+                let (names, pending) = resolve(&keymap, input, &view);
+                assert_eq!(
+                    names.first(),
+                    Some(&action),
+                    "{base:?} macos={macos}: {input}"
+                );
+                assert!(!pending, "{base:?} macos={macos}: {input}");
+            }
+            // Outside the view they bind nothing of the view.
+            let (names, _) = resolve(&keymap, "e", &["Workspace", "Pane"]);
+            assert!(
+                !names.contains(&"checks::FlakyEvidence"),
+                "{base:?} macos={macos}"
+            );
+        }
     }
 }

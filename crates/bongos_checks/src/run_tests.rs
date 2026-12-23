@@ -90,6 +90,8 @@ fn settings() -> TaskChecksSettings {
         tree_key_debounce_ms: 2000,
         live_write_ms: 1000,
         confine: false,
+        flaky_registry: false,
+        flaky_land_retries: 3,
     }
 }
 

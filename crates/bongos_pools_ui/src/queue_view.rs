@@ -273,6 +273,9 @@ pub struct QueueView {
     error: Option<String>,
     expanded: BTreeSet<u64>,
     point: usize,
+    /// The item to put point on once the queue has loaded, and the notice that it is not there.
+    pending: Option<u64>,
+    notice: Option<String>,
     focus_handle: FocusHandle,
     /// The time ages are measured to.
     clock: Rc<dyn Fn() -> DateTime<Utc>>,
@@ -293,6 +296,8 @@ impl QueueView {
             error: None,
             expanded: BTreeSet::new(),
             point: 0,
+            pending: None,
+            notice: None,
             focus_handle: cx.focus_handle(),
             clock,
             _loading: None,
@@ -334,10 +339,48 @@ impl QueueView {
                 }
                 let len = this.items().len();
                 this.point = this.point.min(len.saturating_sub(1));
+                if let Some(seq) = this.pending.take() {
+                    this.apply_target(seq);
+                }
                 cx.notify();
             })
             .ok();
         }));
+    }
+
+    /// Puts the point on the item `seq`. While the queue has not loaded the target waits for the
+    /// load; an item the loaded list does not have leaves the point at the top and sets the
+    /// notice `<queue>#<seq> is not in the queue`.
+    pub fn point_at_item(&mut self, seq: u64, cx: &mut Context<Self>) {
+        if self.data.is_some() {
+            self.apply_target(seq);
+        }
+        // The load under way may still change the list, so it applies the target again.
+        self.pending = Some(seq);
+        cx.notify();
+    }
+
+    fn apply_target(&mut self, seq: u64) {
+        match self.items().iter().position(|item| item.seq == seq) {
+            Some(index) => {
+                self.point = index;
+                self.notice = None;
+            }
+            None => {
+                self.point = 0;
+                self.notice = Some(format!("{}#{seq} is not in the queue", self.queue));
+            }
+        }
+    }
+
+    /// What the view says besides its lines, e.g. that a target item is not in the queue.
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// The index of the item at point among the listed items.
+    pub fn point(&self) -> usize {
+        self.point
     }
 
     fn items(&self) -> Vec<&Item> {
@@ -435,6 +478,14 @@ impl Render for QueueView {
                     .into_any_element(),
             };
             lines.push(element);
+        }
+        if let Some(notice) = &self.notice {
+            lines.push(
+                div()
+                    .p_2()
+                    .child(Label::new(notice.clone()).color(Color::Warning))
+                    .into_any_element(),
+            );
         }
         if let Some(error) = &self.error {
             lines.push(

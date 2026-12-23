@@ -95,7 +95,10 @@ pub fn init(cx: &mut App) {
 /// opinion and shows nothing while graph edits are off.
 fn register_approval(cx: &mut App) {
     ApprovalHooks::register(
-        Arc::new(GraphEditsScope::new(Arc::new(EngineRuns), is_on)),
+        Arc::new(
+            GraphEditsScope::new(Arc::new(EngineRuns), is_on)
+                .leaving_runless(&[bongos_checks::flaky_writer::WRITER]),
+        ),
         cx,
     );
     SummaryLines::register(Arc::new(confirm::RunSummaryLines), cx);

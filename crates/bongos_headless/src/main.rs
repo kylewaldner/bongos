@@ -310,8 +310,9 @@ mod tests {
 
     #[test]
     fn dispatch_each_word_takes_the_word_path() {
-        assert_eq!(WORDS.len(), 12);
+        assert_eq!(WORDS.len(), 13);
         assert!(WORDS.contains(&"project"));
+        assert!(WORDS.contains(&"checks"));
         for word in WORDS {
             let args = [word, "--project", "p1", "status"];
             assert_eq!(

@@ -31,6 +31,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bongos_checks_model::evidence::{EvidenceRecord, Params, Scope, StartedBy, TreeKind};
+use bongos_checks_model::section::Live;
 use bongos_checks_model::verdict::Verdict;
 use bongos_workflow::runtime::Finish;
 use bongos_workflow::{
@@ -145,6 +146,7 @@ impl NodeJob {
             items: self.items.clone().unwrap_or_default(),
             repeat_index: (self.repeat > 1).then_some(repeat_index),
             tree: (self.tree == TreeKind::Base).then_some(TreeKind::Base),
+            at: None,
         });
         RunChecksRequest {
             task_id: task_id.to_string(),
@@ -733,6 +735,36 @@ pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value
     })
 }
 
+/// The flaky note of `check`: that of its latest record whose reruns cleared its failing tests.
+/// `None` when it has none.
+fn flaky_note(records: &[EvidenceRecord], check: &str) -> Option<String> {
+    let outcome = records
+        .iter()
+        .rev()
+        .find(|record| record.check == check && record.flaky.is_some())?
+        .flaky
+        .as_ref()?;
+    let note = outcome.note();
+    (!outcome.blocks_accepting() && !note.is_empty()).then_some(note)
+}
+
+/// The status line of a running checks node: what each check is doing, with the flaky note of
+/// a check whose earlier record carries one.
+pub fn status_line(live: &BTreeMap<String, Live>, records: &[EvidenceRecord]) -> String {
+    let lines: Vec<String> = live
+        .iter()
+        .map(|(check, live)| match flaky_note(records, check) {
+            Some(note) => format!("{check}: {} ({note})", live.text()),
+            None => format!("{check}: {}", live.text()),
+        })
+        .collect();
+    if lines.is_empty() {
+        "checks starting".to_string()
+    } else {
+        lines.join("; ")
+    }
+}
+
 /// The run view's line for a running checks node: what each of its checks is doing.
 pub struct ChecksNodeStatus {
     engine: WeakEntity<ChecksEngine>,
@@ -743,16 +775,9 @@ impl NodeStatusSource for ChecksNodeStatus {
     fn status(&self, run_id: &str, key: &NodeKey, cx: &App) -> Option<NodeStatus> {
         let engine = self.engine.upgrade()?;
         let engine = engine.read(cx);
-        if let Some((_, live)) = engine.node_live(run_id, key) {
-            let lines: Vec<String> = live
-                .iter()
-                .map(|(check, live)| format!("{check}: {}", live.text()))
-                .collect();
-            let line = if lines.is_empty() {
-                "checks starting".to_string()
-            } else {
-                lines.join("; ")
-            };
+        if let Some((task_id, live)) = engine.node_live(run_id, key) {
+            let records = engine.records(task_id, cx);
+            let line = status_line(live, &records);
             return Some(NodeStatus { line, detail: None });
         }
         let worker = self.worker.try_borrow().ok()?;

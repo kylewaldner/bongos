@@ -40,8 +40,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
 use crate::queues::{
-    Dedupe, HealVerdict, Pushed, RepairRule, end_heal_claim, heal_claimed_by, holds_heal_claim,
-    mark_repair, needs_you_text, repair_fields, requeue_subject,
+    Dedupe, HealVerdict, Pushed, QueueLimits, RepairRule, end_heal_claim, heal_claimed_by,
+    holds_heal_claim, mark_repair, needs_you_text, reopen_counted_in, repair_fields,
+    requeue_subject,
 };
 use crate::remote_ledgers::{LedgerWatch, ledger_key};
 use crate::triggers::stamp;
@@ -840,6 +841,40 @@ impl RemoteQueueStore {
             self.release_held_tasks(item).await;
         }
         Ok(ended)
+    }
+
+    /// Opens item `seq` of `queue`, which is done, again with one more attempt and a failure
+    /// recorded (`why`, by `by`, at `now`), or exhausts it once its attempts reach
+    /// `max_attempts` ([`reopen_counted_in`]), in one swap of the record read. After a lost swap
+    /// it decides again on the new read, so of two reopens of one done item one counts its
+    /// attempt and the other finds the item open and is refused ([`crate::queues::NotDone`]). An
+    /// item that is not done, or missing, is refused and nothing is written; a swap that fails
+    /// writes nothing and says why.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn reopen_counted(
+        &self,
+        queue: &str,
+        seq: u64,
+        why: &str,
+        by: &str,
+        limits: QueueLimits,
+        max_attempts: u32,
+        now: &str,
+    ) -> Result<Item> {
+        self.change(queue, "reopening an item of", |record| {
+            let remote = record
+                .items
+                .iter_mut()
+                .find(|remote| remote.item.seq == seq)
+                .with_context(|| format!("queue {queue} has no item {seq}"))?;
+            let mut item = remote.item.clone();
+            reopen_counted_in(&mut item, why, by, limits, max_attempts, now.to_string())?;
+            remote.holder = None;
+            remote.item = item.clone();
+            Ok(Some(item))
+        })
+        .await?
+        .context("a reopen always writes")
     }
 
     /// Releases each task that the fix `item` held halted while it worked on it, now that the item

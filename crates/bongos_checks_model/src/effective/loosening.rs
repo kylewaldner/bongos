@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use crate::decl::{CheckDecl, Scope};
+use crate::decl::{CheckDecl, FlakyPolicy, Scope};
 use crate::effective::{EffectiveSet, Row};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -54,6 +54,13 @@ pub enum LooseningKind {
     AcceptorAdded {
         by: String,
     },
+    /// A key of the `flaky` table went the looser way (fewer reruns or repeats, a higher cap,
+    /// rate or budget, or a rerun or the whole policy switched off); values as resolved.
+    FlakyLoosened {
+        key: &'static str,
+        old: String,
+        new: String,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,6 +108,9 @@ impl fmt::Display for Loosening {
             }
             LooseningKind::AcceptorAdded { by } => {
                 write!(f, "accepting check {by} is newly in the set")
+            }
+            LooseningKind::FlakyLoosened { key, old, new } => {
+                write!(f, "flaky.{key} {old} -> {new}")
             }
         }
     }
@@ -176,6 +186,51 @@ fn kinds(old: &CheckDecl, new: &CheckDecl) -> Vec<LooseningKind> {
         && old.or_accepted.as_ref() != Some(by)
     {
         found.push(LooseningKind::NewAccepted { by: by.clone() });
+    }
+    found.extend(flaky_kinds(old, new));
+    found
+}
+
+fn flaky_kinds(old: &CheckDecl, new: &CheckDecl) -> Vec<LooseningKind> {
+    let (before, after) = (
+        FlakyPolicy::resolve(old.flaky.as_ref()),
+        FlakyPolicy::resolve(new.flaky.as_ref()),
+    );
+    let mut found = Vec::new();
+    let mut note = |key: &'static str, old: String, new: String| {
+        found.push(LooseningKind::FlakyLoosened { key, old, new });
+    };
+    if before.enabled && !after.enabled {
+        note("enabled", "true".into(), "false".into());
+    }
+    if before.rerun_registered && !after.rerun_registered {
+        note("rerun_registered", "true".into(), "false".into());
+    }
+    for (key, was, now) in [
+        ("tip_reruns", before.tip_reruns, after.tip_reruns),
+        ("base_reruns", before.base_reruns, after.base_reruns),
+        ("close_repeats", before.close_repeats, after.close_repeats),
+    ] {
+        if now < was {
+            note(key, was.to_string(), now.to_string());
+        }
+    }
+    for (key, was, now) in [
+        (
+            "first_time_cap",
+            before.first_time_cap,
+            after.first_time_cap,
+        ),
+        ("rate_percent", before.rate_percent, after.rate_percent),
+        (
+            "hosted_base_budget_minutes",
+            before.hosted_base_budget_minutes,
+            after.hosted_base_budget_minutes,
+        ),
+    ] {
+        if now > was {
+            note(key, was.to_string(), now.to_string());
+        }
     }
     found
 }

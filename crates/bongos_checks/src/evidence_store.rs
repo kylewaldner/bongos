@@ -96,6 +96,15 @@ pub fn scan_records(read: &StateRead, prefix: &str) -> Result<Vec<EvidenceRecord
         .collect()
 }
 
+/// The records of task `task_id`, oldest first. Keys order by tree before the record id, and a
+/// later tree's key may sort before an earlier one's, so the records are ordered by their ids
+/// (UUID v7, which grow with the time they were made).
+pub fn scan_task_records(read: &StateRead, task_id: &str) -> Result<Vec<EvidenceRecord>> {
+    let mut records = scan_records(read, &task_prefix(task_id))?;
+    records.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(records)
+}
+
 /// What a task's checks decided: written by the decider in its own transaction and deleted when
 /// the task stops looking done.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

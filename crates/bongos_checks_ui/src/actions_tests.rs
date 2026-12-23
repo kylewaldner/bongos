@@ -73,6 +73,8 @@ fn checks_default_settings_are_on_with_the_documented_values(cx: &mut TestAppCon
         assert_eq!(settings.parallel_parts_max, 4);
         assert_eq!(settings.tree_key_debounce_ms, 2000);
         assert_eq!(settings.live_write_ms, 1000);
+        assert!(settings.flaky_registry);
+        assert_eq!(settings.flaky_land_retries, 3);
         assert_eq!(settings.output_dir, None);
         assert_eq!(settings.scratch_dir, None);
         assert!(settings.scratch_folder().ends_with("checks-scratch"));

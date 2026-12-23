@@ -3556,6 +3556,13 @@
     "tree_key_debounce_ms": 2000,
     // At most one live-state write per task per this many milliseconds.
     "live_write_ms": 1000,
+    // The flaky test registry (`definitions/checks/flaky.toml`): reruns a failing test alone,
+    // passes a known flaky one with a note and files new flakes to the fix queue. A project
+    // without the file behaves as if this were off.
+    "flaky_registry": true,
+    // How many times the registry file's landing is tried again after master moved under it,
+    // before the registry writer gives up.
+    "flaky_land_retries": 3,
   },
   "confinement": {
     // Run agent steps inside the sandbox (writes only to the job tree, scratch, declared

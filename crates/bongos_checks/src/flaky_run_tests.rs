@@ -1,0 +1,1216 @@
+//! Tests of the reruns of a failed check against the flaky test registry. Each test builds its
+//! own project, pin and state store in a temporary folder; the reruns are answered by a fake
+//! that writes the record the engine would, so no check process starts. Time is a fake clock
+//! that moves only when a fake rerun moves it (record stamps are opaque strings).
+
+use std::cell::{Cell, RefCell};
+use std::future::Future;
+use std::path::Path;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::task::Poll;
+use std::time::Duration;
+
+use bongos_checks_model::decl::{CheckDecl, FlakyDecl, FlakyPolicy};
+use bongos_checks_model::effective::{Declared, Row, Source};
+use bongos_checks_model::evidence::{
+    CheckState, Current, EvidenceRecord, Params, RowStatus, Scope, StartedBy, TreeKind, row_status,
+};
+use bongos_checks_model::flaky::{self, FlakyOutcome, TestOutcome, TestVerdict};
+use bongos_checks_model::verdict::{Exit, NoVerdictReason, Verdict};
+use bongos_project_repo::{ProjectRepo, StateWriter};
+use futures::executor::block_on;
+use tempfile::TempDir;
+
+use crate::evidence_store::{scan_records, store_record, task_prefix};
+use crate::flaky_history::Included;
+use crate::flaky_run::{
+    BASE_UNAVAILABLE, Classified, FailedRow, TREE_CHANGED, budget_reached, cap_first_time,
+    classify_failed,
+};
+use crate::pin::Pin;
+use crate::pools_tests::FakeClock;
+use crate::process::StopHandle;
+use crate::test_support::{commit_everything, fixture_project, record};
+
+const TASK: &str = "l1";
+const TREE: &str = "tree-1";
+const CHECK: &str = "tests";
+const RETRY: &str = "billing::retry";
+const REFUND: &str = "billing::refund";
+const FAILED_ID: &str = "fail-1";
+/// Not in the registry.
+const INVOICE: &str = "billing::invoice";
+const LEDGER: &str = "billing::ledger";
+const TAX: &str = "billing::tax";
+/// What the fake engine checks out for a base rerun asked for with no `at`.
+const BASE_COMMIT: &str = "c0ffee";
+const BASE_TREE: &str = "base-tree-1";
+
+/// `billing::retry` and `billing::refund` of `tests` are registered.
+const REGISTRY: &str = "version = 1
+
+[registry]
+queue = \"fixes\"
+
+[[test]]
+check = \"tests\"
+key = \"billing::retry\"
+
+[[test]]
+check = \"tests\"
+key = \"billing::refund\"
+";
+
+/// Fields drop in order: the pin goes before the folder holding it.
+struct Fixture {
+    pin: Pin,
+    repo: ProjectRepo,
+    writer: Arc<StateWriter>,
+    _root: TempDir,
+}
+
+/// A project whose master holds `registry` (none when `None`), pinned at `main`.
+fn fixture(registry: Option<&str>) -> Fixture {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let repository = repo.location().repository.clone();
+    if let Some(text) = registry {
+        write_registry(&repository, text);
+        commit_everything(&repository, "add the flaky registry");
+    }
+    let pin = block_on(Pin::materialize(&repo, "main")).unwrap();
+    let writer = repo.state().unwrap().writer().unwrap().clone();
+    Fixture {
+        pin,
+        repo,
+        writer,
+        _root: root,
+    }
+}
+
+fn write_registry(repository: &Path, text: &str) {
+    let path = repository.join("definitions/checks/flaky.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// `tests`, unscoped in one part, writing a result file.
+fn decl() -> CheckDecl {
+    CheckDecl {
+        name: CHECK.to_string(),
+        run: Some("checks/tests".to_string()),
+        result_file: Some(true),
+        ..CheckDecl::default()
+    }
+}
+
+fn row(decl: &CheckDecl) -> Row {
+    Row {
+        decl: decl.clone(),
+        declared: Declared {
+            file: "tasks/backfill/task.toml".to_string(),
+            check: CHECK.to_string(),
+            line: None,
+        },
+        source: Source::Own,
+    }
+}
+
+/// A finished fail of `tests` on `tree-1` naming `failing`, as stored in the fixture.
+fn failed(fx: &Fixture, failing: &[&str]) -> EvidenceRecord {
+    let mut failed = record(TASK, TREE, CHECK, FAILED_ID);
+    failed.variant.scope = Scope::Unscoped;
+    failed.verdict = Verdict::Fail;
+    failed.exit = Some(Exit::Code(1));
+    failed.summary = Some("2 failed".to_string());
+    failed.failing = failing.iter().map(|key| key.to_string()).collect();
+    failed.pin_commit = fx.pin.commit().to_string();
+    failed.started_by = StartedBy::Person;
+    fx.writer.transact(|tx| store_record(tx, &failed)).unwrap();
+    failed
+}
+
+/// What a fake rerun's record says.
+struct Answer {
+    verdict: Verdict,
+    failing: Vec<String>,
+    tree_key: String,
+    summary: Option<String>,
+    /// The record's tree, when not the one the params ask for.
+    tree: Option<TreeKind>,
+}
+
+fn pass() -> Option<Answer> {
+    Some(Answer {
+        verdict: Verdict::Pass,
+        failing: Vec::new(),
+        tree_key: TREE.to_string(),
+        summary: Some("1 passed".to_string()),
+        tree: None,
+    })
+}
+
+fn fail(key: &str) -> Option<Answer> {
+    Some(Answer {
+        verdict: Verdict::Fail,
+        failing: vec![key.to_string()],
+        tree_key: TREE.to_string(),
+        summary: Some("1 failed".to_string()),
+        tree: None,
+    })
+}
+
+/// A pass on the base tree.
+fn base_pass() -> Option<Answer> {
+    Some(Answer {
+        tree_key: BASE_TREE.to_string(),
+        ..pass().unwrap()
+    })
+}
+
+fn cancelled() -> Option<Answer> {
+    Some(Answer {
+        verdict: Verdict::NoVerdict(NoVerdictReason::Cancelled),
+        failing: Vec::new(),
+        tree_key: BASE_TREE.to_string(),
+        summary: None,
+        tree: None,
+    })
+}
+
+/// The key a rerun ran alone.
+fn key_of(params: &Params) -> &str {
+    params.items[0].as_str()
+}
+
+fn is_base(params: &Params) -> bool {
+    params.tree == Some(TreeKind::Base)
+}
+
+fn base_asked(asked: &[(Params, StartedBy)]) -> Vec<&Params> {
+    asked
+        .iter()
+        .map(|(params, _)| params)
+        .filter(|params| is_base(params))
+        .collect()
+}
+
+/// Classifies `failed` with `enabled` as `task_checks.flaky_registry`, off the hosted runner,
+/// each rerun answered at once by `answer` (`None` writes no record). The classification and
+/// every rerun asked for, in order.
+fn classify(
+    fx: &Fixture,
+    enabled: bool,
+    decl: &CheckDecl,
+    failed: &EvidenceRecord,
+    stop: &StopHandle,
+    mut answer: impl FnMut(&Params) -> Option<Answer>,
+) -> (Classified, Vec<(Params, StartedBy)>) {
+    classify_on(
+        fx,
+        enabled,
+        false,
+        &FakeClock::manual(),
+        decl,
+        failed,
+        stop,
+        |params, _| std::future::ready(answer(params)),
+    )
+}
+
+/// [`classify`] on `clock`, on the hosted runner when `hosted`, each rerun answered by the
+/// future `answer` gives for its params and stop handle.
+#[allow(clippy::too_many_arguments)]
+fn classify_on<Fut>(
+    fx: &Fixture,
+    enabled: bool,
+    hosted: bool,
+    clock: &FakeClock,
+    decl: &CheckDecl,
+    failed: &EvidenceRecord,
+    stop: &StopHandle,
+    mut answer: impl FnMut(&Params, &StopHandle) -> Fut,
+) -> (Classified, Vec<(Params, StartedBy)>)
+where
+    Fut: Future<Output = Option<Answer>>,
+{
+    let asked = RefCell::new(Vec::new());
+    let classified = block_on(classify_failed(
+        FailedRow {
+            enabled,
+            decl,
+            pin: &fx.pin,
+            writer: &fx.writer,
+            record: failed,
+            stop,
+            clock,
+            hosted,
+            included: &Included::All,
+        },
+        |params, started_by, stop| {
+            asked
+                .borrow_mut()
+                .push((params.clone(), started_by.clone()));
+            let n = asked.borrow().len();
+            let answered = answer(&params, &stop);
+            async move {
+                answered.await.map(|answer| {
+                    let mut ran = failed.clone();
+                    ran.id = format!("rerun-{n}");
+                    ran.tree = answer.tree.or(params.tree).unwrap_or(TreeKind::Tip);
+                    ran.base = (ran.tree == TreeKind::Base)
+                        .then(|| params.at.clone().unwrap_or(BASE_COMMIT.to_string()));
+                    ran.variant.params = Some(params);
+                    ran.started_by = started_by;
+                    ran.verdict = answer.verdict;
+                    ran.exit = None;
+                    ran.failing = answer.failing;
+                    ran.tree_key = answer.tree_key;
+                    ran.summary = answer.summary;
+                    ran.flaky = None;
+                    fx.writer.transact(|tx| store_record(tx, &ran)).unwrap();
+                    ran
+                })
+            }
+        },
+    ));
+    (classified, asked.into_inner())
+}
+
+/// Ready on its second poll, waking itself after the first, so whatever else is polled with it
+/// runs in between.
+async fn yield_once() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if yielded {
+            Poll::Ready(())
+        } else {
+            yielded = true;
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+fn with_policy(flaky: FlakyDecl) -> CheckDecl {
+    CheckDecl {
+        flaky: Some(flaky),
+        ..decl()
+    }
+}
+
+fn not_accepted(unregistered: usize, cap: u32) -> TestVerdict {
+    TestVerdict::NotAccepted {
+        why: format!(
+            "{unregistered} tests not in the registry failed; at most {cap} first-time flakes are accepted per run"
+        ),
+    }
+}
+
+fn records(fx: &Fixture) -> Vec<EvidenceRecord> {
+    fx.writer
+        .read(|read| scan_records(read, &task_prefix(TASK)))
+        .unwrap()
+}
+
+fn stored_failed(fx: &Fixture) -> EvidenceRecord {
+    records(fx)
+        .into_iter()
+        .find(|record| record.id == FAILED_ID)
+        .unwrap()
+}
+
+fn status(fx: &Fixture, decl: &CheckDecl) -> RowStatus {
+    let row = row(decl);
+    let current = Current {
+        checks: [(
+            CHECK.to_string(),
+            CheckState {
+                tree_key: TREE.to_string(),
+                key_inputs: "k1".to_string(),
+                digest: "d1".to_string(),
+            },
+        )]
+        .into(),
+    };
+    row_status(
+        &row,
+        &records(fx),
+        &current,
+        std::slice::from_ref(&row),
+        TASK,
+    )
+}
+
+fn written(classified: Classified) -> FlakyOutcome {
+    match classified {
+        Classified::Written(outcome) => outcome,
+        other => panic!("expected a written outcome, got {other:?}"),
+    }
+}
+
+fn verdict_of<'a>(outcome: &'a FlakyOutcome, key: &str) -> &'a TestVerdict {
+    &outcome
+        .tests
+        .iter()
+        .find(|test| test.key == key)
+        .unwrap()
+        .verdict
+}
+
+fn unclassified(why: &str) -> TestVerdict {
+    TestVerdict::Unclassified {
+        why: why.to_string(),
+    }
+}
+
+#[test]
+fn two_registered_tests_rerun_and_pass_and_the_check_passes_with_the_note() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[RETRY, REFUND]);
+    let (classified, asked) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+        pass()
+    });
+    let outcome = written(classified);
+
+    // Three reruns of each test, alone, at the tip, started as the failed run was.
+    let expected: Vec<(Vec<String>, Option<u32>)> = [RETRY, REFUND]
+        .iter()
+        .flat_map(|key| (1..=3).map(move |n| (vec![key.to_string()], Some(n))))
+        .collect();
+    let seen: Vec<(Vec<String>, Option<u32>)> = asked
+        .iter()
+        .map(|(params, _)| (params.items.clone(), params.repeat_index))
+        .collect();
+    assert_eq!(seen, expected);
+    for (params, started_by) in &asked {
+        assert_eq!(params.tree, Some(TreeKind::Tip));
+        assert_eq!(params.at, None);
+        assert_eq!(*started_by, failed.started_by);
+    }
+
+    assert_eq!(
+        *verdict_of(&outcome, RETRY),
+        TestVerdict::Known {
+            reruns: vec!["rerun-1".into(), "rerun-2".into(), "rerun-3".into()]
+        }
+    );
+    assert!(matches!(
+        verdict_of(&outcome, REFUND),
+        TestVerdict::Known { .. }
+    ));
+    assert_eq!(outcome.pin_commit, failed.pin_commit);
+
+    let stored = stored_failed(&fx);
+    assert_eq!(stored.verdict, Verdict::Fail, "the verdict stays a fail");
+    assert_eq!(stored.flaky.as_ref(), Some(&outcome));
+    assert_eq!(
+        status(&fx, &decl),
+        RowStatus::Satisfied {
+            record_id: FAILED_ID.to_string(),
+            accepted_by: None,
+            flaky: Some("pass, 2 flaky (rerun and passed)".to_string()),
+        }
+    );
+}
+
+#[test]
+fn a_registered_test_failing_alone_fails_the_check() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[RETRY, REFUND]);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if key_of(params) == RETRY {
+                fail(RETRY)
+            } else {
+                pass()
+            }
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(
+        *verdict_of(&outcome, RETRY),
+        TestVerdict::Regression {
+            rerun: "rerun-1".to_string()
+        }
+    );
+    // A test that failed alone is decided: it is not rerun further.
+    let retries = asked
+        .iter()
+        .filter(|(params, _)| key_of(params) == RETRY)
+        .count();
+    assert_eq!(retries, 1);
+    assert!(outcome.blocks_accepting());
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn an_unregistered_test_failing_alone_at_the_tip_is_a_regression() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &["billing::invoice"]);
+    let (classified, asked) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+        fail("billing::invoice")
+    });
+    let outcome = written(classified);
+    assert_eq!(
+        *verdict_of(&outcome, "billing::invoice"),
+        TestVerdict::Regression {
+            rerun: "rerun-1".to_string()
+        }
+    );
+    // Decided at its first tip rerun; no base rerun is asked for.
+    assert_eq!(asked.len(), 1);
+    assert!(outcome.blocks_accepting());
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn a_working_copy_registry_edit_changes_nothing() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    // Registered only in the master checkout's files, never committed, so not at the pin.
+    let edited = format!("{REGISTRY}\n[[test]]\ncheck = \"tests\"\nkey = \"billing::invoice\"\n");
+    write_registry(&fx.repo.location().repository, &edited);
+    let failed = failed(&fx, &["billing::invoice"]);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if is_base(params) { base_pass() } else { pass() }
+        },
+    );
+    let outcome = written(classified);
+    // Judged as a test not in the registry: rerun at the base commit too, so a first-time flake,
+    // never a known one.
+    assert!(matches!(
+        verdict_of(&outcome, "billing::invoice"),
+        TestVerdict::FirstTime { .. }
+    ));
+    assert_eq!(base_asked(&asked).len(), 3);
+}
+
+#[test]
+fn rerun_output_text_claiming_a_pass_is_ignored() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[RETRY]);
+    let (classified, _) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+        Some(Answer {
+            summary: Some("PASS: every test passed".to_string()),
+            ..fail(RETRY).unwrap()
+        })
+    });
+    let outcome = written(classified);
+    assert_eq!(
+        *verdict_of(&outcome, RETRY),
+        TestVerdict::Regression {
+            rerun: "rerun-1".to_string()
+        }
+    );
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn a_cancel_mid_rerun_leaves_a_failing_record_that_the_next_run_classifies() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[RETRY, REFUND]);
+    let stop = StopHandle::default();
+    let mut calls = 0;
+    let (classified, asked) = classify(&fx, true, &decl, &failed, &stop, |_| {
+        calls += 1;
+        if calls == 2 {
+            // Cancelled while the second rerun runs.
+            stop.stop();
+            return Some(Answer {
+                verdict: Verdict::NoVerdict(NoVerdictReason::Cancelled),
+                failing: Vec::new(),
+                tree_key: TREE.to_string(),
+                summary: None,
+                tree: None,
+            });
+        }
+        pass()
+    });
+    assert_eq!(classified, Classified::Stopped);
+    assert_eq!(asked.len(), 2, "no rerun starts after the cancel");
+    assert_eq!(stored_failed(&fx).flaky, None);
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+
+    // The next run finds the same finished fail and classifies it before reporting.
+    let (classified, _) = classify(
+        &fx,
+        true,
+        &decl,
+        &stored_failed(&fx),
+        &StopHandle::default(),
+        |_| pass(),
+    );
+    let outcome = written(classified);
+    assert!(outcome.clears(&failed.failing));
+    assert!(matches!(
+        status(&fx, &decl),
+        RowStatus::Satisfied { flaky: Some(_), .. }
+    ));
+}
+
+#[test]
+fn no_registry_at_the_pin_runs_as_on_main() {
+    let fx = fixture(None);
+    let decl = decl();
+    // A registry in the master checkout's files that was never committed is not at the pin.
+    write_registry(&fx.repo.location().repository, REGISTRY);
+    let failed = failed(&fx, &[RETRY]);
+    let (classified, asked) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+        pass()
+    });
+    assert_eq!(classified, Classified::NotApplicable);
+    assert!(asked.is_empty());
+    assert_eq!(stored_failed(&fx), failed);
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn the_setting_off_runs_as_on_main() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[RETRY]);
+    let (classified, asked) = classify(&fx, false, &decl, &failed, &StopHandle::default(), |_| {
+        pass()
+    });
+    assert_eq!(classified, Classified::NotApplicable);
+    assert!(asked.is_empty());
+    assert_eq!(stored_failed(&fx), failed);
+}
+
+#[test]
+fn a_check_the_registry_cannot_judge_runs_as_on_main() {
+    let fx = fixture(Some(REGISTRY));
+    let failed = failed(&fx, &[RETRY]);
+    let disabled = CheckDecl {
+        flaky: Some(FlakyDecl {
+            enabled: Some(false),
+            ..FlakyDecl::default()
+        }),
+        ..decl()
+    };
+    let no_result_file = CheckDecl {
+        result_file: None,
+        ..decl()
+    };
+    for decl in [disabled, no_result_file] {
+        let (classified, asked) =
+            classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+                pass()
+            });
+        assert_eq!(classified, Classified::NotApplicable, "{decl:?}");
+        assert!(asked.is_empty());
+    }
+    let parameterized = EvidenceRecord {
+        variant: bongos_checks_model::evidence::Variant {
+            params: Some(Params {
+                items: vec![RETRY.to_string()],
+                repeat_index: None,
+                tree: None,
+                at: None,
+            }),
+            ..failed.variant.clone()
+        },
+        ..failed
+    };
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl(),
+        &parameterized,
+        &StopHandle::default(),
+        |_| pass(),
+    );
+    assert_eq!(classified, Classified::NotApplicable);
+    assert!(asked.is_empty());
+
+    // A registry that does not parse clears nothing.
+    let broken = fixture(Some("version = 2\n[registry]\nqueue = \"fixes\"\n"));
+    let in_broken = self::failed(&broken, &[RETRY]);
+    let (classified, asked) = classify(
+        &broken,
+        true,
+        &decl(),
+        &in_broken,
+        &StopHandle::default(),
+        |_| pass(),
+    );
+    assert_eq!(classified, Classified::NotApplicable);
+    assert!(asked.is_empty());
+    assert_eq!(stored_failed(&broken).flaky, None);
+    assert_eq!(stored_failed(&fx).flaky, None);
+}
+
+#[test]
+fn a_rerun_with_no_verdict_is_inconclusive_and_the_check_fails() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[RETRY, REFUND]);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if key_of(params) == RETRY {
+                Some(Answer {
+                    verdict: Verdict::NoVerdict(NoVerdictReason::TimeBudgetReached),
+                    failing: Vec::new(),
+                    tree_key: TREE.to_string(),
+                    summary: Some("PASS".to_string()),
+                    tree: None,
+                })
+            } else {
+                // The rerun wrote no record at all.
+                None
+            }
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(
+        *verdict_of(&outcome, RETRY),
+        unclassified("tip rerun was inconclusive")
+    );
+    assert_eq!(
+        *verdict_of(&outcome, REFUND),
+        unclassified("tip rerun was inconclusive")
+    );
+    assert_eq!(asked.len(), 2, "an inconclusive test is not rerun further");
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn a_failed_record_without_its_outcome_counts_as_failing_and_is_classified_next() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    // As a crash leaves it: the fail is written, its outcome is not.
+    let failed = failed(&fx, &[RETRY]);
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+
+    let (classified, _) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+        pass()
+    });
+    written(classified);
+    assert!(matches!(
+        status(&fx, &decl),
+        RowStatus::Satisfied { flaky: Some(_), .. }
+    ));
+
+    // Once it has its outcome the record is never classified again.
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &stored_failed(&fx),
+        &StopHandle::default(),
+        |_| pass(),
+    );
+    assert_eq!(classified, Classified::NotApplicable);
+    assert!(asked.is_empty());
+    // Nor when the caller still holds the record as it was before its outcome.
+    let (classified, _) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+        fail(RETRY)
+    });
+    assert_eq!(classified, Classified::NotApplicable);
+    assert!(stored_failed(&fx).flaky.unwrap().clears(&failed.failing));
+}
+
+#[test]
+fn a_tree_change_while_rerunning_leaves_the_tests_unclassified() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[RETRY, REFUND]);
+    let (classified, asked) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+        Some(Answer {
+            tree_key: "tree-2".to_string(),
+            ..pass().unwrap()
+        })
+    });
+    let outcome = written(classified);
+    assert_eq!(*verdict_of(&outcome, RETRY), unclassified(TREE_CHANGED));
+    assert_eq!(*verdict_of(&outcome, REFUND), unclassified(TREE_CHANGED));
+    assert_eq!(asked.len(), 1, "no rerun runs once the tree changed");
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn a_test_passing_alone_at_the_tip_and_the_base_is_a_first_time_flake() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE]);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if is_base(params) { base_pass() } else { pass() }
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        TestVerdict::FirstTime {
+            tip: vec!["rerun-1".into(), "rerun-2".into(), "rerun-3".into()],
+            base: vec!["rerun-4".into(), "rerun-5".into(), "rerun-6".into()],
+        }
+    );
+    // The base reruns come after the tip ones, alone, started as the failed run was; the first
+    // takes the merge base, the others run at the commit it checked out.
+    let base: Vec<(Option<u32>, Option<String>)> = base_asked(&asked)
+        .iter()
+        .map(|params| (params.repeat_index, params.at.clone()))
+        .collect();
+    assert_eq!(
+        base,
+        vec![
+            (Some(1), None),
+            (Some(2), Some(BASE_COMMIT.to_string())),
+            (Some(3), Some(BASE_COMMIT.to_string())),
+        ]
+    );
+    for (params, started_by) in &asked[3..] {
+        assert_eq!(params.items, vec![INVOICE.to_string()]);
+        assert_eq!(*started_by, failed.started_by);
+    }
+    assert_eq!(
+        status(&fx, &decl),
+        RowStatus::Satisfied {
+            record_id: FAILED_ID.to_string(),
+            accepted_by: None,
+            flaky: Some("pass, 1 flaky (first time)".to_string()),
+        }
+    );
+}
+
+#[test]
+fn a_test_passing_at_the_tip_and_failing_at_the_base_is_unclassified() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE]);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if is_base(params) {
+                Some(Answer {
+                    tree_key: BASE_TREE.to_string(),
+                    ..fail(INVOICE).unwrap()
+                })
+            } else {
+                pass()
+            }
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        unclassified("passed at the tip, failed at the base commit")
+    );
+    assert_eq!(
+        base_asked(&asked).len(),
+        1,
+        "a base failure decides the test"
+    );
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn more_unregistered_failures_than_the_cap_run_no_base_rerun_and_are_not_accepted() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    assert_eq!(FlakyPolicy::resolve(None).first_time_cap, 2);
+    let failed = failed(&fx, &[INVOICE, LEDGER, TAX]);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if is_base(params) { base_pass() } else { pass() }
+        },
+    );
+    let outcome = written(classified);
+    assert!(base_asked(&asked).is_empty(), "no base rerun runs");
+    assert_eq!(asked.len(), 9, "each still gets its tip reruns");
+    for key in [INVOICE, LEDGER, TAX] {
+        assert_eq!(*verdict_of(&outcome, key), not_accepted(3, 2));
+    }
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn past_the_cap_a_tip_failure_is_still_a_regression() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE, LEDGER, TAX]);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if key_of(params) == LEDGER {
+                fail(LEDGER)
+            } else {
+                pass()
+            }
+        },
+    );
+    let outcome = written(classified);
+    assert!(base_asked(&asked).is_empty());
+    assert!(matches!(
+        verdict_of(&outcome, LEDGER),
+        TestVerdict::Regression { .. }
+    ));
+    assert_eq!(*verdict_of(&outcome, INVOICE), not_accepted(3, 2));
+}
+
+#[test]
+fn two_first_time_flakes_past_a_cap_of_one_are_not_accepted() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = with_policy(FlakyDecl {
+        first_time_cap: Some(1),
+        ..FlakyDecl::default()
+    });
+    let failed = failed(&fx, &[INVOICE, LEDGER]);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if is_base(params) { base_pass() } else { pass() }
+        },
+    );
+    let outcome = written(classified);
+    assert!(base_asked(&asked).is_empty());
+    assert_eq!(*verdict_of(&outcome, INVOICE), not_accepted(2, 1));
+    assert_eq!(*verdict_of(&outcome, LEDGER), not_accepted(2, 1));
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn first_time_flakes_past_the_cap_are_not_accepted_in_the_order_of_the_failing_list() {
+    let registry = flaky::parse(REGISTRY).0;
+    let policy = FlakyPolicy {
+        first_time_cap: 1,
+        ..FlakyPolicy::resolve(None)
+    };
+    let failing = vec![LEDGER.to_string(), RETRY.to_string(), INVOICE.to_string()];
+    let first_time = TestVerdict::FirstTime {
+        tip: vec!["t".into()],
+        base: vec!["b".into()],
+    };
+    // Listed in another order than the failing list.
+    let mut outcome = FlakyOutcome {
+        pin_commit: "p".to_string(),
+        tests: [INVOICE, RETRY, LEDGER]
+            .iter()
+            .map(|key| TestOutcome {
+                check: CHECK.to_string(),
+                key: key.to_string(),
+                signature: flaky::signature(CHECK, key),
+                verdict: if *key == RETRY {
+                    TestVerdict::KnownNotRerun
+                } else {
+                    first_time.clone()
+                },
+            })
+            .collect(),
+        skipped: None,
+    };
+    cap_first_time(&mut outcome, CHECK, &failing, &registry, &policy);
+    assert_eq!(*verdict_of(&outcome, LEDGER), first_time);
+    assert_eq!(*verdict_of(&outcome, RETRY), TestVerdict::KnownNotRerun);
+    assert_eq!(*verdict_of(&outcome, INVOICE), not_accepted(2, 1));
+}
+
+/// Each tip rerun takes 5 fake minutes and each base rerun 6, then passes, or ends cancelled
+/// when it was stopped meanwhile. The stop handles of the base reruns, in order.
+fn timed_reruns(
+    clock: Rc<FakeClock>,
+    stops: Rc<RefCell<Vec<StopHandle>>>,
+) -> impl FnMut(&Params, &StopHandle) -> std::pin::Pin<Box<dyn Future<Output = Option<Answer>>>> {
+    move |params, stop| {
+        if !is_base(params) {
+            clock.advance(Duration::from_secs(5 * 60));
+            return Box::pin(std::future::ready(pass()));
+        }
+        stops.borrow_mut().push(stop.clone());
+        let stop = stop.clone();
+        let clock = clock.clone();
+        Box::pin(async move {
+            clock.advance(Duration::from_secs(6 * 60));
+            // Whatever watches the time runs while this rerun is still running.
+            yield_once().await;
+            if stop.is_stopped() {
+                cancelled()
+            } else {
+                base_pass()
+            }
+        })
+    }
+}
+
+#[test]
+fn on_the_hosted_runner_the_base_phase_is_stopped_at_its_budget() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    assert_eq!(FlakyPolicy::resolve(None).hosted_base_budget_minutes, 10);
+    let failed = failed(&fx, &[INVOICE, LEDGER]);
+    let clock = FakeClock::manual();
+    let stops = Rc::new(RefCell::new(Vec::new()));
+    let (classified, asked) = classify_on(
+        &fx,
+        true,
+        true,
+        &clock,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        timed_reruns(clock.clone(), stops.clone()),
+    );
+    let outcome = written(classified);
+    // 30 minutes of tip reruns do not count; the first base rerun ends at 6 minutes, the second
+    // is stopped at 10 while it runs, and no other starts.
+    assert_eq!(base_asked(&asked).len(), 2);
+    let stops = stops.borrow();
+    assert!(!stops[0].is_stopped());
+    assert!(stops[1].is_stopped(), "the running base rerun is stopped");
+    let why = budget_reached(10);
+    assert_eq!(why, "base reruns stopped at the 10 minute budget");
+    assert_eq!(*verdict_of(&outcome, INVOICE), unclassified(&why));
+    assert_eq!(*verdict_of(&outcome, LEDGER), unclassified(&why));
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn off_the_hosted_runner_no_budget_bounds_the_base_phase() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE, LEDGER]);
+    let clock = FakeClock::manual();
+    let stops = Rc::new(RefCell::new(Vec::new()));
+    let (classified, asked) = classify_on(
+        &fx,
+        true,
+        false,
+        &clock,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        timed_reruns(clock.clone(), stops.clone()),
+    );
+    let outcome = written(classified);
+    // 36 fake minutes of base reruns, all run to their end.
+    assert_eq!(base_asked(&asked).len(), 6);
+    assert!(stops.borrow().iter().all(|stop| !stop.is_stopped()));
+    assert!(matches!(
+        verdict_of(&outcome, INVOICE),
+        TestVerdict::FirstTime { .. }
+    ));
+    assert!(matches!(
+        verdict_of(&outcome, LEDGER),
+        TestVerdict::FirstTime { .. }
+    ));
+    assert!(matches!(status(&fx, &decl), RowStatus::Satisfied { .. }));
+}
+
+#[test]
+fn with_no_base_branch_every_unregistered_test_is_unclassified() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE, RETRY, LEDGER]);
+    // The engine writes no base record when the merge base cannot be found.
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if is_base(params) { None } else { pass() }
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(
+        base_asked(&asked).len(),
+        1,
+        "no other test tries the base again"
+    );
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        unclassified(BASE_UNAVAILABLE)
+    );
+    assert_eq!(
+        *verdict_of(&outcome, LEDGER),
+        unclassified(BASE_UNAVAILABLE)
+    );
+    assert!(matches!(
+        verdict_of(&outcome, RETRY),
+        TestVerdict::Known { .. }
+    ));
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn a_base_tree_that_cannot_be_built_never_passes() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE]);
+    let base_runs = Cell::new(0);
+    // The first base rerun passes, the second could not build its tree.
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if !is_base(params) {
+                return pass();
+            }
+            base_runs.set(base_runs.get() + 1);
+            if base_runs.get() == 1 {
+                base_pass()
+            } else {
+                None
+            }
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(base_asked(&asked).len(), 2);
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        unclassified(BASE_UNAVAILABLE)
+    );
+    assert!(!outcome.clears(&failed.failing));
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn a_base_rerun_on_another_base_tree_or_not_a_base_record_never_passes() {
+    // The second base rerun lands on another base tree.
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE]);
+    let base_runs = Cell::new(0);
+    let (classified, asked) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if !is_base(params) {
+                return pass();
+            }
+            base_runs.set(base_runs.get() + 1);
+            Some(Answer {
+                tree_key: format!("base-tree-{}", base_runs.get().min(2)),
+                ..pass().unwrap()
+            })
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(base_asked(&asked).len(), 2);
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        unclassified("base rerun was inconclusive")
+    );
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+
+    // The base rerun's record is a tip record.
+    let fx = fixture(Some(REGISTRY));
+    let failed = self::failed(&fx, &[INVOICE]);
+    let (classified, _) = classify(
+        &fx,
+        true,
+        &decl,
+        &failed,
+        &StopHandle::default(),
+        |params| {
+            if is_base(params) {
+                Some(Answer {
+                    tree: Some(TreeKind::Tip),
+                    ..base_pass().unwrap()
+                })
+            } else {
+                pass()
+            }
+        },
+    );
+    let outcome = written(classified);
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        unclassified("base rerun was inconclusive")
+    );
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
+fn a_stop_during_a_base_rerun_stops_it_and_writes_no_outcome() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &[INVOICE]);
+    let stop = StopHandle::default();
+    let stops = RefCell::new(Vec::new());
+    let (classified, asked) = classify_on(
+        &fx,
+        true,
+        false,
+        &FakeClock::manual(),
+        &decl,
+        &failed,
+        &stop,
+        |params, part| {
+            let base = is_base(params);
+            if base {
+                stops.borrow_mut().push(part.clone());
+            }
+            let (stop, part) = (stop.clone(), part.clone());
+            async move {
+                if !base {
+                    return pass();
+                }
+                // Cancelled while the base rerun runs: the rerun sees its own stop and ends, so
+                // the engine lets go of its trees and leases.
+                stop.stop();
+                yield_once().await;
+                assert!(part.is_stopped());
+                cancelled()
+            }
+        },
+    );
+    assert_eq!(classified, Classified::Stopped);
+    assert_eq!(base_asked(&asked).len(), 1);
+    assert!(stops.borrow()[0].is_stopped());
+    assert_eq!(stored_failed(&fx).flaky, None);
+}
