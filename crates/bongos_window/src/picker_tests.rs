@@ -6,11 +6,11 @@ use gpui::{
 };
 use project::Project;
 use terminal_view::TerminalView;
-use workspace::{AppState, MultiWorkspace, Pane, Workspace};
+use workspace::{AppState, MultiWorkspace, Pane, SplitDirection, Workspace};
 
 use crate::actions::SwitchWindow;
 use crate::picker::is_picking;
-use crate::test_support::{add_editor, add_terminal, split_center};
+use crate::test_support::{add_editor, add_side_window, add_terminal, split_center};
 
 /// A workspace in a multi-workspace window, which installs the workspace's action handlers.
 async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
@@ -269,4 +269,46 @@ async fn a_prefix_argument_shows_the_letters_once(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("q");
     cx.run_until_parked();
     assert_eq!(text(&target, cx), "q");
+}
+
+/// Adds a side window left of the center and focuses it.
+fn focus_side_window(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Pane> {
+    cx.update(|_, cx| bongos_buffers_core::init(cx));
+    let pane = cx.update(|window, cx| {
+        let (pane, _, item) = add_side_window(workspace, SplitDirection::Left, window, cx);
+        window.focus(&item.item_focus_handle(cx), cx);
+        pane
+    });
+    cx.run_until_parked();
+    assert!(focused(&pane, cx));
+    pane
+}
+
+#[gpui::test]
+async fn from_a_side_window_one_center_target_is_picked_at_once(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let (panes, _) = panes_with_editors(&workspace, 1, cx);
+    let side = focus_side_window(&workspace, cx);
+    switch(cx);
+    assert!(!picking(cx));
+    assert!(focused(&panes[0], cx));
+    assert!(!focused(&side, cx));
+    assert_eq!(badges(&panes, cx), none(1));
+}
+
+#[gpui::test]
+async fn from_a_side_window_two_center_targets_offer_the_picker(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let (panes, _) = panes_with_editors(&workspace, 2, cx);
+    let side = focus_side_window(&workspace, cx);
+    switch(cx);
+    assert!(picking(cx));
+    assert_eq!(badges(&panes, cx), shown("as"));
+    assert!(focused(&side, cx));
+    cx.simulate_keystrokes("s");
+    cx.run_until_parked();
+    assert!(focused(&panes[1], cx));
+    assert!(!picking(cx));
 }
