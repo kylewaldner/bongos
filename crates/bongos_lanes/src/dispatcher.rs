@@ -2014,6 +2014,19 @@ impl Dispatcher {
                 }
                 LaneStep::Claim(candidates) => {
                     self.drop_unused_claim(lane, cx);
+                    // A lane whose claim a pick extension keeps claims nothing new until that
+                    // claim is released: its lane ref names the kept task until then, so a
+                    // restart recovers the claim into the held set and a pass releases it.
+                    if let Some(kept) = self.kept_claim_of(lane, cx) {
+                        self.rest_lane(
+                            lane,
+                            LaneState::Idle,
+                            WaitReason::Other(format!(
+                                "waits for the claim on {kept} to be released"
+                            )),
+                        );
+                        return Ok(());
+                    }
                     if let Some(remote) = remote {
                         self.claim_on_remote(lane.clone(), candidates, remote, cx);
                     }
@@ -2484,8 +2497,26 @@ impl Dispatcher {
                 };
                 // A claim its task outlived is never adopted; the next pass releases it.
                 let now = self.parts().host.now();
+                let extensions = PickExtensions::extensions(cx);
+                let project = &self.0.config.project;
                 let adopted = self.parts().writer.transact(|tx| {
                     let state = read_state_in(tx)?;
+                    // A claim a pick extension's job holds (its lane's job is that extension job
+                    // on the task, or the extension keeps the claim for an end it owes) is no
+                    // lane work: an owner adopted for it would make the lane work on the task.
+                    let extension_job = state
+                        .lanes
+                        .get(lane)
+                        .and_then(|record| record.job.as_ref())
+                        .is_some_and(|job| {
+                            job.extension.is_some() && job.subject == RunSubject::Task(task.clone())
+                        });
+                    let kept = !extensions.is_empty()
+                        && extension_kept_claims(&extensions, &tx.as_read(), project)?
+                            .contains(&task);
+                    if extension_job || kept {
+                        return Ok(());
+                    }
                     if let Some(owner) =
                         crate::remote_claims::adopted_owner(&state, &graph, lane, &task, &now)
                     {
@@ -2567,6 +2598,39 @@ impl Dispatcher {
             }
         }
         holds
+    }
+
+    /// The task of a claim `lane` holds that a pick extension keeps
+    /// ([`PickExtension::kept_claims`]), such as a group whose job's end is still owed to the
+    /// remote. A store that cannot be read for the kept claims counts any claim of the lane.
+    fn kept_claim_of(&self, lane: &LaneId, cx: &App) -> Option<TaskId> {
+        let held: Vec<TaskId> = self
+            .0
+            .held
+            .borrow()
+            .iter()
+            .filter(|(_, by)| by == lane)
+            .map(|(task, _)| task.clone())
+            .collect();
+        if held.is_empty() {
+            return None;
+        }
+        let extensions = PickExtensions::extensions(cx);
+        if extensions.is_empty() {
+            return None;
+        }
+        let project = &self.0.config.project;
+        match self
+            .parts()
+            .writer
+            .read(|read| extension_kept_claims(&extensions, read, project))
+        {
+            Ok(kept) => held.into_iter().find(|task| kept.contains(task)),
+            Err(error) => {
+                log::warn!("lanes: reading the claims the pick extensions keep: {error:#}");
+                held.into_iter().next()
+            }
+        }
     }
 
     /// Claims the first of `candidates` it can for `lane` on the remote; the lane is evaluated

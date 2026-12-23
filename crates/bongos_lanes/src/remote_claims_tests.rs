@@ -315,7 +315,7 @@ pub(crate) fn policy() -> RetryPolicy {
     }
 }
 
-fn request(lane: u32, candidates: &[&str]) -> ClaimRequest {
+pub(crate) fn request(lane: u32, candidates: &[&str]) -> ClaimRequest {
     ClaimRequest {
         engine: engine(),
         lane: build(lane),
@@ -347,7 +347,7 @@ fn lane_claim(remote: &FakeRemote, engine: &EngineId, lane: &LaneId) -> Option<L
         .map(|body| toml::from_str(&body).unwrap())
 }
 
-async fn claim_on(remote: &Arc<FakeRemote>, request: &ClaimRequest) -> ClaimOutcome {
+pub(crate) async fn claim_on(remote: &Arc<FakeRemote>, request: &ClaimRequest) -> ClaimOutcome {
     let waiter = InstantWaiter::default();
     claim(remote.clone(), request, policy(), &waiter).await
 }
