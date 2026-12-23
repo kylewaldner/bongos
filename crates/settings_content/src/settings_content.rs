@@ -164,9 +164,6 @@ pub struct SettingsContent {
     /// Settings of the Emacs mode.
     pub emacs: Option<EmacsSettingsContent>,
 
-    /// Configuration for the collab panel visual settings.
-    pub collaboration_panel: Option<PanelSettingsContent>,
-
     pub debugger: Option<DebuggerSettingsContent>,
 
     /// Configuration for Diagnostics-related features.
@@ -696,10 +693,6 @@ pub struct DebuggerSettingsContent {
     ///
     /// Default: true
     pub format_dap_log_messages: Option<bool>,
-    /// The dock position of the debug panel
-    ///
-    /// Default: Bottom
-    pub dock: Option<DockPosition>,
 }
 
 /// The granularity of one 'step' in the stepping requests `next`, `stepIn`, `stepOut`, and `stepBack`.
@@ -727,26 +720,6 @@ pub enum SteppingGranularity {
     Line,
     /// The step should allow one instruction to execute (e.g. one x86 instruction).
     Instruction,
-}
-
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    PartialEq,
-    Eq,
-    strum::VariantArray,
-    strum::VariantNames,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum DockPosition {
-    Left,
-    Bottom,
-    Right,
 }
 
 /// Configuration of voice calls in bongos.
@@ -939,24 +912,6 @@ pub enum StatusStyle {
 )]
 pub struct ScrollbarSettings {
     pub show: Option<ShowScrollbar>,
-}
-
-#[with_fallible_options]
-#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
-pub struct PanelSettingsContent {
-    /// Whether to show the panel button in the status bar.
-    ///
-    /// Default: true
-    pub button: Option<bool>,
-    /// Where to dock the panel.
-    ///
-    /// Default: right (Agentic layout), left (Classic layout)
-    pub dock: Option<DockPosition>,
-    /// Default width of the panel in pixels.
-    ///
-    /// Default: 240
-    #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
-    pub default_width: Option<f32>,
 }
 
 #[with_fallible_options]
@@ -1228,25 +1183,6 @@ pub struct OutlinePanelSettingsContent {
     ///
     /// Default: 100
     pub expand_outlines_with_depth: Option<usize>,
-}
-
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    strum::VariantArray,
-    strum::VariantNames,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum DockSide {
-    Left,
-    Right,
 }
 
 #[derive(
@@ -3347,5 +3283,60 @@ mod base_keymap_variant_tests {
                 BaseKeymapContent::None
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod removed_dock_keys_tests {
+    use crate::{ParseStatus, SettingsContent, fallible_options};
+
+    /// A settings file written when panels had docks still loads: every dock key is ignored and
+    /// the keys that remain keep their values.
+    #[test]
+    fn removed_dock_keys_still_load() {
+        let text = r#"{
+            "bottom_dock_layout": "full",
+            "resize_all_panels_in_dock": ["left", "bottom"],
+            "confirm_quit": true,
+            "agent": { "dock": "left", "button": false, "sidebar_side": "right" },
+            "collaboration_panel": { "dock": "right", "button": false, "default_width": 250 },
+            "debugger": { "dock": "bottom", "timeout": 1234 },
+            "terminal": { "dock": "bottom", "copy_on_select": true },
+            "project_panel": { "dock": "left", "default_width": 311 }
+        }"#;
+        let (content, status) = fallible_options::parse_json::<SettingsContent>(text);
+        assert!(matches!(status, ParseStatus::Success), "{status:?}");
+        let content = content.unwrap();
+        assert_eq!(content.workspace.confirm_quit, Some(true));
+        let agent = content.agent.unwrap();
+        assert_eq!(agent.button, Some(false));
+        assert_eq!(agent.sidebar_side, Some(crate::SidebarPlacement::Right));
+        assert_eq!(content.debugger.unwrap().timeout, Some(1234));
+        assert_eq!(content.terminal.unwrap().copy_on_select, Some(true));
+        assert_eq!(content.project_panel.unwrap().default_width, Some(311.0));
+    }
+
+    /// No settings type is named after a dock position: the settings JSON schema has no
+    /// definition for one, and none for the removed dock side and bottom dock layout types.
+    #[test]
+    fn settings_schema_names_no_dock_type() {
+        let schema = schemars::schema_for!(SettingsContent);
+        let text = serde_json::to_string(&schema).unwrap();
+        let definitions: Vec<&str> = ["DockPosition", "DockSide", "BottomDockLayout"]
+            .into_iter()
+            .filter(|name| {
+                text.contains(&format!("\"{name}\"")) || text.contains(&format!("/{name}\""))
+            })
+            .collect();
+        assert!(
+            definitions.is_empty(),
+            "the settings schema still defines {definitions:?}"
+        );
+        assert!(
+            !text.contains("DockPosition"),
+            "a schema name contains DockPosition"
+        );
+        // The check sees a definition when there is one.
+        assert!(text.contains("SidebarPlacement"));
     }
 }

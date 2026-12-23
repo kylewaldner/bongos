@@ -19,7 +19,7 @@ use outline_panel::OutlinePanel;
 use project::{Project, ProjectPath, WorktreeId};
 use project_panel::ProjectPanel;
 use serde_json::json;
-use settings::{DockPosition, SettingsStore};
+use settings::SettingsStore;
 use settings_ui::SettingsWindow;
 use task::SharedTaskContext;
 use util::rel_path::rel_path;
@@ -43,7 +43,6 @@ fn init(enabled: bool, cx: &mut TestAppContext) -> Arc<AppState> {
                 content.buffers.get_or_insert_default().enabled = Some(enabled);
                 let tree = content.project_panel.get_or_insert_default();
                 tree.default_width = Some(TREE_WIDTH);
-                content.debugger.get_or_insert_default().dock = Some(DockPosition::Right);
             });
         });
         dap_adapters::init(cx);

@@ -12,8 +12,8 @@ use crate::{
 use anyhow::{Context as _, Result, anyhow};
 use collections::IndexMap;
 use dap::adapters::DebugAdapterName;
+use dap::client::SessionId;
 use dap::{DapRegistry, StartDebuggingRequestArguments};
-use dap::{client::SessionId, debugger_settings::DebuggerSettings};
 use editor::{Editor, MultiBufferOffset, ToPoint};
 use feature_flags::{FeatureFlag, FeatureFlagAppExt as _, PresenceFlag, register_feature_flag};
 use gpui::{
@@ -27,7 +27,6 @@ use language::Buffer;
 use project::debugger::session::{Session, SessionQuirks, SessionState, SessionStateEvent};
 use project::{DebugScenarioContext, ProjectPath, TaskSourceKind, WorktreeId};
 use project::{Project, debugger::session::ThreadStatus};
-use settings::Settings;
 use std::sync::LazyLock;
 use task::{DebugScenario, SharedTaskContext};
 use tree_sitter::{Query, StreamingIterator as _};
@@ -65,6 +64,9 @@ pub struct DebugPanel {
     pub(crate) session_picker_menu_handle: PopoverMenuHandle<ContextMenu>,
     _subscriptions: [Subscription; 1],
     breakpoint_list: Entity<BreakpointList>,
+    /// The side the debugger lays its panes out for. The app never docks the debugger, so this
+    /// is the bottom unless a test moves it.
+    position: DockPosition,
 }
 
 impl DebugPanel {
@@ -115,6 +117,7 @@ impl DebugPanel {
                 session_picker_menu_handle,
                 _subscriptions: [focus_subscription],
                 debug_scenario_scheduled_last: true,
+                position: DockPosition::Bottom,
             }
         });
         cx.default_global::<DebugPanels>()
@@ -143,9 +146,9 @@ impl DebugPanel {
         self.sessions_with_children.keys().cloned()
     }
 
-    /// The side the debugger lays its panes out for, from the `debugger.dock` setting.
-    pub(crate) fn position(&self, _window: &Window, cx: &App) -> DockPosition {
-        DebuggerSettings::get_global(cx).dock.into()
+    /// The side the debugger lays its panes out for.
+    pub(crate) fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
+        self.position
     }
 
     pub fn active_session(&self) -> Option<Entity<DebugSession>> {
@@ -1978,12 +1981,7 @@ mod test_dock {
                 });
             }
 
-            if let Some(workspace) = self.workspace.upgrade() {
-                let fs = workspace.read(cx).app_state().fs.clone();
-                settings::update_settings_file(fs, cx, move |settings, _| {
-                    settings.debugger.get_or_insert_default().dock = Some(position.into());
-                });
-            }
+            self.position = position;
         }
 
         fn default_size(&self, _window: &Window, _: &App) -> Pixels {

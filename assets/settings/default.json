@@ -100,9 +100,6 @@
     // Values are clamped to the [0.0, 1.0] range.
     "inactive_opacity": 1.0,
   },
-  // Layout mode of the bottom dock. Defaults to "contained"
-  //   choices: contained, full, left_aligned, right_aligned
-  "bottom_dock_layout": "contained",
   // The direction that you want to split panes horizontally. Defaults to "down"
   "pane_split_direction_horizontal": "down",
   // The direction that you want to split panes vertically. Defaults to "right"
@@ -797,9 +794,6 @@
       "function": false,
     },
   },
-  // Whether to resize all the panels in a dock when resizing the dock.
-  // Can be a combination of "left", "right" and "bottom".
-  "resize_all_panels_in_dock": ["left"],
   "project_panel": {
     // Whether to hide the gitignore entries in the project panel.
     "hide_gitignore": false,
@@ -965,11 +959,6 @@
     // Set to 0 to collapse all items that have children, 1 or higher to collapse items at that depth or deeper.
     "expand_outlines_with_depth": 100,
   },
-  "collaboration_panel": {
-    // There is no collaboration panel. The agent and editor layout presets
-    // still read and write this dock position.
-    "dock": "right",
-  },
   "git_panel": {
     // Default width of the git panel.
     "default_width": 360,
@@ -1048,17 +1037,15 @@
     "enabled": true,
     // Whether to show the agent panel button in the status bar.
     "button": true,
-    // Where to dock the agent panel. Can be 'left', 'right' or 'bottom'.
-    "dock": "left",
     // Whether the agent panel should use flexible (proportional) sizing.
     //
     // Default: true
     "flexible": true,
     // Where to position the threads sidebar. Can be 'left' or 'right'.
     "sidebar_side": "left",
-    // Default width when the agent panel is docked to the left or right.
+    // Default width of the agent panel.
     "default_width": 640,
-    // Default height when the agent panel is docked to the bottom.
+    // Default height of the agent panel.
     "default_height": 320,
     // Whether to limit the content width in the agent panel. When enabled,
     // content will be constrained to `max_content_width` and centered when
@@ -3563,7 +3550,6 @@
     "stepping_granularity": "line",
     "save_breakpoints": true,
     "timeout": 2000,
-    "dock": "bottom",
     "log_dap_communications": true,
     "format_dap_log_messages": true,
     "button": true,

@@ -27,10 +27,6 @@ pub struct DebuggerSettings {
     ///
     /// Default: true
     pub format_dap_log_messages: bool,
-    /// The dock position of the debug panel
-    ///
-    /// Default: Bottom
-    pub dock: settings::DockPosition,
 }
 
 impl Settings for DebuggerSettings {
@@ -45,7 +41,6 @@ impl Settings for DebuggerSettings {
             timeout: content.timeout.unwrap(),
             log_dap_communications: content.log_dap_communications.unwrap(),
             format_dap_log_messages: content.format_dap_log_messages.unwrap(),
-            dock: content.dock.unwrap(),
         }
     }
 }
