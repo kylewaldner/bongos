@@ -212,7 +212,10 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         let for_apply = proposal.clone();
         let text = cx
             .background_spawn(async move {
-                crate::set_up::report_text(&crate::set_up::apply_confirmed(&for_apply))
+                crate::set_up::report_text(
+                    &crate::set_up::apply_confirmed(&for_apply),
+                    &crate::set_up::scrub_for(&for_apply),
+                )
             })
             .await;
         workspace
@@ -319,7 +322,7 @@ fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         let text = cx
             .background_spawn(async move {
                 let report = crate::regenerate::apply_chosen(&proposal, &plan, &choices);
-                crate::regenerate::report_text(&plan, &report)
+                crate::regenerate::report_text(&plan, &report, &crate::set_up::scrub_for(&proposal))
             })
             .await;
         open(crate::regenerate::REGENERATE_TITLE.to_string(), text, cx);
@@ -354,7 +357,14 @@ fn switch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         };
         let for_read = repo.clone();
         let context = cx
-            .background_spawn(async move { crate::switch::read_context(&for_read) })
+            .background_spawn(async move {
+                let proposal = crate::set_up::proposal_for(&for_read)?;
+                crate::switch::read_context(
+                    &for_read,
+                    proposal,
+                    bongos_lanes::github_host::actions_call(),
+                )
+            })
             .await;
         let context = match context {
             Ok(context) => context,
@@ -403,11 +413,18 @@ fn switch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         if answer.await != Ok(0) {
             return;
         }
+        let author = workspace.update_in(cx, |_, window, cx| {
+            bongos_work_model::commands::Context::at_keyboard(
+                bongos_work_model::PersonAtKeyboard::from_action(window, cx),
+            )
+            .author
+        });
+        let Ok(author) = author else { return };
         let text = cx
             .background_spawn(async move {
                 let input = crate::switch::SwitchInput {
                     text: &context.text,
-                    author: bongos_project_repo_model::AuthorKind::Person,
+                    author,
                     records: &context.records,
                     options: &context.options,
                 };

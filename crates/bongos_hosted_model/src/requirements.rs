@@ -789,3 +789,104 @@ pub fn render_text(list: &[Requirement]) -> String {
 pub fn render_json(list: &[Requirement]) -> String {
     serde_json::to_string_pretty(list).unwrap_or_else(|_| "[]".into())
 }
+
+/// What the requirements check decides: `Fail` when something bongos checked is missing or could
+/// not be told, else `Pass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExitClass {
+    Pass,
+    Fail,
+}
+
+/// The heading of the items bongos cannot check through the API.
+pub const BY_HAND_HEADING: &str = "Check by hand";
+
+/// Whether the API cannot tell this item, so a person checks it: a requirement the provider gives
+/// bongos no way to see, and the Actions billing of the host, which is never read.
+pub fn is_by_hand(requirement: &Requirement) -> bool {
+    requirement.presence == Presence::NotVisible
+        || (requirement.kind == Kind::WorkflowHost && requirement.name.ends_with(" billing"))
+}
+
+/// The list in two: the items bongos checked, and the items to check by hand.
+pub fn split(list: &[Requirement]) -> (Vec<&Requirement>, Vec<&Requirement>) {
+    list.iter()
+        .partition(|requirement| !is_by_hand(requirement))
+}
+
+/// `Fail` when any checked item is `Missing` or `Unknown`; by-hand items never count, and a list
+/// with no hosted lane kind passes.
+pub fn exit_class(list: &[Requirement]) -> ExitClass {
+    let (checked, _) = split(list);
+    let failing = checked.iter().any(|requirement| {
+        requirement.kind != Kind::Hosted
+            && matches!(
+                requirement.presence,
+                Presence::Missing | Presence::Unknown { .. }
+            )
+    });
+    if failing {
+        ExitClass::Fail
+    } else {
+        ExitClass::Pass
+    }
+}
+
+fn write_block(out: &mut String, requirement: &Requirement) {
+    let _ = writeln!(out, "    purpose: {}", requirement.purpose);
+    let _ = writeln!(out, "    scope: {}", requirement.scope);
+    let _ = writeln!(out, "    where: {}", requirement.location);
+    if !requirement.nodes.is_empty() {
+        let _ = writeln!(out, "    nodes: {}", requirement.nodes.join(", "));
+    }
+    for note in &requirement.notes {
+        let _ = writeln!(out, "    note: {note}");
+    }
+}
+
+/// The list grouped: each checked item with pass or fail, then [`BY_HAND_HEADING`] with each
+/// by-hand item, where to look and why the API cannot tell.
+pub fn render_grouped(list: &[Requirement]) -> String {
+    render_grouped_labeled(list, "")
+}
+
+/// Like [`render_grouped`], with `label` (for example ` (remote, 4 s ago)`) after the pass or
+/// fail of an item that was read.
+pub fn render_grouped_labeled(list: &[Requirement], label: &str) -> String {
+    let (checked, by_hand) = split(list);
+    let mut out = String::new();
+    for requirement in checked {
+        let state = match &requirement.presence {
+            Presence::Present => format!("pass{label}"),
+            Presence::Missing => format!("fail: missing{label}"),
+            Presence::Unknown { reason } => format!("fail: unknown: {reason}"),
+            other => other.text(),
+        };
+        let _ = writeln!(
+            out,
+            "[{state}] {} {}",
+            requirement.kind.label(),
+            requirement.name
+        );
+        write_block(&mut out, requirement);
+    }
+    if !by_hand.is_empty() {
+        let _ = writeln!(out, "{BY_HAND_HEADING}");
+        for requirement in by_hand {
+            let _ = writeln!(out, "  {} {}", requirement.kind.label(), requirement.name);
+            let _ = writeln!(out, "    where to look: {}", requirement.location);
+            let why = if requirement.notes.is_empty() {
+                requirement.purpose.as_str()
+            } else {
+                ""
+            };
+            if !why.is_empty() {
+                let _ = writeln!(out, "    why: {why}");
+            }
+            for note in &requirement.notes {
+                let _ = writeln!(out, "    why: {note}");
+            }
+        }
+    }
+    out
+}

@@ -8,14 +8,14 @@
 //! The pure logic (the edit of the text, the choice of workflow calls) is in plain functions; the
 //! forge and the git write are behind `Forge` and `Writes`.
 
-use bongos_forge::{Forge, RepoRef};
+use bongos_forge::{CallOptions, Forge, RepoRef};
 use bongos_hosted::dispatch::{PassOptions, Records, Stored, VERIFY_RECORD, may_turn_on_dispatch};
-use bongos_hosted::set_up::Writes;
+use bongos_hosted::set_up::{Proposal, Writes};
 use bongos_hosted_model::generate::{DISPATCH_FILE, FileTarget, GeneratedFile, TIMER_FILE};
 use bongos_hosted_model::{HostedSettings, Switches};
 use bongos_project_repo::{ProjectRepo, hosted_settings_refusal};
-use bongos_project_repo_model::AuthorKind;
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_work_model::Author;
 
 /// The title of the report buffer.
 pub const SWITCH_TITLE: &str = "GitHub switch";
@@ -156,7 +156,7 @@ pub struct SwitchInput<'a> {
     /// The text of `definitions/github/github.toml` now.
     pub text: &'a str,
     /// Who makes the change; a window speaks for a person.
-    pub author: AuthorKind,
+    pub author: Author,
     /// The records of the shared state, with `hosted/verify`.
     pub records: &'a Records,
     /// The repository, ref and call the workflows are used with, and the lane kinds.
@@ -172,7 +172,7 @@ pub fn change_switch(
     forge: &dyn Forge,
     writes: &dyn Writes,
 ) -> Vec<String> {
-    if let Some(refusal) = hosted_settings_refusal(input.author, SETTINGS_PATH) {
+    if let Some(refusal) = hosted_settings_refusal(input.author.kind(), SETTINGS_PATH) {
         return vec![format!("refused: {refusal}")];
     }
     let before = match HostedSettings::parse(input.text) {
@@ -271,19 +271,20 @@ pub struct SwitchContext {
     pub writes: crate::git_writes::GitWrites,
 }
 
-/// Reads the settings file, the verify record and the host's default branch. Blocks; use it off
-/// the main thread.
-pub fn read_context(repo: &ProjectRepo) -> Result<SwitchContext, String> {
+/// Reads the settings file, the verify record and the host's default branch, for `proposal` (the
+/// set up proposal of `repo`) and with `call` for the forge. Blocks; use it off the main thread.
+pub fn read_context(
+    repo: &ProjectRepo,
+    proposal: Proposal,
+    call: CallOptions,
+) -> Result<SwitchContext, String> {
     use bongos_forge::{Forge as _, GhForge};
-    use bongos_lanes::github_host::actions_call;
 
-    let proposal = crate::set_up::proposal_for(repo)?;
     let project = proposal
         .project
         .clone()
         .ok_or_else(|| "the project repository is not known\n".to_string())?;
     let forge = GhForge::new();
-    let call = actions_call();
     let default_branch = forge
         .repo_view(&call, &project)
         .map_err(|error| format!("reading the default branch of {project}: {error}\n"))?

@@ -13,10 +13,12 @@ mod types;
 pub use classify::{ForgeError, classify};
 pub use fake::{FakeForge, ForgeCall};
 pub use gh::{
-    GhForge, environment_create_args, file_view_args, owner_view_args, pr_find_args, pr_open_args,
-    pr_view_args, repo_view_args, run_cancel_args, run_jobs_args, run_view_args, runs_list_args,
-    secret_names_args, secret_set_args, workflow_disable_args, workflow_dispatch_args,
-    workflow_enable_args, workflow_view_args,
+    GhForge, actions_permissions_args, branch_required_checks_args, branch_rules_args,
+    environment_create_args, environment_secret_names_args, environment_view_args, file_view_args,
+    owner_view_args, pr_find_args, pr_open_args, pr_view_args, repo_organization_secret_names_args,
+    repo_view_args, run_cancel_args, run_jobs_args, run_view_args, runs_list_args,
+    secret_names_args, secret_set_args, selected_actions_args, workflow_disable_args,
+    workflow_dispatch_args, workflow_enable_args, workflow_view_args,
 };
 pub use types::*;
 
@@ -120,6 +122,65 @@ pub trait Forge: Send + Sync {
         path: &str,
         git_ref: &str,
     ) -> Result<FileContent, ForgeError>;
+    /// Reads an environment. A missing environment is `Ok` with `exists: false`.
+    fn environment_view(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _environment: &str,
+    ) -> Result<EnvironmentInfo, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Names of the secrets of one environment (names only).
+    fn environment_secret_names(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _environment: &str,
+    ) -> Result<Vec<String>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Names of the organization secrets the repository can use.
+    fn repo_organization_secret_names(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+    ) -> Result<Vec<String>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// The required status check contexts of a branch's protection, without duplicates. A branch
+    /// with no protection (HTTP 404) has none.
+    fn branch_required_checks(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _branch: &str,
+    ) -> Result<Vec<String>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// The rules (from rulesets) that apply to a branch.
+    fn branch_rules(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _branch: &str,
+    ) -> Result<Vec<BranchRule>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    fn actions_permissions(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+    ) -> Result<ActionsPermissions, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    fn selected_actions(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+    ) -> Result<SelectedActions, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
 }
 
 #[cfg(test)]

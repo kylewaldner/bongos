@@ -15,12 +15,18 @@ pub enum ForgeError {
     Offline,
     #[error("{0}")]
     Other(String),
+    /// The forge implementation does not offer this call.
+    #[error("unsupported")]
+    Unsupported,
+    /// HTTP 403: the credentials are known but may not do this.
+    #[error("forbidden")]
+    Forbidden,
 }
 
 /// Classifies a finished `gh` process from its exit code and stderr.
 ///
 /// `exit == None` means the process did not exit normally (killed, or timed out), which is
-/// `Offline`. Rate-limit text wins over the HTTP status. The reset time is read only as an
+/// `Offline`. Rate-limit text wins over the HTTP status. HTTP 401 is `Denied`; HTTP 403 is `Forbidden`. The reset time is read only as an
 /// absolute unix time from `x-ratelimit-reset: <secs>` or `reset at <secs>` (case-insensitive);
 /// relative hints such as "try again in 60 seconds" give `resets_at: None`.
 pub fn classify(exit: Option<i32>, stderr: &str) -> ForgeError {
@@ -45,10 +51,11 @@ pub fn classify(exit: Option<i32>, stderr: &str) -> ForgeError {
         "bad credentials",
         "authentication required",
         "gh auth login",
-        "http 403",
-        "resource not accessible by integration",
     ]) {
         return ForgeError::Denied;
+    }
+    if has(&["http 403", "resource not accessible by integration"]) {
+        return ForgeError::Forbidden;
     }
     if has(&["http 404", "not found", "could not resolve to a"]) {
         return ForgeError::NotFound;

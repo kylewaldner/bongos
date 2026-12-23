@@ -4,9 +4,11 @@ use std::time::Duration;
 use bongos_forge::{CallOptions, FakeForge, FileContent, ForgeError, RepoInfo, RepoRef};
 use bongos_hosted::dispatch::VerifyRecord;
 use bongos_hosted::job::JobClock;
+use bongos_hosted::scrub::{Scrub, for_plan};
 use bongos_hosted::set_up::{Outcome, Refusal, Report, Step};
 use bongos_hosted::verify_job::VERIFY_WORKFLOW;
 use bongos_hosted_model::generate::{FileTarget, GeneratedFile};
+use bongos_hosted_model::plan::fixtures::private_with_host;
 
 use crate::set_up::{
     VERIFY_TIMES, files_not_landed_line, refusal_text, report_text, verify_after_set_up_with,
@@ -166,8 +168,30 @@ fn the_report_buffer_has_one_line_per_step_and_the_secret_names() {
         missing_secrets: vec!["WAKE_TOKEN".into()],
     };
     assert_eq!(
-        report_text(&report),
+        report_text(&report, &Scrub::default()),
         "timer environment: FAILED, access denied\nsecrets to add (names only): WAKE_TOKEN\n"
+    );
+}
+
+#[test]
+fn the_report_buffer_is_scrubbed_but_keeps_the_secret_names() {
+    let plan = private_with_host().build().unwrap();
+    let project = RepoRef::parse("owner/project").unwrap();
+    let scrub = for_plan(&plan, Some(&project), |name| {
+        (name == "APP_TOKEN").then(|| "ghp_app123".to_string())
+    });
+    let report = Report {
+        steps: vec![Step {
+            name: "push owner/app".into(),
+            outcome: Outcome::Failed("denied ghp_app123 on owner/project".into()),
+        }],
+        pull_request: None,
+        missing_secrets: vec!["APP_TOKEN".into()],
+    };
+    assert_eq!(
+        report_text(&report, &scrub),
+        "push <repository 2>: FAILED, denied <secret> on <repository 1>\n\
+         secrets to add (names only): APP_TOKEN\n"
     );
 }
 

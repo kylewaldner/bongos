@@ -14,24 +14,21 @@
 
 pub mod actions;
 pub mod cancel;
-pub mod git_writes;
 pub mod graph_mark;
 pub mod regenerate;
 pub mod render;
 pub mod repo_source;
 pub mod set_up;
 pub mod source;
-pub mod switch;
 
 pub use actions::{OFF_MESSAGE, action_types, github, init_palette, register};
+pub use bongos_hosted_setup::{git_writes, switch};
 pub use source::{Command, HostedSource, produce};
 
 #[cfg(test)]
 mod actions_tests;
 #[cfg(test)]
 mod cancel_tests;
-#[cfg(test)]
-mod git_writes_tests;
 #[cfg(test)]
 mod graph_mark_tests;
 #[cfg(test)]
@@ -42,5 +39,3 @@ mod render_tests;
 mod set_up_tests;
 #[cfg(test)]
 mod source_tests;
-#[cfg(test)]
-mod switch_tests;
