@@ -5,7 +5,7 @@ use tempfile::TempDir;
 use crate::evidence_store::{
     DoneRecord, delete_done, delete_record, done_record, done_record_in, evidence_key,
     evidence_prefix, landing_key, landing_prefix, next_generation, put_done, record_key,
-    scan_records, scan_records_in, store_record, task_prefix,
+    scan_records, scan_records_in, scan_task_records, store_record, task_prefix,
 };
 use crate::test_support::{record, writer};
 
@@ -173,4 +173,45 @@ fn checks_the_generation_counts_up_and_a_rolled_back_transaction_does_not_count(
     });
     assert!(failed.is_err());
     assert_eq!(writer.transact(next_generation).unwrap(), 3);
+}
+
+// A later tree's key may sort before an earlier one's: a task's records still come oldest first,
+// by their ids, and another task's records are not among them.
+#[test]
+fn a_tasks_records_come_oldest_first_whatever_their_trees_keys() {
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let older = record(
+        "t1",
+        "ffff",
+        "tests",
+        "01a2a1f0-0000-7000-8000-000000000001",
+    );
+    let newer = record(
+        "t1",
+        "0000",
+        "tests",
+        "01a2a1f0-0000-7000-8000-000000000002",
+    );
+    let other = record(
+        "t2",
+        "0000",
+        "tests",
+        "01a2a1f0-0000-7000-8000-000000000000",
+    );
+    writer
+        .transact(|tx| {
+            for record in [&newer, &older, &other] {
+                store_record(tx, record)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let by_key = writer
+        .read(|read| scan_records(read, &task_prefix("t1")))
+        .unwrap();
+    assert_eq!(by_key[0].id, newer.id, "keys order by tree first");
+    let records = writer.read(|read| scan_task_records(read, "t1")).unwrap();
+    let ids: Vec<&str> = records.iter().map(|record| record.id.as_str()).collect();
+    assert_eq!(ids, [older.id.as_str(), newer.id.as_str()]);
 }
