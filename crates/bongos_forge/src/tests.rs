@@ -987,7 +987,7 @@ fn gh_forge_lists_caches_until_a_short_page() {
     let body = r#"
 entry() { printf '{"id":%s,"ref":"r","key":"k-%s","size_in_bytes":1}' "$1" "$1"; }
 case "$2" in
-*page=1*)
+*'&page=1&'*)
   printf '{"total_count":101,"actions_caches":['
   i=1
   while [ $i -le 100 ]; do
@@ -997,7 +997,7 @@ case "$2" in
   done
   printf ']}'
   ;;
-*page=2*) printf '{"total_count":101,"actions_caches":['; entry 101; printf ']}' ;;
+*'&page=2&'*) printf '{"total_count":101,"actions_caches":['; entry 101; printf ']}' ;;
 *) echo "unexpected $2" >&2; exit 1 ;;
 esac
 "#;
