@@ -1,0 +1,609 @@
+//! The handlers of `task: own branch`, `task: update group branch`, `task: ship group` and
+//! `task: open group pull request`. The four actions are hidden from the command palette and
+//! refuse while `task_groups.branches` is off, and they have no key bindings.
+//!
+//! The run record of a group (its phases and requests) is read and written through
+//! [`GroupRecords`], the question whether the remote already has a branch name is asked through
+//! [`RemoteBranches`], and a finish run is started directly through [`FinishStarter`] when one is
+//! installed. [`install_seams`] replaces any of them (tests do); without one the project's own
+//! group store, `git ls-remote` of the group's code repository, and no direct start are used.
+
+use std::any::TypeId;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use anyhow::{Context as _, Result};
+use bongos_project_repo::{Git, is_valid_branch_name};
+use bongos_work_engine::group_branch::GroupRepo;
+use bongos_work_engine::group_settings::TaskGroupsSettings;
+use bongos_work_engine::group_store::GroupStore;
+use bongos_work_model::commands as model;
+use bongos_work_model::groups::{
+    self, GroupJob, GroupRecord, Phase, ProjectGroupDefaults, Transition,
+    UpdateRequest, UserGroupDefaults,
+};
+use bongos_work_model::store::{Task, WorkTree};
+use bongos_work_model::{Extra, GroupBranch, LandingMode, Status};
+use futures::future::BoxFuture;
+use futures::FutureExt as _;
+use gpui::{App, AppContext as _, Context, Global, Window};
+use settings::Settings as _;
+use workspace::Workspace;
+
+use crate::actions::task;
+use crate::commands::{keyboard_context, ready, show_toast, submit, with_task};
+use crate::modals;
+use crate::settings::DEFAULT_BRANCH_TEMPLATE;
+use crate::task_at_point;
+use crate::worktrees_engine::branch_name;
+use crate::{RepositorySource, repositories_engine};
+
+/// Every action type this module registers.
+pub fn action_types() -> Vec<TypeId> {
+    vec![
+        TypeId::of::<task::OwnBranch>(),
+        TypeId::of::<task::UpdateGroupBranch>(),
+        TypeId::of::<task::ShipGroup>(),
+        TypeId::of::<task::OpenGroupPullRequest>(),
+    ]
+}
+
+/// What the actions say while `task_groups.branches` is off.
+pub const OFF: &str = "Task group branches are off (task_groups.branches)";
+
+/// Whether task groups may own a branch.
+pub fn branches_enabled(cx: &App) -> bool {
+    TaskGroupsSettings::try_get(cx).is_some_and(|settings| settings.branches)
+}
+
+/// A change of a group's run record, decided on the record as it is found.
+pub type GroupTransition = Box<dyn FnMut(&GroupRecord) -> Transition + Send>;
+
+/// Where the run records of groups are read and written.
+pub trait GroupRecords: Send + Sync {
+    /// The record of `group`; the default when it has none.
+    fn read(&self, group: String) -> BoxFuture<'static, Result<GroupRecord>>;
+    /// Applies `transition` to the record of `group` and writes what it answers.
+    fn apply(
+        &self,
+        group: String,
+        transition: GroupTransition,
+    ) -> BoxFuture<'static, Result<Transition>>;
+}
+
+struct StoreRecords(Arc<GroupStore>);
+
+impl GroupRecords for StoreRecords {
+    fn read(&self, group: String) -> BoxFuture<'static, Result<GroupRecord>> {
+        let store = self.0.clone();
+        async move { store.read(&group).await }.boxed()
+    }
+
+    fn apply(
+        &self,
+        group: String,
+        transition: GroupTransition,
+    ) -> BoxFuture<'static, Result<Transition>> {
+        let store = self.0.clone();
+        async move { store.apply(&group, transition).await }.boxed()
+    }
+}
+
+/// Asks whether the remote of a group's code repository already has a branch.
+pub trait RemoteBranches: Send + Sync {
+    /// Whether the remote of the checkout `checkout` has the branch `name`.
+    fn exists(&self, checkout: Option<PathBuf>, name: String) -> BoxFuture<'static, Result<bool>>;
+}
+
+/// `git ls-remote` of the `origin` of the checkout.
+struct GitRemote;
+
+impl RemoteBranches for GitRemote {
+    fn exists(&self, checkout: Option<PathBuf>, name: String) -> BoxFuture<'static, Result<bool>> {
+        async move {
+            let checkout =
+                checkout.context("the group has no code repository to check the name against")?;
+            let git = Git::locate()?;
+            let repo = GroupRepo::new(git, checkout, "origin");
+            Ok(repo.branch_exists(&name).await?)
+        }
+        .boxed()
+    }
+}
+
+/// Starts a finish run of a group directly, where no dispatcher is running to take the request.
+pub trait FinishStarter: Send + Sync {
+    /// Starts the finish run of `group` (a task id); whether it started one. `false` leaves the
+    /// request for the next free lane.
+    fn start(&self, group: String) -> BoxFuture<'static, Result<bool>>;
+}
+
+/// What the four commands reach their records, remote and runs through. A missing part is the
+/// default described in the module docs.
+#[derive(Clone, Default)]
+pub struct GroupBranchSeams {
+    pub records: Option<Arc<dyn GroupRecords>>,
+    pub remote: Option<Arc<dyn RemoteBranches>>,
+    pub starter: Option<Arc<dyn FinishStarter>>,
+}
+
+impl Global for GroupBranchSeams {}
+
+/// Installs `seams` for every window.
+pub fn install_seams(seams: GroupBranchSeams, cx: &mut App) {
+    cx.set_global(seams);
+}
+
+fn seams(cx: &App) -> GroupBranchSeams {
+    cx.try_global::<GroupBranchSeams>()
+        .cloned()
+        .unwrap_or_default()
+}
+
+/// The records of the group `id`: the installed ones, else its project's group store.
+fn records_for(tree: &WorkTree, id: &str, cx: &App) -> Result<Arc<dyn GroupRecords>, String> {
+    if let Some(records) = seams(cx).records {
+        return Ok(records);
+    }
+    let task = tree
+        .task_by_id(id)
+        .ok_or_else(|| "that task is gone".to_string())?;
+    let repo = bongos_work_engine::project_repos::project_repo_of(task, cx)
+        .ok_or_else(|| "the group's project is not in a repository that is open".to_string())?;
+    let store = GroupStore::for_project(&repo, cx.background_executor().clone())
+        .map_err(|error| format!("{error:#}"))?;
+    Ok(Arc::new(StoreRecords(Arc::new(store))))
+}
+
+pub fn register(workspace: &mut Workspace) {
+    workspace
+        .register_action(|w, _: &task::OwnBranch, window, cx| {
+            if guarded(w, cx) {
+                own_branch(w, window, cx)
+            }
+        })
+        .register_action(|w, _: &task::UpdateGroupBranch, window, cx| {
+            if guarded(w, cx) {
+                update_group_branch(w, window, cx)
+            }
+        })
+        .register_action(|w, _: &task::ShipGroup, window, cx| {
+            if guarded(w, cx) {
+                ship_group(w, window, cx)
+            }
+        })
+        .register_action(|w, _: &task::OpenGroupPullRequest, window, cx| {
+            if guarded(w, cx) {
+                open_group_pull_request(w, window, cx)
+            }
+        });
+}
+
+/// Whether the action may go on; otherwise a toast says why.
+fn guarded(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> bool {
+    if branches_enabled(cx) {
+        return true;
+    }
+    show_toast(workspace, OFF.to_string(), cx);
+    false
+}
+
+/// The group at point, else the one the person picks among the tasks that pass `keep`.
+fn with_group(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+    placeholder: &'static str,
+    none: &'static str,
+    keep: fn(&Task) -> bool,
+    then: modals::Then<String>,
+) {
+    if let Some(id) = task_at_point(workspace, window, cx) {
+        return then(id, workspace, window, cx);
+    }
+    with_task(
+        workspace,
+        window,
+        cx,
+        placeholder,
+        none,
+        move |task, _| keep(task),
+        then,
+    );
+}
+
+fn is_group_branch(task: &Task) -> bool {
+    groups::is_branch_group(task)
+}
+
+fn say(
+    workspace: &gpui::WeakEntity<Workspace>,
+    message: String,
+    cx: &mut gpui::AsyncApp,
+) {
+    workspace
+        .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+        .ok();
+}
+
+/// `task: own branch`.
+fn own_branch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    with_group(
+        workspace,
+        window,
+        cx,
+        "Own a branch for which group?",
+        "There is no task",
+        |_| true,
+        Box::new(|id, workspace, window, cx| ask_branch_name(id, workspace, window, cx)),
+    );
+}
+
+fn ask_branch_name(
+    id: String,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(tree) = ready(workspace, cx) else {
+        return;
+    };
+    let Some(task) = tree.task_by_id(&id) else {
+        return;
+    };
+    let slug = task.slug.clone();
+    // The refusals of the model come before any question.
+    let ctx = keyboard_context(window, cx);
+    if let Err(refusal) = model::set_group_branch(&tree, &ctx, &id, new_table(&slug)) {
+        return show_toast(workspace, refusal, cx);
+    }
+    let repositories = RepositorySource::all(cx);
+    let template = repositories_engine::resolve_repository(&tree, &id, &repositories)
+        .map_or(DEFAULT_BRANCH_TEMPLATE.to_string(), |repository| {
+            repository.branch_template.clone()
+        });
+    let initial = branch_name(&template, &slug, None);
+    let defaults = group_defaults(&tree, task, cx);
+    modals::ask(
+        workspace,
+        "Group branch name",
+        &initial,
+        false,
+        Box::new(move |name, workspace, window, cx| {
+            ask_landing(id, name, defaults, workspace, window, cx)
+        }),
+        window,
+        cx,
+    );
+}
+
+fn new_table(name: &str) -> GroupBranch {
+    GroupBranch {
+        name: name.to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Extra::new(),
+    }
+}
+
+/// How the group would land with no word of its own: its project's, else the user's.
+fn group_defaults(tree: &WorkTree, task: &Task, cx: &App) -> LandingMode {
+    let project = tree
+        .projects
+        .iter()
+        .find(|project| project.task.walk().iter().any(|t| t.dir == task.dir))
+        .and_then(|project| project.file.as_ref())
+        .and_then(|file| groups::project_defaults(file).ok())
+        .unwrap_or_default();
+    let user = TaskGroupsSettings::try_get(cx)
+        .map(UserGroupDefaults::from)
+        .unwrap_or(UserGroupDefaults {
+            landing: LandingMode::Direct,
+            retries: 0,
+            behind: 0,
+        });
+    groups::policy(&new_table("x"), &ProjectGroupDefaults { ..project }, &user).landing
+}
+
+const MODES: [(&str, LandingMode); 2] = [
+    ("pull-request", LandingMode::PullRequest),
+    ("direct", LandingMode::Direct),
+];
+
+fn ask_landing(
+    id: String,
+    name: String,
+    default: LandingMode,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if !is_valid_branch_name(&name) {
+        return show_toast(workspace, format!("{name} is not a branch name"), cx);
+    }
+    let selected = MODES.iter().position(|(_, mode)| *mode == default).unwrap_or(0);
+    modals::pick(
+        workspace,
+        format!("How {name} lands (default {})", MODES[selected].0),
+        MODES.iter().map(|(label, _)| label.to_string()).collect(),
+        selected,
+        Box::new(move |index, workspace, window, cx| {
+            let landing = MODES[index].1;
+            check_name_then_write(id, name, (landing != default).then_some(landing), workspace, window, cx)
+        }),
+        window,
+        cx,
+    );
+}
+
+/// Refuses a name the remote has, else writes the table.
+fn check_name_then_write(
+    id: String,
+    name: String,
+    landing: Option<LandingMode>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(tree) = ready(workspace, cx) else {
+        return;
+    };
+    let repositories = RepositorySource::all(cx);
+    let checkout = bongos_work_engine::code_root::code_root(&tree, &id, &repositories);
+    let remote: Arc<dyn RemoteBranches> = seams(cx).remote.unwrap_or_else(|| Arc::new(GitRemote));
+    let asking = {
+        let name = name.clone();
+        cx.background_spawn(async move { remote.exists(checkout, name).await })
+    };
+    cx.spawn_in(window, async move |workspace, cx| match asking.await {
+        Ok(true) => say(&workspace, format!("branch name {name} is taken"), cx),
+        Err(error) => say(&workspace, format!("{error:#}"), cx),
+        Ok(false) => {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    let table = GroupBranch {
+                        landing,
+                        ..new_table(&name)
+                    };
+                    submit(workspace, window, cx, move |tree, ctx| {
+                        model::set_group_branch(tree, ctx, &id, table.clone())
+                    });
+                })
+                .ok();
+        }
+    })
+    .detach();
+}
+
+/// `task: update group branch`.
+fn update_group_branch(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    with_group(
+        workspace,
+        window,
+        cx,
+        "Update the branch of which group?",
+        "No group owns a branch",
+        is_group_branch,
+        Box::new(|id, workspace, _, cx| {
+            let Some((tree, records)) = records_of(&id, workspace, cx) else {
+                return;
+            };
+            let slug = slug_of(&tree, &id);
+            let request = UpdateRequest {
+                at: bongos_work_model::now(),
+            };
+            let applying = records.apply(
+                id,
+                Box::new(move |record| groups::update_requested(record, request.clone())),
+            );
+            cx.spawn(async move |workspace, cx| {
+                let message = match applying.await {
+                    Ok(Ok(_)) => format!("update requested for the branch of {slug}"),
+                    Ok(Err(refusal)) => refusal.to_string(),
+                    Err(error) => format!("{error:#}"),
+                };
+                say(&workspace, message, cx);
+            })
+            .detach();
+        }),
+    );
+}
+
+fn records_of(
+    id: &str,
+    workspace: &mut Workspace,
+    cx: &mut Context<Workspace>,
+) -> Option<(Arc<WorkTree>, Arc<dyn GroupRecords>)> {
+    let tree = ready(workspace, cx)?;
+    match records_for(&tree, id, cx) {
+        Ok(records) => Some((tree, records)),
+        Err(message) => {
+            show_toast(workspace, message, cx);
+            None
+        }
+    }
+}
+
+fn slug_of(tree: &WorkTree, id: &str) -> String {
+    tree.task_by_id(id)
+        .map_or_else(|| id.to_string(), |task| task.slug.clone())
+}
+
+/// The first child under `group` that is not done, landed or cancelled.
+fn open_child(group: &Task) -> Option<&Task> {
+    group.walk().into_iter().skip(1).find(|child| {
+        child.file.as_ref().is_some_and(|file| {
+            file.status == Status::Open
+                && !file
+                    .result
+                    .as_ref()
+                    .is_some_and(|result| result.landed().is_some())
+        })
+    })
+}
+
+/// `task: ship group`.
+fn ship_group(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    with_group(
+        workspace,
+        window,
+        cx,
+        "Ship which group?",
+        "No group owns a branch",
+        is_group_branch,
+        Box::new(|id, workspace, _, cx| {
+            let Some((tree, records)) = records_of(&id, workspace, cx) else {
+                return;
+            };
+            let Some(group) = tree.task_by_id(&id) else {
+                return;
+            };
+            let slug = group.slug.clone();
+            let open = open_child(group).map(|child| child.slug.clone());
+            let starter = seams(cx).starter;
+            let reading = records.read(id.clone());
+            cx.spawn(async move |workspace, cx| {
+                let message = ship(&id, &slug, open, reading, records, starter).await;
+                say(&workspace, message, cx);
+            })
+            .detach();
+        }),
+    );
+}
+
+fn failed(record: &GroupRecord, job: GroupJob) -> bool {
+    matches!(record.phase(job), Phase::Failed { .. })
+}
+
+/// Decides and does what `task: ship group` does; what it says.
+async fn ship(
+    id: &str,
+    slug: &str,
+    open: Option<String>,
+    reading: BoxFuture<'static, Result<GroupRecord>>,
+    records: Arc<dyn GroupRecords>,
+    starter: Option<Arc<dyn FinishStarter>>,
+) -> String {
+    let record = match reading.await {
+        Ok(record) => record,
+        Err(error) => return format!("{error:#}"),
+    };
+    if failed(&record, GroupJob::Design) {
+        let retaken = records
+            .apply(
+                id.to_string(),
+                Box::new(|record| groups::retake(record, GroupJob::Design)),
+            )
+            .await;
+        return match retaken {
+            Ok(Ok(_)) => format!("retaking the failed design of {slug}"),
+            Ok(Err(refusal)) => refusal.to_string(),
+            Err(error) => format!("{error:#}"),
+        };
+    }
+    if let Some(child) = open {
+        return format!("{child} is open");
+    }
+    let retaking = failed(&record, GroupJob::Finish);
+    let applied = records
+        .apply(
+            id.to_string(),
+            Box::new(|record| {
+                if failed(record, GroupJob::Finish) {
+                    groups::retake(record, GroupJob::Finish)
+                } else {
+                    groups::finish_requested(record)
+                }
+            }),
+        )
+        .await;
+    match applied {
+        Ok(Ok(_)) => {}
+        Ok(Err(refusal)) => return refusal.to_string(),
+        Err(error) => return format!("{error:#}"),
+    }
+    let mut said = String::new();
+    if retaking {
+        said.push_str(&format!("retaking the failed finish of {slug}; "));
+    }
+    let started = match starter {
+        Some(starter) => starter.start(id.to_string()).await,
+        None => Ok(false),
+    };
+    match started {
+        Ok(true) => said.push_str("finish started"),
+        Ok(false) => said.push_str("finish requested; the next free lane takes it"),
+        Err(error) => said.push_str(&format!(
+            "finish requested; the next free lane takes it ({error:#})"
+        )),
+    }
+    said
+}
+
+/// What a group is doing, for the sentence that says why it has no pull request.
+fn phase_word(record: &GroupRecord) -> &'static str {
+    match (&record.design, &record.finish) {
+        (_, Phase::Failed { .. }) => "finish failed",
+        (_, Phase::Running { .. }) => "finishing",
+        (_, Phase::Done { .. }) => "finished",
+        (Phase::Failed { .. }, _) => "design failed",
+        (Phase::Running { .. }, _) => "designing",
+        (Phase::Done { .. }, _) if record.finish_requested => "waiting for a finish",
+        (Phase::Done { .. }, _) => "designed",
+        (Phase::NotRun, Phase::NotRun) => "not designed yet",
+    }
+}
+
+/// `task: open group pull request`.
+fn open_group_pull_request(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    with_group(
+        workspace,
+        window,
+        cx,
+        "Open the pull request of which group?",
+        "No group owns a branch",
+        is_group_branch,
+        Box::new(|id, workspace, _, cx| {
+            let Some(tree) = ready(workspace, cx) else {
+                return;
+            };
+            let Some(group) = tree.task_by_id(&id) else {
+                return;
+            };
+            let url = group
+                .file
+                .as_ref()
+                .and_then(|file| file.result.as_ref())
+                .and_then(|result| result.url.clone());
+            if let Some(url) = url {
+                return cx.open_url(&url);
+            }
+            let slug = group.slug.clone();
+            let records = match records_for(&tree, &id, cx) {
+                Ok(records) => records,
+                Err(message) => return show_toast(workspace, message, cx),
+            };
+            let reading = records.read(id);
+            cx.spawn(async move |workspace, cx| {
+                let message = match reading.await {
+                    Ok(record) => format!("no pull request yet: {slug} is {}", phase_word(&record)),
+                    Err(error) => format!("{error:#}"),
+                };
+                say(&workspace, message, cx);
+            })
+            .detach();
+        }),
+    );
+}

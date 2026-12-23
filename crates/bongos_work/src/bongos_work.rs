@@ -19,6 +19,7 @@ mod convert_commands;
 mod detail;
 mod filters;
 mod focus;
+mod group_branch_commands;
 mod landing_commands;
 mod landing_view;
 mod links;
@@ -181,6 +182,8 @@ mod done_hold_tests;
 mod engine_seam_tests;
 #[cfg(test)]
 mod focus_tests;
+#[cfg(test)]
+mod group_branch_commands_tests;
 #[cfg(test)]
 mod landing_view_tests;
 #[cfg(test)]

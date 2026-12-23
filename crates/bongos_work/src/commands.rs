@@ -34,7 +34,7 @@ use crate::task_at_point;
 use crate::{RepositorySource, WorkSettings, WorkStore, WriteError};
 use crate::{
     approval_key_commands, artifacts, authority_commands, backup_commands, convert_commands,
-    detail, filters, focus, landing_commands, links, modes, open, panel, projects, rebase,
+    detail, filters, focus, group_branch_commands, landing_commands, links, modes, open, panel, projects, rebase,
     repositories, restore_commands, structure, verify_commands, working_copy_commands, worktrees,
 };
 
@@ -183,7 +183,15 @@ fn sync_palette(cx: &mut App) {
     // The authority actions also wait for project authority to be on.
     let authority_types = authority_commands::action_types();
     let authority = repositories && authority_commands::authority_enabled(cx);
+    // The group branch actions also wait for task group branches to be on.
+    let group_types = group_branch_commands::action_types();
+    let group_branches = enabled && group_branch_commands::branches_enabled(cx);
     CommandPaletteFilter::update_global(cx, |filter, _| {
+        if group_branches {
+            filter.show_action_types(&group_types);
+        } else {
+            filter.hide_action_types(&group_types);
+        }
         if authority {
             filter.show_action_types(&authority_types);
         } else {
@@ -242,6 +250,7 @@ pub fn register(workspace: &mut Workspace) {
     verify_commands::register(workspace);
     backup_commands::register(workspace);
     authority_commands::register(workspace);
+    group_branch_commands::register(workspace);
     restore_commands::register(workspace);
     convert_commands::register(workspace);
     master_files::register(workspace);

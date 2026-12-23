@@ -506,6 +506,49 @@ pub struct StartedBranch {
     pub after_start: Option<String>,
 }
 
+/// `task: own branch`: makes the group `id` a branch-owning group with the table `branch`. Refused
+/// on a leaf, on a group that already owns a branch, where [`rules::check_group_branch`] refuses
+/// (a group under or over another branch-owning group), and on a group with a started child (a
+/// child with a branch, a worktree or a started todo), whose work is not on the new branch.
+pub fn set_group_branch(
+    tree: &WorkTree,
+    ctx: &Context,
+    id: &str,
+    branch: crate::types::GroupBranch,
+) -> Outcome {
+    edit_task(tree, ctx, id, |place, file| {
+        let slug = place.slug();
+        if place.task.children.is_empty() {
+            return Err(format!("{slug} is a leaf; only a group owns a branch"));
+        }
+        if file.group_branch.is_some() {
+            return Err(format!("{slug} already owns a branch"));
+        }
+        let name = branch.name.clone();
+        file.group_branch = Some(Box::new(branch));
+        rules::check_group_branch(place, file, false)?;
+        let started = place
+            .task
+            .walk()
+            .into_iter()
+            .skip(1)
+            .find(|child| child.file.as_ref().is_some_and(child_started));
+        if let Some(child) = started {
+            return Err(format!(
+                "{} is started; a group takes a branch before its children start",
+                child.slug
+            ));
+        }
+        Ok(("group branch set", Some(name)))
+    })
+}
+
+fn child_started(file: &TaskFile) -> bool {
+    file.branch.is_some()
+        || file.worktree.is_some()
+        || file.todos.iter().any(|todo| todo.started.is_some())
+}
+
 /// A branch-only start (a lane runs the leaf in its own tree): record the branch just cut for an
 /// open leaf and mark its current todo started. Refused when the task already records a branch
 /// or a worktree, so neither is ever written over.

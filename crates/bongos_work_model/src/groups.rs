@@ -253,6 +253,25 @@ pub fn finish_ended(record: &GroupRecord, run: &GroupRunId, end: PhaseEnd) -> Tr
     ended(record, GroupJob::Finish, run, end)
 }
 
+/// Asks for the finish run of the group: sets `finish_requested`. Refused while the finish is
+/// running, done or failed (a failed finish is taken back with [`retake`], which requests it).
+pub fn finish_requested(record: &GroupRecord) -> Transition {
+    match record.phase(GroupJob::Finish) {
+        Phase::NotRun => {}
+        Phase::Running { run } => {
+            return Err(GroupRefusal::AlreadyRunning {
+                job: GroupJob::Finish,
+                run: run.clone(),
+            });
+        }
+        Phase::Done { .. } => return Err(GroupRefusal::AlreadyDone { job: GroupJob::Finish }),
+        Phase::Failed { .. } => return Err(GroupRefusal::StillFailed { job: GroupJob::Finish }),
+    }
+    let mut next = record.clone();
+    next.finish_requested = true;
+    Ok(next)
+}
+
 /// Asks for an update of the group branch. A request already pending is kept (it is the older).
 pub fn update_requested(record: &GroupRecord, request: UpdateRequest) -> Transition {
     let mut next = record.clone();
