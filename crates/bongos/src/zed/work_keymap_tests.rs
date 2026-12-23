@@ -293,7 +293,7 @@ async fn emacs_keeps_ctrl_c_where_it_was_bound(cx: &mut TestAppContext) {
     let (keymap, _) = load(&[LINUX.0, LINUX.1], cx);
     for (contexts, action) in [
         (
-            &["Workspace", "Dock", "ProjectPanel"][..],
+            &["Workspace", "Pane", "ProjectPanel"][..],
             "project_panel::Copy",
         ),
         (&["Workspace", "Pane", "Markdown"][..], "markdown::Copy"),

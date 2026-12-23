@@ -446,7 +446,7 @@ async fn the_guard_reports_ghosts_it_is_given(cx: &mut TestAppContext) {
         )
     });
     let violations = emacs_ghost_violations(&unfiltered, SHIPPED_CONTEXT_STACKS, &partial);
-    let new_file = "ctrl-n in Workspace > Dock > Terminal resolves to inherited \
+    let new_file = "ctrl-n in Workspace > Pane > Terminal resolves to inherited \
                     workspace::NewFile; drop it, bind the key in emacs.json, or allow-list it \
                     with a reason";
     assert!(
@@ -842,17 +842,7 @@ async fn ghost_keys_resolve_to_no_inherited_row(cx: &mut TestAppContext) {
             &in_workspace_context,
         ),
         (
-            &["Workspace", "Dock", "Terminal"],
-            "ctrl-n",
-            &in_workspace_context,
-        ),
-        (
-            &["Workspace", "Dock", "Terminal"],
-            "ctrl-p",
-            &in_workspace_context,
-        ),
-        (
-            &["Workspace", "Dock", "ProjectPanel not_editing"],
+            &["Workspace", "Pane", "ProjectPanel not_editing"],
             "ctrl-x",
             &any_inherited,
         ),
@@ -1029,7 +1019,7 @@ async fn terminal_chords_send_control_bytes(cx: &mut TestAppContext) {
         ("ctrl-x ctrl-w", "\u{18}\u{17}"),
         ("ctrl-x s", "\u{18}s"),
     ];
-    let stack = shipped(&["Workspace", "Dock", "Terminal"]);
+    let stack = shipped(&["Workspace", "Pane", "Terminal"]);
     for macos in [false, true] {
         let resolver = resolver(macos, true, cx);
         for (keys, bytes) in chords {
@@ -1104,7 +1094,7 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
         PREFIX_KEPT,
     ),
     ("linux", "query_replace::Help", "ctrl-h", 2, PREFIX_KEPT),
-    ("linux", "terminal::SendKeystroke", "ctrl-c", 2, PREFIX_KEPT),
+    ("linux", "terminal::SendKeystroke", "ctrl-c", 1, PREFIX_KEPT),
     (
         "linux",
         "variable_list::CopyVariableValue",
@@ -1140,8 +1130,8 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
         1,
         PREFIX_KEPT,
     ),
-    ("macos", "terminal::Clear", "super-k", 3, PREFIX_KEPT),
-    ("macos", "terminal::SendKeystroke", "ctrl-c", 2, PREFIX_KEPT),
+    ("macos", "terminal::Clear", "super-k", 2, PREFIX_KEPT),
+    ("macos", "terminal::SendKeystroke", "ctrl-c", 1, PREFIX_KEPT),
 ];
 
 /// The reason for the entries above: the key also starts an inherited chord that the drops

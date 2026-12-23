@@ -482,7 +482,7 @@ async fn emacs_wins_conflicting_keys_only_inside_editors(cx: &mut gpui::TestAppC
             assert_eq!(names.first(), Some(action), "{}: {input}", platform.emacs);
             assert!(!pending, "{}: {input}", platform.emacs);
             // Outside editors the key does what it did without the Emacs base.
-            for contexts in [&PANE[..], &["Workspace", "Dock", "ProjectPanel"][..]] {
+            for contexts in [&PANE[..], &["Workspace", "Pane", "ProjectPanel"][..]] {
                 assert_eq!(
                     resolve(&emacs, input, contexts),
                     resolve(&zed, input, contexts),
@@ -555,7 +555,7 @@ async fn ctrl_g_quits_in_the_workspace(cx: &mut gpui::TestAppContext) {
     super::tests::init_keymap_test(cx);
     for platform in [LINUX, MACOS] {
         let keymap = Keymap::new(load_all(&platform, true, cx));
-        for contexts in [&PANE[..], &["Workspace", "Dock", "ProjectPanel"][..]] {
+        for contexts in [&PANE[..], &["Workspace", "Pane", "ProjectPanel"][..]] {
             let (names, pending) = resolve(&keymap, "ctrl-g", contexts);
             assert!(!pending, "{}: {contexts:?}", platform.emacs);
             assert!(
@@ -571,7 +571,7 @@ async fn ctrl_g_quits_in_the_workspace(cx: &mut gpui::TestAppContext) {
 async fn macos_git_panel_keeps_its_ctrl_g_chords(cx: &mut gpui::TestAppContext) {
     super::tests::init_keymap_test(cx);
     let keymap = Keymap::new(load_all(&MACOS, true, cx));
-    let git_panel = ["Workspace", "Dock", "GitPanel"];
+    let git_panel = ["Workspace", "Pane", "GitPanel"];
     let (names, pending) = resolve(&keymap, "ctrl-g", &git_panel);
     assert!(pending, "ctrl-g waits for the chord in the git panel");
     assert!(!names.contains(&"emacs::KeyboardQuit"), "{names:?}");
