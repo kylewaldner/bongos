@@ -16,6 +16,7 @@ use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use editor::Editor;
 use gpui::{App, Context, Entity, Global, SharedString, Task, Window, WindowId};
+use language::Buffer;
 use workspace::{
     Workspace,
     item::{ItemHandle, WeakItemHandle},
@@ -120,6 +121,28 @@ impl ItemBuffer {
         held.or_else(|| self.first.upgrade())
     }
 
+    /// Whether a view of another entry of the registry acts as an editor on `buffer`: a note
+    /// opened in two panes, or a preview following an untitled editor, share one buffer, which
+    /// stays while any of their entries lives.
+    fn shown_by_another_entry(&self, buffer: &Entity<Buffer>, cx: &App) -> bool {
+        let own = *self.id.borrow();
+        let Some(registry) = LiveBuffers::global(cx) else {
+            return false;
+        };
+        let registry = registry.read(cx);
+        live::list(cx)
+            .into_iter()
+            .filter(|row| Some(row.id) != own)
+            .any(|row| {
+                registry.held_views(row.id).iter().any(|view| {
+                    view.item
+                        .act_as::<Editor>(cx)
+                        .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton())
+                        .is_some_and(|other| other == *buffer)
+                })
+            })
+    }
+
     /// The kind key of the item in the restore tables.
     fn restore_kind(item: &dyn ItemHandle, cx: &App) -> String {
         match item.to_serializable_item_handle(cx) {
@@ -186,6 +209,7 @@ impl BufferKind for ItemBuffer {
             .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
         if let Some(buffer) = buffer
             && crate::kinds::registry_id_of(&buffer, cx).is_none()
+            && !self.shown_by_another_entry(&buffer, cx)
         {
             workspace::forget_killed_session_buffer(&buffer, cx);
         }
