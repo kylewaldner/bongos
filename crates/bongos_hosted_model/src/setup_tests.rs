@@ -60,3 +60,48 @@ fn protected_verbs_have_words() {
     assert_eq!(ProtectedVerb::Disable.as_word(), "disable");
     assert_eq!(ProtectedVerb::Regenerate.as_word(), "regenerate");
 }
+
+#[test]
+fn an_edited_file_and_a_kept_file_are_not_unchanged() {
+    for change in [FileChange::EditedByHand, FileChange::Kept] {
+        let listing = SetupListing {
+            writes: vec![write(Target::WorkflowHost, "a.yml", change)],
+        };
+        assert!(!listing.nothing_to_change());
+    }
+    let listing = SetupListing {
+        writes: vec![
+            write(Target::WorkflowHost, "a.yml", FileChange::EditedByHand),
+            write(Target::WorkflowHost, "old.yml", FileChange::Kept),
+        ],
+    };
+    assert_eq!(
+        listing.lines(),
+        vec![
+            "workflow host: a.yml (edited by hand)",
+            "workflow host: old.yml (kept; use github: regenerate workflows in a window, or edit by hand)",
+        ]
+    );
+}
+
+#[test]
+fn a_failed_read_is_a_line_with_its_error_and_never_nothing_to_change() {
+    let listing = SetupListing {
+        writes: vec![
+            write(Target::WorkflowHost, "a.yml", FileChange::Unchanged),
+            write(
+                Target::ProjectRepository,
+                "b.yml",
+                FileChange::ReadFailed("offline".into()),
+            ),
+        ],
+    };
+    assert!(!listing.nothing_to_change());
+    assert_eq!(
+        listing.lines(),
+        vec![
+            "workflow host: a.yml (unchanged)",
+            "project repository: b.yml (read failed: offline)",
+        ]
+    );
+}

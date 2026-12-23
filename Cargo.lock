@@ -2925,6 +2925,7 @@ dependencies = [
  "bongos_supervision_model",
  "bongos_workflow_model",
  "chrono",
+ "rand 0.9.4",
  "serde",
  "serde_json",
  "smol",

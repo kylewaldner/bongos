@@ -23,8 +23,11 @@ impl Target {
     }
 }
 
+/// The words a listing says of a file that is kept and not written.
+pub const KEPT_WORDS: &str = "kept; use github: regenerate workflows in a window, or edit by hand";
+
 /// What a setup does with one file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FileChange {
     /// The file does not exist yet.
     New,
@@ -32,15 +35,32 @@ pub enum FileChange {
     Changed,
     /// The file already holds what the setup writes.
     Unchanged,
+    /// The file differs from what the setup writes and its text was changed by hand.
+    EditedByHand,
+    /// A file bongos no longer writes: it stays unless the person deletes it.
+    Kept,
+    /// The file could not be read, so what the setup does with it is not known. Carries the error.
+    ReadFailed(String),
 }
 
 impl FileChange {
     /// The word that states the change in a listing.
-    pub fn as_word(self) -> &'static str {
+    pub fn as_word(&self) -> &'static str {
         match self {
             FileChange::New => "new",
             FileChange::Changed => "changed",
             FileChange::Unchanged => "unchanged",
+            FileChange::EditedByHand => "edited by hand",
+            FileChange::Kept => KEPT_WORDS,
+            FileChange::ReadFailed(_) => "read failed",
+        }
+    }
+
+    /// The text between the parentheses of a listing line.
+    pub fn text(&self) -> String {
+        match self {
+            FileChange::ReadFailed(error) => format!("read failed: {error}"),
+            other => other.as_word().to_string(),
         }
     }
 }
@@ -72,7 +92,7 @@ impl SetupListing {
     }
 
     /// The listing as lines: `Nothing to change.` alone when nothing changes; otherwise one line
-    /// per file, `<repository>: <path> (<new|changed|unchanged>)`, with the files grouped by
+    /// per file, `<repository>: <path> (<what happens>)`, with the files grouped by
     /// repository in the order each repository first appears, and in plan order within one.
     pub fn lines(&self) -> Vec<String> {
         if self.nothing_to_change() {
@@ -91,7 +111,7 @@ impl SetupListing {
                     "{}: {} ({})",
                     target.as_word(),
                     write.path,
-                    write.change.as_word()
+                    write.change.text()
                 ));
             }
         }
