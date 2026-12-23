@@ -142,10 +142,13 @@ pub enum FailureReason {
     /// A task of a branch-owning group starts from the group's branch on the remote, and the
     /// remote has no such branch.
     GroupBranchMissing,
+    /// A landing into a group's branch lost more races than it tolerates: the remote kept moving
+    /// the branch. An environment failure, retried like the others.
+    LandingContended,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 55] = [
+    pub const ALL: [FailureReason; 56] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -201,6 +204,7 @@ impl FailureReason {
         Self::PushRejected,
         Self::ProtectedPath,
         Self::GroupBranchMissing,
+        Self::LandingContended,
     ];
 
     /// The text the run view and the run record show.
@@ -261,6 +265,7 @@ impl FailureReason {
             Self::PushRejected => "push rejected",
             Self::ProtectedPath => "protected path touched",
             Self::GroupBranchMissing => "group branch missing",
+            Self::LandingContended => "landing contended",
         }
     }
 
@@ -331,7 +336,8 @@ impl FailureReason {
             | Self::RunnerLost
             | Self::HostingRateLimit
             | Self::MissingSecret
-            | Self::RepositoryUnavailable => FailureClass::Environment,
+            | Self::RepositoryUnavailable
+            | Self::LandingContended => FailureClass::Environment,
             // A missing sandbox is the machine, not the definition. Both stay Task even if an
             // environment class appears: an unattended run must end, not wait for the machine.
             Self::SandboxRequired | Self::SandboxRefused => FailureClass::Task,
