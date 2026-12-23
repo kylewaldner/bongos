@@ -262,6 +262,7 @@ fn a_job_removes_an_entry_with_no_closing_proof_and_is_refused() {
     let closing = ClosingRow {
         record_ids: vec!["c1".to_string()],
         attempts: 0,
+        ..ClosingRow::default()
     };
     store
         .transact(|tx| put_closing(tx, &signature, &closing))
@@ -287,6 +288,7 @@ fn an_engine_remove_with_its_closing_proof_passes() {
     let closing = ClosingRow {
         record_ids: vec!["c1".to_string(), "c2".to_string()],
         attempts: 1,
+        ..ClosingRow::default()
     };
     store
         .transact(|tx| put_closing(tx, &flaky::signature("tests", "suite::old"), &closing))
