@@ -455,3 +455,21 @@ fn group_branch_landing_and_retries_have_no_value_when_the_group_declares_none()
     assert_eq!(value(&inputs, "default"), None);
     assert_eq!(value(&inputs, "retries"), None);
 }
+
+#[test]
+fn group_branch_landing_and_retries_fall_back_to_the_projects_task_groups_defaults() {
+    let (mut tree, _, _, _) = group_fixture();
+    let mut project = bongos_work_model::ProjectFile::new("p");
+    project.extra =
+        toml::from_str("[task_groups]\nlanding = \"pull-request\"\nlanding_retries = 7").unwrap();
+    tree.projects[0].file = Some(project);
+    let group = &mut tree.projects[0].task.children[0];
+    let declared = group.file.as_mut().unwrap().group_branch.as_mut().unwrap();
+    declared.landing = None;
+    declared.landing_retries = None;
+    let group = group.clone();
+    let definition = definition(GROUP_BRANCH_INPUTS);
+    let inputs = resolve(&definition, Some(&group), &tree, None, &BTreeMap::new()).unwrap();
+    assert_eq!(value(&inputs, "landing"), text("pull-request"));
+    assert_eq!(value(&inputs, "retries"), text("7"));
+}

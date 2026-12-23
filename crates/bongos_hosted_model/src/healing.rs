@@ -32,6 +32,7 @@ const AUTOMATIC_REASONS: &[&str] = &[
     "overrun",
     "lost swap",
     "swap lost",
+    "landing contended",
 ];
 
 fn normalize(word: &str) -> String {

@@ -343,3 +343,14 @@ fn the_hosted_reasons_are_listed_once_with_a_label_and_the_right_class() {
     let distinct: HashSet<FailureReason> = FailureReason::ALL.into_iter().collect();
     assert_eq!(distinct.len(), FailureReason::ALL.len());
 }
+
+#[test]
+fn a_contended_landing_is_a_task_failure_with_its_own_words() {
+    assert_eq!(LandingContended.label(), "landing contended");
+    assert_eq!(LandingContended.class(), Task);
+    assert_eq!(LandingContended.class_for_cap(true), Task);
+    assert_eq!(
+        Failure::new(LandingContended, None, "lost 2 races").class,
+        Task
+    );
+}

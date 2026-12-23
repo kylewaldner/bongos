@@ -5,6 +5,10 @@ start = "publish"
 
 [inputs]
 merge_method = { type = "text", from = "task.merge_method" }
+# A task in a branch-owning group has these; the others have no value and run as ever.
+group_branch = { type = "text", from = "task.group_branch.name", required = false }
+group_landing = { type = "text", from = "task.group_branch.landing", required = false }
+group_landing_retries = { type = "text", from = "task.group_branch.landing_retries", required = false }
 
 [defaults]
 agent = "claude"
@@ -34,13 +38,63 @@ max_minutes = 30
 retries = 2
 
 # Pushes the branch and adopts its open pull request, or opens one when it has none; every later
-# node reads the pull request as `nodes.publish.pr`.
+# node reads the pull request as `nodes.publish.pr`. A task in a branch-owning group is told apart
+# by `target`: a `direct` group lands by a merge (nothing is pushed or opened), and a
+# `pull-request` group's pull request is against the group branch, which no parent pull request
+# stacks it on, so it is never rebased. A task outside a group has no `target`.
 [nodes.publish]
 kind = "program"
 purpose = "Push the branch and make sure it has an open pull request"
 use = "publish"
-output = { pr = { type = "text", outcome = "pr" } }
-routes = [{ to = "rebase" }]
+output = { pr = { type = "text", outcome = "pr" }, target = { type = "choice", values = ["direct", "group"], optional = true } }
+routes = [
+  { when = { target = "direct" }, to = "land" },
+  { when = { target = "group" }, to = "ci" },
+  { default = true, to = "rebase" },
+]
+
+# A task in a group that lands directly: merges its branch into the group branch, after asking.
+[nodes.land]
+kind = "program"
+purpose = "Land the branch on the group branch"
+use = "land-group"
+# Names the group branch and the (empty) pull request like every node after `publish`.
+with = { pr = "{{nodes.publish.pr}}" }
+gate = { when = "before", question = "Checks passed. Land this step into the group branch?" }
+output = { result = { type = "choice", values = ["landed", "conflict"] }, group_branch = { type = "text" }, commit = { type = "text", optional = true } }
+routes = [
+  { when = { result = "landed" }, to = "done" },
+  { when = { result = "conflict" }, to = "resolve_group" },
+]
+
+[nodes.resolve_group]
+kind = "agent"
+purpose = "Resolve the conflicts with the group branch"
+prompt = "resolve_group.md"
+# The defaults, plus the fetch and merge the prompt asks for; it works in the task's own worktree,
+# where `land` (which merges in a scratch directory) left nothing conflicted.
+allowed_tools = [
+  "Read",
+  "Edit",
+  "Write",
+  "Glob",
+  "Grep",
+  "Bash(git diff:*)",
+  "Bash(git status:*)",
+  "Bash(git add:*)",
+  "Bash(git commit:*)",
+  "Bash(git fetch:*)",
+  "Bash(git merge:*)",
+  "Bash(git rebase --continue:*)",
+  "Bash(gh pr checks:*)",
+  "Bash(gh run view:*)",
+  "Bash(cargo test:*)",
+  "Bash(gradle test:*)",
+  "Bash(npm test:*)",
+  "Bash(make test:*)",
+]
+output = { summary = { type = "text" } }
+routes = [{ to = "land", max_passes = 3, on_bound = "conflicts" }]
 
 # Rebases first, so CI runs on the branch that will merge.
 [nodes.rebase]
@@ -146,3 +200,7 @@ reason = "the pull request could not be merged"
 [ends.waiting]
 kind = "failure"
 reason = "gave up waiting"
+
+[ends.conflicts]
+kind = "failure"
+reason = "the group branch still conflicts after three resolve passes"

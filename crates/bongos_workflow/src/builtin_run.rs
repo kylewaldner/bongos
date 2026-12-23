@@ -110,8 +110,8 @@ const DEFAULT_GIVE_UP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The longest a sleeping wait goes without looking at whether it was stopped.
 const SLEEP_SLICE: Duration = Duration::from_secs(1);
 
-/// Registers the `merge`, `wait`, `publish`, `group-update` and `group-give-back` built-ins in the
-/// global registry.
+/// Registers the `merge`, `wait`, `publish`, `group-update`, `group-give-back` and `land-group`
+/// built-ins in the global registry.
 pub fn register(cx: &mut gpui::App) {
     let merge = MergeNode::new(Git::new("git"));
     follow_checkouts(merge.checkouts.clone(), cx);
@@ -121,14 +121,11 @@ pub fn register(cx: &mut gpui::App) {
         Arc::new(WaitNode::new(Arc::new(SystemClock::new()), "gh")),
         cx,
     );
-    BuiltinNodes::register(
-        crate::builtin_publish::PUBLISH_USE,
-        Arc::new(crate::builtin_publish::PublishNode::new(Arc::new(
-            bongos_forge::GhForge::new(),
-        ))),
-        cx,
-    );
+    let publish = crate::builtin_publish::PublishNode::new(Arc::new(bongos_forge::GhForge::new()));
+    publish.follow_landing(cx);
+    BuiltinNodes::register(crate::builtin_publish::PUBLISH_USE, Arc::new(publish), cx);
     crate::builtin_group_update::register(cx);
+    crate::builtin_land_group::register(cx);
     crate::builtin_group_give_back::register(cx);
 }
 
