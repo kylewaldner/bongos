@@ -179,6 +179,14 @@ pub trait RegistryRepo: 'static {
     ) -> Task<Result<LandOutcome, String>>;
     /// Abandons the change `change_id` and removes its working copy.
     fn discard(&self, project: &str, change_id: &str, cx: &mut App) -> Task<Result<(), String>>;
+    /// Whether the change `change_id`, sent as a pull request, still waits for it (neither
+    /// landed nor abandoned). Answered from what the project keeps, so it holds across restarts.
+    fn waits_for_request(
+        &self,
+        project: &str,
+        change_id: &str,
+        cx: &mut App,
+    ) -> Result<bool, String>;
 }
 
 /// Writes the proof rows of a registry change; called before each landing of it.

@@ -24,6 +24,7 @@ fn pending(kind: &str) -> PendingRow {
         queue: None,
         error: Some("no fix queue is available".to_string()),
         item: None,
+        sent: None,
     }
 }
 

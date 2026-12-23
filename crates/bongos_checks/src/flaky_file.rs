@@ -15,8 +15,11 @@
 //! twice. A crash between the item and the entry leaves the row without its item: the retry files
 //! the sighting again, the fold answers the same item, and the entry lands then. Pending rows are
 //! retried at engine start, after each check run and whenever the fix queue changes; an add whose
-//! entry master already has is deleted unfiled. Nothing here changes a check's result: that is
-//! decided by the outcome alone.
+//! entry master already has is deleted unfiled. A registry change the landing sent as a pull
+//! request keeps its row, naming the sent change, until master holds the entry: while the request
+//! waits a retry sends nothing, and once it landed or was abandoned the retry reads master again
+//! (and lands the change anew when it is not there). Nothing here changes a check's result: that
+//! is decided by the outcome alone.
 //!
 //! Each project's registry changes land through one [`RegistryWriter`], whose proof seam
 //! ([`StateProof`]) writes the change's proof row, naming the evidence record that holds the
@@ -109,6 +112,7 @@ pub(crate) fn owed(
                 queue: Some(registry.queue.clone()),
                 error: None,
                 item: None,
+                sent: None,
             };
             Some((flaky::signature(&test.check, &test.key), row))
         })
@@ -186,6 +190,14 @@ impl RegistryProof for StateProof {
             .transact(|tx| put_proof(tx, &signature, kind, &row))
             .map_err(|error| format!("writing the proof to {}: {error:#}", change.subject()))
     }
+}
+
+/// Where a row's work stopped.
+enum Step {
+    /// Nothing is owed any more: the row goes.
+    Done,
+    /// The registry change waits for the pull request it was sent as: the row stays.
+    Waiting,
 }
 
 /// Files the outcomes of one engine and retries what they still owe.
@@ -377,8 +389,8 @@ impl Filer {
         self.retry_pending(project, state, queue, cx).await;
     }
 
-    /// Does `row`'s work; deletes its pending row when done, and writes it with the error when
-    /// not.
+    /// Does `row`'s work; deletes its pending row when done, writes it again while its change
+    /// waits for a pull request, and writes it with the error when the work failed.
     async fn settle(
         &self,
         project: &str,
@@ -392,7 +404,11 @@ impl Filer {
             .work(project, state, signature, &mut row, queue, cx)
             .await;
         let written = match &result {
-            Ok(()) => state.transact(|tx| delete_pending(tx, signature)),
+            Ok(Step::Done) => state.transact(|tx| delete_pending(tx, signature)),
+            Ok(Step::Waiting) => {
+                row.error = None;
+                state.transact(|tx| put_pending(tx, signature, &row))
+            }
             Err(error) => {
                 row.error = Some(error.clone());
                 state.transact(|tx| put_pending(tx, signature, &row))
@@ -401,7 +417,7 @@ impl Filer {
         if let Err(error) = written {
             log::error!("checks: writing the pending flaky filing {signature}: {error:#}");
         }
-        result
+        result.map(|_| ())
     }
 
     async fn work(
@@ -412,7 +428,7 @@ impl Filer {
         row: &mut PendingRow,
         queue: &dyn FlakyQueue,
         cx: &mut AsyncApp,
-    ) -> Result<(), String> {
+    ) -> Result<Step, String> {
         let queue_name = row
             .queue
             .clone()
@@ -430,14 +446,21 @@ impl Filer {
                 filed.id
             }
         };
+        if let Some(sent) = row.sent.clone() {
+            if cx.update(|cx| self.repo.waits_for_request(project, &sent, cx))? {
+                return Ok(Step::Waiting);
+            }
+            // The request landed or was abandoned: master tells which.
+            row.sent = None;
+        }
         let Some(master) = self.master(project, cx).await? else {
             // A person took the registry away: there is no entry to make.
-            return Ok(());
+            return Ok(Step::Done);
         };
         let entry = master.lookup(&row.check, &row.key);
         let change = if row.kind == ADD {
             if entry.is_some() {
-                return Ok(());
+                return Ok(Step::Done);
             }
             RegistryChange::Add(Entry {
                 check: row.check.clone(),
@@ -451,15 +474,15 @@ impl Filer {
         } else {
             let Some(entry) = entry else {
                 // Removed since the run: the next flake is a first-time one.
-                return Ok(());
+                return Ok(Step::Done);
             };
             if entry.item.as_deref() == Some(item.as_str()) {
-                return Ok(());
+                return Ok(Step::Done);
             }
             if let Some(old) = &entry.item {
                 let old = queue.item(&queue_name, old).await?;
                 if !matches!(old.state, FlakyItemState::Closed | FlakyItemState::Missing) {
-                    return Ok(());
+                    return Ok(Step::Done);
                 }
             }
             RegistryChange::Relink {
@@ -468,8 +491,16 @@ impl Filer {
                 item,
             }
         };
-        self.apply(project, state, change, vec![row.evidence.clone()], cx)
-            .await
+        match self
+            .apply(project, state, change, vec![row.evidence.clone()], cx)
+            .await?
+        {
+            Applied::Sent { change_id, .. } => {
+                row.sent = Some(change_id);
+                Ok(Step::Waiting)
+            }
+            Applied::Landed { .. } | Applied::Unchanged => Ok(Step::Done),
+        }
     }
 
     /// Master's registry of `project`; `None` when it has none.
@@ -495,7 +526,7 @@ impl Filer {
     }
 
     /// Lands `change`, whose proof is `record_ids`, through the project's writer, then prunes the
-    /// proofs master holds.
+    /// proofs master holds; what the writer did.
     async fn apply(
         &self,
         project: &str,
@@ -503,7 +534,7 @@ impl Filer {
         change: RegistryChange,
         record_ids: Vec<String>,
         cx: &mut AsyncApp,
-    ) -> Result<(), String> {
+    ) -> Result<Applied, String> {
         let (writer, proof) = self.writer_of(project);
         proof.owe(&change, state.clone(), record_ids);
         let applied = cx
@@ -522,7 +553,7 @@ impl Filer {
         if applied.is_ok() {
             self.prune(project, state, cx).await;
         }
-        applied.map(|_| ())
+        applied
     }
 
     /// Deletes the proof rows whose change master holds.
@@ -554,7 +585,10 @@ impl ChecksEngine {
         }
         let retries =
             TaskChecksSettings::try_get(cx).map_or(3, |settings| settings.flaky_land_retries);
-        let repo = Rc::new(ProjectRegistryRepo::new(self.source.clone()));
+        let repo = Rc::new(ProjectRegistryRepo::new(
+            self.source.clone(),
+            self.now.clone(),
+        ));
         let filer = Rc::new(Filer::new(repo, retries, self.now.clone()));
         self.flaky_filer = Some(filer.clone());
         filer
