@@ -272,8 +272,8 @@ new_tree() {
   printf '%s\n' "$1" >"$WT/stage.txt"
   git -C "$WT" add stage.txt
   git -C "$WT" "${GIT_ID[@]}" commit -qm "stage $1"
-  # The tree key waits `tree_key_debounce_ms` (200) for edits to settle.
-  sleep 1
+  # A run reads its task's tree when it starts, so the commit is all it waits for.
+  [ "$(git -C "$WT" log -1 --format=%s)" = "stage $1" ] || fail "the stage $1 commit is not the tip of $WT"
 }
 
 # run_tests: `task: run check` of `tests` on the task whose details have the focus.
@@ -285,6 +285,18 @@ run_tests() {
 }
 
 runs_of() { grep -cE -- "$1" "$RUNS_LOG" || true; }
+
+# no_filing_pending: the project state holds no pending flaky filing. A run writes what its outcome
+# owes (`checks.flaky.pending`) before its row shows, and each row goes once its item is filed, so
+# with the row shown and none pending every filing of the run has ended.
+no_filing_pending() {
+  python3 -I - "$STATE_DB" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect("file:" + sys.argv[1] + "?mode=ro", uri=True)
+count = db.execute("select count(*) from kv where namespace = 'checks.flaky.pending'").fetchone()[0]
+sys.exit(1 if count else 0)
+PY
+}
 
 # --- The project as files ------------------------------------------------------------------------
 
@@ -565,8 +577,8 @@ grep -qE 'unclassified: search::index' "$DETAILS_FILE" ||
   fail "search::index is not unclassified (the working copy's entry was read?): $(cat "$DETAILS_FILE")"
 [ "$(runs_of '^alone tip cart::totals$')" = 1 ] || fail "the regression was rerun more than once: $(cat "$RUNS_LOG")"
 [ "$(runs_of '^alone base cart::totals$')" = 0 ] || fail "the regression was rerun at the base: $(cat "$RUNS_LOG")"
-# Filing runs after the outcome is written; a short settle lets a wrong filing show.
-sleep 5
+# Filing runs on its own after the outcome is written: wait for it to end before reading the queue.
+poll 60 "the filing of the regression run to end" no_filing_pending || fail "a flaky filing is still pending"
 cli_ok queue list --json
 jq_true 'len(I) == 2' || fail "the regression or the unclassified test filed an item: $(cat "$CLI_OUT")"
 [ "$(git -C "$REPO" rev-parse main)" = "$MASTER_BEFORE" ] || fail "master moved: $(git -C "$REPO" log --oneline -3)"
@@ -604,7 +616,7 @@ set_list fail-full search::off
 run_tests
 wait_details '^  tests \| .*\| fail' "the run with the registry off"
 [ "$(runs_of '^alone')" = 0 ] || fail "a test was rerun with the registry off: $(cat "$RUNS_LOG")"
-sleep 5
+poll 60 "any filing of the run with the registry off to end" no_filing_pending || fail "a flaky filing is still pending"
 cli_ok queue list --json
 jq_true 'len(I) == 2' || fail "an item was filed with the registry off: $(cat "$CLI_OUT")"
 say "smoke: registry off: '$(row_of tests)'; no rerun, nothing filed"
