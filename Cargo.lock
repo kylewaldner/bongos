@@ -2708,6 +2708,7 @@ dependencies = [
  "bongos_confine",
  "bongos_engine_host",
  "bongos_graph",
+ "bongos_hosted_setup",
  "bongos_inbox_engine",
  "bongos_lanes",
  "bongos_mcp",
@@ -2953,12 +2954,18 @@ dependencies = [
 name = "bongos_hosted_setup"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "bongos_approvals_model",
+ "bongos_engine_host",
  "bongos_forge",
  "bongos_hosted",
  "bongos_hosted_model",
+ "bongos_lanes",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_work_model",
+ "gpui",
+ "serde_json",
  "smol",
  "tempfile",
  "toml 0.8.23",
