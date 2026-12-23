@@ -889,6 +889,48 @@ fn a_move_that_nests_branch_groups_is_refused() {
     .unwrap();
 }
 
+/// [`branch_fixture`] with a `[group_branch]` on the task at `folder` too.
+fn branch_fixture_with(folder: &str) -> bongos_project_repo_model::DefinitionTree {
+    let mut files = fixture_files();
+    for path in ["tasks/run/task.toml".to_string(), format!("{folder}/task.toml")] {
+        let text = files[&path].clone();
+        files.insert(path, format!("{text}[group_branch]\nname = \"feature\"\n"));
+    }
+    parse(&files)
+}
+
+#[test]
+fn a_leaf_that_owns_a_branch_moved_under_a_branch_group_is_refused() {
+    let tree = branch_fixture_with("tasks/other/tasks/x");
+    let refused = run_on(
+        &tree,
+        json!([{ "op": "move", "task": "x", "parent": "run" }]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        crate::apply::EditRefusal::GroupBranch(bongos_work_model::rules::group_branch_nested(
+            "x", "run"
+        ))
+    );
+}
+
+#[test]
+fn a_branch_group_moved_under_another_branch_group_is_refused() {
+    let tree = branch_fixture_with("tasks/other");
+    let refused = run_on(
+        &tree,
+        json!([{ "op": "move", "task": "other", "parent": "run" }]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        crate::apply::EditRefusal::GroupBranch(bongos_work_model::rules::group_branch_nested(
+            "other", "run"
+        ))
+    );
+}
+
 #[test]
 fn stacked_on_under_a_branch_group_is_refused_and_after_is_not() {
     let tree = branch_fixture();
