@@ -3,9 +3,10 @@
 //! these hold:
 //!
 //! - the author's run is live in this process's engine and has not ended (`Author.run` is only
-//!   the key it is looked up by), else "unknown run"; a workflow change that names no run is no
-//!   graph edit, and another hook of the rule judges it (with none approving, it waits for a
-//!   person);
+//!   the key it is looked up by), else "unknown run"; a change that names no run is "unknown run"
+//!   too, except one by a writer the hook was told to leave alone (the flaky test registry's),
+//!   which is no graph edit and another hook of the rule judges (with none approving, it waits
+//!   for a person);
 //! - the run's project state holds `graph/submitted/<change id>` naming that run, the project the
 //!   change lands in and the attempt's definition hash, else "change not submitted by the graph
 //!   edit engine" (a run that declares no graph edits gets no opinion here);
@@ -101,13 +102,26 @@ pub struct GraphEditsScope {
     runs: Arc<dyn RunLookup>,
     /// Whether graph edits are on; off, the hook has no opinion.
     on: fn() -> bool,
+    /// The workflow writers whose changes name no run and are left to another hook.
+    runless: Vec<String>,
 }
 
 impl GraphEditsScope {
     pub const NAME: &'static str = "graph-edits-scope";
 
     pub fn new(runs: Arc<dyn RunLookup>, on: fn() -> bool) -> Self {
-        Self { runs, on }
+        Self {
+            runs,
+            on,
+            runless: Vec::new(),
+        }
+    }
+
+    /// The same hook leaving the changes of the workflow writers `names` that name no run to
+    /// another hook of the rule; every other change that names no run waits.
+    pub fn leaving_runless(mut self, names: &[&str]) -> Self {
+        self.runless = names.iter().map(|name| name.to_string()).collect();
+        self
     }
 }
 
@@ -400,9 +414,13 @@ impl ApprovalHook for GraphEditsScope {
         if author.kind() != AuthorKind::Workflow || !(self.on)() {
             return ApprovalOpinion::NoOpinion;
         }
-        // A change no run made (the engine's own writers) is not a graph edit: another rule judges.
+        // A change no run made by a writer named to the hook is not a graph edit: another hook
+        // judges it. Any other change that names no run waits.
         let Some(run_id) = author.run.as_deref() else {
-            return ApprovalOpinion::NoOpinion;
+            if self.runless.iter().any(|name| *name == author.name) {
+                return ApprovalOpinion::NoOpinion;
+            }
+            return needs(UNKNOWN_RUN);
         };
         let Some(run) = self.runs.run(run_id).filter(|run| !run.ended) else {
             return needs(UNKNOWN_RUN);
