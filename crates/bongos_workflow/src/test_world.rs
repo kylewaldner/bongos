@@ -218,6 +218,29 @@ impl RunWorktrees for DirWorktrees {
         })
     }
 
+    fn group_run(
+        &mut self,
+        _repo: &Path,
+        slug: &str,
+        group_branch: &str,
+        run_id: &str,
+        attempt: u32,
+        _settings: &WorkflowsSettings,
+    ) -> Result<RunWorktree, WorktreeError> {
+        if let Some(error) = self.error.lock().unwrap().clone() {
+            return Err(error);
+        }
+        let run_dir = self.root.join(format!("{slug}-{run_id}-{attempt}"));
+        let path = run_dir.join("run");
+        fs::create_dir_all(&path).unwrap();
+        Ok(RunWorktree {
+            git_dir: run_dir.join("git"),
+            run_dir,
+            path,
+            branch: format!("{group_branch}-run-{attempt}"),
+        })
+    }
+
     fn lane(
         &mut self,
         task: &TaskCheckout,

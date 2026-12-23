@@ -79,7 +79,7 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 56] = [
     (PushRejected, "push rejected", Task),
     (ProtectedPath, "protected path touched", Task),
     (GroupBranchMissing, "group branch missing", Task),
-    (LandingContended, "landing contended", Environment),
+    (LandingContended, "landing contended", Task),
 ];
 
 /// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.

@@ -9,6 +9,8 @@
 //!   `{ result = "up-to-date", bongos_test_mode = true }` (`group-update`);
 //! - a `land-group` program node fetches, merges and pushes nothing: its try succeeds with
 //!   `{ result = "landed", group_branch = "test-mode", bongos_test_mode = true }` (`land-group`);
+//! - a `group-give-back` program node lands and pushes nothing: its try succeeds with
+//!   `{ result = "up-to-date", bongos_test_mode = true }` (`group-give-back`);
 //! - a `wait` on `pr_merged`, `ci_green` or `deploy` runs nothing and is satisfied
 //!   (`wait:<condition>`); a `command` wait runs its command unless one of the test-mode rules
 //!   refuses it, when it is recorded under the rule's id and satisfied without running; with no
@@ -34,6 +36,7 @@ use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey, schema};
 use serde_json::{Value, json};
 
 use super::{Finish, Runner, Runtime};
+use crate::builtin_group_give_back::GROUP_GIVE_BACK_USE;
 use crate::builtin_group_update::GROUP_UPDATE_USE;
 use crate::builtin_land_group::LAND_GROUP_USE;
 use crate::builtin_publish::PUBLISH_USE;
@@ -48,6 +51,8 @@ pub const PUBLISH: &str = "publish";
 pub const GROUP_UPDATE: &str = "group-update";
 /// `what` of a refused landing on a group branch.
 pub const LAND_GROUP: &str = "land-group";
+/// `what` of a refused give-back of a group run.
+pub const GROUP_GIVE_BACK: &str = "group-give-back";
 /// `what` of a refused network connection of a program node.
 pub const NETWORK: &str = "network";
 /// `what` of refused graph edits.
@@ -242,6 +247,13 @@ fn program_refusal(node: &Node, rules: &[Rule]) -> Option<Shortcut> {
                 "group_branch": "test-mode",
                 "bongos_test_mode": true
             }),
+        });
+    }
+    if used == GROUP_GIVE_BACK_USE {
+        return Some(Shortcut::Refused {
+            what: GROUP_GIVE_BACK.to_string(),
+            detail: "the run branch was not landed on the group branch or pushed".to_string(),
+            result: json!({ "result": "up-to-date", "bongos_test_mode": true }),
         });
     }
     if used != WAIT_USE {

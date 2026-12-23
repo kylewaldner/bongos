@@ -142,8 +142,9 @@ pub enum FailureReason {
     /// A task of a branch-owning group starts from the group's branch on the remote, and the
     /// remote has no such branch.
     GroupBranchMissing,
-    /// A landing into a group's branch lost more races than it tolerates: the remote kept moving
-    /// the branch. An environment failure, retried like the others.
+    /// A write to a branch-owning group's branch lost more races to other writes (landings,
+    /// updates, give-backs) than it tolerates; nothing was pushed by it. Retried like any task
+    /// failure: the branch settles once the other writes are done.
     LandingContended,
 }
 
@@ -318,7 +319,8 @@ impl FailureReason {
             | Self::NoOutcomeReported
             | Self::PushRejected
             | Self::ProtectedPath
-            | Self::GroupBranchMissing => FailureClass::Task,
+            | Self::GroupBranchMissing
+            | Self::LandingContended => FailureClass::Task,
             Self::AgentNotInstalledOrLoggedOut
             | Self::ProgramInterpreterMissing
             | Self::McpServerUnavailable
@@ -336,8 +338,7 @@ impl FailureReason {
             | Self::RunnerLost
             | Self::HostingRateLimit
             | Self::MissingSecret
-            | Self::RepositoryUnavailable
-            | Self::LandingContended => FailureClass::Environment,
+            | Self::RepositoryUnavailable => FailureClass::Environment,
             // A missing sandbox is the machine, not the definition. Both stay Task even if an
             // environment class appears: an unattended run must end, not wait for the machine.
             Self::SandboxRequired | Self::SandboxRefused => FailureClass::Task,

@@ -69,7 +69,16 @@ pub const TEMPLATES: &[Template] = &[
         dir: "diagram-code",
         description: "Draw a diagram of some code as a draft the diagram canvas checks, lays out and opens",
     },
+    Template {
+        name: UPDATE_GROUP,
+        dir: "update-group",
+        description: "Merge the default branch into a group's branch, resolve a conflict with an agent in the run's tree, and give the run back to the group branch",
+    },
 ];
+
+/// The name of the shipped group run that brings a group's branch up to date with its default
+/// branch.
+pub const UPDATE_GROUP: &str = "update group branch";
 
 /// The name of the shipped review workflow that also draws a diagram of the pull request.
 pub const EXPLAIN_AND_DIAGRAM: &str = "explain and diagram PR";
@@ -190,6 +199,8 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("explain-diagram-pr", "gate-diagram.py"),
     shipped_file!("diagram-code", "workflow.toml"),
     shipped_file!("diagram-code", "draft.md"),
+    shipped_file!("update-group", "workflow.toml"),
+    shipped_file!("update-group", "resolve.md"),
     shipped_file!("lanes", "workflow.toml"),
     shipped_file!("review-graph-edit", "workflow.toml"),
     shipped_file!("review-graph-edit", "review.md"),

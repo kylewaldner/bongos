@@ -3,16 +3,17 @@
 //!
 //! Sources: `task.goal`, `task.plan` (the task's `plan.md` when shared, else the nearest ancestor's
 //! shared one), `task.artifacts` (the task's shared artifacts; a human-only artifact is never
-//! listed), `task.pr`, `task.prs`, `task.base`, `task.branch`, `task.merge_is_ship`, `task.group_branch.name`, `.landing`, `.base` and `.landing_retries` (the branch group the task
-//! is in, or is), `task.merge_method` (the task repository's declared `squash`, `merge` or
-//! `rebase`, `squash` when none is declared), `todo.name`
+//! listed), `task.pr`, `task.prs`, `task.base`, `task.branch`, `task.merge_is_ship`, `task.merge_method` (the task repository's declared `squash`, `merge` or
+//! `rebase`, `squash` when none is declared), `task.group_branch.name`, `.landing`,
+//! `.base`, `.default_branch` and `.landing_retries` (the task's own `[group_branch]`, else that of the
+//! nearest branch-owning group above it), `todo.name`
 //! and `literal:<text>`. An override for an input's name wins over its source. A required input
 //! with no value is `missing`.
 
 use std::collections::BTreeMap;
 
 use bongos_work_model::artifacts::task_artifacts;
-use bongos_work_model::groups;
+use bongos_work_model::groups::{branch_group_of, is_branch_group};
 use bongos_work_model::layout::PLAN_FILE;
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{LandingMode, TaskFile, Visibility};
@@ -193,6 +194,7 @@ pub fn source_value_declared(
         "task.group_branch.name"
         | "task.group_branch.landing"
         | "task.group_branch.base"
+        | "task.group_branch.default_branch"
         | "task.group_branch.landing_retries" => group_branch_value(source, task, tree),
         "todo.name" => text(
             todo.and_then(|index| file?.todos.get(index))
@@ -202,21 +204,21 @@ pub fn source_value_declared(
     }
 }
 
-/// A `task.group_branch.*` source: the group the task is in (the task itself when it owns the
-/// branch). `name` is the group branch, `landing` the group's own `direct` or `pull-request`
-/// (none when it declares none), `base` the group task's base and `landing_retries` the group's
-/// own bound.
+/// A `task.group_branch.*` source: read from the task's own `[group_branch]` when it is a
+/// branch-owning group, else from the nearest branch-owning group above it. `default_branch` is
+/// that group's `base`; `landing` and `landing_retries` are only what the group itself declares
+/// (no value otherwise, so a reader falls back to the project's and the user's defaults).
 fn group_branch_value(source: &str, task: &Task, tree: &WorkTree) -> Option<InputValue> {
-    let group = if groups::is_branch_group(task) {
+    let group = if is_branch_group(task) {
         task
     } else {
-        groups::branch_group_of(task, tree)?
+        branch_group_of(task, tree)?
     };
     let file = group.file.as_ref()?;
-    let branch = file.group_branch.as_ref()?;
+    let declared = file.group_branch.as_deref()?;
     let text = match source {
-        "task.group_branch.name" => Some(branch.name.clone()),
-        "task.group_branch.landing" => branch.landing.map(|landing| {
+        "task.group_branch.name" => Some(declared.name.trim().to_string()),
+        "task.group_branch.landing" => declared.landing.map(|landing| {
             match landing {
                 LandingMode::Direct => "direct",
                 LandingMode::PullRequest => "pull-request",
@@ -224,7 +226,13 @@ fn group_branch_value(source: &str, task: &Task, tree: &WorkTree) -> Option<Inpu
             .to_string()
         }),
         "task.group_branch.base" => file.base.clone(),
-        _ => branch.landing_retries.map(|retries| retries.to_string()),
+        "task.group_branch.default_branch" => {
+            file.base.as_deref().map(|base| base.trim().to_string())
+        }
+        "task.group_branch.landing_retries" => {
+            declared.landing_retries.map(|retries| retries.to_string())
+        }
+        _ => None,
     };
     text.filter(|text| !text.is_empty()).map(InputValue::Text)
 }
