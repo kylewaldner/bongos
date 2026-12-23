@@ -111,11 +111,24 @@ impl RemoteBranches for GitRemote {
     }
 }
 
+/// What a [`FinishStarter`] did with a requested finish.
+#[derive(Debug)]
+pub enum FinishStarted {
+    /// It left the request for the lanes (a dispatcher runs here, the records are not local, or
+    /// the group has no finish workflow).
+    Left,
+    /// It started the finish run and recorded it.
+    Started,
+    /// It started the finish run `run` but could not write it into the record (`error`), which
+    /// still holds the request.
+    Unrecorded { run: String, error: String },
+}
+
 /// Starts a finish run of a group directly, where no dispatcher is running to take the request.
 pub trait FinishStarter: Send + Sync {
-    /// Starts the finish run of `group` (a task id); whether it started one. `false` leaves the
-    /// request for the next free lane.
-    fn start(&self, group: String) -> BoxFuture<'static, Result<bool>>;
+    /// Starts the finish run of `group` (a task id) when no dispatcher runs here and its records
+    /// are local; an error means no run started.
+    fn start(&self, group: String) -> BoxFuture<'static, Result<FinishStarted>>;
 }
 
 /// What the four commands reach their records, remote and runs through. A missing part is the
@@ -567,16 +580,44 @@ async fn ship(
     }
     let started = match starter {
         Some(starter) => starter.start(id.to_string()).await,
-        None => Ok(false),
+        None => Ok(FinishStarted::Left),
     };
     match started {
-        Ok(true) => said.push_str("finish started"),
-        Ok(false) => said.push_str("finish requested; the next free lane takes it"),
+        Ok(FinishStarted::Started) => said.push_str("finish started"),
+        Ok(FinishStarted::Left) => said.push_str("finish requested; the next free lane takes it"),
+        Ok(FinishStarted::Unrecorded { run, error }) => {
+            // The run goes on, but the record still asks for a finish: take the request back so
+            // no lane starts a second one.
+            let withdrawn = records
+                .apply(id.to_string(), Box::new(withdraw_finish_request))
+                .await;
+            said.push_str(&format!(
+                "finish run {run} started, but its record was not written ({error})"
+            ));
+            match withdrawn {
+                Ok(Ok(_)) => said.push_str("; the request was taken back"),
+                Ok(Err(refusal)) => said.push_str(&format!(
+                    "; the request could not be taken back ({refusal}), so a lane may start \
+                     the finish again"
+                )),
+                Err(error) => said.push_str(&format!(
+                    "; the request could not be taken back ({error:#}), so a lane may start \
+                     the finish again"
+                )),
+            }
+        }
         Err(error) => said.push_str(&format!(
             "finish requested; the next free lane takes it ({error:#})"
         )),
     }
     said
+}
+
+/// Clears `finish_requested` of a record whose finish run started outside it.
+fn withdraw_finish_request(record: &GroupRecord) -> groups::Transition {
+    let mut next = record.clone();
+    next.finish_requested = false;
+    Ok(next)
 }
 
 /// What a group is doing, for the sentence that says why it has no pull request.

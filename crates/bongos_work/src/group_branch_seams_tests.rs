@@ -13,8 +13,8 @@ use gpui::TestAppContext;
 use tempfile::TempDir;
 
 use crate::group_branch_commands::{
-    FinishStarter, GitRemote, GroupRecords, RemoteBranches, StoreRecords, install_production_seams,
-    seams,
+    FinishStarted, FinishStarter, GitRemote, GroupRecords, RemoteBranches, StoreRecords,
+    install_production_seams, seams,
 };
 
 const GROUP: &str = "01890a5d-0000-7000-8000-000000000001";
@@ -95,8 +95,8 @@ async fn the_git_remote_needs_a_checkout(_cx: &mut TestAppContext) {
 struct Counting;
 
 impl FinishStarter for Counting {
-    fn start(&self, _group: String) -> BoxFuture<'static, Result<bool>> {
-        async { Ok(true) }.boxed()
+    fn start(&self, _group: String) -> BoxFuture<'static, Result<FinishStarted>> {
+        async { Ok(FinishStarted::Started) }.boxed()
     }
 }
 

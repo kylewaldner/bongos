@@ -1581,6 +1581,26 @@ pub(crate) fn finish_request(
     Err(anyhow!("{group} is gone"))
 }
 
+/// Whether `task: ship group` may start the finish of group `group` itself: no dispatcher runs
+/// in this process (one would take the request) and the group's records are in its project's own
+/// state, which no lane elsewhere reads. Otherwise the request is left for the lanes.
+pub(crate) fn finish_is_direct(tree: &WorkTree, group: &str, cx: &App) -> bool {
+    if crate::host::any_dispatcher_here(cx) {
+        return false;
+    }
+    tree.projects.iter().any(|project| {
+        let key = project
+            .task
+            .id()
+            .map(str::to_string)
+            .unwrap_or_else(|| project.slug.clone());
+        group_decls(tree, &key)
+            .iter()
+            .any(|decl| decl.id.0 == group)
+            && matches!(AppGroupHost.backing(&key, cx), Some(GroupBacking::Local(_)))
+    })
+}
+
 /// The units in flight on the lanes, which the area rule weighs a group against.
 fn busy_units(state: &LanesState, graph: &PickGraph) -> Vec<BusyUnit> {
     state

@@ -531,6 +531,17 @@ pub fn dispatcher_running(cx: &App) -> bool {
     running_dispatcher(cx).is_some()
 }
 
+/// Whether any live dispatcher runs in this process: the engine host's, or the one a window's
+/// lanes started.
+pub fn any_dispatcher_here(cx: &App) -> bool {
+    dispatcher_running(cx)
+        || cx
+            .try_global::<WindowLanes>()
+            .and_then(|lanes| lanes.0.clone())
+            .and_then(|lanes| lanes.dispatcher())
+            .is_some_and(|dispatcher| !dispatcher.has_ended())
+}
+
 /// Asks the dispatcher this process runs to stop every lane: no new job is picked, running jobs
 /// finish, and its run ends once every lane is at rest. Nothing happens with no dispatcher.
 pub fn drain_dispatcher(cx: &mut App) {

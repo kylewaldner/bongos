@@ -241,12 +241,31 @@ fn without_consumed_vars(mut start: StartEnv) -> StartEnv {
 
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
-/// `task: ship group` starts the finish run of a group through the lanes' direct start.
+/// `task: ship group` starts the finish run of a group through the lanes' direct start, which
+/// leaves the request for the lanes where a dispatcher runs here or the records are not local.
 struct DirectGroupFinish(bongos_lanes::group_finish::DirectFinish);
 
 impl bongos_work::FinishStarter for DirectGroupFinish {
-    fn start(&self, group: String) -> futures::future::BoxFuture<'static, anyhow::Result<bool>> {
-        self.0.start(group)
+    fn start(
+        &self,
+        group: String,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<bongos_work::FinishStarted>> {
+        use bongos_lanes::group_finish::FinishStart;
+        use bongos_work::FinishStarted;
+        use futures::FutureExt as _;
+        self.0
+            .start(group)
+            .map(|started| {
+                started.map(|started| match started {
+                    FinishStart::Left => FinishStarted::Left,
+                    FinishStart::Started => FinishStarted::Started,
+                    FinishStart::Unrecorded { run, error } => FinishStarted::Unrecorded {
+                        run,
+                        error: format!("{error:#}"),
+                    },
+                })
+            })
+            .boxed()
     }
 }
 
