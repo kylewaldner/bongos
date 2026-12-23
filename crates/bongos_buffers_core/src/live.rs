@@ -1119,7 +1119,7 @@ pub fn set_create_handler(
     } else {
         // Call after the registry is installed: with none, the handler is dropped and the
         // switcher cannot create buffers. Tests that skip the registry hit this on purpose.
-        eprintln!(
+        log::warn!(
             "set_create_handler: no live buffer registry is installed, the handler is dropped"
         );
     }
