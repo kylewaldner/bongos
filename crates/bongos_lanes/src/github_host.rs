@@ -4161,10 +4161,16 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "branch" => return crate::github_branch::branch(repo, payload, cx),
         _ => {}
     }
+    let limits = api_limits(cx);
     cx.background_spawn(async move {
-        let message = run(&repo, &verb, &args, true)
-            .await
-            .map_err(|refusal| anyhow!(refusal.message))?;
+        let message = match run(&repo, &verb, &args, true, limits).await {
+            Ok(message) => message,
+            // A report that found something failing: the text is the answer, the code its exit.
+            Err(refusal) if refusal.report => {
+                return Ok(json!({ "message": refusal.message, "exit": refusal.code }));
+            }
+            Err(refusal) => return Err(anyhow!(refusal.message)),
+        };
         Ok(json!({ "message": message }))
     })
 }
@@ -4187,10 +4193,21 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         Ok(started) => started,
         Err(error) => return Task::ready(Err(error)),
     };
+    let limits = api_limits(cx);
     cx.background_spawn(async move {
-        run(&repo, &verb, &rest, true)
+        run(&repo, &verb, &rest, true, limits)
             .await
-            .map_err(|refusal| anyhow::Error::new(ReadExit::message(refusal.code, refusal.message)))
+            .map_err(|refusal| {
+                anyhow::Error::new(if refusal.report {
+                    ReadExit {
+                        code: refusal.code,
+                        stdout: refusal.message,
+                        stderr: String::new(),
+                    }
+                } else {
+                    ReadExit::message(refusal.code, refusal.message)
+                })
+            })
     })
 }
 
@@ -4200,13 +4217,17 @@ async fn run(
     verb: &str,
     args: &[String],
     enabled: bool,
+    limits: bongos_hosted::requirements_api::ApiLimits,
 ) -> Result<String, Refusal> {
     let local = in_transaction(repo).await;
     let mut loaded = if !local && matches!(verb, "requirements" | "status") {
-        Some(load(repo, enabled).await.map_err(|error| Refusal {
+        let mut loaded = load(repo, enabled).await.map_err(|error| Refusal {
             code: 1,
             message: format!("{error:#}"),
-        })?)
+            report: false,
+        })?;
+        loaded.limits = limits;
+        Some(loaded)
     } else {
         None
     };
@@ -4223,6 +4244,7 @@ async fn run(
         .map_err(|error| Refusal {
             code: 1,
             message: format!("{error:#}"),
+            report: false,
         })?;
         loaded.live = Some(live_counts(loaded, &records));
     }
@@ -4413,6 +4435,7 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
             _ => None,
         }),
         live: None,
+        limits: Default::default(),
     })
 }
 
@@ -4542,4 +4565,14 @@ pub fn planned_kinds(loaded: &Loaded) -> Vec<(String, u32)> {
         .iter()
         .map(|kind| (kind.name.clone(), kind.cap))
         .collect()
+}
+
+/// How often and how long one forge call is tried, from `github_lanes.setup`.
+fn api_limits(cx: &App) -> bongos_hosted::requirements_api::ApiLimits {
+    GithubLanesSettings::try_get(cx).map_or_else(Default::default, |settings| {
+        bongos_hosted::requirements_api::ApiLimits {
+            attempts: settings.setup.api_attempts,
+            timeout_seconds: settings.setup.api_timeout_seconds,
+        }
+    })
 }
