@@ -950,8 +950,10 @@ async fn an_owed_remote_end_keeps_the_claim_so_no_other_engine_clears_the_phase(
     laptop.set_run(GROUP, RunStatus::Succeeded, cx);
     pick_now(&laptop_started, cx);
 
-    // The end is kept in the lanes' store and the claim is kept with it.
+    // The end is kept in the lanes' store and the claim is kept with it; the lane, with no
+    // restart, rests idle.
     assert!(laptop.lane("build", 1).job.is_none());
+    assert_eq!(laptop.lane("build", 1).state, LaneState::Idle);
     assert_eq!(job_entries(&laptop), 1);
     assert_eq!(remote_record(&shared).design, running(&run));
     assert_eq!(claim_lane(&shared), Some(LaneId::new("build", 1)));
@@ -1040,6 +1042,74 @@ async fn a_restart_with_an_owed_end_releases_the_group_once_the_end_lands(cx: &m
     assert_eq!(claim_lane(&shared), None, "the group is claimed no more");
     assert_eq!(harness.engine.job_tasks(), ["a"]);
     assert_eq!(task_claim(&shared, "a").unwrap().lane, Some(lane));
+}
+
+// An engine that stopped while its lane was halted on a failed group design starts again with
+// the halted job on the lane and the lane's claim on the group on the remote. The lane recovers
+// the claim as its group job's and adopts no owner for the group, so it stays halted on the job
+// and claims nothing new.
+#[gpui::test]
+async fn a_restart_keeps_a_halted_group_job_on_its_lane(cx: &mut TestAppContext) {
+    let groups = Arc::new(TestGroups::default());
+    let shared = Arc::new(FakeRemote::default());
+    groups.set_groups(PROJECT, vec![decl(Vec::new())]);
+    let graph = PickGraph::new(
+        vec![TaskId::new(GROUP), TaskId::new("a")],
+        vec![PickTask::group(GROUP, &[]), leaf("a")],
+    );
+    let harness = remote(&groups, &shared, PROJECT, graph, "laptop");
+    // As the stopped engine left it: the failure landed, the job stays its lane's.
+    let run = "0190halt";
+    put_remote_record(
+        &shared,
+        &GroupRecord {
+            design: failed("run 0190halt halted", None),
+            ..GroupRecord::default()
+        },
+    );
+    claim_on(&shared, &request(1, &[GROUP])).await;
+    put_design_entry(&harness, run, true);
+    let lane = LaneId::new("build", 1);
+    harness
+        .writer
+        .transact(|tx| {
+            crate::store::put_lane(
+                tx,
+                &bongos_lanes_model::LaneRecord {
+                    kind: "build".to_string(),
+                    index: 1,
+                    state: LaneState::Halted,
+                    reason: Some(WaitReason::Failed(
+                        "the design of group g halted".to_string(),
+                    )),
+                    job: Some(group_job(run)),
+                    jobs_done: 0,
+                    pause_requested: false,
+                    stop_requested: None,
+                    bound: None,
+                    runs_on: Some("laptop".to_string()),
+                },
+            )
+        })
+        .unwrap();
+    harness.engine.know(run, "design", RunStatus::Halted);
+    register(&groups, cx);
+
+    let started = start(&harness, start_request(), cx).await;
+    pick_now(&started, cx);
+
+    assert!(
+        !harness.state().owners.contains_key(&TaskId::new(GROUP)),
+        "no owner is adopted for the group: {:?}",
+        harness.state().owners
+    );
+    let record = harness.lane("build", 1);
+    assert_eq!(record.state, LaneState::Halted);
+    assert_eq!(record.job.map(|job| job.run_id), Some(run.to_string()));
+    assert_eq!(claim_lane(&shared), Some(lane));
+    assert_eq!(task_claim(&shared, "a"), None, "nothing new is claimed");
+    assert!(harness.engine.jobs.borrow().is_empty());
+    assert_eq!(job_entries(&harness), 1, "the halted job keeps its entry");
 }
 
 /// A shared state that, at its first swap, deletes the group job entry of `run` from `lanes`
