@@ -171,14 +171,11 @@ impl MultiDiffView {
                     Self::new(multibuffer.clone(), project.clone(), file_count, window, cx)
                 });
 
-                let pane = workspace.active_pane();
+                // The active center pane, or the nearest one when that is a side window's.
+                let preferred = workspace.active_pane().clone();
+                let pane = workspace.pane_for_open(preferred, window, cx);
                 pane.update(cx, |pane, cx| {
                     pane.add_item(Box::new(diff_view.clone()), true, true, None, window, cx);
-                });
-
-                // Hide the left dock (file explorer) for a cleaner diff view
-                workspace.left_dock().update(cx, |dock, cx| {
-                    dock.set_open(false, window, cx);
                 });
 
                 diff_view
