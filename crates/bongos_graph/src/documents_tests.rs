@@ -1,19 +1,20 @@
 //! Tests of the document sink: documents landing through a real project repository, under the
 //! local authority and under a fake remote main.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use bongos_project_repo::{
     ApprovalHook, ApprovalInput, ApprovalOpinion, AuthoritySystem, AutomaticRule, ChangeFilter,
-    ChangeState, EngineEnvironment, FetchedMain, Git, HandoffSide, LandingEvent, LandingRoute,
-    LocalAuthority, MAIN_BRANCH, Missing, ProjectRepo, RefreshReport, RemoteLanding, RemoteLock,
-    RemoteLockGuard, RemoteMain, SharedLocks, SharedWrites, StateError,
+    ChangeState, CheckInput, EngineEnvironment, FetchedMain, Git, HandoffSide, LandingCheck,
+    LandingEvent, LandingRoute, LocalAuthority, MAIN_BRANCH, Missing, ProjectRepo, RefreshReport,
+    RemoteLanding, RemoteLock, RemoteLockGuard, RemoteMain, SharedLocks, SharedWrites, StateError,
 };
 use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, Provenance, RetryPolicy};
-use bongos_project_repo_model::checks::LiveSource;
+use bongos_project_repo_model::checks::{CheckOutcome, CheckPhase, LiveSource};
 use bongos_project_repo_model::documents::{DocumentFolder, DocumentPath, TaskFolder};
 use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::project_writes::{
@@ -21,12 +22,14 @@ use bongos_workflow::project_writes::{
     clear_document_sink, document_sink, write_document,
 };
 use bongos_workflow_model::NodeKey;
+use futures::FutureExt as _;
 use futures::executor::block_on;
+use futures::future::BoxFuture;
 use gpui::{BorrowAppContext as _, Task, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
-use crate::documents::{Documents, refuse_symlinks, write_key};
+use crate::documents::{DOCUMENT_LANDINGS, Documents, refuse_symlinks, write_key};
 use crate::edits::OpenProject;
 use crate::test_support::{
     FakeRuns, PROJECT_ID, PROJECT_TITLE, RUN_TASK, definition, file_at_main, git, now, profile_run,
@@ -54,6 +57,23 @@ fn request(run: &str, attempt: u32, rel: &str, content: &str, base: Option<&str>
         task_folder: folder,
         content: content.to_string(),
         base_commit: base.map(str::to_string),
+    }
+}
+
+/// A write of `rel` by a run on the task folder `task_folder`, into the `documents/` of
+/// `path_folder` as `folder` names it.
+fn request_in(
+    run: &str,
+    task_folder: &str,
+    folder: DocumentFolder,
+    path_folder: &str,
+    rel: &str,
+) -> DocumentWrite {
+    DocumentWrite {
+        folder,
+        task_folder: TaskFolder::new(task_folder).unwrap(),
+        path: DocumentPath::parse(&TaskFolder::new(path_folder).unwrap(), rel).unwrap(),
+        ..request(run, 1, rel, "notes\n", None)
     }
 }
 
@@ -133,11 +153,32 @@ impl World {
     }
 
     fn over(cx: &mut TestAppContext, root: TempDir, repo: ProjectRepo, approving: bool) -> Self {
+        Self::assemble(cx, root, repo, approving, false)
+    }
+
+    /// A world whose documents are judged by the app's own `graph-edits-scope` hook alone.
+    fn judged_by_the_scope_hook(cx: &mut TestAppContext) -> Self {
+        let root = TempDir::new().unwrap();
+        let repo = project_in(&root, "project", PROJECT_ID, PROJECT_TITLE, &[]);
+        Self::assemble(cx, root, repo, false, true)
+    }
+
+    fn assemble(
+        cx: &mut TestAppContext,
+        root: TempDir,
+        repo: ProjectRepo,
+        approving: bool,
+        scope_hook: bool,
+    ) -> Self {
         cx.executor().allow_parking();
         project_writes(cx, true);
         let open = Arc::new(AtomicBool::new(approving));
-        repo.add_approval_hook(Arc::new(ApproveDocuments { open: open.clone() }));
         let runs = FakeRuns::default();
+        if scope_hook {
+            repo.add_approval_hook(crate::test_support::scope_hook(&runs));
+        } else {
+            repo.add_approval_hook(Arc::new(ApproveDocuments { open: open.clone() }));
+        }
         let sink = sink_over(&repo, &runs);
         Self {
             root,
@@ -149,13 +190,18 @@ impl World {
         }
     }
 
-    /// A run of the project, live in this process; its id.
+    /// A run of the project on its task `run`, live in this process; its id.
     fn add_run(&mut self) -> String {
+        self.add_run_on(RUN_TASK)
+    }
+
+    /// A run of the project on the task `task`, live in this process; its id.
+    fn add_run_on(&mut self, task: &str) -> String {
         self.next_run += 1;
         let id = format!("01900000-0000-7000-8000-{:012}", self.next_run);
         self.runs.add(
             &id,
-            profile_run(&definition("own-subtree"), &self.repo, RUN_TASK),
+            profile_run(&definition("own-subtree"), &self.repo, task),
         );
         id
     }
@@ -810,4 +856,292 @@ async fn a_document_lands_on_the_remote_main_and_a_late_writer_is_refused(cx: &m
     );
     assert_eq!(remote.main().as_deref(), Some(receipt.commit.as_str()));
     assert_eq!(world.open_changes(), 0);
+}
+
+#[gpui::test]
+async fn a_document_lands_on_the_approval_of_the_graph_edits_scope_hook(cx: &mut TestAppContext) {
+    // The hook alone judges: the profile planner's graph edits would need a person's
+    // confirmation, so only the document write rule can land it.
+    let mut world = World::judged_by_the_scope_hook(cx);
+    let run = world.add_run();
+
+    let receipt = world
+        .write(request(&run, 1, NOTES, "judged notes", None), cx)
+        .await
+        .unwrap();
+
+    assert_eq!(receipt.commit, world.main());
+    assert_eq!(
+        file_at_main(&world.repo, NOTES_PATH).as_deref(),
+        Some("judged notes")
+    );
+    let [row] = world.all_changes().try_into().unwrap();
+    assert_eq!(
+        crate::scope_hook_tests::approval_line(&world.repo, &row.change_id),
+        "approved automatically: document write of planner inside definitions/tasks/run/documents/"
+    );
+}
+
+#[gpui::test]
+async fn a_new_document_another_run_landed_first_is_refused_as_a_conflict(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, true);
+    let first_run = world.add_run();
+    let second_run = world.add_run();
+    let landed = world
+        .write(
+            request(&first_run, 1, NOTES, "the first run's notes", None),
+            cx,
+        )
+        .await
+        .unwrap();
+
+    // The second run read no document either: it must not replace the one that landed unread.
+    let refused = world
+        .write(
+            request(&second_run, 1, NOTES, "the second run's notes", None),
+            cx,
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        refused,
+        DocumentRefusal::Conflict {
+            path: NOTES_PATH.to_string()
+        }
+    );
+    assert_eq!(world.main(), landed.commit);
+    assert_eq!(
+        file_at_main(&world.repo, NOTES_PATH).as_deref(),
+        Some("the first run's notes")
+    );
+    assert_eq!(world.open_changes(), 0);
+}
+
+#[gpui::test]
+async fn two_writes_held_for_approval_at_once_land_one_and_refuse_the_other(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, false);
+    let runs = [world.add_run(), world.add_run()];
+    let elsewhere = world.add_run();
+    let before = world.commits();
+    let mut events = world.repo.landing_events();
+
+    // Both read main without the document and wait for approval at the same time.
+    let writes: Vec<_> = runs
+        .iter()
+        .map(|run| {
+            let write = request(run, 1, NOTES, &format!("notes of {run}"), None);
+            world.write(write, cx)
+        })
+        .collect();
+    let mut waiting = BTreeSet::new();
+    while waiting.len() < 2 {
+        let (change_id, _) = wait_for_event(&mut events, |_, event| {
+            matches!(event, LandingEvent::Waiting { reason, .. }
+                if reason.starts_with("waiting for approval"))
+        })
+        .await;
+        waiting.insert(change_id);
+    }
+
+    // Approvals open; a write of another document lands and wakes the two held ones.
+    world.approving.store(true, Ordering::SeqCst);
+    world
+        .write(request(&elsewhere, 1, "other.md", "other\n", None), cx)
+        .await
+        .unwrap();
+    let mut results = Vec::new();
+    for write in writes {
+        results.push(write.await);
+    }
+
+    let landed: Vec<_> = results
+        .iter()
+        .filter_map(|result| result.as_ref().ok())
+        .collect();
+    let refused: Vec<_> = results
+        .iter()
+        .filter_map(|result| result.as_ref().err())
+        .collect();
+    assert_eq!(landed.len(), 1, "{results:?}");
+    assert_eq!(
+        refused,
+        [&DocumentRefusal::Conflict {
+            path: NOTES_PATH.to_string()
+        }]
+    );
+    let winner = &runs[results.iter().position(Result::is_ok).unwrap()];
+    assert_eq!(
+        file_at_main(&world.repo, NOTES_PATH),
+        Some(format!("notes of {winner}"))
+    );
+    assert_eq!(world.commits(), before + 2);
+    assert_eq!(world.open_changes(), 0);
+}
+
+/// A check that never reaches a verdict, counting its runs.
+struct NoVerdict {
+    runs: Arc<AtomicUsize>,
+}
+
+impl LandingCheck for NoVerdict {
+    fn name(&self) -> &str {
+        "no-verdict-test"
+    }
+
+    fn phase(&self) -> CheckPhase {
+        CheckPhase::BeforeQueue
+    }
+
+    fn run(&self, _input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
+        self.runs.fetch_add(1, Ordering::SeqCst);
+        async { CheckOutcome::no_verdict("the test reads nothing") }.boxed()
+    }
+}
+
+#[gpui::test]
+async fn a_landing_with_no_verdict_is_landed_again_then_the_write_is_refused(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, true);
+    let checked = Arc::new(AtomicUsize::new(0));
+    world.repo.add_landing_check(Arc::new(NoVerdict {
+        runs: checked.clone(),
+    }));
+    let run = world.add_run();
+    let main = world.main();
+
+    let refused = world
+        .write(request(&run, 1, NOTES, "notes\n", None), cx)
+        .await
+        .unwrap_err();
+
+    let DocumentRefusal::Other(reason) = &refused else {
+        panic!("refused {refused:?}");
+    };
+    assert!(
+        reason.starts_with(&format!(
+            "the landing gave no verdict {DOCUMENT_LANDINGS} times"
+        )),
+        "{reason}"
+    );
+    assert!(reason.contains("the test reads nothing"), "{reason}");
+    assert_eq!(checked.load(Ordering::SeqCst), DOCUMENT_LANDINGS);
+    // Nothing landed, and the change was abandoned.
+    assert_eq!(world.main(), main);
+    assert_eq!(world.open_changes(), 0);
+    let states: Vec<_> = world
+        .all_changes()
+        .into_iter()
+        .map(|row| row.state)
+        .collect();
+    assert_eq!(states, [ChangeState::Abandoned]);
+}
+
+#[gpui::test]
+async fn a_write_is_confined_to_the_folder_of_the_runs_task(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, true);
+    let run = world.add_run();
+    let leaf = world.add_run_on("a");
+    let top_leaf = world.add_run_on("other");
+    let main = world.main();
+
+    // The task folder of another task, and a path outside the task's own folder.
+    let mut refused = |write| {
+        let task = world.write(write, cx);
+        async move { task.await.unwrap_err() }
+    };
+    assert_eq!(
+        refused(request_in(
+            &run,
+            "tasks/other",
+            DocumentFolder::Task,
+            "tasks/other",
+            NOTES
+        ))
+        .await,
+        DocumentRefusal::Other("tasks/other is not the folder of the run's task run".to_string())
+    );
+    assert_eq!(
+        refused(request_in(
+            &run,
+            "tasks/run",
+            DocumentFolder::Task,
+            "tasks/run/tasks/a",
+            NOTES
+        ))
+        .await,
+        DocumentRefusal::Path(
+            "tasks/run/tasks/a/documents/notes.md is outside tasks/run/documents, the only folder \
+             this write may change"
+                .to_string()
+        )
+    );
+    // A leaf's group folder is its parent's; a top-level leaf is in no group.
+    assert_eq!(
+        refused(request_in(
+            &leaf,
+            "tasks/run/tasks/a",
+            DocumentFolder::Group,
+            "tasks/run/tasks/a",
+            NOTES
+        ))
+        .await,
+        DocumentRefusal::Path(
+            "tasks/run/tasks/a/documents/notes.md is outside tasks/run/documents, the only \
+             folder this write may change"
+                .to_string()
+        )
+    );
+    assert_eq!(
+        refused(request_in(
+            &top_leaf,
+            "tasks/other",
+            DocumentFolder::Group,
+            "tasks/other",
+            NOTES
+        ))
+        .await,
+        DocumentRefusal::Other("this run's task is not in a group".to_string())
+    );
+    assert_eq!(world.main(), main);
+    assert!(world.all_changes().is_empty());
+
+    // The leaf writes into its group folder; a task with children is its own group.
+    world
+        .write(
+            request_in(
+                &leaf,
+                "tasks/run/tasks/a",
+                DocumentFolder::Group,
+                "tasks/run",
+                "plan.md",
+            ),
+            cx,
+        )
+        .await
+        .unwrap();
+    world
+        .write(
+            request_in(
+                &run,
+                "tasks/run",
+                DocumentFolder::Group,
+                "tasks/run",
+                "group.md",
+            ),
+            cx,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        file_at_main(&world.repo, "tasks/run/documents/plan.md").as_deref(),
+        Some("notes")
+    );
+    assert_eq!(
+        file_at_main(&world.repo, "tasks/run/documents/group.md").as_deref(),
+        Some("notes")
+    );
 }

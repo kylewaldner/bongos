@@ -1,13 +1,17 @@
 //! [`Documents`], the document sink: one request is one document a workflow node writes into the
 //! `documents/` folder of its task (or group) in the run's project repository. In order: refuse
 //! "project writes are off" with nothing written; refuse a document over the size limits
-//! (`size-and-kind`, judged before anything is made); resolve the run's project; make a working
-//! copy as the workflow (never a run tree or a code worktree), refuse a symlink in the document's
-//! path, write the document there; record the document write of the change
-//! (`ProjectRepo::record_document_write`, so the landing runs `document-confined` and
-//! `document-unchanged` and its commit carries the `Bongos-Document-*` trailers; the text of the
-//! change never carries them); write the row `graph/submitted/<change id>` in the run's project
-//! state; then land it, waiting through a landing with no verdict.
+//! (`size-and-kind`, judged before anything is made); resolve the run's project; refuse a task
+//! folder that is not the run's task at main, or a path outside the `documents/` of the folder
+//! the write names (the task's own or its group folder); make a working copy as the workflow
+//! (never a run tree or a code worktree), refuse a symlink in the document's path, refuse a new
+//! document (no base) that main already holds, write the document there; record the document
+//! write of the change (`ProjectRepo::record_document_write`, so the landing runs
+//! `document-confined` and `document-unchanged`, its commit carries the `Bongos-Document-*`
+//! trailers, and `graph-edits-scope` approves it; the text of the change never carries them);
+//! write the row `graph/submitted/<change id>` in the run's project state; then land it, landing
+//! again after a landing with no verdict, [`DOCUMENT_LANDINGS`] landings in all, before the write
+//! is refused and its change abandoned.
 //!
 //! A write is found again by its [`write_key`]: the run, node, attempt and path give the name of
 //! its working copy (`doc-<key>`), so a write that came back after a crash (or [`state`] asked
@@ -28,10 +32,12 @@ use bongos_project_repo::{
     AbandonRefused, ChangeFilter, ChangeRow, ChangeState, CommitId, DOCUMENT_CHANGED,
     LANDING_ABANDONED, LandingResult, ProjectRepo,
 };
-use bongos_project_repo_model::ChangeMeta;
 use bongos_project_repo_model::checks::{
     BINARY_SNIFF_BYTES, CheckOutcome, FileFacts, IMAGE_EXTENSIONS, SizeLimits, size_and_kind,
 };
+use bongos_project_repo_model::documents::{DocumentFolder, TaskFolder, group_folder_of};
+use bongos_project_repo_model::layout::{DEFINITIONS_DIR, DOCUMENTS_DIR, TASK_FILE, TASKS_DIR};
+use bongos_project_repo_model::{AuthorKind, ChangeMeta};
 use bongos_work_model::Author;
 use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::project_writes::{
@@ -42,9 +48,9 @@ use gpui::{App, AsyncApp, Task};
 use settings::Settings as _;
 
 use crate::edits::{
-    OpenProject, PendingLanding, PendingLandings, ProjectList, SubmittedRow, abandon, land_change,
-    landing_cause, named_after, next_end, submitted_row, workflow_author, working_copy_named,
-    write_submitted_row,
+    NoVerdictPolicy, OpenProject, PendingLanding, PendingLandings, ProjectList, SubmittedRow,
+    abandon, land_change_with, landing_cause, named_after, next_end, submitted_row,
+    workflow_author, working_copy_named, write_submitted_row,
 };
 use crate::scope_hook::{GraphRun, RunLookup};
 
@@ -74,6 +80,25 @@ pub fn project_writes_on(cx: &App) -> bool {
 
 fn other(cause: impl std::fmt::Display) -> DocumentRefusal {
     DocumentRefusal::Other(format!("{cause}"))
+}
+
+/// How many landings a document's change gets when each ends with no verdict (a check that could
+/// not read, a working copy not checked out); after the last the write is refused and its change
+/// abandoned.
+pub const DOCUMENT_LANDINGS: usize = 3;
+
+/// The folder whose `documents/` a run on the task folder `task_folder` writes into as `folder`
+/// says: the task's own, or its group folder (its own when it has children, else its parent task
+/// folder; `None` for a top-level task with no children).
+pub(crate) fn writable_folder(
+    task_folder: &TaskFolder,
+    folder: DocumentFolder,
+    has_children: bool,
+) -> Option<TaskFolder> {
+    match folder {
+        DocumentFolder::Task => Some(task_folder.clone()),
+        DocumentFolder::Group => group_folder_of(task_folder, has_children),
+    }
 }
 
 /// The document sink.
@@ -179,7 +204,7 @@ impl DocumentSink for Documents {
         let state = projects
             .iter()
             .filter_map(|project| {
-                earlier_changes(&project.repo, &base)
+                earlier_changes(&project.repo, &base, None)
                     .ok()?
                     .into_iter()
                     .map(|row| state_of(&project.repo, &row))
@@ -213,8 +238,13 @@ fn state_of(repo: &ProjectRepo, row: &ChangeRow) -> DocumentWriteState {
 }
 
 /// The changes of the key (whatever their state) whose working copy name is `base`, or `base`
-/// made free with a number.
-fn earlier_changes(repo: &ProjectRepo, base: &str) -> anyhow::Result<Vec<ChangeRow>> {
+/// made free with a number, made by a workflow (of the run `run`, when it is given): a change a
+/// person or another run named alike is never taken for the write's.
+fn earlier_changes(
+    repo: &ProjectRepo,
+    base: &str,
+    run: Option<&str>,
+) -> anyhow::Result<Vec<ChangeRow>> {
     let mut found = Vec::new();
     for state in [
         ChangeState::Landed,
@@ -226,11 +256,11 @@ fn earlier_changes(repo: &ProjectRepo, base: &str) -> anyhow::Result<Vec<ChangeR
             state: Some(state),
             ..ChangeFilter::default()
         };
-        found.extend(
-            repo.changes(&filter)?
-                .into_iter()
-                .filter(|row| named_after(&row.name, base)),
-        );
+        found.extend(repo.changes(&filter)?.into_iter().filter(|row| {
+            named_after(&row.name, base)
+                && row.author.kind() == AuthorKind::Workflow
+                && run.is_none_or(|run| row.author.run.as_deref() == Some(run))
+        }));
     }
     Ok(found)
 }
@@ -343,7 +373,8 @@ async fn receipt(repo: &ProjectRepo, request: &DocumentWrite, commit: String) ->
     }
 }
 
-/// The refusal of a landing that ended without landing the document.
+/// The refusal of a landing that ended without landing the document. The change touches only the
+/// document, so a rebase conflict is always one in it.
 fn landing_refusal(
     request: &DocumentWrite,
     result: &anyhow::Result<LandingResult>,
@@ -359,15 +390,84 @@ fn landing_refusal(
         {
             conflict()
         }
-        Ok(LandingResult::Conflict { files })
-            if files
-                .iter()
-                .any(|file| *file == request.path.repo_path() || file == request.path.as_str()) =>
-        {
-            conflict()
-        }
+        Ok(LandingResult::Conflict { .. }) => conflict(),
+        Ok(LandingResult::NoVerdict { reason }) => other(format!(
+            "the landing gave no verdict {DOCUMENT_LANDINGS} times; the document was not \
+             written: {reason}"
+        )),
         other_result => other(landing_cause(other_result)),
     }
+}
+
+/// `git` in the project's repository, its output.
+async fn git_at(repo: &ProjectRepo, args: &[&str]) -> Result<String, DocumentRefusal> {
+    repo.git()
+        .run(&repo.location().repository, args)
+        .await
+        .map_err(|error| other(format!("reading the project repository: {error}")))
+}
+
+/// Whether `repo_path` (from the repository root) exists at `commit`.
+async fn exists_at(
+    repo: &ProjectRepo,
+    commit: &str,
+    repo_path: &str,
+) -> Result<bool, DocumentRefusal> {
+    let listing = git_at(repo, &["ls-tree", "--name-only", commit, "--", repo_path]).await?;
+    Ok(!listing.trim().is_empty())
+}
+
+/// Refuses a write whose task folder is not the run's task at `main`, or whose path is outside
+/// the `documents/` of the folder its `folder` names (the task's own, or its group folder).
+async fn confine(
+    repo: &ProjectRepo,
+    request: &DocumentWrite,
+    run: &GraphRun,
+    main: &CommitId,
+) -> Result<(), DocumentRefusal> {
+    let task = run
+        .run_task
+        .as_deref()
+        .ok_or_else(|| other("a run on a project has no task folder to write documents into"))?;
+    let task_folder = &request.task_folder;
+    let at_main = |rest: &str| format!("{DEFINITIONS_DIR}/{task_folder}/{rest}");
+    let task_file = git_at(
+        repo,
+        &["show", &format!("{}:{}", main.0, at_main(TASK_FILE))],
+    )
+    .await
+    .ok();
+    let id = task_file
+        .and_then(|text| toml::from_str::<toml::Table>(&text).ok())
+        .and_then(|table| table.get("id")?.as_str().map(str::to_string));
+    if id.as_deref() != Some(task) {
+        return Err(other(format!(
+            "{task_folder} is not the folder of the run's task {task}"
+        )));
+    }
+    let children = git_at(
+        repo,
+        &[
+            "ls-tree",
+            "-d",
+            "--name-only",
+            &main.0,
+            "--",
+            &at_main(&format!("{TASKS_DIR}/")),
+        ],
+    )
+    .await?;
+    let Some(folder) = writable_folder(task_folder, request.folder, !children.trim().is_empty())
+    else {
+        return Err(other("this run's task is not in a group"));
+    };
+    if *request.path.folder() != folder {
+        return Err(DocumentRefusal::Path(format!(
+            "{} is outside {folder}/{DOCUMENTS_DIR}, the only folder this write may change",
+            request.path.as_str()
+        )));
+    }
+    Ok(())
 }
 
 /// What an earlier try of a write left: its change landed (the commit), or a new change to land
@@ -421,7 +521,8 @@ async fn change_of(
     cx: &mut AsyncApp,
 ) -> Result<Change, DocumentRefusal> {
     let name = copy_name(&write_key(request));
-    let earlier = earlier_changes(repo, &name).map_err(|error| other(format!("{error:#}")))?;
+    let earlier = earlier_changes(repo, &name, Some(&request.run))
+        .map_err(|error| other(format!("{error:#}")))?;
     if let Some(row) = earlier.iter().find(|row| row.state == ChangeState::Landed) {
         return Ok(Change::Landed(row.commit.clone().unwrap_or_default()));
     }
@@ -457,6 +558,11 @@ async fn submit(
     let repo = target.project.repo.clone();
     let run = &target.run;
     let author = workflow_author(&run.workflow, &request.run, &request.node.node);
+    let main = repo
+        .shown_commit()
+        .await
+        .map_err(|error| other(format!("reading main: {error:#}")))?;
+    confine(&repo, request, run, &main).await?;
     let (change_id, path, inherited) = match change_of(&repo, request, &author, now, cx).await? {
         Change::Landed(commit) => return Ok(receipt(&repo, request, commit).await),
         Change::New {
@@ -465,7 +571,7 @@ async fn submit(
             base,
         } => (change_id, path, base),
     };
-    match stage(&repo, request, target, &change_id, &path, inherited).await {
+    match stage(&repo, request, target, &change_id, &path, inherited, main).await {
         Ok(()) => {}
         Err(refusal) => {
             abandon(&repo, &change_id, cx).await;
@@ -500,7 +606,16 @@ async fn submit(
             author,
         )
     };
-    let landed = land_change(&repo, &change_id, meta, cx).await;
+    // A landing with no verdict is landed again a few times, then the write is refused: nothing
+    // else would land the change, and the node would wait for it forever.
+    let landed = land_change_with(
+        &repo,
+        &change_id,
+        meta,
+        NoVerdictPolicy::Retry(DOCUMENT_LANDINGS),
+        cx,
+    )
+    .await;
     match landed {
         Ok(LandingResult::Landed { commit }) => Ok(receipt(&repo, request, commit).await),
         // Abandoned by a person: whoever abandoned it removes what is left of it.
@@ -515,7 +630,9 @@ async fn submit(
 
 /// Writes the document into the working copy and records the change: the document write, then the
 /// row of the run's project state. The commit the document was read at is the request's, else the
-/// one an earlier try of the write was made from, else main now.
+/// one an earlier try of the write was made from, else `main` (read before the working copy was
+/// made): a new document must then be absent there, or another write landed it first and this
+/// one would replace it unread.
 async fn stage(
     repo: &ProjectRepo,
     request: &DocumentWrite,
@@ -523,15 +640,22 @@ async fn stage(
     change_id: &str,
     path: &Path,
     inherited: Option<String>,
+    main: CommitId,
 ) -> Result<(), DocumentRefusal> {
-    write_file(path, request)?;
+    // A link in the path is refused as one, before what it points at is judged.
+    refuse_symlinks(path, &request.path.repo_path())?;
     let base = match request.base_commit.clone().or(inherited) {
         Some(base) => CommitId(base),
-        None => repo
-            .shown_commit()
-            .await
-            .map_err(|error| other(format!("reading main: {error:#}")))?,
+        None => {
+            if exists_at(repo, &main.0, &request.path.repo_path()).await? {
+                return Err(DocumentRefusal::Conflict {
+                    path: request.path.as_str().to_string(),
+                });
+            }
+            main
+        }
     };
+    write_file(path, request)?;
     repo.record_document_write(change_id, request.path.folder(), &base)
         .map_err(|error| other(format!("{error:#}")))?;
     write_submitted_row(
