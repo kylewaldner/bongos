@@ -30,8 +30,8 @@ use super::{
     group_job_request,
 };
 use crate::dispatcher::LanesStarted;
-use crate::group_facts::BranchRepository;
 use crate::dispatcher_tests::{Harness, builds, harness_in, leaf, start, start_request};
+use crate::group_facts::BranchRepository;
 use crate::pick_extension::{ExtensionPick, PickExtension, PickExtensions};
 use crate::remote_claims::{TaskClaim, release_held};
 use crate::remote_claims_tests::{
@@ -239,7 +239,12 @@ pub(crate) fn group_graph(children: &[(&str, bool)]) -> PickGraph {
 
 /// A local project `project` with `lanes` build lanes over `graph`, whose only repository is
 /// checked out at `/repo`, and its group host entries.
-pub(crate) fn local(groups: &Arc<TestGroups>, project: &str, graph: PickGraph, lanes: u32) -> Harness {
+pub(crate) fn local(
+    groups: &Arc<TestGroups>,
+    project: &str,
+    graph: PickGraph,
+    lanes: u32,
+) -> Harness {
     let harness = harness_in(project, &builds(lanes), graph);
     *harness.host.repository.borrow_mut() = Some(PathBuf::from("/repo"));
     groups
