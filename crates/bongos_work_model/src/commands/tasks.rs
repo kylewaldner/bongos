@@ -506,8 +506,9 @@ pub struct StartedBranch {
     pub after_start: Option<String>,
 }
 
-/// `task: own branch`: makes the group `id` a branch-owning group with the table `branch`. Refused
-/// on a leaf, on a group that already owns a branch, where [`rules::check_group_branch`] refuses
+/// `task: own branch`: makes the group `id` a branch-owning group with the table `branch`. A task
+/// with no children yet may declare it (the table makes it a group; the design job adds the
+/// children). Refused on a group that already owns a branch, where [`rules::check_group_branch`] refuses
 /// (a group under or over another branch-owning group), and on a group with a started child (a
 /// child with a branch, a worktree or a started todo), whose work is not on the new branch.
 pub fn set_group_branch(
@@ -518,9 +519,6 @@ pub fn set_group_branch(
 ) -> Outcome {
     edit_task(tree, ctx, id, |place, file| {
         let slug = place.slug();
-        if place.task.children.is_empty() {
-            return Err(format!("{slug} is a leaf; only a group owns a branch"));
-        }
         if file.group_branch.is_some() {
             return Err(format!("{slug} already owns a branch"));
         }
@@ -535,7 +533,7 @@ pub fn set_group_branch(
             .find(|child| child.file.as_ref().is_some_and(child_started));
         if let Some(child) = started {
             return Err(format!(
-                "{} is started; a group takes a branch before its children start",
+                "{slug} has a started child {}; a group takes a branch before its children start",
                 child.slug
             ));
         }

@@ -2048,16 +2048,18 @@ pub struct McpSettingsContent {
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct TaskGroupsSettingsContent {
     /// Whether task groups may own a branch. While it is off, `[group_branch]` tables are not
-    /// acted on.
+    /// acted on: the group commands are off and every step is cut from its usual base, not from
+    /// a group branch.
     ///
     /// Default: true
     pub branches: Option<bool>,
-    /// How a group branch lands: straight into the default branch, or through a pull request.
-    /// A project's `[task_groups]` table and a group's own `landing` override it.
+    /// How a step lands on its group branch: merged straight into it, or through a pull request
+    /// against it. A project's `[task_groups]` table and a group's own `landing` override it.
     ///
     /// Default: direct
     pub landing: Option<LandingSetting>,
-    /// How many times landing is retried before the group waits on a person.
+    /// How many times a step's landing on its group branch is retried before the step halts,
+    /// naming the group branch.
     ///
     /// Default: 3
     pub landing_retries: Option<u32>,
@@ -2078,10 +2080,10 @@ pub struct TaskGroupsSettingsContent {
 )]
 #[serde(rename_all = "kebab-case")]
 pub enum LandingSetting {
-    /// Merge straight into the default branch.
+    /// Merge straight into the group branch.
     #[default]
     Direct,
-    /// Open a pull request and merge it.
+    /// Open a pull request against the group branch and merge it.
     PullRequest,
 }
 

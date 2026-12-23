@@ -898,8 +898,8 @@ wait_listed Storefront
 focus_center
 bkeys s
 choose "Search steps"
-poll 60 "the refusal naming an open step" toast_said "step-" || fail "ship group did not name an open step: $(grep -F 'work toast' "$LOG_FILE" | tail -n5)"
-grep -E 'work toast: step-[a-z]+ is open$' "$LOG_FILE" >/dev/null || fail "ship group did not say a step is open: $(grep -F 'work toast' "$LOG_FILE" | tail -n5)"
+step_open_said() { grep -qE 'work toast: step-[a-z]+ is open$' "$LOG_FILE"; }
+poll 60 "the refusal naming an open step" step_open_said || fail "ship group did not say a step is open: $(grep -F 'work toast' "$LOG_FILE" | tail -n5)"
 say "smoke: task: ship group refused: $(grep -E 'work toast: step-[a-z]+ is open$' "$LOG_FILE" | tail -n1 | sed 's/.*work toast: //')"
 # The pull request watch's sign-in probe (`gh auth status`) may run while the app is open; the
 # refused finish itself must neither touch a pull request nor push.

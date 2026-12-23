@@ -27,7 +27,7 @@ use gpui::{App, AppContext as _, Task, TestAppContext};
 
 use super::{
     FALLBACK_DEFAULTS, GroupBacking, GroupDecl, GroupJobs, GroupJobsHost, JOBS_NAMESPACE,
-    group_job_request, wait_line,
+    LAND_GROUP_NODE, group_job_request, wait_line,
 };
 use crate::dispatcher::LanesStarted;
 use crate::dispatcher_tests::{Harness, builds, harness_in, leaf, start, start_request};
@@ -583,6 +583,19 @@ async fn the_records_read_by_a_refresh_are_published(cx: &mut TestAppContext) {
     let published = groups.published.lock().unwrap();
     let last = published.last().expect("the records were published");
     assert_eq!(last[GROUP].design, running(&run));
+}
+
+// The landing check reads running node names, so the constant must be the name the shipped ship PR
+// workflow gives its landing node, not the program that node uses.
+#[test]
+fn the_landing_node_is_the_one_the_shipped_ship_pr_workflow_names() {
+    let workflow: toml::Table = include_str!("../../bongos_workflow/shipped/ship-pr/workflow.toml")
+        .parse()
+        .unwrap();
+    let node = workflow["nodes"][LAND_GROUP_NODE]
+        .as_table()
+        .expect("the workflow has a node with the landing node's name");
+    assert_eq!(node["use"].as_str(), Some("land-group"));
 }
 
 // Each wait of a group job reads as a line that names the group and the job.

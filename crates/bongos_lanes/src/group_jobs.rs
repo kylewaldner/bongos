@@ -85,9 +85,9 @@ use crate::store::read_state_in;
 /// run id.
 pub const JOBS_NAMESPACE: &str = "group-jobs";
 
-/// The node of a leaf's run that lands its work on the group branch; while one runs, the group's
-/// update waits.
-pub const LAND_GROUP_NODE: &str = "land-group";
+/// The node of a leaf's run that lands its work on the group branch (the shipped ship PR workflow
+/// names it `land`, and it uses the `land-group` program); while one runs, the group's update waits.
+pub const LAND_GROUP_NODE: &str = "land";
 
 /// The shipped workflow of a group's update.
 pub const UPDATE_WORKFLOW: &str = bongos_workflow::shipped::UPDATE_GROUP;

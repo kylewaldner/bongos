@@ -3172,10 +3172,10 @@
   "task_groups": {
     // Whether task groups may own a branch for their children. On by default.
     "branches": true,
-    // How a group branch lands: "direct" or "pull-request". A project's [task_groups] table
+    // How a step lands on its group branch: "direct" or "pull-request". A project's [task_groups] table
     // and a group's own `landing` override it.
     "landing": "direct",
-    // How many times landing is retried before the group waits on a person.
+    // How many times a step's landing is retried before the step halts, naming the group branch.
     "landing_retries": 3,
     // How many commits behind its base a group branch may fall before it is updated.
     "update_when_behind": 50,
