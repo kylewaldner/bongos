@@ -13,7 +13,6 @@ use tasks_ui::{Spawn, TaskOverrides};
 use ui::{FluentBuilder, InteractiveElement};
 use util::maybe;
 use workspace::{ShutdownDebugAdapters, Workspace};
-use zed_actions::debug_panel::{Toggle, ToggleFocus};
 
 pub mod attach_modal;
 pub mod debugger_panel;
@@ -112,21 +111,6 @@ pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace
             .register_action(spawn_task_or_modal)
-            .register_action(|workspace, _: &ToggleFocus, window, cx| {
-                // A workspace whose docks hold no debug panel shows the panel as a surface.
-                if workspace.panel::<DebugPanel>(cx).is_some() {
-                    workspace.toggle_panel_focus::<DebugPanel>(window, cx);
-                } else {
-                    workspace::buffers::show_surface::<DebugPanel>(workspace, true, window, cx);
-                }
-            })
-            .register_action(|workspace, _: &Toggle, window, cx| {
-                if workspace.panel::<DebugPanel>(cx).is_none() {
-                    workspace::buffers::show_surface::<DebugPanel>(workspace, true, window, cx);
-                } else if !workspace.toggle_panel_focus::<DebugPanel>(window, cx) {
-                    workspace.close_panel::<DebugPanel>(window, cx);
-                }
-            })
             .register_action(|workspace: &mut Workspace, _: &Start, window, cx| {
                 NewProcessModal::show(workspace, window, NewProcessMode::Debug, None, cx);
             })

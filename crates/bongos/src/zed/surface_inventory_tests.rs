@@ -5,9 +5,14 @@
 //!    and show rule) or in `EXCEPTIONS`.
 //! 2. Every named mode in `SURFACES` is registered in the sources.
 //! 3. A violation names the file it is in.
-//! 4. No `impl Panel for` appears outside tests except the `FORMER_PANELS` still to be removed.
+//! 4. No `impl Panel for` appears outside tests, with no allowance table: every panel is a surface
+//!    buffer. `#[cfg(test)]` items are ignored, which leaves exactly three test-only dock
+//!    stand-ins, the `test_dock` modules of `ProjectPanel` (crates/project_panel), `GitPanel`
+//!    (crates/git_ui) and `DebugPanel` (crates/debugger_ui); later steps remove them. The
+//!    generic test panels of crates/workspace, crates/bongos_avy and crates/bongos_navigation
+//!    are not surfaces' panels and stay.
 //! 5. A by-type dock lookup (`panel::<T>`, `focus_panel::<T>`, ...) of a migrated panel type fails
-//!    outside the panel's own file, except the `TEMPORARY_LOOKUPS` still to be moved.
+//!    outside the panel's own file.
 
 use std::{
     fs,
@@ -90,10 +95,6 @@ const SURFACES: &[(&str, &str, &str)] = &[
 /// holds only helper types that sit outside test files and modules.
 const EXCEPTIONS: &[(&str, &str)] = &[];
 
-/// `(type, step that removes it)`: the panels that are still docked panels. Each is removed when
-/// its surface replaces it.
-const FORMER_PANELS: &[(&str, u32)] = &[("DebugPanel", 48)];
-
 /// `(panel type, file that defines it)`: the types whose by-type dock lookup is gone outside the
 /// file of the panel itself. Callers go through `workspace::buffers::surface`.
 const MIGRATED_PANELS: &[(&str, &str)] = &[
@@ -102,10 +103,6 @@ const MIGRATED_PANELS: &[(&str, &str)] = &[
     ("OutlinePanel", "outline_panel/src/outline_panel.rs"),
     ("DebugPanel", "debugger_ui/src/debugger_panel.rs"),
 ];
-
-/// `(file, panel type)`: by-type lookups of a migrated panel that are still in the code and move to
-/// `workspace::buffers::surface` with step 48. Temporary: each row goes with its panel.
-const TEMPORARY_LOOKUPS: &[(&str, &str)] = &[("debugger_ui/src/debugger_ui.rs", "DebugPanel")];
 
 const LOOKUP_FUNCTIONS: &[&str] = &[
     "toggle_panel_focus",
@@ -297,23 +294,17 @@ fn scan(sources: &[(String, String)]) -> Vec<String> {
                     ));
                 }
             } else if last == "Panel" && found.trait_path != "sum_tree::Panel" {
-                if !FORMER_PANELS.iter().any(|row| row.0 == found.type_name) {
-                    violations.push(format!(
-                        "{path}: `impl Panel for {}`: new docked panels are not allowed, make it a surface buffer",
-                        found.type_name
-                    ));
-                }
+                violations.push(format!(
+                    "{path}: `impl Panel for {}`: docked panels are not allowed, make it a surface buffer",
+                    found.type_name
+                ));
             }
         }
         for (function, name) in lookups(&source) {
             let Some((_, own_file)) = MIGRATED_PANELS.iter().find(|row| row.0 == name) else {
                 continue;
             };
-            let allowed = path.ends_with(own_file)
-                || TEMPORARY_LOOKUPS
-                    .iter()
-                    .any(|row| row.1 == name && path.ends_with(row.0));
-            if !allowed {
+            if !path.ends_with(own_file) {
                 violations.push(format!(
                     "{path}: `{function}::<{name}>` looks a migrated panel up by type, use workspace::buffers::surface"
                 ));
@@ -391,10 +382,6 @@ fn every_item_impl_is_listed() {
 #[test]
 fn the_runs_panel_and_the_inbox_sidebar_are_gone() {
     for gone in ["RunsPanel", "InboxSidebar"] {
-        assert!(
-            !FORMER_PANELS.iter().any(|row| row.0 == gone),
-            "{gone} is still a listed former panel"
-        );
         assert!(
             !MIGRATED_PANELS.iter().any(|row| row.0 == gone),
             "{gone} is still a listed migrated panel"
@@ -495,15 +482,32 @@ fn new_panel_impl_fails() {
         ),
     ];
     let violations = scan(&sources);
-    assert_eq!(violations.len(), 1, "{violations:#?}");
+    assert_eq!(violations.len(), 2, "{violations:#?}");
     assert!(
         violations[0].contains("crates/demo/src/fresh_panel.rs")
             && violations[0].contains("FreshPanel"),
         "{violations:#?}"
     );
-    for (name, step) in FORMER_PANELS {
-        assert!(matches!(step, 48), "{name} has no removal step");
-    }
+    assert!(
+        violations[1].contains("crates/demo/src/old.rs") && violations[1].contains("DebugPanel"),
+        "{violations:#?}"
+    );
+    // A panel impl inside test code is ignored.
+    let test_only = vec![(
+        "crates/demo/src/dock.rs".to_string(),
+        "#[cfg(test)]\nmod test_dock {\n    impl Panel for Stand {\n    }\n}\n".to_string(),
+    )];
+    assert!(scan(&test_only).is_empty());
+}
+
+/// No source outside tests implements `Panel`, and no table of the guard allows one.
+#[test]
+fn no_panel_impl_outside_tests_in_the_workspace() {
+    let violations: Vec<String> = scan(&workspace_sources())
+        .into_iter()
+        .filter(|line| line.contains("`impl Panel for"))
+        .collect();
+    assert!(violations.is_empty(), "{violations:#?}");
 }
 
 #[test]
@@ -554,7 +558,6 @@ fn no_source_names_the_terminal_panel_type() {
 #[test]
 fn the_terminal_panel_is_in_no_list_of_the_guard() {
     let name = ["Terminal", "Panel"].concat();
-    assert!(!FORMER_PANELS.iter().any(|row| row.0 == name));
     assert!(!MIGRATED_PANELS.iter().any(|row| row.0 == name));
 }
 

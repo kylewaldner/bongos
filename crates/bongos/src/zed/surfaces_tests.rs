@@ -554,29 +554,6 @@ async fn debugger_is_listed_in_the_buffer_list(cx: &mut TestAppContext) {
     assert!(row.shown_in.is_empty());
 }
 
-#[gpui::test]
-async fn off_the_debugger_is_docked(cx: &mut TestAppContext) {
-    let app_state = init(false, cx);
-    let (window, workspace, _) = open_window(&app_state, cx).await;
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(docked::<DebugPanel>(&workspace, cx));
-    assert!(
-        cx.update(|_, cx| surface_buffer::<DebugPanel>(&workspace, cx))
-            .is_none()
-    );
-
-    focus_main_pane(&workspace, cx);
-    dispatch(ShowDebugger, cx);
-    let panel = debugger(&workspace, cx).expect("the docked debugger");
-    let focused =
-        cx.update(|window, cx| panel.read(cx).focus_handle(cx).contains_focused(window, cx));
-    assert!(focused, "off, the show command focuses the docked panel");
-    assert_eq!(
-        workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
-        1
-    );
-}
-
 fn settings_view(
     workspace: &Entity<Workspace>,
     cx: &mut VisualTestContext,
