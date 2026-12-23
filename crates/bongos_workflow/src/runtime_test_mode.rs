@@ -7,6 +7,8 @@
 //!   field, so no output schema rejects it and nothing routes on it;
 //! - a `group-update` program node fetches, merges and pushes nothing: its try succeeds with
 //!   `{ result = "up-to-date", bongos_test_mode = true }` (`group-update`);
+//! - a `group-give-back` program node lands and pushes nothing: its try succeeds with
+//!   `{ result = "up-to-date", bongos_test_mode = true }` (`group-give-back`);
 //! - a `wait` on `pr_merged`, `ci_green` or `deploy` runs nothing and is satisfied
 //!   (`wait:<condition>`); a `command` wait runs its command unless one of the test-mode rules
 //!   refuses it, when it is recorded under the rule's id and satisfied without running; with no
@@ -32,6 +34,7 @@ use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey, schema};
 use serde_json::{Value, json};
 
 use super::{Finish, Runner, Runtime};
+use crate::builtin_group_give_back::GROUP_GIVE_BACK_USE;
 use crate::builtin_group_update::GROUP_UPDATE_USE;
 use crate::builtin_publish::PUBLISH_USE;
 use crate::builtin_wait::{SATISFIED, WaitCondition};
@@ -43,6 +46,8 @@ pub const MERGE: &str = "merge";
 pub const PUBLISH: &str = "publish";
 /// `what` of a refused group branch update.
 pub const GROUP_UPDATE: &str = "group-update";
+/// `what` of a refused give-back of a group run.
+pub const GROUP_GIVE_BACK: &str = "group-give-back";
 /// `what` of a refused network connection of a program node.
 pub const NETWORK: &str = "network";
 /// `what` of refused graph edits.
@@ -225,6 +230,13 @@ fn program_refusal(node: &Node, rules: &[Rule]) -> Option<Shortcut> {
         return Some(Shortcut::Refused {
             what: GROUP_UPDATE.to_string(),
             detail: "the group branch was not fetched, merged or pushed".to_string(),
+            result: json!({ "result": "up-to-date", "bongos_test_mode": true }),
+        });
+    }
+    if used == GROUP_GIVE_BACK_USE {
+        return Some(Shortcut::Refused {
+            what: GROUP_GIVE_BACK.to_string(),
+            detail: "the run branch was not landed on the group branch or pushed".to_string(),
             result: json!({ "result": "up-to-date", "bongos_test_mode": true }),
         });
     }

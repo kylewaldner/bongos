@@ -28,7 +28,7 @@ pub struct GroupRepo {
     pub(crate) timeout: Timeout,
     /// Runs between the fetch and the push (of a new branch, or of a landing), for tests that
     /// lose the race.
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) before_push: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
@@ -51,7 +51,7 @@ impl GroupRepo {
             directory: directory.into(),
             remote: remote.into(),
             timeout: Arc::new(|| futures::future::pending().boxed()),
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             before_push: None,
         }
     }
@@ -62,8 +62,10 @@ impl GroupRepo {
         self
     }
 
-    #[cfg(test)]
-    pub(crate) fn before_push(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
+    /// The repository with `hook` run between each fetch and the push after it, for tests that
+    /// lose the race.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn before_push(mut self, hook: impl Fn() + Send + Sync + 'static) -> Self {
         self.before_push = Some(Arc::new(hook));
         self
     }
@@ -196,7 +198,7 @@ pub async fn ensure(
         )));
     }
     let head = repo.fetch(default_branch).await?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(hook) = &repo.before_push {
         hook();
     }

@@ -29,7 +29,16 @@ pub const SHIPPED_PROGRAMS: &[&str] = &[
     REBALANCE_ANALYZE,
     REBALANCE_VERIFY,
     HEAL_CHECK,
+    GROUP_UPDATE,
+    GROUP_GIVE_BACK,
 ];
+
+/// The built-in that brings a branch-owning group's branch up to date with its default branch.
+pub const GROUP_UPDATE: &str = "group-update";
+
+/// The built-in that gives a group run's branch back to its group branch: a group run's merge
+/// node.
+pub const GROUP_GIVE_BACK: &str = "group-give-back";
 
 /// The `with` keys a `slack-read` node takes.
 const SLACK_READ_WITH_KEYS: &[&str] = &["channel", "count", "thread"];
