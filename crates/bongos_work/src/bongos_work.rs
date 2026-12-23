@@ -75,6 +75,9 @@ pub use detail::{
     show_details_with_sources,
 };
 pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_top, target};
+pub use group_branch_commands::{
+    FinishStarter, GroupBranchSeams, GroupRecords, GroupTransition, RemoteBranches, install_seams,
+};
 pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
