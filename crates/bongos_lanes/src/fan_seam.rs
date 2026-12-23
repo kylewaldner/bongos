@@ -571,6 +571,11 @@ impl RunWorker<'_> {
         let Some(driver) = self.config.driver.clone() else {
             return Placed::Kept("this engine does not run in a hosted job".to_string());
         };
+        // The hosted request carries one node, so a list fan whose branches run different
+        // nodes cannot be hosted yet: its branches would all run the first node.
+        if spec.nodes.iter().any(|listed| *listed != spec.node) {
+            return Placed::Kept("a mixed list fan is not hosted yet".to_string());
+        }
         let head = match self.git.tip(&spec.branch) {
             Ok(head) => head,
             Err(error) => {

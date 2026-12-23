@@ -804,3 +804,164 @@ fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
         Lifecycle::Ended(EndState::Succeeded)
     );
 }
+
+/// `split` spreads a list of three nodes; `unit` and `review` are agents, `lint` a program.
+const LIST: &str = r#"
+schema = 1
+name = "list"
+start = "split"
+
+[nodes.split]
+kind = "agent"
+output = { ok = { type = "text" } }
+routes = [{ to = ["unit", "lint", "review"], spread = true }]
+
+[nodes.unit]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "gather" }]
+
+[nodes.lint]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "gather" }]
+
+[nodes.review]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "gather" }]
+
+[nodes.gather]
+kind = "agent"
+join = { wait = "all" }
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+fn listed(index: u32, node: &str) -> NodeKey {
+    NodeKey::new(node, 1).in_branch("split", index)
+}
+
+fn list_keys() -> Vec<NodeKey> {
+    ["unit", "lint", "review"]
+        .iter()
+        .enumerate()
+        .map(|(index, node)| listed(index as u32, node))
+        .collect()
+}
+
+fn list_spec(text: &str) -> Result<FanSpec, String> {
+    let definition = parse(text).unwrap();
+    let state = replay(&[Event::Created]);
+    fan_placement::spec_for(
+        RUN,
+        &definition,
+        None,
+        &state,
+        &NodeKey::new("split", 1),
+        &list_keys(),
+    )
+}
+
+#[test]
+fn a_spread_list_fan_spec_names_its_nodes_and_items_in_list_order() {
+    let spec = list_spec(LIST).unwrap();
+    assert_eq!(spec.nodes, vec!["unit", "lint", "review"]);
+    assert_eq!(
+        spec.items,
+        vec![json!("unit"), json!("lint"), json!("review")]
+    );
+    assert_eq!(spec.node, "unit");
+    assert_eq!(spec.keys, list_keys());
+}
+
+#[test]
+fn the_request_of_a_spread_list_fan_passes_the_index_checks() {
+    use bongos_hosted_model::fan::{self, FanRequest, IndexState, Requested};
+    use bongos_hosted_model::note::HostedRun;
+
+    let spec = list_spec(LIST).unwrap();
+    let request = FanRequest {
+        run: spec.run.clone(),
+        attempt: spec.attempt,
+        workflow: spec.workflow.clone(),
+        layer: spec.layer.clone(),
+        definition_commit: "d".repeat(40),
+        fan: spec.fan.to_string(),
+        node: spec.node.clone(),
+        head: "h".repeat(40),
+        repository: "app".to_string(),
+        label: "ubuntu-24.04".to_string(),
+        created_at: 0,
+        branch_list: fan::branch_list(&spec.items),
+        indexes: vec![IndexState::Requested; spec.items.len()],
+        items: spec.items.clone(),
+        inputs: spec.inputs.clone(),
+        upstream: spec.upstream.clone(),
+        driver: HostedRun {
+            run_id: "1".to_string(),
+            attempt: 1,
+            url: "https://example.invalid/runs/1".to_string(),
+        },
+        rounds: Vec::new(),
+        started_by: String::new(),
+        nodes: spec.nodes.clone(),
+        task: None,
+        results: Default::default(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: Default::default(),
+    };
+    assert!(matches!(
+        fan::request(None, request),
+        Ok(Requested::Write(_))
+    ));
+}
+
+#[test]
+fn a_mixed_list_fan_with_one_node_reading_the_run_is_kept_whole() {
+    let text = LIST.replace(
+        "[nodes.lint]\nkind = \"agent\"",
+        "[nodes.lint]\nkind = \"agent\"\nwith = { note = \"{{run.id}}\" }",
+    );
+    assert_eq!(
+        list_spec(&text),
+        Err("node 'lint' reads run.id, which is not frozen into the request".to_string())
+    );
+}
+
+#[test]
+fn a_checks_branch_reading_items_from_a_result_is_kept_naming_it() {
+    let text = LIST.replace(
+        "[nodes.review]\nkind = \"agent\"",
+        "[nodes.review]\nkind = \"program\"\nuse = \"checks\"\nwith = { items_from = \"nodes.split.files\" }",
+    );
+    assert_ne!(text, LIST);
+    let kept = list_spec(&text).unwrap_err();
+    assert_eq!(
+        kept,
+        "node 'review' reads its items from an earlier node's result"
+    );
+}
+
+#[test]
+fn a_per_item_fan_spec_repeats_its_node_per_key() {
+    let definition = parse(SPREAD).unwrap();
+    let state = replay(&[Event::Created]);
+    let spec = fan_placement::spec_for(
+        RUN,
+        &definition,
+        None,
+        &state,
+        &NodeKey::new("split", 1),
+        &keys(),
+    )
+    .unwrap();
+    assert_eq!(spec.node, "each");
+    assert_eq!(spec.nodes, vec!["each", "each", "each"]);
+    assert_eq!(spec.keys, keys());
+}
