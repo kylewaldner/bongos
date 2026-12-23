@@ -340,7 +340,7 @@ async fn flaky_view_actions_are_hidden_while_the_registry_or_task_checks_are_off
         crate::init_palette(cx);
     });
     for name in NAMES {
-        assert!(hidden(name, cx), "{name} is hidden by default");
+        assert!(!hidden(name, cx), "{name} shows by default");
     }
     cx.update(|cx| set_flaky(cx, true, true));
     for name in NAMES {
@@ -379,6 +379,7 @@ async fn flaky_view_command_toasts_and_opens_nothing_while_the_registry_is_off(
         crate::register(workspace);
         window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx)
     });
+    cx.update(|_, cx| set_flaky(cx, true, false));
     cx.run_until_parked();
     let action = cx.update(|_, cx| cx.build_action("checks::FlakyTests", None).unwrap());
     cx.update(|window, cx| window.dispatch_action(action, cx));

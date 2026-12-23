@@ -1586,6 +1586,15 @@ impl crate::flaky_seams::FlakyQueue for RecordingQueue {
         Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
     }
 
+    fn note(
+        &self,
+        _queue: &str,
+        _id: &str,
+        _note: &str,
+    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
     fn reopen_counted(
         &self,
         _queue: &str,

@@ -3539,8 +3539,10 @@
     "tree_key_debounce_ms": 2000,
     // At most one live-state write per task per this many milliseconds.
     "live_write_ms": 1000,
-    // The flaky test registry is off until this is true.
-    "flaky_registry": false,
+    // The flaky test registry (`definitions/checks/flaky.toml`): reruns a failing test alone,
+    // passes a known flaky one with a note and files new flakes to the fix queue. A project
+    // without the file behaves as if this were off.
+    "flaky_registry": true,
     // How many times a landing check that failed on a registered flaky test is run again
     // before the landing fails.
     "flaky_land_retries": 3,

@@ -63,7 +63,7 @@ use settings::Settings as _;
 use crate::base_tree::{LentTreeError, TempTree, check_out_lent_tree, sweep_scratch};
 use crate::changed_files::merge_base;
 use crate::command_logic::dump_text;
-use crate::evidence_store::{scan_records, task_prefix};
+use crate::evidence_store::{scan_records, scan_task_records, task_prefix};
 use crate::flaky_history::{Included, PassedRow, included_of, record_passed};
 use crate::flaky_run::{self, Classified, FailedRow};
 use crate::flaky_seams::HostedRunner;
@@ -425,12 +425,12 @@ pub fn plan_rows(task: &TaskChecks, only: Option<&[String]>) -> Result<Vec<Row>,
     Ok(order)
 }
 
-/// Every record of the task, oldest key first; none when its project has no state store.
+/// Every record of the task, oldest first; none when its project has no state store.
 pub fn task_records(task: &TaskChecks) -> Vec<EvidenceRecord> {
     task.writer()
         .and_then(|writer| {
             writer
-                .read(|read| scan_records(read, &task_prefix(&task.task_id)))
+                .read(|read| scan_task_records(read, &task.task_id))
                 .ok()
         })
         .unwrap_or_default()

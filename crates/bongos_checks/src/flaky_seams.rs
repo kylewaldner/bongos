@@ -51,6 +51,8 @@ pub trait FlakyQueue: 'static {
     /// Opens a Done item again, counting it as another attempt.
     fn reopen_counted(&self, queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>>;
     fn close(&self, queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>>;
+    /// Puts `note` on the item, replacing an earlier note; its state does not change.
+    fn note(&self, queue: &str, id: &str, note: &str) -> Task<Result<ItemRef, String>>;
     /// The Done items of `queue`, each with its signature.
     fn done_items(&self, queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>>;
     /// Calls `callback` whenever an item changes.
@@ -74,6 +76,10 @@ impl FlakyQueue for NoFlakyQueue {
     }
 
     fn close(&self, _queue: &str, _id: &str, _why: &str) -> Task<Result<ItemRef, String>> {
+        Task::ready(Err(NO_QUEUE.to_string()))
+    }
+
+    fn note(&self, _queue: &str, _id: &str, _note: &str) -> Task<Result<ItemRef, String>> {
         Task::ready(Err(NO_QUEUE.to_string()))
     }
 

@@ -67,6 +67,9 @@ impl FlakyQueue for FixedQueue {
     fn close(&self, _queue: &str, _id: &str, _why: &str) -> Task<Result<ItemRef, String>> {
         Task::ready(Ok(item()))
     }
+    fn note(&self, _queue: &str, _id: &str, _note: &str) -> Task<Result<ItemRef, String>> {
+        Task::ready(Ok(item()))
+    }
     fn done_items(&self, _queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
         Task::ready(Ok(Vec::new()))
     }

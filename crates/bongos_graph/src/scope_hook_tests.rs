@@ -430,7 +430,8 @@ impl Judged {
         summary: &ChangeSummary,
         stamps: &[RelPath],
     ) -> ApprovalOpinion {
-        let hook = GraphEditsScope::new(Arc::new(self.runs.clone()), || true);
+        let hook = GraphEditsScope::new(Arc::new(self.runs.clone()), || true)
+            .leaving_runless(&[bongos_checks::flaky_writer::WRITER]);
         let meta = ChangeMeta::new("graph", author);
         let live = LiveFacts::from_states(Default::default());
         hook.judge(&ApprovalInput {
@@ -613,10 +614,22 @@ fn a_submitted_row_approves_only_its_own_run_project_and_hash() {
         judged.opinion(agent, &inside, &[]),
         ApprovalOpinion::NoOpinion
     );
-    // A workflow change with no run named waits.
+    // A workflow change that names no run waits, whoever the writer (a planner, a sync)...
+    for writer in ["planner", "linear-sync"] {
+        assert_eq!(
+            judged.opinion(Author::workflow(writer), &inside, &[]),
+            ApprovalOpinion::NeedsPerson(UNKNOWN_RUN.to_string()),
+            "{writer}"
+        );
+    }
+    // ...except the flaky test registry's writer, the one the hook leaves to another hook.
     assert_eq!(
-        judged.opinion(Author::workflow("planner"), &inside, &[]),
-        ApprovalOpinion::NeedsPerson(UNKNOWN_RUN.to_string())
+        judged.opinion(
+            Author::workflow(bongos_checks::flaky_writer::WRITER),
+            &inside,
+            &[]
+        ),
+        ApprovalOpinion::NoOpinion
     );
 }
 

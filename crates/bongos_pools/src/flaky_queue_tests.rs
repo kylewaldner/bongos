@@ -606,10 +606,11 @@ async fn item_and_done_items_map_the_states(cx: &mut TestAppContext) {
     assert_eq!(done[0].1, "sig-1");
 }
 
-// `close` closes an open item; an item the queues do not close (a Done one) is refused unchanged.
-// Each write that lands calls the `changed` callbacks once; a read calls none.
+// `close` closes a done item (its fix job succeeded and its test passed the repeat runs) and calls
+// the `changed` callbacks; an item that is not done (reopened by a sighting meanwhile) is refused
+// and stays as it is.
 #[gpui::test]
-async fn close_closes_an_open_item_and_writes_call_changed(cx: &mut TestAppContext) {
+async fn close_closes_a_done_item_and_refuses_one_that_is_not_done(cx: &mut TestAppContext) {
     let bench = bench();
     let queue = local(&bench.writer, FLAKY_FIXES, cx);
     let calls = Rc::new(Cell::new(0));
@@ -626,6 +627,7 @@ async fn close_closes_an_open_item_and_writes_call_changed(cx: &mut TestAppConte
         .await
         .unwrap();
     assert_eq!(calls.get(), 2);
+    set_state(&bench.writer, 1, ItemState::Done, 0);
 
     let closed = queue
         .close("fixes", "fixes#1", "every repeat passed")
@@ -641,12 +643,84 @@ async fn close_closes_an_open_item_and_writes_call_changed(cx: &mut TestAppConte
     queue.done_items("fixes").await.unwrap();
     assert_eq!(calls.get(), 3, "a read is no write");
 
-    set_state(&bench.writer, 2, ItemState::Done, 0);
     let error = queue
         .close("fixes", "fixes#2", "every repeat passed")
         .await
         .unwrap_err();
-    assert!(error.contains("done"), "{error}");
-    assert_eq!(items(&bench.writer)[1].state, ItemState::Done);
+    assert!(error.contains("open"), "{error}");
+    assert_eq!(items(&bench.writer)[1].state, ItemState::Open);
     assert_eq!(calls.get(), 3);
+}
+
+// `note` puts the text in the item's `note` field without changing its state, replaces an earlier
+// note, calls the `changed` callbacks, and refuses a missing item.
+#[gpui::test]
+async fn note_writes_the_text_on_a_done_item_and_keeps_its_state(cx: &mut TestAppContext) {
+    let bench = bench();
+    let queue = local(&bench.writer, FLAKY_FIXES, cx);
+    let calls = Rc::new(Cell::new(0));
+    queue.changed(Box::new({
+        let calls = calls.clone();
+        move |_cx| calls.set(calls.get() + 1)
+    }));
+    queue
+        .file("fixes", &sighting("sig-a", "run-1"))
+        .await
+        .unwrap();
+    set_state(&bench.writer, 1, ItemState::Done, 0);
+
+    let noted = queue
+        .note("fixes", "fixes#1", "cannot verify: the check is gone")
+        .await
+        .unwrap();
+
+    assert_eq!(noted.state, FlakyItemState::Done);
+    assert_eq!(calls.get(), 2);
+    let stored = items(&bench.writer);
+    assert_eq!(stored[0].state, ItemState::Done);
+    assert_eq!(
+        stored[0].fields.get("note").map(String::as_str),
+        Some("cannot verify: the check is gone")
+    );
+
+    queue.note("fixes", "fixes#1", "second").await.unwrap();
+    assert_eq!(
+        items(&bench.writer)[0]
+            .fields
+            .get("note")
+            .map(String::as_str),
+        Some("second")
+    );
+
+    let error = queue.note("fixes", "fixes#9", "x").await.unwrap_err();
+    assert!(error.contains("no item 9"), "{error}");
+}
+
+// A write of the queues by someone else (a fix job's run that ends makes its item `Done`) runs
+// the `changed` callbacks of the app's fix queue, once installed, and of no other fix queue.
+#[gpui::test]
+async fn a_write_of_the_queues_by_another_runs_the_app_fix_queues_callbacks(
+    cx: &mut TestAppContext,
+) {
+    let bench = bench();
+    let installed = local(&bench.writer, FLAKY_FIXES, cx);
+    let other = local(&bench.writer, FLAKY_FIXES, cx);
+    let counter = |queue: &PoolsFlakyQueue| {
+        let calls = Rc::new(Cell::new(0));
+        queue.changed(Box::new({
+            let calls = calls.clone();
+            move |_cx| calls.set(calls.get() + 1)
+        }));
+        calls
+    };
+    let (app_calls, other_calls) = (counter(&installed), counter(&other));
+
+    cx.update(crate::flaky_queue::queues_written);
+    assert_eq!(app_calls.get(), 0, "no fix queue is installed yet");
+
+    cx.update(|cx| crate::flaky_queue::install(&installed, cx));
+    cx.update(crate::flaky_queue::queues_written);
+    cx.update(crate::flaky_queue::queues_written);
+    assert_eq!(app_calls.get(), 2);
+    assert_eq!(other_calls.get(), 0);
 }

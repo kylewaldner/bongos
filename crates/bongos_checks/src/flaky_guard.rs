@@ -17,6 +17,12 @@
 //! proof row whose change master already holds proves nothing more and is deleted by
 //! [`prune_proofs`]; a proof whose landing never happened proves only that one change.
 //!
+//! The registry writer's own changes (author the workflow [`WRITER`], made by no run) need an
+//! approval like any job's: [`FlakyWriterScope`], an approval hook of the `declared-scope` rule,
+//! approves one that changes only `definitions/checks/flaky.toml` and only by entries added,
+//! relinked or removed. It reads no proof: the `flaky-registry` check, which every such landing
+//! runs, refuses a difference without one.
+//!
 //! Nothing is registered unless `task_checks.flaky_registry` is on.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -27,10 +33,12 @@ use anyhow::Result;
 use bongos_checks_model::decl::Severity;
 use bongos_checks_model::flaky::{self, Entry, FlakyOutcome, Registry, TestVerdict};
 use bongos_project_repo::{
-    CheckInput, CheckOutcome, CheckPhase, LandingCheck, LandingChecks, StateRead, StateTx,
+    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, AutomaticRule, CheckInput,
+    CheckOutcome, CheckPhase, LandingCheck, LandingChecks, StateRead, StateTx,
 };
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_project_repo_model::{AuthorKind, ChangeSummary};
+use bongos_work_model::Author;
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
@@ -42,7 +50,7 @@ use crate::flaky_state::{
     ChangeKind, ClosingRow, ProofRow, delete_proof, proof_key, scan_closing, scan_proof,
     scan_proof_in,
 };
-use crate::flaky_writer::RegistryChange;
+use crate::flaky_writer::{RegistryChange, WRITER};
 use crate::settings::TaskChecksSettings;
 
 /// The name of the landing check.
@@ -51,7 +59,8 @@ pub const FLAKY_REGISTRY: &str = "flaky-registry";
 const FILE: &str = "flaky.toml";
 
 /// Registers the `flaky-registry` landing check, whose proofs `engine` reads from its own state,
-/// while `task_checks.flaky_registry` is on; registers nothing while it is off.
+/// and the [`FlakyWriterScope`] approval hook, while `task_checks.flaky_registry` is on; registers
+/// nothing while it is off.
 pub fn register(engine: &Entity<ChecksEngine>, cx: &mut App) {
     use ::settings::Settings as _;
     if !TaskChecksSettings::get_global(cx).flaky_registry {
@@ -74,6 +83,82 @@ pub fn register(engine: &Entity<ChecksEngine>, cx: &mut App) {
         Arc::new(FlakyRegistryGuard::new(Arc::new(EngineProofs(sender)))),
         cx,
     );
+    ApprovalHooks::register(Arc::new(FlakyWriterScope), cx);
+}
+
+/// The approval hook of the registry writer's own changes (see the module docs).
+pub struct FlakyWriterScope;
+
+impl FlakyWriterScope {
+    pub const NAME: &'static str = "flaky-registry-writer";
+}
+
+impl ApprovalHook for FlakyWriterScope {
+    fn name(&self) -> &str {
+        Self::NAME
+    }
+
+    fn rule(&self) -> Option<AutomaticRule> {
+        Some(AutomaticRule::DeclaredScope)
+    }
+
+    fn judge(&self, input: &ApprovalInput) -> ApprovalOpinion {
+        let author = &input.meta.author;
+        if !is_writer(author) {
+            return ApprovalOpinion::NoOpinion;
+        }
+        let paths: Vec<&str> = input
+            .summary
+            .files
+            .iter()
+            .map(|(path, _)| path.as_str())
+            .collect();
+        let texts = registry_text(input.master_root)
+            .and_then(|master| Ok((master, registry_text(input.change_root)?)));
+        match texts {
+            Ok((master, change)) => {
+                writer_opinion(author, &paths, master.as_deref(), change.as_deref())
+            }
+            Err(error) => ApprovalOpinion::NeedsPerson(error),
+        }
+    }
+}
+
+/// Whether `author` is the registry writer: the workflow [`WRITER`], named by no run (a run's
+/// change names its run, so no job's change passes for the writer's).
+fn is_writer(author: &Author) -> bool {
+    author.kind() == AuthorKind::Workflow && author.name == WRITER && author.run.is_none()
+}
+
+/// What [`FlakyWriterScope`] says of a change by `author` of the files `paths` (relative to
+/// `definitions/`), with master's and the change's registry texts.
+pub fn writer_opinion(
+    author: &Author,
+    paths: &[&str],
+    master: Option<&str>,
+    change: Option<&str>,
+) -> ApprovalOpinion {
+    if !is_writer(author) {
+        return ApprovalOpinion::NoOpinion;
+    }
+    if paths.is_empty() || paths.iter().any(|path| *path != flaky::REGISTRY_PATH) {
+        return ApprovalOpinion::NeedsPerson(format!(
+            "the registry writer may change only {}",
+            flaky::REGISTRY_PATH
+        ));
+    }
+    match diff(master, change) {
+        Ok(differences) if !differences.is_empty() => ApprovalOpinion::Approve(format!(
+            "the flaky registry writer changed only {} entries of {} (the {FLAKY_REGISTRY} check proves each)",
+            differences.len(),
+            flaky::REGISTRY_PATH
+        )),
+        Ok(_) => ApprovalOpinion::NeedsPerson(format!(
+            "the registry writer's change does not change an entry of {}",
+            flaky::REGISTRY_PATH
+        )),
+        Err(refusals) => ApprovalOpinion::NeedsPerson(refusals.join("; ")),
+    }
 }
 
 /// What the guard reads of the landing engine's state: the proof rows by their

@@ -138,6 +138,9 @@ impl FlakyQueue for Items {
     fn close(&self, _: &str, _: &str, _: &str) -> Task<Result<ItemRef, String>> {
         Task::ready(Err("not used".to_string()))
     }
+    fn note(&self, _: &str, _: &str, _: &str) -> Task<Result<ItemRef, String>> {
+        Task::ready(Err("not used".to_string()))
+    }
     fn done_items(&self, _: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
         Task::ready(Ok(Vec::new()))
     }
