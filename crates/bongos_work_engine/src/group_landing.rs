@@ -140,10 +140,9 @@ impl fmt::Display for LandOutcome {
     }
 }
 
-/// The failure reason of a group branch write that lost more races than it tolerates (a landing or
-/// an update [`LandOutcome::Halted`]): the remote kept moving the branch, as a push refused for a
-/// moved tip is.
-pub const CONTENTION_REASON: FailureReason = FailureReason::PushRejected;
+/// The failure reason of a group branch write that lost more races than it tolerates (a landing,
+/// an update or a give-back [`LandOutcome::Halted`]): other writes kept moving the branch.
+pub const CONTENTION_REASON: FailureReason = FailureReason::LandingContended;
 
 impl LandOutcome {
     /// The failure reason of an outcome that is a failure; `None` for a landing, a recovered
@@ -246,7 +245,7 @@ pub async fn land(request: LandRequest<'_>) -> LandOutcome {
             Ok(merged) => merged,
             Err(outcome) => return outcome,
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = &repo.before_push {
             hook();
         }
