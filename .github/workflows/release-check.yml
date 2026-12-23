@@ -512,9 +512,10 @@ jobs:
         run: python3 "$AUTOPILOT_PRIVATE/autopilot/runner/release_job.py" publish
 
       # A check that passed but published nothing is a pipeline failure: start track-pipeline-issue for this run, as the
-      # release job's final step does for a check with no verdict, so a fixer repairs the cause.
+      # release job's final step does for a check with no verdict, so a fixer repairs the cause. A job cut at its
+      # timeout-minutes counts as cancelled, so that is filed too.
       - name: File a failed publish
-        if: failure() && github.run_attempt == 1
+        if: (failure() || cancelled()) && github.run_attempt == 1
         env:
           GH_TOKEN: ${{ secrets.COORD_TOKEN }}
           COORD_REPO: ${{ secrets.COORD_REPO }}
