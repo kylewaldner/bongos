@@ -13,9 +13,9 @@ use base64::Engine as _;
 use serde::Deserialize;
 
 use crate::{
-    ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError,
-    JobInfo, PrInfo, PrRequest, PrState, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions,
-    WorkflowInfo, WorkflowState, classify,
+    ActionsPermissions, BranchRule, CacheEntry, CacheUsage, CallOptions, EnvironmentInfo,
+    FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo, RepoRef,
+    RunInfo, SecretScope, SelectedActions, WorkflowInfo, WorkflowState, classify,
 };
 
 const PR_FIELDS: &str = "number,url,state,headRefName,baseRefName,mergeCommit";
@@ -258,6 +258,32 @@ pub fn selected_actions_args(repo: &RepoRef) -> Vec<String> {
         s("api"),
         format!("repos/{repo}/actions/permissions/selected-actions"),
     ]
+}
+
+/// Entries per page of the cache list; a shorter page is the last one.
+pub(crate) const CACHE_PAGE_SIZE: usize = 100;
+
+/// One page of the cache list. `key` is the API's prefix filter.
+pub fn caches_list_args(repo: &RepoRef, key_prefix: &str, page: u32) -> Vec<String> {
+    let mut url = format!("repos/{repo}/actions/caches?per_page={CACHE_PAGE_SIZE}&page={page}");
+    if !key_prefix.is_empty() {
+        url.push_str("&key=");
+        url.push_str(&encode(key_prefix));
+    }
+    vec![s("api"), url]
+}
+
+pub fn cache_delete_args(repo: &RepoRef, id: u64) -> Vec<String> {
+    vec![
+        s("api"),
+        s("-X"),
+        s("DELETE"),
+        format!("repos/{repo}/actions/caches/{id}"),
+    ]
+}
+
+pub fn cache_usage_args(repo: &RepoRef) -> Vec<String> {
+    vec![s("api"), format!("repos/{repo}/actions/cache/usage")]
 }
 
 /// Runs `gh`. Each call gets a fresh child environment: the call's token (if any) is the only
@@ -527,6 +553,8 @@ struct RawRepo {
 
 #[derive(Deserialize)]
 struct RawFile {
+    /// Empty (with encoding `none`) for a file over 1 MB; the `sha` is still there.
+    #[serde(default)]
     content: String,
     sha: String,
 }
@@ -605,6 +633,29 @@ struct RawSelectedActions {
     #[serde(default)]
     patterns_allowed: Vec<String>,
 }
+
+#[derive(Deserialize)]
+struct RawCaches {
+    #[serde(default)]
+    actions_caches: Vec<RawCache>,
+}
+
+#[derive(Deserialize)]
+struct RawCache {
+    id: u64,
+    #[serde(rename = "ref", default)]
+    git_ref: String,
+    key: String,
+    #[serde(default)]
+    last_accessed_at: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    size_in_bytes: u64,
+}
+
+/// The pages of the cache list are bounded so a misbehaving answer cannot loop forever.
+const MAX_CACHE_PAGES: u32 = 1000;
 
 /// The number at the end of a pull request URL, as `gh pr create` prints it.
 fn pr_number_from_output(output: &str) -> Option<u64> {
@@ -936,5 +987,43 @@ impl Forge for GhForge {
             verified_allowed: raw.verified_allowed,
             patterns_allowed: raw.patterns_allowed,
         })
+    }
+
+    fn caches_list(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        key_prefix: &str,
+    ) -> Result<Vec<CacheEntry>, ForgeError> {
+        let mut out = Vec::new();
+        for page in 1..=MAX_CACHE_PAGES {
+            let raw: RawCaches = self.json(opts, &caches_list_args(repo, key_prefix, page))?;
+            let short = raw.actions_caches.len() < CACHE_PAGE_SIZE;
+            out.extend(
+                raw.actions_caches
+                    .into_iter()
+                    .filter(|cache| cache.key.starts_with(key_prefix))
+                    .map(|cache| CacheEntry {
+                        id: cache.id,
+                        key: cache.key,
+                        git_ref: cache.git_ref,
+                        size_in_bytes: cache.size_in_bytes,
+                        created_at: cache.created_at,
+                        last_accessed_at: cache.last_accessed_at,
+                    }),
+            );
+            if short {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn cache_delete(&self, opts: &CallOptions, repo: &RepoRef, id: u64) -> Result<(), ForgeError> {
+        self.run(opts, &cache_delete_args(repo, id), None).map(drop)
+    }
+
+    fn cache_usage(&self, opts: &CallOptions, repo: &RepoRef) -> Result<CacheUsage, ForgeError> {
+        self.json(opts, &cache_usage_args(repo))
     }
 }
