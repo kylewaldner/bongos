@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod admission;
 pub mod agent_confinement;
+pub mod builtin_group_update;
 pub mod builtin_merge;
 pub mod builtin_nodes;
 pub mod builtin_publish;
@@ -156,6 +157,8 @@ fn init_test_job_roots() {
 
 #[cfg(test)]
 mod admission_tests;
+#[cfg(test)]
+mod builtin_group_update_tests;
 #[cfg(test)]
 mod builtin_publish_tests;
 #[cfg(test)]
