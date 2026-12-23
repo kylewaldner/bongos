@@ -264,6 +264,7 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
             goal: &|_| Some("Usage events".to_string()),
             run_lifecycle: &|_| None,
             exemption: &|_| String::new(),
+            group_record: &|_| None,
         },
         None,
         &formatters,
@@ -272,6 +273,67 @@ fn a_registered_wait_text_formatter_supplies_the_pool_text_in_status_and_the_vie
         rows.rows[0].reason.as_deref(),
         Some("waits for a slot in gpu (2 of 2 in use)")
     );
+}
+
+// A lane running a branch group's design job shows the job and its workflow on the group's row.
+#[test]
+fn a_lane_running_a_group_design_shows_the_job_and_its_workflow() {
+    use bongos_work_model::groups::{GroupRecord, GroupRunId, Phase};
+
+    let job = |run: &str, extension: Option<&str>| JobRecord {
+        run_id: run.to_string(),
+        subject: RunSubject::Task(TaskId::new("g")),
+        workflow: "group-design".to_string(),
+        started: "2026-01-01T00:00:00Z".to_string(),
+        definition_commit: None,
+        extension: extension.map(str::to_string),
+    };
+    let lane = |job: JobRecord| LaneStatus {
+        id: LaneId::new("build", 1),
+        state: LaneState::Running,
+        reason: None,
+        task: Some(TaskId::new("g")),
+        pause_requested: false,
+        stop_requested: false,
+        asked: None,
+        job: Some(job),
+        jobs_done: 0,
+        runs_on: None,
+    };
+    let record = GroupRecord {
+        design: Phase::Running {
+            run: GroupRunId("r1".to_string()),
+        },
+        ..GroupRecord::default()
+    };
+    let rows_of = |job: JobRecord| {
+        let status = LanesStatus {
+            phase: Some(DispatcherPhase::Running),
+            table_commit: None,
+            table_wait: None,
+            lanes: vec![lane(job)],
+        };
+        let rows = lanes_view_rows(
+            &status,
+            &RowFacts {
+                goal: &|_| None,
+                run_lifecycle: &|_| None,
+                exemption: &|_| String::new(),
+                group_record: &|_| Some(record.clone()),
+            },
+            None,
+            &WaitTextFormatters::default(),
+        );
+        rows.rows[0].clone()
+    };
+
+    let design = rows_of(job("r1", Some("task-group")));
+    assert_eq!(design.group_job, Some("design"));
+    assert_eq!(design.job_text().as_deref(), Some("design \u{b7} group-design"));
+    let update = rows_of(job("r2", Some("task-group")));
+    assert_eq!(update.job_text().as_deref(), Some("update \u{b7} group-design"));
+    let leaf = rows_of(job("r1", None));
+    assert_eq!(leaf.job_text().as_deref(), Some("group-design"));
 }
 
 #[gpui::test]
@@ -325,6 +387,7 @@ fn the_rows_have_a_header_idle_reason_and_a_needs_you_listing() {
             goal: &|task| Some(format!("goal {task}")),
             run_lifecycle: &|_| None,
             exemption: &|_| String::new(),
+            group_record: &|_| None,
         },
         Some(&dry),
         &formatters,
@@ -690,6 +753,7 @@ fn the_rows_append_the_arrival_to_a_waiting_lane_and_an_idle_lane_and_are_unchan
         goal: &|_| None,
         run_lifecycle: &|_| None,
         exemption: &|_| String::new(),
+        group_record: &|_| None,
     };
     let plain = lanes_view_rows(&status, &facts, Some(&dry), &formatters);
     let with =

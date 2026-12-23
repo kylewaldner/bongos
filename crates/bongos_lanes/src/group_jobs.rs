@@ -215,6 +215,14 @@ pub trait GroupJobsHost: Send + Sync {
     /// How many commits group branch `branch` of `repository` is behind its default branch, as
     /// the last fetch left the remote refs.
     fn behind(&self, repository: &BranchRepository, branch: &str, cx: &App) -> Task<Result<u32>>;
+    /// Whether task group branches are on (`task_groups.branches`); while they are off no group
+    /// is declared, so the group jobs touch nothing and say nothing.
+    fn branches_on(&self, _cx: &App) -> bool {
+        true
+    }
+    /// The run records of all the groups of all projects, by group id, as the last refresh read
+    /// them, for the rows that show them. Called when they changed.
+    fn publish_records(&self, _records: BTreeMap<String, GroupRecord>, _cx: &mut App) {}
 }
 
 /// A group job's entry in [`JOBS_NAMESPACE`].
@@ -378,6 +386,8 @@ struct JobsState {
     /// The projects whose behind counts changed since their last refresh resolved: a behind
     /// refresh runs on its own, and the next refresh of the project says the change.
     behind_changed: BTreeSet<String>,
+    /// The records last published ([`GroupJobsHost::publish_records`]), by project.
+    published: BTreeMap<String, BTreeMap<String, GroupRecord>>,
     /// The tests make every local phase write of a pick fail.
     #[cfg(test)]
     fail_phase_writes: bool,
@@ -442,6 +452,22 @@ impl GroupJobs {
         for (path, branch) in found {
             state.behind.clear(&path, &branch);
         }
+    }
+
+    /// Notes `records` as the records of `project`'s groups; the records of every project when
+    /// they differ from the ones last published.
+    fn publish(
+        &self,
+        project: &str,
+        records: BTreeMap<String, GroupRecord>,
+    ) -> Option<BTreeMap<String, GroupRecord>> {
+        let mut state = self.lock();
+        let known = state.published.get(project);
+        if known == Some(&records) || (known.is_none() && records.is_empty()) {
+            return None;
+        }
+        state.published.insert(project.to_string(), records);
+        Some(state.published.values().flatten().map(|(id, record)| (id.clone(), record.clone())).collect())
     }
 
     fn facts(&self, project: &str) -> Option<ProjectFacts> {
@@ -521,14 +547,7 @@ impl GroupJobs {
         let mut lines: Vec<String> = found
             .waits
             .iter()
-            .map(|waiting| {
-                format!(
-                    "group {} {}: {}",
-                    waiting.group,
-                    waiting.job.word(),
-                    reason_text(&waiting.reason)
-                )
-            })
+            .map(|waiting| wait_line(&waiting.group, waiting.job, &waiting.reason))
             .collect();
         let candidates = match slot {
             GroupSlot::BeforePick => found.before_pick(),
@@ -1072,7 +1091,11 @@ impl GroupJobs {
 
     /// The refresh of `project`'s group records; see the module documentation.
     fn refresh_records(&self, project: &str, cx: &App) -> Task<bool> {
-        let groups = self.host.groups(project, cx);
+        let groups = if self.host.branches_on(cx) {
+            self.host.groups(project, cx)
+        } else {
+            Vec::new()
+        };
         let user = self.host.user_defaults(cx);
         let backing = self.host.backing(project, cx);
         let changed = {
@@ -1088,12 +1111,19 @@ impl GroupJobs {
             facts.backing = backing.clone();
             changed
         };
-        if groups.is_empty() {
-            return Task::ready(changed);
-        }
         let jobs = self.clone();
         let host = self.host.clone();
         let project = project.to_string();
+        if groups.is_empty() {
+            // No group shows a record any more.
+            return match self.publish(&project, BTreeMap::new()) {
+                None => Task::ready(changed),
+                Some(all) => cx.spawn(async move |cx| {
+                    cx.update(|cx| host.publish_records(all, cx));
+                    changed
+                }),
+            };
+        }
         // The local records are read and repaired at once, in one transaction of the store.
         let local = match &backing {
             Some(GroupBacking::Local(writer)) => {
@@ -1133,6 +1163,13 @@ impl GroupJobs {
                 }
                 (None, _, _) => return changed,
             };
+            let shown = records
+                .iter()
+                .map(|(id, record)| (id.0.clone(), record.clone()))
+                .collect();
+            if let Some(all) = jobs.publish(&project, shown) {
+                cx.update(|cx| host.publish_records(all, cx));
+            }
             // A design that created nothing makes its group done: written after the design's
             // end committed (the job's end starts a pass, and so this refresh), and again by any
             // later refresh that finds the pair.
@@ -1486,14 +1523,21 @@ pub fn reason_text(reason: &GroupWaitReason) -> String {
     match reason {
         GroupWaitReason::Pick(reason) => reason.to_string(),
         GroupWaitReason::Group(wait) => match wait {
-            GroupWait::ChildOpen { child } => format!("waits for {child}"),
-            GroupWait::NotUpdated => "waits for an update after the last landing".to_string(),
-            GroupWait::Landing => "waits for the landing going on".to_string(),
-            GroupWait::DesignDone => "the design already ran, runs or failed".to_string(),
-            GroupWait::FinishStarted => "the finish already ran, runs or failed".to_string(),
-            GroupWait::NoWorkflow => "no workflow, or no lane kind takes the group".to_string(),
+            GroupWait::ChildOpen { child } => format!("waits: {child} is not done"),
+            GroupWait::NotUpdated => {
+                "waits: the group branch has not been updated since the last landing".to_string()
+            }
+            GroupWait::Landing => "waits: a leaf is landing".to_string(),
+            GroupWait::DesignDone => "design already done".to_string(),
+            GroupWait::FinishStarted => "finish already started".to_string(),
+            GroupWait::NoWorkflow => "no workflow declared for this job".to_string(),
         },
     }
+}
+
+/// The dry-run line of a group job's wait: "group g design: waits: c1 is not done".
+pub fn wait_line(group: &TaskId, job: GroupJob, reason: &GroupWaitReason) -> String {
+    format!("group {group} {}: {}", job.word(), reason_text(reason))
 }
 
 impl PickExtension for GroupJobs {
@@ -1542,6 +1586,13 @@ impl PickExtension for GroupJobs {
 
     /// The group jobs the lanes run, and each due group job's wait as the last pick saw it.
     fn explain(&self, project: &str, state: &LanesState, _table: &LaneTable) -> Vec<String> {
+        // No group is declared while group branches are off, or in a project with none.
+        if self
+            .facts(project)
+            .is_none_or(|facts| facts.groups.is_empty())
+        {
+            return Vec::new();
+        }
         let mut lines: Vec<String> = state
             .lanes
             .iter()
@@ -1634,6 +1685,18 @@ impl GroupJobsHost for AppGroupHost {
             .and_then(|store| store.read(cx).snapshot())
             .map(|tree| group_decls(&tree, project))
             .unwrap_or_default()
+    }
+
+    fn branches_on(&self, cx: &App) -> bool {
+        use settings::Settings as _;
+        bongos_work_engine::group_settings::TaskGroupsSettings::try_get(cx)
+            .is_some_and(|groups| groups.branches)
+    }
+
+    fn publish_records(&self, records: BTreeMap<String, GroupRecord>, cx: &mut App) {
+        if let Some(sink) = cx.try_global::<GroupRecordsSink>().cloned() {
+            (sink.0)(records, cx);
+        }
     }
 
     fn user_defaults(&self, cx: &App) -> UserGroupDefaults {
@@ -1773,6 +1836,22 @@ fn done_written<T, E: std::fmt::Display>(
         Err(_) if done_already => Ok(()),
         Err(error) => Err(anyhow!("{error}")),
     }
+}
+
+/// Where the app takes the group records the rows show ([`set_records_sink`]).
+#[derive(Clone)]
+struct GroupRecordsSink(Arc<dyn Fn(BTreeMap<String, GroupRecord>, &mut App) + Send + Sync>);
+
+impl gpui::Global for GroupRecordsSink {}
+
+/// Hands every change of the group records to `sink`, with the records of all projects by group
+/// id (a project with no group, or with group branches off, has none). The app's sink keeps them
+/// where the work panel reads them and redraws it.
+pub fn set_records_sink(
+    sink: impl Fn(BTreeMap<String, GroupRecord>, &mut App) + Send + Sync + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(GroupRecordsSink(Arc::new(sink)));
 }
 
 /// Registers the group run records' state exporter, and [`GroupJobs`] after every other pick

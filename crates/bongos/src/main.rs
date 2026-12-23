@@ -759,6 +759,13 @@ fn main() {
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
         bongos_lanes::group_jobs::init(cx);
+        bongos_lanes::group_jobs::set_records_sink(
+            |records, cx| {
+                bongos_work::GroupRecords::set(records, cx);
+                bongos_work::RowChipsRegistry::changed(cx);
+            },
+            cx,
+        );
         bongos_pools_ui::init(cx);
         bongos_project_profile::init(cx);
         bongos_project_profile_ui::init(cx);
