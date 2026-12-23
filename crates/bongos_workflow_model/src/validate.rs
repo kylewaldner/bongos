@@ -1032,8 +1032,9 @@ impl<'a> Validator<'a> {
                 Some(name),
                 line,
                 "a checks node's output is fixed: verdict (choice: pass, fail, no_verdict), \
-                 failing (list of text), scope (text), evidence (list of text), summary (text); \
-                 leave `output` out or declare exactly these fields",
+                 failing (list of text), scope (text), evidence (list of text), summary (text), \
+                 and the optional cleared (list of text); leave `output` out or declare exactly \
+                 these fields",
             );
         }
         let line = node
