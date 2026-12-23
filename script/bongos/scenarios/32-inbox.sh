@@ -366,12 +366,11 @@ item 12 read decision-default 5770 "bongos/overnight-refactor" "Kept the old mod
 [ "$(file_count cur)" = 9 ] || fail "nine items should be read: $(find "$INBOX/cur" -type f)"
 
 write_settings "One Dark"
-# An empty project, so the window does not restore the base flow's panes: the docks are closed and
-# the inbox view is all there is in the window.
+# An empty project, so the window does not restore the base flow's panes: the inbox view is all
+# there is in the window.
 mkdir -p "$RUN/inbox-project"
 launch_drawn "$RUN/inbox-project"
 poll 30 "the inbox directories" test -d "$INBOX/new"
-palette "workspace: close all docks"
 act keys ctrl+c i
 
 # capture <size name> <width> <height> <theme name> <theme>: the list, then the item pane.
