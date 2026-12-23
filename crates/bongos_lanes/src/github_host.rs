@@ -4125,7 +4125,7 @@ fn cache_key(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Va
         }
         let plan = load(&repo, true)
             .await
-            .map(|loaded| loaded.plan.clone())
+            .map(|loaded| loaded.plan)
             .map_err(|error| format!("{error:#}"));
         let answer = bongos_hosted::cache_words::answer_of(plan.as_ref(), &profile);
         Ok(json!({ "message": answer.to_string() }))
