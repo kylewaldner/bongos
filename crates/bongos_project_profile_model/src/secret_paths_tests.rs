@@ -93,3 +93,73 @@ fn an_unkeyed_cache_is_told_the_fix() {
         "a cache is not scrubbed; cache `{home}/.cargo/registry` and `{home}/.cargo/git` instead"
     ));
 }
+
+fn with_location(location: &str, paths: &str) -> Vec<String> {
+    errors_in(&format!(
+        "schema = 1\nname = \"x\"\n[locations.h]\npath = \"{location}\"\n\
+         [[cache]]\nname = \"a\"\npaths = [{paths}]\nkey_files = [\"k\"]"
+    ))
+}
+
+#[test]
+fn a_credential_folder_is_refused_under_any_home() {
+    refused("\"/home/kyle/.ssh\"", "{home}/.ssh");
+    refused("\"/root/.aws\"", "{home}/.aws");
+    refused("\"/home/kyle/.config/gh/hosts.yml\"", "{home}/.config/gh");
+    refused("\"/home/kyle/.SSH\"", "{home}/.ssh");
+    refused("\"/home/kyle/.config\"", "{home}/.config/gcloud");
+    refused("\"/home/kyle/.config/*\"", "{home}/.config/gcloud");
+    refused("\"/home/*/.ssh\"", "{home}/.ssh");
+    refused("\"{loc.x}/.ss?\"", "{home}/.ssh");
+    let found = with_location("/home/kyle", "\"{loc.h}/.ssh\"");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].contains("reaches the secrets path `{home}/.ssh`"));
+}
+
+#[test]
+fn the_root_and_home_folders_are_refused() {
+    refused("\"/\"", "{home}/.ssh");
+    refused("\"/home\"", "/home");
+    refused("\"/root\"", "/root");
+    refused("\"/Users\"", "/Users");
+    refused("\"/home/kyle\"", "/home/kyle");
+    refused("\"/home/kyle/*\"", "/home/kyle");
+    refused("\"/Users/kyle\"", "/Users/kyle");
+    assert!(cache("\"/home/x/.cache/sccache\", \"/home/x/.cargo/registry\"").is_empty());
+    assert!(with_location("/home/kyle", "\"{loc.h}/.cache/sccache\"").is_empty());
+}
+
+#[test]
+fn dot_dot_out_of_a_later_token_is_refused() {
+    refused("\"{home}/{repo}/../../.ssh\"", "{home}");
+    refused("\"{home}/{repo}/..\"", "{home}");
+    assert!(cache("\"{home}/.cache/{repo}/target/../sccache\"").is_empty());
+}
+
+#[test]
+fn a_glob_that_matches_a_secret_file_is_refused() {
+    refused("\"{loc.x}/.env*\"", ".env");
+    refused("\"{loc.x}/**/.env*\"", ".env");
+    refused("\"{loc.x}/.e?v\"", ".env");
+    refused("\"{loc.x}/[.]env\"", ".env");
+    refused("\"{loc.x}/id_*\"", "id_rsa*");
+    refused("\"{loc.x}/*.p[e]m\"", "*.pem");
+    refused("\"{loc.x}/*.[!a]12\"", "*.p12");
+    assert!(cache("\"{home}/.cache/sccache/*\", \"{loc.x}/target/**\"").is_empty());
+    assert!(cache("\"{loc.x}/target/*.rlib\", \"{loc.x}/[a-c]uild\"").is_empty());
+}
+
+#[test]
+fn secret_names_are_compared_without_case() {
+    refused("\"{loc.x}/.ENV\"", ".env");
+    refused("\"{loc.x}/deploy/Server.PEM\"", "*.pem");
+    refused("\"{loc.x}/ID_RSA\"", "id_rsa*");
+}
+
+#[test]
+fn a_secret_paths_entry_with_a_bad_token_is_an_error() {
+    let found = errors_in(
+        "schema = 1\nname = \"x\"\nsecret_paths = [\"{loc.nowhere}/vault\"]\n[[cache]]\nname = \"a\"\npaths = [\"{home}/.cache/x\"]\nkey_files = [\"k\"]",
+    );
+    assert_eq!(found, vec!["`{loc.nowhere}` names no location".to_string()]);
+}

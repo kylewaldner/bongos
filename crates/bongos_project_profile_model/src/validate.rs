@@ -368,6 +368,9 @@ impl Check<'_> {
                 self.token(&format!("secrets.{name}"), source, plain);
             }
         }
+        for (position, path) in profile.secret_paths.iter().enumerate() {
+            self.token(&format!("secret_paths.{position}"), path, plain);
+        }
         for (position, action) in profile.install.iter().enumerate() {
             let at = format!("install.{position}");
             for text in action.make_directory.iter().flatten() {
