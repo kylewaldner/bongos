@@ -13,7 +13,8 @@ use gpui::App;
 
 pub use actions::{
     ActionsClock, DUMP_FILE, OFF_MESSAGE, ONE_PROJECT_MESSAGE, PoolsToast, RELEASE_CHOICES,
-    action_types, dump_path, hook, init_palette, pool, queue, register, trigger,
+    action_types, dump_path, hook, init_palette, pool, queue, register, show_queue_item,
+    show_queue_item_from, trigger,
 };
 pub use lanes_sections::{FactsSection, register_sections, target_command};
 

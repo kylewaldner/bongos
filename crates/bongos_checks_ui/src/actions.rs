@@ -11,6 +11,7 @@
 //! process that holds it, through the registered forwarder; then nothing starts here.
 
 use std::any::TypeId;
+use std::rc::Rc;
 
 use anyhow::Result;
 use bongos_project_repo::{ProjectRepositorySettings, fresh_name};
@@ -25,6 +26,7 @@ use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
 
+use crate::flaky_view::{FlakyTestsView, HostFlakySource};
 use bongos_checks::TaskChecksSettings;
 use bongos_checks::command_logic::{
     NO_TASK_MESSAGE, Target, choose_target, report_message, write_dump,
@@ -64,6 +66,35 @@ pub mod task {
     );
 }
 
+/// The actions of the flaky tests list buffer.
+pub mod checks {
+    use gpui::actions;
+
+    actions!(
+        checks,
+        [
+            /// Opens or focuses the list of the flaky tests of the registry.
+            FlakyTests,
+            /// Opens the item of the flaky test at point in the queue view.
+            FlakyOpenItem,
+            /// Opens the evidence of the latest sighting of the flaky test at point.
+            FlakyEvidence,
+            /// Reads the flaky tests list again.
+            FlakyRefresh,
+        ]
+    );
+}
+
+/// Every action of the flaky tests list, for hiding them from the command palette.
+pub fn flaky_action_types() -> Vec<TypeId> {
+    vec![
+        TypeId::of::<checks::FlakyTests>(),
+        TypeId::of::<checks::FlakyOpenItem>(),
+        TypeId::of::<checks::FlakyEvidence>(),
+        TypeId::of::<checks::FlakyRefresh>(),
+    ]
+}
+
 /// Every action of task checks, for hiding them from the command palette.
 pub fn action_types() -> Vec<TypeId> {
     vec![
@@ -88,13 +119,23 @@ pub fn init_palette(cx: &mut App) {
 }
 
 fn sync_palette(cx: &mut App) {
-    let enabled = TaskChecksSettings::get_global(cx).enabled;
+    let settings = TaskChecksSettings::get_global(cx);
+    let (enabled, flaky) = (
+        settings.enabled,
+        settings.enabled && settings.flaky_registry,
+    );
     let types = action_types();
+    let flaky_types = flaky_action_types();
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if enabled {
             filter.show_action_types(&types);
         } else {
             filter.hide_action_types(&types);
+        }
+        if flaky {
+            filter.show_action_types(&flaky_types);
+        } else {
+            filter.hide_action_types(&flaky_types);
         }
     });
 }
@@ -604,8 +645,58 @@ fn edit_checks(
     .detach();
 }
 
+/// The toast the flaky tests commands show while `task_checks.flaky_registry` is false.
+pub(crate) const FLAKY_OFF_MESSAGE: &str =
+    "The flaky test registry is off (task_checks.flaky_registry)";
+
+/// Registers the handler of `A` on the flaky tests list: the off toast while either setting is
+/// false, else `act`.
+fn register_flaky<A: gpui::Action>(
+    workspace: &mut Workspace,
+    act: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
+) {
+    workspace.register_action(
+        move |workspace, _: &A, window: &mut Window, cx: &mut Context<Workspace>| {
+            let settings = TaskChecksSettings::get_global(cx);
+            if !settings.enabled {
+                show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            } else if !settings.flaky_registry {
+                show_toast(workspace, FLAKY_OFF_MESSAGE.to_string(), cx);
+            } else {
+                act(workspace, window, cx);
+            }
+        },
+    );
+}
+
+/// `checks: flaky tests`: opens or focuses the list.
+fn show_flaky_tests(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    crate::flaky_view::show_flaky_view(Rc::new(HostFlakySource), workspace, window, cx);
+}
+
+/// Hands a key of the list to its open view, when the list has one.
+fn on_flaky_view(
+    workspace: &mut Workspace,
+    cx: &mut Context<Workspace>,
+    act: fn(&mut FlakyTestsView, &mut Context<FlakyTestsView>),
+) {
+    if let Some(view) = crate::flaky_view::open_view(workspace, cx) {
+        view.update(cx, act);
+    }
+}
+
 /// Registers the handlers of the actions of task checks on `workspace`.
 pub fn register(workspace: &mut Workspace) {
+    register_flaky::<checks::FlakyTests>(workspace, show_flaky_tests);
+    register_flaky::<checks::FlakyOpenItem>(workspace, |workspace, _, cx| {
+        on_flaky_view(workspace, cx, FlakyTestsView::open_item)
+    });
+    register_flaky::<checks::FlakyEvidence>(workspace, |workspace, _, cx| {
+        on_flaky_view(workspace, cx, FlakyTestsView::show_evidence)
+    });
+    register_flaky::<checks::FlakyRefresh>(workspace, |workspace, _, cx| {
+        on_flaky_view(workspace, cx, FlakyTestsView::refresh)
+    });
     register_task_action::<task::RunChecks>(workspace, "Run checks of", run_checks);
     register_task_action::<task::RunChecksClean>(
         workspace,
