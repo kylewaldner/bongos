@@ -24,6 +24,7 @@ fn pr(number: u64) -> PrInfo {
         url: format!("https://github.com/acme/widgets/pull/{number}"),
         state: PrState::Open,
         head_branch: "topic".into(),
+        base_branch: String::new(),
         merge_commit: None,
     }
 }
@@ -81,7 +82,7 @@ fn pr_find_args_exact() {
             "--limit",
             "1",
             "--json",
-            "number,url,state,headRefName,mergeCommit"
+            "number,url,state,headRefName,baseRefName,mergeCommit"
         ])
     );
 }
@@ -97,7 +98,7 @@ fn pr_view_args_exact() {
             "--repo",
             "acme/widgets",
             "--json",
-            "number,url,state,headRefName,mergeCommit"
+            "number,url,state,headRefName,baseRefName,mergeCommit"
         ])
     );
 }

@@ -84,10 +84,13 @@ routes = [{ to = "publish" }]
 
 # Adopts the open pull request from the group branch, or opens one into the default branch; the
 # group's result becomes it. The group branch lives on the remote, so nothing is pushed.
+# `group_finish` marks this publish as the group's finish, after the guard: no other publish
+# publishes a branch-owning group.
 [nodes.publish]
 kind = "program"
 purpose = "Make sure the group branch has an open pull request into the default branch"
 use = "publish"
+with = { group_finish = true }
 output = { pr = { type = "text", outcome = "pr" } }
 routes = [{ to = "ci" }]
 
