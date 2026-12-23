@@ -1,0 +1,55 @@
+schema = 1
+name = "design group"
+description = "Plan a group's steps with an agent, create them under the group in one call, and give the design documents back to the group branch"
+start = "design"
+
+# A group run, the design of a branch-owning group with no steps yet: started on the group, in a
+# fresh tree cut from its group branch as the remote has it. The agent creates the group's steps
+# with the `create_children` tool (one call lands the steps and their edges as one change, under
+# this group only) and commits its design documents in this tree; `give_back` lands them on the
+# group branch, and is the run's merge node.
+
+[graph_edits]
+scope = "own-subtree"
+
+[inputs]
+group_branch = { type = "text", from = "task.group_branch.name" }
+goal = { type = "text", from = "task.goal" }
+
+[defaults]
+agent = "claude"
+model = "sonnet"
+permission_mode = "acceptEdits"
+allowed_tools = [
+  "Read",
+  "Edit",
+  "Write",
+  "Glob",
+  "Grep",
+  "Bash(git status:*)",
+  "Bash(git diff:*)",
+  "Bash(git log:*)",
+  "Bash(git add:*)",
+  "Bash(git commit:*)",
+]
+max_turns = 60
+max_cost_usd = 5.0
+max_minutes = 30
+retries = 1
+
+[nodes.design]
+kind = "agent"
+purpose = "Plan the group's steps and create them under the group"
+prompt = "design.md"
+output = { summary = { type = "text" } }
+routes = [{ to = "give_back" }]
+
+[nodes.give_back]
+kind = "program"
+purpose = "Land the design documents on the group branch"
+use = "group-give-back"
+output = { result = { type = "choice", values = ["given-back", "up-to-date"] }, commit = { type = "text", optional = true } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"

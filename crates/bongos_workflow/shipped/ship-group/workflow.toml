@@ -1,0 +1,150 @@
+schema = 1
+name = "ship group"
+description = "Bring a group's branch up to date, check every step landed in it, open one pull request into the default branch, wait for CI and fix it, ask before merging, and merge"
+start = "update"
+
+# A group run, the finish of a branch-owning group: started on the group, in a fresh tree cut from
+# its group branch as the remote has it. Its steps landed in the group branch one by one (directly
+# or through their own pull requests into it); this run ships them all at once. Every commit this
+# run makes reaches the group branch through `give_back`, which is also the run's merge node, so
+# the run never asks to merge into a task branch. What reaches the default branch passes `merge`,
+# behind its gate.
+
+[inputs]
+group_branch = { type = "text", from = "task.group_branch.name" }
+merge_method = { type = "text", from = "task.merge_method" }
+default_branch = { type = "text", from = "task.group_branch.default_branch", required = false }
+
+[defaults]
+agent = "claude"
+model = "sonnet"
+permission_mode = "acceptEdits"
+allowed_tools = [
+  "Read",
+  "Edit",
+  "Write",
+  "Glob",
+  "Grep",
+  "Bash(git status:*)",
+  "Bash(git diff:*)",
+  "Bash(git log:*)",
+  "Bash(git branch:*)",
+  "Bash(git merge:*)",
+  "Bash(git add:*)",
+  "Bash(git commit:*)",
+  "Bash(gh pr checks:*)",
+  "Bash(gh run view:*)",
+  "Bash(cargo test:*)",
+  "Bash(gradle test:*)",
+  "Bash(npm test:*)",
+  "Bash(make test:*)",
+]
+max_turns = 40
+max_cost_usd = 5.0
+max_minutes = 30
+retries = 2
+
+# The default branch merged into the group branch first, so CI runs on what will merge.
+[nodes.update]
+kind = "program"
+purpose = "Merge the default branch into the group branch on the remote"
+use = "group-update"
+output = { result = { type = "choice", values = ["up-to-date", "merged", "conflict", "halted"] }, oid = { type = "text", optional = true }, files = { type = "list", of = "path", optional = true }, message = { type = "text", optional = true } }
+routes = [
+  { when = { result = "conflict" }, to = "resolve" },
+  { when = { result = "halted" }, to = "contended" },
+  { default = true, to = "give_back" },
+]
+
+[nodes.resolve]
+kind = "agent"
+purpose = "Merge the default branch into this tree and resolve the conflicts"
+prompt = "resolve.md"
+output = { summary = { type = "text" } }
+routes = [{ to = "give_back" }]
+
+# Lands this run's commits (a resolution, a CI fix) on the group branch; nothing to land is not a
+# failure. It writes no result for the group.
+[nodes.give_back]
+kind = "program"
+purpose = "Land this run's branch on the group branch"
+use = "group-give-back"
+output = { result = { type = "choice", values = ["given-back", "up-to-date"] }, commit = { type = "text", optional = true } }
+routes = [{ to = "guard" }]
+
+# Reads the group's steps fresh and fetches the group branch: every step cancelled or landed in
+# it, or the run fails here and nothing is published.
+[nodes.guard]
+kind = "program"
+purpose = "Check that every step of the group landed in the group branch"
+use = "group-finish-guard"
+retries = 0
+output = { result = { type = "choice", values = ["passed"] }, head = { type = "text" } }
+routes = [{ to = "publish" }]
+
+# Adopts the open pull request from the group branch, or opens one into the default branch; the
+# group's result becomes it. The group branch lives on the remote, so nothing is pushed.
+[nodes.publish]
+kind = "program"
+purpose = "Make sure the group branch has an open pull request into the default branch"
+use = "publish"
+output = { pr = { type = "text", outcome = "pr" } }
+routes = [{ to = "ci" }]
+
+# `waiting` never routes: while the script reports it the node sleeps and checks again with no
+# agent running, and the run gives up after workflows.wait_give_up_days.
+[nodes.ci]
+kind = "program"
+purpose = "Wait for CI and report green, red or waiting"
+script = "check_ci.py"
+language = "python"
+with = { pr = "{{nodes.publish.pr}}" }
+permissions = { commands = ["gh"], network = ["@remote"], mcp = [] }
+polls = { value = "waiting" }
+output = { result = { type = "choice", values = ["green", "red", "waiting"] } }
+routes = [
+  { when = { result = "green" }, to = "merge" },
+  { when = { result = "red" }, to = "fix", max_passes = 5, on_bound = "red_ci" },
+  { when = { result = "waiting" }, to = "waiting" },
+]
+
+[nodes.fix]
+kind = "agent"
+purpose = "Fix the failing CI checks"
+prompt = "fix.md"
+output = { summary = { type = "text" } }
+routes = [{ to = "give_back", max_passes = 6, on_bound = "red_ci" }]
+
+# Ship PR's merge, behind the same gate: the group reaches the default branch only once asked.
+[nodes.merge]
+kind = "program"
+purpose = "Merge the pull request"
+script = "merge_pr.py"
+language = "python"
+gate = { when = "before", question = "CI is green. Merge this pull request?" }
+permissions = { commands = ["gh"], network = ["@remote"], mcp = [] }
+with = { pr = "{{nodes.publish.pr}}", method = "{{inputs.merge_method}}" }
+output = { result = { type = "choice", values = ["merged", "blocked"] }, merged = { type = "text", optional = true, outcome = "merged_pr" } }
+routes = [
+  { when = { result = "merged" }, to = "done" },
+  { when = { result = "blocked" }, to = "blocked" },
+]
+
+[ends.done]
+kind = "success"
+
+[ends.contended]
+kind = "failure"
+reason = "other writes kept moving the group branch, so the update lost more races than it tolerates"
+
+[ends.red_ci]
+kind = "failure"
+reason = "CI is still red after five fix passes"
+
+[ends.blocked]
+kind = "failure"
+reason = "the pull request could not be merged"
+
+[ends.waiting]
+kind = "failure"
+reason = "gave up waiting"

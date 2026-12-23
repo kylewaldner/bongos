@@ -531,3 +531,54 @@ fn the_poll_carries_the_merge_commit_of_a_merged_pull_request() {
     let verdicts = poll(&watched(&tree), forge.as_ref(), &CallOptions::default());
     assert_eq!(verdicts[0].merge_commit, None);
 }
+
+/// A tree whose branch group `g` (holding the landed leaf `a`) has its finish's pull request
+/// `PR_ONE` open as its result, and task `b` waits for `g` to merge.
+fn finished_group_tree() -> WorkTree {
+    let mut a = pr_ship("a");
+    file_mut(&mut a).status = bongos_work_model::Status::Done;
+    let mut g = bongos_work_model::fixtures::group("g", vec![a]);
+    file_mut(&mut g).group_branch = Some(Box::new(bongos_work_model::GroupBranch {
+        name: "topic/x".to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Extra::new(),
+    }));
+    file_mut(&mut g).result = Some(result(PR_ONE, ResultState::Open));
+    tree(vec![g, after(pr_ship("b"), "g", UnblockPoint::Merged)])
+}
+
+#[test]
+fn the_merge_of_a_groups_pull_request_makes_the_group_done_and_its_edge_reached() {
+    use bongos_work_model::derive::{State, state};
+    let mut tree = finished_group_tree();
+    assert!(
+        watched(&tree).iter().any(|pr| pr.url == PR_ONE),
+        "the group's pull request is watched"
+    );
+    assert_eq!(state(find(&tree, "g"), &tree), State::InProgress);
+    assert!(blocked(find(&tree, "b"), &tree), "b waits for the group");
+    let forge = FakeForge::new();
+    forge.push_pr_view(Ok(info(1, PrState::Merged)));
+
+    watch_once(&mut tree, &forge);
+
+    assert_eq!(state_of(&tree, "g"), Some(ResultState::Merged));
+    let written = find(&tree, "g")
+        .file
+        .as_ref()
+        .unwrap()
+        .result
+        .clone()
+        .unwrap();
+    assert_eq!(written.landed(), None, "a group lands nowhere");
+    assert_eq!(state(find(&tree, "g"), &tree), State::Done);
+    assert!(
+        !blocked(find(&tree, "b"), &tree),
+        "b is ready once the group merged"
+    );
+}
