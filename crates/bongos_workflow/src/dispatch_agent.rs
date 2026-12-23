@@ -206,6 +206,9 @@ impl NodeKind for AgentNodes {
             task_id: binding.task_id.clone(),
             task_dir: binding.task_dir.clone(),
             mcp_scope: node.definition.mcp_scope,
+            own_subtree_edits: node.definition.graph_edits.as_ref().is_some_and(|decl| {
+                decl.scope.value == bongos_workflow_model::definition::Scope::OwnSubtree
+            }),
             session,
             usage_limit_patterns: inputs.usage_limit_patterns.clone(),
             confinement,

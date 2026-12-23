@@ -35,6 +35,8 @@ pub struct NodeLaunchInfo {
     pub mcp_scope: PathBuf,
     /// The workflow's `mcp_scope`: how far the node's tools reach.
     pub scope: bongos_workflow_model::McpScope,
+    /// The workflow declares graph edits of scope `own-subtree`.
+    pub own_subtree_edits: bool,
     /// The try's record directory, where the configuration file is written. It is never one of a
     /// confined node's writable roots.
     pub try_dir: PathBuf,

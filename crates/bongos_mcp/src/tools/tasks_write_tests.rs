@@ -119,6 +119,7 @@ pub(super) fn step(task: &str) -> SessionIdentity {
             node: "n1".into(),
             workflow: "w".into(),
             scope: Scope::Task,
+            own_subtree_edits: false,
         },
         Some(task),
     )

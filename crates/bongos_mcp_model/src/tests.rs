@@ -12,7 +12,7 @@ fn tool(name: &str) -> &'static ToolSpec {
 #[test]
 fn inputs_reject_unknown_and_mistyped_fields() {
     // (tool, a field of its input, a valid object for it)
-    let table: [(&str, Option<&str>); 11] = [
+    let table: [(&str, Option<&str>); 12] = [
         ("get_context", None),
         ("list_tasks", Some("blocked")),
         ("create_task", Some("title")),
@@ -24,6 +24,7 @@ fn inputs_reject_unknown_and_mistyped_fields() {
         ("annotate_diagram_node", Some("text")),
         ("report_outcome", Some("kind")),
         ("propose_tasks", Some("why")),
+        ("create_children", Some("group")),
     ];
     for (name, field) in table {
         let spec = tool(name);
@@ -34,6 +35,7 @@ fn inputs_reject_unknown_and_mistyped_fields() {
             "annotate_diagram_node" => json!({ "diagram": "d", "node": "n", "text": "x" }),
             "report_outcome" => json!({ "kind": "none" }),
             "propose_tasks" => json!({ "root": { "label": "a", "goal": "g" } }),
+            "create_children" => json!({ "children": [{ "ref": "a", "goal": "g" }] }),
             _ => json!({}),
         };
         assert_eq!(spec.validate_input(arguments.clone()), Ok(()), "{name}");
@@ -56,12 +58,12 @@ fn inputs_reject_unknown_and_mistyped_fields() {
 }
 
 #[test]
-fn tools_are_eleven_with_unique_names() {
-    assert_eq!(TOOLS.len(), 11);
+fn tools_are_twelve_with_unique_names() {
+    assert_eq!(TOOLS.len(), 12);
     let mut names: Vec<_> = TOOLS.iter().map(|tool| tool.name).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 11);
+    assert_eq!(names.len(), 12);
 }
 
 #[test]
@@ -69,6 +71,8 @@ fn only_report_outcome_is_for_steps() {
     for tool in &TOOLS {
         let expected = if tool.name == "report_outcome" {
             Callers::Step
+        } else if tool.name == "create_children" {
+            Callers::GroupStep
         } else {
             Callers::Any
         };
@@ -85,6 +89,7 @@ fn write_flags_match_the_catalog() {
         "annotate_diagram_node",
         "report_outcome",
         "propose_tasks",
+        "create_children",
     ];
     for tool in &TOOLS {
         assert_eq!(tool.write, writes.contains(&tool.name), "{}", tool.name);
@@ -111,6 +116,7 @@ fn step(scope: Scope) -> SessionIdentity {
             node: "node-1".into(),
             workflow: "wf".into(),
             scope,
+            own_subtree_edits: false,
         },
         project: Some("proj-a".into()),
         task: Some("task-1".into()),
@@ -336,7 +342,8 @@ fn initialize_ping_and_tools_list_answer() {
     let list = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }).to_string();
     let reply = reply_of(dispatch(&list, &chat(), &READY));
     let listed = reply["result"]["tools"].as_array().expect("a tool list");
-    assert_eq!(listed.len(), TOOLS.len());
+    // A chat is not offered the group tool.
+    assert_eq!(listed.len(), TOOLS.len() - 1);
     for (entry, tool) in listed.iter().zip(&TOOLS) {
         assert_eq!(entry["name"], json!(tool.name));
         assert_eq!(entry["description"], json!(tool.description));
@@ -421,7 +428,7 @@ fn propose_tasks_is_a_write_tool_for_any_caller_and_the_last_of_the_catalog() {
     assert_eq!(PROPOSE_TASKS.name, "propose_tasks");
     assert!(PROPOSE_TASKS.write);
     assert_eq!(PROPOSE_TASKS.callers, Callers::Any);
-    assert_eq!(TOOLS.len(), 11);
+    assert_eq!(TOOLS.len(), 12);
     assert_eq!(TOOLS[10].name, PROPOSE_TASKS.name);
 }
 
@@ -477,4 +484,69 @@ fn dispatch_routes_propose_tasks_to_its_handler_for_chats_and_steps() {
     let bad = call_line(10, "propose_tasks", json!({ "root": { "label": "a" } }));
     let text = tool_error_text(dispatch(&bad, &chat(), &READY));
     assert!(text.contains("root") && text.contains("`goal`"), "{text}");
+}
+
+fn group_step(own_subtree_edits: bool) -> SessionIdentity {
+    let mut identity = step(Scope::Task);
+    if let SessionKind::Step {
+        own_subtree_edits: offered,
+        ..
+    } = &mut identity.kind
+    {
+        *offered = own_subtree_edits;
+    }
+    identity
+}
+
+fn listed(identity: &SessionIdentity) -> Vec<String> {
+    let line = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string();
+    reply_of(dispatch(&line, identity, &READY))["result"]["tools"]
+        .as_array()
+        .expect("a tool list")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a name").to_string())
+        .collect()
+}
+
+#[test]
+fn create_children_is_offered_only_to_a_step_declaring_own_subtree_edits() {
+    assert!(listed(&group_step(true)).contains(&"create_children".to_string()));
+    for identity in [group_step(false), chat()] {
+        assert!(!listed(&identity).contains(&"create_children".to_string()));
+        let line = call_line(4, "create_children", json!({ "children": [] }));
+        let text = tool_error_text(dispatch(&line, &identity, &READY));
+        assert!(text.contains("own-subtree"), "{text}");
+    }
+    let line = call_line(4, "create_children", json!({ "children": [] }));
+    assert!(matches!(
+        dispatch(&line, &group_step(true), &READY),
+        Dispatch::Call { tool, .. } if tool.name == "create_children"
+    ));
+}
+
+#[test]
+fn create_children_input_parses_every_child_field_and_rejects_unknown_ones() {
+    let spec = tool("create_children");
+    let full = json!({
+        "group": "t-1",
+        "children": [{
+            "ref": "a", "goal": "g", "body": "b", "plans": ["p.md"], "work_kind": "feature",
+            "areas": ["ui"], "size": 3, "todos": [{ "name": "implement", "workflow": "ship" }],
+        }],
+        "edges": [{ "from": "a", "to": "b", "unblock": "implemented" }],
+    });
+    assert_eq!(spec.validate_input(full.clone()), Ok(()));
+    let schema = spec.input_schema().to_string();
+    assert!(
+        schema.contains("\"ref\"") && schema.contains("unblock"),
+        "{schema}"
+    );
+
+    let mut bad = full.clone();
+    bad["children"][0]["colour"] = json!("red");
+    assert!(spec.validate_input(bad).unwrap_err().contains("colour"));
+    let mut bad = full;
+    bad["edges"][0]["unblock"] = json!("whenever");
+    assert!(spec.validate_input(bad).unwrap_err().contains("unblock"));
+    assert!(spec.validate_input(json!({ "edges": [] })).is_err());
 }

@@ -5,6 +5,7 @@
 //! [`all`] or [`writes`].
 
 mod chats;
+mod children;
 mod diagrams;
 mod notes;
 mod outcome;
@@ -25,6 +26,7 @@ use gpui::{AppContext as _, Entity, Task};
 use serde_json::Value;
 
 pub use chats::ChatLiveness;
+pub use children::{ChildrenRun, ChildrenRunSource};
 pub use diagrams::{DiagramSource, DiagramSourceGlobal, NO_DIAGRAMS_TEXT};
 pub use outcome::OutcomeReporter;
 pub use proposals::{ProposalSink, ProposalSinkGlobal};
@@ -141,6 +143,10 @@ pub fn writes() -> Vec<WriteToolHandler> {
             name: "propose_tasks",
             run: proposals::propose_tasks,
         },
+        WriteToolHandler {
+            name: "create_children",
+            run: children::create_children,
+        },
     ]
 }
 
@@ -187,6 +193,8 @@ pub struct ToolHost {
     liveness: Option<Arc<dyn ChatLiveness>>,
     /// Where `report_outcome` records a report; the app's workflow engine when unset.
     reporter: Option<std::rc::Rc<dyn OutcomeReporter>>,
+    /// Where `create_children` reads the facts of a run; the workflow engine's live runs when unset.
+    children_runs: Option<std::rc::Rc<dyn ChildrenRunSource>>,
 }
 
 impl ToolHost {
@@ -198,6 +206,7 @@ impl ToolHost {
             batch_hook: None,
             liveness: None,
             reporter: None,
+            children_runs: None,
         }
     }
 
@@ -209,6 +218,15 @@ impl ToolHost {
     /// Sets where `report_outcome` records reports, instead of the app's workflow engine.
     pub fn set_outcome_reporter(&mut self, reporter: Option<std::rc::Rc<dyn OutcomeReporter>>) {
         self.reporter = reporter;
+    }
+
+    /// Sets where `create_children` reads the facts of a run, instead of the workflow engine.
+    pub fn set_children_run_source(&mut self, source: Option<std::rc::Rc<dyn ChildrenRunSource>>) {
+        self.children_runs = source;
+    }
+
+    pub(crate) fn children_run_source(&self) -> Option<std::rc::Rc<dyn ChildrenRunSource>> {
+        self.children_runs.clone()
     }
 
     pub(crate) fn outcome_reporter(&self) -> Option<std::rc::Rc<dyn OutcomeReporter>> {
@@ -336,6 +354,8 @@ fn timestamp(millis: i64) -> Timestamp {
         .unwrap_or_else(|_| bongos_work_model::now())
 }
 
+#[cfg(all(test, unix))]
+mod children_tests;
 #[cfg(all(test, unix))]
 mod notes_tests;
 #[cfg(all(test, unix))]

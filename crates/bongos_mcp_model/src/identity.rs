@@ -22,6 +22,10 @@ pub enum SessionKind {
         workflow: String,
         #[serde(default)]
         scope: Scope,
+        /// The step's workflow declares graph edits of scope `own-subtree`: the node may be
+        /// offered `create_children`.
+        #[serde(default)]
+        own_subtree_edits: bool,
     },
     Manual,
 }
