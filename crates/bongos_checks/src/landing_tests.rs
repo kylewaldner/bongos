@@ -684,3 +684,98 @@ fn landing_with_the_feature_off_the_loosening_hook_has_no_opinion() {
         ApprovalOpinion::NoOpinion
     );
 }
+
+fn group_decl(name: &str) -> bongos_checks_model::CheckDecl {
+    let mut entry = toml::Table::new();
+    entry.insert("name".to_string(), toml::Value::String(name.to_string()));
+    entry.insert("run".to_string(), toml::Value::String("true".to_string()));
+    let mut table = toml::Table::new();
+    table.insert(
+        "check".to_string(),
+        toml::Value::Array(vec![toml::Value::Table(entry)]),
+    );
+    bongos_checks_model::decl::parse(
+        bongos_project_repo_model::layout::PROJECT_FILE,
+        &toml::Value::Table(table),
+    )
+    .check
+    .remove(0)
+}
+
+/// Group landing checks whose engine answers each job in order from `answers`; also returns the
+/// names of the checks the engine was asked to run.
+fn group_checks(
+    names: &[&str],
+    answers: Vec<CheckOutcome>,
+) -> (
+    crate::landing::GroupLandingChecks,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let (sender, receiver) = smol::channel::unbounded::<LandingJob>();
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        let mut answers = answers.into_iter();
+        while let Ok(job) = block_on(receiver.recv()) {
+            seen.lock().unwrap().push(job.decl.name.clone());
+            job.reply
+                .send(answers.next().unwrap_or(CheckOutcome::Pass))
+                .ok();
+        }
+    });
+    let checks = crate::landing::GroupLandingChecks::with_jobs(
+        Some(sender),
+        names.iter().map(|name| group_decl(name)).collect(),
+        "master".to_string(),
+        "project".to_string(),
+        std::sync::Arc::new(|_| Ok("tree-id".to_string())),
+    );
+    (checks, asked)
+}
+
+#[test]
+fn group_landing_a_failing_check_stops_the_landing_and_skips_later_checks() {
+    use bongos_work::group_landing::LandingChecksRun as _;
+    let (checks, asked) = group_checks(&["lint", "test"], vec![CheckOutcome::fail("bad tree")]);
+    let result = block_on(checks.run(Path::new("/merged")));
+    assert_eq!(result, Err("lint: bad tree".to_string()));
+    assert_eq!(*asked.lock().unwrap(), vec!["lint".to_string()]);
+}
+
+#[test]
+fn group_landing_passing_checks_let_the_landing_proceed() {
+    use bongos_work::group_landing::LandingChecksRun as _;
+    let (checks, asked) = group_checks(&["lint", "test"], vec![]);
+    assert_eq!(block_on(checks.run(Path::new("/merged"))), Ok(()));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec!["lint".to_string(), "test".to_string()]
+    );
+}
+
+#[test]
+fn group_landing_a_check_with_no_verdict_stops_the_landing() {
+    use bongos_work::group_landing::LandingChecksRun as _;
+    let (checks, _) = group_checks(&["lint"], vec![CheckOutcome::no_verdict(MOVING_TO_HOST)]);
+    let result = block_on(checks.run(Path::new("/merged")));
+    assert_eq!(
+        result,
+        Err(format!("lint: no verdict: {MOVING_TO_HOST}"))
+    );
+}
+
+#[test]
+fn group_landing_with_the_engine_off_stops_the_landing() {
+    use bongos_work::group_landing::LandingChecksRun as _;
+    let checks = crate::landing::GroupLandingChecks::with_jobs(
+        None,
+        vec![group_decl("lint")],
+        "master".to_string(),
+        "project".to_string(),
+        std::sync::Arc::new(|_| Ok("tree-id".to_string())),
+    );
+    assert_eq!(
+        block_on(checks.run(Path::new("/merged"))),
+        Err(CHECKS_OFF.to_string())
+    );
+}

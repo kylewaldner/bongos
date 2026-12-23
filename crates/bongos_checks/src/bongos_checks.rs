@@ -71,8 +71,8 @@ pub use host::{
     ChecksReply, checks_access,
 };
 pub use landing::{
-    CHECKS_LOOSENING, CHECKS_OFF, ChecksLoosening, LANDING_KIND, LandingJob, MOVING_TO_HOST,
-    NO_PROJECT_ID, TaskCheckLanding, parse_landing_check,
+    CHECKS_LOOSENING, CHECKS_OFF, ChecksLoosening, GroupLandingChecks, LANDING_KIND, LandingJob,
+    MOVING_TO_HOST, NO_PROJECT_ID, TaskCheckLanding, TreeIdOf, parse_landing_check,
 };
 pub use live::{HoldRow, LiveRow, clear_live, hold_key, live_rows, part_key};
 pub use output::{OutputSummary, cut_marker};

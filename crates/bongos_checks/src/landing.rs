@@ -205,6 +205,97 @@ pub(crate) fn send_job(
     .boxed()
 }
 
+/// Resolves the tree id of a work tree: what a landing check's record is stored under.
+pub type TreeIdOf = Arc<dyn Fn(&Path) -> Result<String, String> + Send + Sync>;
+
+/// The landing checks of a group branch's leaf, run through the checks engine on the merged tree
+/// of a landing in a bare directory. Each check goes to the engine as a [`LandingJob`], as an
+/// ordinary landing's `check` kind sends it, so the main-thread engine runs it with master's copy
+/// of the scripts. A failure, and an answer that is no verdict, both stop the landing: a check
+/// that could not run cannot vouch for the tree.
+pub struct GroupLandingChecks {
+    jobs: Option<smol::channel::Sender<LandingJob>>,
+    decls: Vec<CheckDecl>,
+    master: String,
+    project_id: String,
+    tree_of: TreeIdOf,
+}
+
+impl GroupLandingChecks {
+    /// Checks `decls`, read from master commit `master` of project `project_id`, through the
+    /// engine `register` set up (none while the feature is off).
+    pub fn new(
+        decls: Vec<CheckDecl>,
+        master: String,
+        project_id: String,
+        tree_of: TreeIdOf,
+    ) -> Self {
+        let jobs = LANDING_JOBS
+            .get()
+            .filter(|_| ENABLED.load(Ordering::SeqCst))
+            .cloned();
+        Self::with_jobs(jobs, decls, master, project_id, tree_of)
+    }
+
+    pub(crate) fn with_jobs(
+        jobs: Option<smol::channel::Sender<LandingJob>>,
+        decls: Vec<CheckDecl>,
+        master: String,
+        project_id: String,
+        tree_of: TreeIdOf,
+    ) -> Self {
+        Self {
+            jobs,
+            decls,
+            master,
+            project_id,
+            tree_of,
+        }
+    }
+}
+
+impl bongos_work::group_landing::LandingChecksRun for GroupLandingChecks {
+    fn run<'a>(&'a self, tree: &'a Path) -> BoxFuture<'a, Result<(), String>> {
+        async move {
+            if self.decls.is_empty() {
+                return Ok(());
+            }
+            let Some(jobs) = self.jobs.as_ref() else {
+                return Err(CHECKS_OFF.to_string());
+            };
+            let tree_id = (self.tree_of)(tree)?;
+            for decl in &self.decls {
+                let (reply, answer) = oneshot::channel();
+                let job = LandingJob {
+                    decl: decl.clone(),
+                    master: self.master.clone(),
+                    tree: tree_id.clone(),
+                    root: tree.to_path_buf(),
+                    project_id: self.project_id.clone(),
+                    reply,
+                };
+                if jobs.try_send(job).is_err() {
+                    return Err("the checks engine is not running".to_string());
+                }
+                let outcome = answer
+                    .await
+                    .unwrap_or_else(|_| CheckOutcome::no_verdict("the checks engine stopped"));
+                match outcome {
+                    CheckOutcome::Pass => {}
+                    CheckOutcome::Fail { message, .. } => {
+                        return Err(format!("{}: {message}", decl.name));
+                    }
+                    CheckOutcome::NoVerdict { reason, .. } => {
+                        return Err(format!("{}: no verdict: {reason}", decl.name));
+                    }
+                }
+            }
+            Ok(())
+        }
+        .boxed()
+    }
+}
+
 /// A landing check the engine runs now.
 pub(crate) struct LandingRun {
     pub(crate) stop: StopHandle,
