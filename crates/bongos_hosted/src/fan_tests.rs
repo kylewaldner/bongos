@@ -272,6 +272,13 @@ fn spec(items: Vec<Value>) -> FanSpec {
         },
         local_branch: Box::new(|index| format!("fan/tests/{index}")),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     }
 }
 
@@ -298,6 +305,7 @@ fn finished(id: &str, index: u32) -> FanResult {
         cost_usd: 0.25,
         elapsed_ms: 1200 + u64::from(index),
         failure: None,
+        evidence: None,
     }
 }
 

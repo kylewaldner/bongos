@@ -1313,6 +1313,13 @@ fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     };
     let key = request_record(&request.id());
     let body = request.to_toml_string();
@@ -1374,6 +1381,13 @@ fn two_dispatched_fan_request() -> bongos_hosted_model::fan::FanRequest {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     }
 }
 

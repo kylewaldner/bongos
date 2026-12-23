@@ -355,6 +355,13 @@ impl<'a> Driver<'a> {
             driver: spec.driver,
             rounds: Vec::new(),
             started_by: spec.started_by,
+            nodes: Vec::new(),
+            task: None,
+            results: BTreeMap::new(),
+            branch: String::new(),
+            run_branch: String::new(),
+            base_branch: String::new(),
+            frozen: BTreeMap::new(),
         };
         let id = new.id();
         if let Err(error) = self.git.push_create(&head_ref(&id), &new.head) {
