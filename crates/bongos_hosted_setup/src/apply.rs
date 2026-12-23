@@ -65,7 +65,7 @@ pub const NO_LINE: &str = "Refused: no proof of a person (no signed proof line o
 
 /// Whether this process's agents are confined. Chat agents are never confined, so neither is
 /// this child; it is no input, so no caller can say otherwise.
-const AGENTS_CONFINED: bool = false;
+pub(crate) const AGENTS_CONFINED: bool = false;
 
 /// Makes the git writes for the proposal being applied.
 pub type WritesFor<'a> = &'a dyn Fn(&Proposal) -> Box<dyn Writes>;
@@ -106,7 +106,7 @@ pub struct ApplyOutput {
 }
 
 impl ApplyOutput {
-    fn refused(scrub: &Scrub, text: &str) -> Self {
+    pub(crate) fn refused(scrub: &Scrub, text: &str) -> Self {
         Self {
             stdout: Vec::new(),
             stderr: vec![scrub.text(text)],
@@ -140,7 +140,7 @@ impl ApplyOutput {
     }
 }
 
-fn mode_line(mode: ProofMode, approver: &str) -> String {
+pub(crate) fn mode_line(mode: ProofMode, approver: &str) -> String {
     let acquired = match mode {
         ProofMode::Verified => AcquiredMode::Verified,
         ProofMode::Paired => AcquiredMode::Paired,
@@ -311,7 +311,7 @@ pub fn approval_policy_of(project_text: Option<&str>) -> ApprovalPolicy {
         .unwrap_or_else(ApprovalPolicy::strict)
 }
 
-async fn approval_policy_at(repo: &ProjectRepo, commit: &str) -> ApprovalPolicy {
+pub(crate) async fn approval_policy_at(repo: &ProjectRepo, commit: &str) -> ApprovalPolicy {
     if commit.is_empty() {
         return ApprovalPolicy::strict();
     }
@@ -325,7 +325,7 @@ async fn approval_policy_at(repo: &ProjectRepo, commit: &str) -> ApprovalPolicy 
 }
 
 /// The first line of standard input; `None` when there is none.
-fn read_proof_line() -> Option<String> {
+pub(crate) fn read_proof_line() -> Option<String> {
     let mut line = String::new();
     match std::io::stdin().lock().read_line(&mut line) {
         Ok(0) | Err(_) => None,

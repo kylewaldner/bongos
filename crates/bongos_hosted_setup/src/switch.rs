@@ -263,6 +263,28 @@ pub fn report_text(lines: &[String]) -> String {
     text
 }
 
+/// The records of the shared state the switch reads: `hosted/verify`, fresh.
+pub async fn read_verify_records(repo: &ProjectRepo) -> Result<Records, String> {
+    let key = RecordKey::Hosted(VERIFY_RECORD.to_string());
+    let fresh = repo
+        .read_fresh(std::slice::from_ref(&key))
+        .await
+        .map_err(|error| format!("reading the verify record: {error:#}"))?;
+    Ok(fresh
+        .records
+        .into_iter()
+        .map(|(key, record)| {
+            (
+                key,
+                Stored {
+                    version: record.version,
+                    body: record.body,
+                },
+            )
+        })
+        .collect())
+}
+
 /// What the window reads before it asks anything.
 pub struct SwitchContext {
     pub text: String,
@@ -295,22 +317,8 @@ pub fn read_context(
         .text;
     let settings = HostedSettings::parse(&text)
         .map_err(|_| format!("{SETTINGS_PATH} does not parse; fix it first\n"))?;
-    let key = RecordKey::Hosted(VERIFY_RECORD.to_string());
-    let fresh = smol::block_on(repo.read_fresh(std::slice::from_ref(&key)))
-        .map_err(|error| format!("reading the verify record: {error:#}\n"))?;
-    let records: Records = fresh
-        .records
-        .into_iter()
-        .map(|(key, record)| {
-            (
-                key,
-                Stored {
-                    version: record.version,
-                    body: record.body,
-                },
-            )
-        })
-        .collect();
+    let records =
+        smol::block_on(read_verify_records(repo)).map_err(|error| format!("{error}\n"))?;
     let host_branch = forge
         .repo_view(&call, &proposal.host)
         .map_err(|error| format!("reading the default branch of {}: {error}\n", proposal.host))?
