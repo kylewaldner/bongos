@@ -504,8 +504,16 @@ fn requirements_exit_one_with_the_report_when_one_is_missing() {
     let refusal = requirements_of(private_host_loaded(), &forge, &[]).unwrap_err();
     assert_eq!(refusal.code, 1);
     assert!(refusal.report);
-    assert!(refusal.message.contains("fail: missing"), "{}", refusal.message);
-    assert!(refusal.message.contains("Check by hand"), "{}", refusal.message);
+    assert!(
+        refusal.message.contains("fail: missing"),
+        "{}",
+        refusal.message
+    );
+    assert!(
+        refusal.message.contains("Check by hand"),
+        "{}",
+        refusal.message
+    );
 }
 
 #[test]
