@@ -16,7 +16,7 @@
 //! killed the model; a kind that fails to kill, or that no open window can kill in, keeps its
 //! entry, hidden, and the error is echoed. A view that fails to close is echoed too.
 //!
-//! While `buffers.enabled` is off, `buffer: kill buffer` closes the active item, as
+//! When the active item is not a buffer of the registry, `buffer: kill buffer` closes it, as
 //! `pane::CloseActiveItem`.
 
 use std::rc::Rc;
@@ -61,13 +61,12 @@ pub(crate) fn register(workspace: &mut Workspace) {
     });
 }
 
-/// Kills the buffer of the active item. While `buffers.enabled` is off, or when the active item
-/// is not a buffer of the registry, closes the active item instead.
+/// Kills the buffer of the active item. When the active item is not a buffer of the registry,
+/// closes it instead.
 fn kill_active(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     let id = workspace
         .active_item(cx)
-        .and_then(|item| live::id_for_item(item.as_ref(), cx))
-        .filter(|_| live::enabled(cx));
+        .and_then(|item| live::id_for_item(item.as_ref(), cx));
     match id {
         Some(id) => {
             let this = cx.entity();

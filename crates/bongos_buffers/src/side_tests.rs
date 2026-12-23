@@ -8,9 +8,8 @@ use bongos_buffers_core::{
 };
 use bongos_buffers_model::{BufferId, ModeName};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Axis, BorrowAppContext as _, Context, Entity,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Render, Styled as _,
-    TestAppContext, Window,
+    AnyWindowHandle, App, AppContext as _, Axis, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, Render, Styled as _, TestAppContext, Window,
 };
 use project::{FakeFs, Project};
 use settings::SettingsStore;
@@ -58,13 +57,6 @@ fn init_test(cx: &mut TestAppContext, side: Side, size: SurfaceSize) {
             },
             cx,
         );
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
-            });
-        });
     });
     cx.run_until_parked();
 }

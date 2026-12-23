@@ -6,9 +6,8 @@
 //! once. Closing a window while another stays open keeps its buffers: they stay listed, and one
 //! with unsaved changes gets a hidden view in an open window so the quit can still ask about it.
 //!
-//! The hook stays installed while `buffers.enabled` is off: turning the setting off keeps the
-//! buffers registered before, and one hidden with unsaved changes must still be asked about. With
-//! no such buffer it lists nothing, and quitting or closing asks what it asks without the hook.
+//! With no such buffer the hook lists nothing, and quitting or closing asks what it asks without
+//! the hook.
 //!
 //! Hiding never saves. Closing a tab of a listed buffer drops the tab with no save, even when the
 //! close asked to save first: the hide hook runs inside the pane's update and must not touch the

@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::{Result, anyhow};
-use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
+use bongos_buffers_core::live::{self, BufferKind};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use bongos_minibuffer::ReadKeyView;
 use gpui::{
@@ -16,7 +16,6 @@ use gpui::{
     WindowHandle,
 };
 use project::Project;
-use settings::SettingsStore;
 use workspace::{
     AppState, MinibufferRouting, MultiWorkspace, Pane, SplitDirection, Workspace,
     item::{Item, ItemHandle, SaveOptions},
@@ -165,9 +164,8 @@ fn live_state(name: &'static str, reason: &'static str) -> Rc<State> {
     Rc::new(state)
 }
 
-/// Installs everything the kill needs, with `buffers.enabled` as given, and collects the
-/// messages of the echo area.
-fn init_test(cx: &mut TestAppContext, enabled: bool) -> (Arc<AppState>, Rc<RefCell<Vec<String>>>) {
+/// Installs everything the kill needs and collects the messages of the echo area.
+fn init_test(cx: &mut TestAppContext) -> (Arc<AppState>, Rc<RefCell<Vec<String>>>) {
     let params = cx.update(|cx| {
         let params = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -179,13 +177,6 @@ fn init_test(cx: &mut TestAppContext, enabled: bool) -> (Arc<AppState>, Rc<RefCe
         bongos_buffers_core::init(cx);
         crate::init(cx);
         params
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
-            });
-        });
     });
     let messages = Rc::new(RefCell::new(Vec::new()));
     cx.update(|cx| {
@@ -315,7 +306,7 @@ fn titles(pane: &Entity<Pane>, cx: &mut TestAppContext) -> Vec<String> {
 
 #[gpui::test]
 async fn a_clean_buffer_dies_with_no_prompt(cx: &mut TestAppContext) {
-    let (params, _) = init_test(cx, true);
+    let (params, _) = init_test(cx);
     let (window, workspace) = open_window(&params, cx).await;
     let pane = active_pane(&workspace, cx);
     let other = state("other");
@@ -351,7 +342,7 @@ async fn ask_about_modified(
     Task<Result<()>>,
     Rc<RefCell<Vec<String>>>,
 ) {
-    let (params, messages) = init_test(cx, true);
+    let (params, messages) = init_test(cx);
     let (window, workspace) = open_window(&params, cx).await;
     let pane = active_pane(&workspace, cx);
     let other_id = register(&state("other"), cx);
@@ -431,7 +422,7 @@ async fn a_save_that_fails_echoes_and_keeps_the_buffer(cx: &mut TestAppContext) 
 async fn a_clean_buffer_edited_while_another_is_asked_about_is_asked_about_too(
     cx: &mut TestAppContext,
 ) {
-    let (params, _) = init_test(cx, true);
+    let (params, _) = init_test(cx);
     let (window, workspace) = open_window(&params, cx).await;
     let first = state("first");
     first.modified.set(true);
@@ -464,7 +455,7 @@ async fn a_clean_buffer_edited_while_another_is_asked_about_is_asked_about_too(
 
 #[gpui::test]
 async fn a_live_buffer_asks_and_no_keeps_it(cx: &mut TestAppContext) {
-    let (params, _) = init_test(cx, true);
+    let (params, _) = init_test(cx);
     let (window, workspace) = open_window(&params, cx).await;
     let pane = active_pane(&workspace, cx);
     let other_id = register(&state("other"), cx);
@@ -496,7 +487,7 @@ async fn a_live_buffer_asks_and_no_keeps_it(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_buffer_in_three_windows_of_two_os_windows_closes_everywhere(cx: &mut TestAppContext) {
-    let (params, _) = init_test(cx, true);
+    let (params, _) = init_test(cx);
     let (window_1, workspace_1) = open_window(&params, cx).await;
     let (window_2, workspace_2) = open_window(&params, cx).await;
     let left = active_pane(&workspace_1, cx);
@@ -532,7 +523,7 @@ async fn a_buffer_in_three_windows_of_two_os_windows_closes_everywhere(cx: &mut 
 async fn kill_many_of_three_with_a_cancel_on_the_second_kills_only_the_first(
     cx: &mut TestAppContext,
 ) {
-    let (params, _) = init_test(cx, true);
+    let (params, _) = init_test(cx);
     let (window, workspace) = open_window(&params, cx).await;
     let first = state("first");
     first.modified.set(true);
@@ -572,7 +563,7 @@ async fn kill_many_of_three_with_a_cancel_on_the_second_kills_only_the_first(
 
 #[gpui::test]
 async fn killing_the_only_buffer_leaves_scratch_shown(cx: &mut TestAppContext) {
-    let (params, _) = init_test(cx, true);
+    let (params, _) = init_test(cx);
     let (window, workspace) = open_window(&params, cx).await;
     let pane = active_pane(&workspace, cx);
     let id = register(&state("lonely"), cx);
@@ -586,7 +577,7 @@ async fn killing_the_only_buffer_leaves_scratch_shown(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_failing_kind_kill_keeps_the_entry_and_echoes(cx: &mut TestAppContext) {
-    let (params, messages) = init_test(cx, true);
+    let (params, messages) = init_test(cx);
     let (window, workspace) = open_window(&params, cx).await;
     let pane = active_pane(&workspace, cx);
     let other_id = register(&state("other"), cx);
@@ -615,7 +606,7 @@ async fn a_failing_kind_kill_keeps_the_entry_and_echoes(cx: &mut TestAppContext)
 async fn a_second_kill_while_asking_is_ignored_and_a_show_waits_for_the_result(
     cx: &mut TestAppContext,
 ) {
-    let (params, _) = init_test(cx, true);
+    let (params, _) = init_test(cx);
     let (window, workspace) = open_window(&params, cx).await;
     let pane = active_pane(&workspace, cx);
     let other_id = register(&state("other"), cx);
@@ -642,30 +633,4 @@ async fn a_second_kill_while_asking_is_ignored_and_a_show_waits_for_the_result(
     cx.run_until_parked();
     assert!(alive(id, cx));
     assert_eq!(shown(&pane, cx), Some(id));
-}
-
-#[gpui::test]
-async fn kill_buffer_while_off_closes_the_active_item(cx: &mut TestAppContext) {
-    let (params, _) = init_test(cx, false);
-    let (window, workspace) = open_window(&params, cx).await;
-    let pane = active_pane(&workspace, cx);
-    let other_id = register(&state("other"), cx);
-    let id = register(&state("closed"), cx);
-    show(other_id, &workspace, &pane, window, cx);
-    show(id, &workspace, &pane, window, cx);
-    in_window(cx, window, |window, cx| {
-        window.focus(&pane.focus_handle(cx), cx)
-    });
-
-    cx.dispatch_action(window, KillBuffer);
-    cx.run_until_parked();
-
-    assert_eq!(titles(&pane, cx), ["other"]);
-    // Only closed: the registry keeps the buffer.
-    assert!(alive(id, cx));
-    assert!(
-        cx.update(|cx| LiveBuffers::global(cx)).is_some_and(
-            |registry| registry.read_with(cx, |registry, _| registry.kind(id).is_some())
-        )
-    );
 }

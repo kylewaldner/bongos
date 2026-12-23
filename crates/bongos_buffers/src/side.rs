@@ -10,8 +10,7 @@ use bongos_buffers_model::BufferId;
 use gpui::{App, Entity, Pixels, Window};
 use workspace::{Pane, SplitDirection, Workspace};
 
-/// Installs [`show`] as the core's side handler, so a surface shown while buffers are enabled
-/// lands in a side window.
+/// Installs [`show`] as the core's side handler, so a shown surface lands in a side window.
 pub(crate) fn init(cx: &mut App) {
     surface::set_side_handler(show, cx);
 }

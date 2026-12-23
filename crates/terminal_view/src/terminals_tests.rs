@@ -6,8 +6,7 @@ use std::process::ExitStatus;
 use anyhow::Result;
 use bongos_buffers_core::live;
 use collections::HashMap;
-use gpui::{BorrowAppContext as _, Entity, Task, TestAppContext, VisualTestContext};
-use settings::SettingsStore;
+use gpui::{Entity, Task, TestAppContext, VisualTestContext};
 use task::{RevealStrategy, RevealTarget, Shell, SpawnInTerminal, TaskId};
 use terminal::Terminal;
 use workspace::{AppState, MultiWorkspace, Workspace};
@@ -19,7 +18,7 @@ struct World {
     cx: VisualTestContext,
 }
 
-/// A window on an empty project with buffers on and no panel in any dock.
+/// A window on an empty project with no panel in any dock.
 async fn setup(cx: &mut TestAppContext) -> World {
     let params = cx.update(|cx| {
         let params = AppState::test(cx);
@@ -29,13 +28,6 @@ async fn setup(cx: &mut TestAppContext) -> World {
         crate::init(cx);
         terminals::use_display_only_terminals(cx);
         params
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
-            });
-        });
     });
     let project = project::Project::test(params.fs.clone(), [], cx).await;
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));

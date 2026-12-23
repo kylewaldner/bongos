@@ -7,11 +7,8 @@ use bongos_buffers_core::{
     modes::{ModeKind, ModeRegistry},
 };
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, ShowRule};
-use gpui::{
-    AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualTestContext, WeakEntity,
-};
+use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, WeakEntity};
 use project::Project;
-use settings::SettingsStore;
 use terminal::{Terminal, TerminalBuilder, terminal_settings::AlternateScroll};
 use util::paths::PathStyle;
 use workspace::{
@@ -29,8 +26,8 @@ struct World {
     cx: VisualTestContext,
 }
 
-/// A window on an empty project with buffers on, or off when `enabled` is false.
-async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
+/// A window on an empty project.
+async fn setup(cx: &mut TestAppContext) -> World {
     let params = cx.update(|cx| {
         let params = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -38,13 +35,6 @@ async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
         bongos_buffers_core::init(cx);
         crate::init(cx);
         params
-    });
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
-            });
-        });
     });
     let project = Project::test(params.fs.clone(), [], cx).await;
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
@@ -127,7 +117,7 @@ impl World {
 
 #[gpui::test]
 async fn output_written_while_hidden_shows_in_a_new_view(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let (id, _kind, terminal) = world.register();
 
     world.write(&terminal, b"written while hidden\n");
@@ -144,7 +134,7 @@ async fn output_written_while_hidden_shows_in_a_new_view(cx: &mut TestAppContext
 
 #[gpui::test]
 async fn bell_while_hidden_is_kept_on_the_model(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let (id, kind, terminal) = world.register();
 
     world.write(&terminal, b"ding\x07");
@@ -157,7 +147,7 @@ async fn bell_while_hidden_is_kept_on_the_model(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn exit_while_hidden_shows_in_a_later_view(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let (id, kind, terminal) = world.register();
     assert!(!world.cx.update(|_, cx| kind.has_exited(cx)));
 
@@ -176,7 +166,7 @@ async fn exit_while_hidden_shows_in_a_later_view(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn closing_the_window_of_a_terminal_keeps_it_alive(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let (id, _kind, terminal) = world.register();
     let weak: WeakEntity<Terminal> = terminal.downgrade();
     let first_pane = world.active_pane();
@@ -225,32 +215,18 @@ async fn closing_the_window_of_a_terminal_keeps_it_alive(cx: &mut TestAppContext
 
 #[gpui::test]
 async fn key_context_carries_terminal_mode(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let (id, _kind, _terminal) = world.register();
     let view = world.show(id);
 
     let context = view.read_with(&world.cx, |view, cx| view.dispatch_context(cx));
     assert_eq!(context.get("major_mode"), Some(&TERMINAL_MODE.into()));
     assert!(context.contains("Terminal"));
-
-    world.cx.update(|_, cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(false);
-            });
-        });
-    });
-    let context = view.read_with(&world.cx, |view, cx| view.dispatch_context(cx));
-    assert_eq!(
-        context.get("major_mode"),
-        None,
-        "no mode while buffers are off"
-    );
 }
 
 #[gpui::test]
 async fn terminal_kind_and_mode_are_registered(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     assert_eq!(
         world.row_count(),
         0,
@@ -284,7 +260,7 @@ async fn terminal_kind_and_mode_are_registered(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn killing_a_terminal_buffer_drops_the_terminal(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let (id, kind, terminal) = world.register();
     let weak = terminal.downgrade();
     drop(terminal);
@@ -305,7 +281,7 @@ async fn killing_a_terminal_buffer_drops_the_terminal(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn killing_a_terminal_buffer_ends_a_terminal_a_stray_view_holds(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let (id, kind, terminal) = world.register();
     terminal.update(&mut world.cx, |terminal, _| {
         terminal.simulate_running_process()
@@ -398,7 +374,7 @@ fn held_windows(id: BufferId, cx: &mut TestAppContext) -> Vec<gpui::AnyWindowHan
 async fn a_terminal_shown_in_one_os_window_requested_in_another_leaves_the_first(
     cx: &mut TestAppContext,
 ) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let b = second_window(&world, cx).await;
     let pane_a = world.active_pane();
     let (id, _kind, terminal) = world.register();
@@ -423,7 +399,7 @@ async fn a_terminal_shown_in_one_os_window_requested_in_another_leaves_the_first
 
 #[gpui::test]
 async fn closing_an_os_window_keeps_its_terminal_running(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let b = second_window(&world, cx).await;
     let (id, _kind, terminal) = world.register();
     terminal.update(&mut world.cx, |terminal, _| {
@@ -461,7 +437,7 @@ async fn closing_an_os_window_keeps_its_terminal_running(cx: &mut TestAppContext
 
 #[gpui::test]
 async fn output_arriving_during_a_move_between_os_windows_is_kept(cx: &mut TestAppContext) {
-    let mut world = setup(true, cx).await;
+    let mut world = setup(cx).await;
     let b = second_window(&world, cx).await;
     let (id, _kind, terminal) = world.register();
     world.show(id);

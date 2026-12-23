@@ -1,7 +1,7 @@
 //! Modes in the window: the mode indicator of the status bar and `help: describe mode`, which
 //! writes the modes of the active buffer and their key bindings to the `*Help*` buffer.
 //!
-//! Both are hidden while `buffers.enabled` is false. `help: describe mode` has no key binding.
+//! `help: describe mode` has no key binding.
 
 mod describe;
 mod help_view;
@@ -14,10 +14,7 @@ pub use describe::{Described, describe_text};
 pub use help_view::{HELP_BUFFER_NAME, HELP_MODE, HelpView, help_view_of};
 pub use indicator::ModeIndicator;
 
-use bongos_buffers_core::{
-    live,
-    modes::{Mode, ModeKind, ModeRegistry},
-};
+use bongos_buffers_core::modes::{Mode, ModeKind, ModeRegistry};
 use gpui::{App, Window, actions};
 use workspace::Workspace;
 
@@ -30,17 +27,10 @@ actions!(
     ]
 );
 
-/// What the echo area says while `buffers.enabled` is false.
-pub const OFF_MESSAGE: &str = "Describe mode needs buffers.enabled";
-
 /// Registers `help: describe mode` in every workspace.
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(|workspace, _: &DescribeMode, window, cx| {
-            if !live::enabled(cx) {
-                help_view::echo(workspace, OFF_MESSAGE, cx);
-                return;
-            }
             // The text is read now, while focus is where the action started.
             let text = describe_active(workspace, window, cx);
             let workspace = cx.entity();

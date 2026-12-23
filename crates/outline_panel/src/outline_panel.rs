@@ -96,8 +96,7 @@ actions!(
         ToggleActiveEditorPin,
         /// Unfolds the selected directory.
         UnfoldDirectory,
-        /// Toggles the outline panel. While buffers are enabled it only shows the outline,
-        /// focused, in its side window.
+        /// Toggles the outline panel: shows the outline, focused, in its side window.
         Toggle,
     ]
 );

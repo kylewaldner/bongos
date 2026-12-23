@@ -27,7 +27,6 @@ async fn the_inbox_is_listed_in_the_buffer_switcher_after_its_window_is_deleted(
         cx.default_global::<MinibufferRouting>();
         SettingsStore::update_global(cx, |store, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
                 content.minibuffer.get_or_insert_default().enabled_for =
                     Some(vec!["switch_buffer".to_string()]);
             });

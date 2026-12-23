@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use anyhow::Result;
-use bongos_buffers_core::live::{self, BufferKind, LiveBuffers, echo_id};
+use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use editor::{Editor, EditorEvent};
 use gpui::{
@@ -12,8 +12,8 @@ use gpui::{
     IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, Window, div,
 };
 use language::Buffer;
+use workspace::Workspace;
 use workspace::item::{Item, ItemBufferKind, ItemEvent, ItemHandle};
-use workspace::{Toast, Workspace};
 
 /// The name of the help buffer.
 pub const HELP_BUFFER_NAME: &str = "*Help*";
@@ -184,12 +184,4 @@ fn help_buffer(cx: &mut App) -> Option<(BufferId, Entity<Buffer>)> {
         text: text.clone(),
     });
     Some((id, text))
-}
-
-/// Shows a message in the echo area of `workspace`.
-pub(crate) fn echo(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
-    workspace.show_toast(
-        Toast::new(echo_id(message), message.to_string()).autohide(),
-        cx,
-    );
 }

@@ -7,9 +7,8 @@ use std::{
 
 use bongos_buffers_model::{BufferId, ModeName, ShowRule};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, BorrowAppContext as _, Context, Entity, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, Render, Styled as _, Task, TestAppContext,
-    Window,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, Render, Styled as _, Task, TestAppContext, Window,
 };
 use project::{FakeFs, Project};
 use settings::SettingsStore;
@@ -94,16 +93,6 @@ fn init_test(cx: &mut TestAppContext) {
         cx.set_global(store);
         theme_settings::init(LoadThemes::JustBase, cx);
         crate::init(cx);
-    });
-}
-
-fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
-            });
-        });
     });
 }
 
@@ -314,7 +303,6 @@ async fn surface_item_renders_its_view_and_carries_its_mode(cx: &mut TestAppCont
 #[gpui::test]
 async fn surface_item_serializes_and_deserializes_by_kind(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let made = register_panel(cx);
     let (window_1, workspace_1) = open_window(cx).await;
     let (window_2, workspace_2) = open_window(cx).await;
@@ -366,35 +354,19 @@ async fn surface_item_serializes_and_deserializes_by_kind(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn surface_finds_a_hidden_surface_only_while_enabled(cx: &mut TestAppContext) {
+async fn a_fresh_profile_finds_a_hidden_surface(cx: &mut TestAppContext) {
     init_test(cx);
     let (window, workspace) = open_window(cx).await;
     let made = register_panel(cx);
-    set_enabled(cx, false);
 
-    // Off: `create_hidden` makes nothing.
-    create_hidden(&workspace, window, cx);
-    assert_eq!(made.get(), 0);
-    assert!(surface_rows(cx).is_empty());
-
-    set_enabled(cx, true);
     create_hidden(&workspace, window, cx);
     assert_eq!(made.get(), 1);
-
-    // Off: no hook, so the docks are read and hold no panel.
-    set_enabled(cx, false);
-    assert_eq!(find_panel(&workspace, cx), None);
-
-    set_enabled(cx, true);
     let found = find_panel(&workspace, cx).expect("the hidden panel is found");
     assert!(pane_items(&active_pane(&workspace, cx), cx).is_empty());
     assert_eq!(surface_rows(cx), vec![("Panel".to_string(), 0)]);
     // Found again, the same view.
     assert_eq!(find_panel(&workspace, cx), Some(found));
     assert_eq!(made.get(), 1);
-
-    set_enabled(cx, false);
-    assert_eq!(find_panel(&workspace, cx), None);
 }
 
 #[gpui::test]
@@ -402,7 +374,6 @@ async fn show_surface_goes_through_the_side_handler_and_recreates_after_a_kill(
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
-    set_enabled(cx, true);
     let made = register_panel(cx);
     let (window, workspace) = open_window(cx).await;
     let pane = active_pane(&workspace, cx);
@@ -450,7 +421,6 @@ async fn show_surface_goes_through_the_side_handler_and_recreates_after_a_kill(
 #[gpui::test]
 async fn close_surface_hides_and_keeps_the_model(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let made = register_panel(cx);
     let (window, workspace) = open_window(cx).await;
     let pane = active_pane(&workspace, cx);
@@ -476,7 +446,6 @@ async fn close_surface_hides_and_keeps_the_model(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn create_hidden_makes_one_hidden_entry_per_type_per_workspace(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let panels = register_panel(cx);
     let others = register_other(cx);
     kill_through_kinds(cx);
@@ -518,7 +487,6 @@ async fn create_hidden_makes_one_hidden_entry_per_type_per_workspace(cx: &mut Te
 #[gpui::test]
 async fn set_active_is_forwarded_on_show_and_hide(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     register_panel(cx);
     let (window, workspace) = open_window(cx).await;
     let pane = active_pane(&workspace, cx);
@@ -589,7 +557,6 @@ async fn set_active_is_forwarded_on_show_and_hide(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_released_workspace_drops_its_surface_buffers(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     register_panel(cx);
     let (window_1, workspace_1) = open_window(cx).await;
     let (window_2, workspace_2) = open_window(cx).await;
@@ -613,7 +580,6 @@ async fn a_released_workspace_drops_its_surface_buffers(cx: &mut TestAppContext)
 #[gpui::test]
 async fn a_twice_surface_gets_a_view_per_pane(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let made = register_panel_with(ShowRule::Twice, cx);
     let (window, workspace) = open_window(cx).await;
     let first_pane = active_pane(&workspace, cx);

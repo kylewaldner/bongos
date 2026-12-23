@@ -22,6 +22,10 @@ pub trait SessionBuffers: 'static {
     /// Stops keeping `buffers`, after the user chose to discard their unsaved
     /// edits.
     fn discard(&self, buffers: &[Entity<Buffer>], cx: &mut App);
+
+    /// Stops keeping `buffer`, which was killed, and forgets when it was shown. Its unsaved
+    /// edits, if any, are ones the kill was answered to lose.
+    fn forget_killed(&self, buffer: &Entity<Buffer>, cx: &mut App);
 }
 
 struct GlobalSessionBuffers(Rc<dyn SessionBuffers>);
@@ -51,6 +55,13 @@ pub fn session_buffers_by_recency(cx: &App) -> Vec<Entity<Buffer>> {
     session_buffers(cx)
         .map(|provider| provider.buffers_by_recency(cx))
         .unwrap_or_default()
+}
+
+/// Tells the session, if one is active, that `buffer` was killed.
+pub fn forget_killed_session_buffer(buffer: &Entity<Buffer>, cx: &mut App) {
+    if let Some(provider) = session_buffers(cx) {
+        provider.forget_killed(buffer, cx);
+    }
 }
 
 #[derive(Default)]

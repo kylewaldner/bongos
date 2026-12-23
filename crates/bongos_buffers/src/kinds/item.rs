@@ -176,7 +176,19 @@ impl BufferKind for ItemBuffer {
         KillCheck::Clean
     }
 
-    fn kill(&self, _window: &mut Window, _cx: &mut App) -> Task<Result<()>> {
+    fn kill(&self, _window: &mut Window, cx: &mut App) -> Task<Result<()>> {
+        // The buffer of an editor the item acts as leaves the session only when no file or
+        // scratch entry owns it: a preview's source belongs to its entry, which forgets it
+        // when that entry is killed, but a note view's own buffer has no other owner.
+        let buffer = self
+            .view(cx)
+            .and_then(|view| view.act_as::<Editor>(cx))
+            .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
+        if let Some(buffer) = buffer
+            && crate::kinds::registry_id_of(&buffer, cx).is_none()
+        {
+            workspace::forget_killed_session_buffer(&buffer, cx);
+        }
         // The registry drops this model with the entry, and the held views with it.
         self.spare.borrow_mut().take();
         self.kept.borrow_mut().take();
@@ -231,7 +243,7 @@ impl BufferKind for ItemBuffer {
 }
 
 /// Registers every pane item no other kind claims as an item buffer when a pane of any workspace
-/// gets it, while `buffers.enabled` is on.
+/// gets it.
 pub(crate) fn init(cx: &mut App) {
     cx.default_global::<ItemTables>();
     cx.observe_new(
@@ -257,9 +269,6 @@ fn item_added(
     window: &mut Window,
     cx: &mut App,
 ) {
-    if !live::enabled(cx) {
-        return;
-    }
     // The other kinds claim their items as the event reaches them; this one looks after they have.
     let window_handle = window.window_handle();
     let workspace = entity.downgrade();
@@ -282,10 +291,7 @@ fn claim(
 ) {
     // Editors are the file and scratch kinds' to claim; one neither claims (a multibuffer) is no
     // buffer of its own.
-    if !live::enabled(cx)
-        || item.downcast::<Editor>().is_some()
-        || live::id_for_item(item.as_ref(), cx).is_some()
-    {
+    if item.downcast::<Editor>().is_some() || live::id_for_item(item.as_ref(), cx).is_some() {
         return;
     }
     let Some(pane) = workspace

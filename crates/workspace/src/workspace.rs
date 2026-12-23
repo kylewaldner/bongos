@@ -42,8 +42,8 @@ pub use remote::{
     RemoteConnectionIdentity, remote_connection_identity, same_remote_connection_identity,
 };
 pub use session_buffers::{
-    SessionBuffers, outlives_windows, quit_answered, session_buffers, session_buffers_by_recency,
-    set_outlives_windows, set_quit_answered, set_session_buffers,
+    SessionBuffers, forget_killed_session_buffer, outlives_windows, quit_answered, session_buffers,
+    session_buffers_by_recency, set_outlives_windows, set_quit_answered, set_session_buffers,
 };
 pub use session_projects::{SessionProjects, UnsavedBuffers, local_project};
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};

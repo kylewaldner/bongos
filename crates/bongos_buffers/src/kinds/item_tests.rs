@@ -1,19 +1,25 @@
 //! Tests of item buffers on the live buffer registry.
 
+use std::{any::TypeId, cell::RefCell, rc::Rc};
+
 use anyhow::Result;
 use bongos_buffers_core::live::{self, BufferRow, LiveBuffers};
 use bongos_buffers_model::{BufferId, RestoreRecord, ShowRule};
+use editor::Editor;
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, IntoElement, Render, SharedString, TestAppContext, VisualTestContext, Window,
+    AnyEntity, App, AppContext as _, BorrowAppContext as _, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, IntoElement, Render, SharedString, TestAppContext, VisualTestContext,
+    Window,
 };
+use language::Buffer;
 use project::{Project, search::SearchQuery};
 use search::ProjectSearchView;
 use serde_json::json;
 use settings::SettingsStore;
 use util::paths::PathMatcher;
 use workspace::{
-    AppState, MultiWorkspace, Pane, SaveIntent, SplitDirection, Workspace,
+    AppState, MultiWorkspace, OpenOptions, Pane, SaveIntent, SessionBuffers, SplitDirection,
+    Workspace,
     item::{Item, ItemHandle},
 };
 
@@ -52,8 +58,8 @@ struct World {
     cx: VisualTestContext,
 }
 
-/// A window on `/root` with `a.txt`, where buffers are on.
-async fn setup(cx: &mut TestAppContext, enabled: bool) -> World {
+/// A window on `/root` with `a.txt`.
+async fn setup(cx: &mut TestAppContext) -> World {
     let params = cx.update(|cx| {
         let params = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -71,7 +77,6 @@ async fn setup(cx: &mut TestAppContext, enabled: bool) -> World {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
                 // An emptied window would show `*scratch*`, which these tests do not look at.
                 content.scratch_buffers.get_or_insert_default().enabled = Some(false);
             });
@@ -177,7 +182,7 @@ fn items_of(pane: &Entity<Pane>, world: &World) -> Vec<gpui::EntityId> {
 
 #[gpui::test]
 async fn project_search_registers_and_shows_twice(cx: &mut TestAppContext) {
-    let mut world = setup(cx, true).await;
+    let mut world = setup(cx).await;
     let search = world.open_search().await;
     let rows = world.rows();
     assert_eq!(rows.len(), 1);
@@ -203,7 +208,7 @@ async fn project_search_registers_and_shows_twice(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn diagnostics_is_listed_with_its_derived_mode(cx: &mut TestAppContext) {
-    let mut world = setup(cx, true).await;
+    let mut world = setup(cx).await;
     world.cx.dispatch_action(diagnostics::Deploy);
     world.cx.run_until_parked();
     let rows = world.rows();
@@ -215,7 +220,7 @@ async fn diagnostics_is_listed_with_its_derived_mode(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn an_item_without_can_split_moves(cx: &mut TestAppContext) {
-    let mut world = setup(cx, true).await;
+    let mut world = setup(cx).await;
     let item = world.add_plain("plain");
     let rows = world.rows();
     assert_eq!(rows.len(), 1);
@@ -235,7 +240,7 @@ async fn an_item_without_can_split_moves(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_closed_search_buffer_comes_back_with_its_results(cx: &mut TestAppContext) {
-    let mut world = setup(cx, true).await;
+    let mut world = setup(cx).await;
     let search = world.open_search().await;
     let matches = search.read_with(&world.cx, |view, cx| view.get_matches(cx).len());
     assert_eq!(matches, 1);
@@ -289,7 +294,7 @@ fn other_restore(
 
 #[gpui::test]
 async fn a_type_with_no_restorer_rebuilds_empty(cx: &mut TestAppContext) {
-    let mut world = setup(cx, true).await;
+    let mut world = setup(cx).await;
     let item = world.add_plain("typed text");
     let id = world.rows()[0].id;
     let record = world
@@ -358,10 +363,166 @@ async fn a_type_with_no_restorer_rebuilds_empty(cx: &mut TestAppContext) {
     assert_eq!(text.as_ref(), "7");
 }
 
+/// An item that shows another buffer's editor, as a preview does.
+struct PreviewItem {
+    focus_handle: FocusHandle,
+    source: Entity<Editor>,
+}
+
+impl EventEmitter<()> for PreviewItem {}
+
+impl Focusable for PreviewItem {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for PreviewItem {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        gpui::Empty
+    }
+}
+
+impl Item for PreviewItem {
+    type Event = ();
+
+    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        "preview".into()
+    }
+
+    fn act_as_type<'a>(
+        &'a self,
+        type_id: TypeId,
+        self_handle: &'a Entity<Self>,
+        _: &'a App,
+    ) -> Option<AnyEntity> {
+        if TypeId::of::<Self>() == type_id {
+            Some(self_handle.clone().into())
+        } else if TypeId::of::<Editor>() == type_id {
+            Some(self.source.clone().into())
+        } else {
+            None
+        }
+    }
+}
+
+/// A session that records the buffers it was told to forget.
+struct Forgetting(Rc<RefCell<Vec<Entity<Buffer>>>>);
+
+impl SessionBuffers for Forgetting {
+    fn buffers_by_recency(&self, _: &App) -> Vec<Entity<Buffer>> {
+        Vec::new()
+    }
+
+    fn discard(&self, _: &[Entity<Buffer>], _: &mut App) {}
+
+    fn forget_killed(&self, buffer: &Entity<Buffer>, _: &mut App) {
+        self.0.borrow_mut().push(buffer.clone());
+    }
+}
+
 #[gpui::test]
-async fn with_buffers_off_nothing_registers(cx: &mut TestAppContext) {
-    let mut world = setup(cx, false).await;
-    world.add_plain("plain");
-    world.open_search().await;
-    assert!(world.rows().is_empty());
+async fn killing_an_item_keeps_the_buffer_of_the_editor_it_acts_as(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let forgotten = Rc::new(RefCell::new(Vec::new()));
+    world.cx.update(|_, cx| {
+        workspace::set_session_buffers(Some(Rc::new(Forgetting(forgotten.clone()))), cx)
+    });
+    let opened = world
+        .workspace
+        .update_in(&mut world.cx, |workspace, window, cx| {
+            workspace.open_abs_path("/root/a.txt".into(), OpenOptions::default(), window, cx)
+        });
+    let source = opened
+        .await
+        .expect("the file opens")
+        .downcast::<Editor>()
+        .expect("a file opens in an editor");
+    source.update_in(&mut world.cx, |editor, window, cx| {
+        editor.insert("unsaved ", window, cx)
+    });
+    let preview = world.cx.update(|_, cx| {
+        cx.new(|cx| PreviewItem {
+            focus_handle: cx.focus_handle(),
+            source: source.clone(),
+        })
+    });
+    world
+        .workspace
+        .update_in(&mut world.cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(preview), None, true, window, cx)
+        });
+    world.cx.run_until_parked();
+    let rows = world.rows();
+    let item_row = rows
+        .iter()
+        .find(|row| row.kind == "item")
+        .expect("the preview is an item buffer");
+    let item_id = item_row.id;
+
+    let kill = world.cx.update(|window, cx| {
+        let kind = LiveBuffers::global(cx)
+            .and_then(|registry| registry.read(cx).kind(item_id))
+            .expect("the item is registered");
+        kind.kill(window, cx)
+    });
+    kill.await.expect("the item is killed");
+    world.cx.run_until_parked();
+
+    assert!(
+        forgotten.borrow().is_empty(),
+        "the source buffer is still the session's"
+    );
+    let dirty = source.read_with(&world.cx, |editor, cx| {
+        editor.buffer().read(cx).read(cx).is_dirty()
+    });
+    assert!(dirty, "the unsaved edit stays");
+}
+
+#[gpui::test]
+async fn killing_an_item_forgets_a_buffer_no_entry_owns(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let forgotten = Rc::new(RefCell::new(Vec::new()));
+    world.cx.update(|_, cx| {
+        workspace::set_session_buffers(Some(Rc::new(Forgetting(forgotten.clone()))), cx)
+    });
+    let buffer = world
+        .cx
+        .update(|_, cx| cx.new(|cx| Buffer::local("note", cx)));
+    let editor = world
+        .cx
+        .update(|window, cx| cx.new(|cx| Editor::for_buffer(buffer.clone(), None, window, cx)));
+    let note = world.cx.update(|_, cx| {
+        cx.new(|cx| PreviewItem {
+            focus_handle: cx.focus_handle(),
+            source: editor.clone(),
+        })
+    });
+    world
+        .workspace
+        .update_in(&mut world.cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(note), None, true, window, cx)
+        });
+    world.cx.run_until_parked();
+    let item_id = world
+        .rows()
+        .iter()
+        .find(|row| row.kind == "item")
+        .expect("the note is an item buffer")
+        .id;
+
+    let kill = world.cx.update(|window, cx| {
+        let kind = LiveBuffers::global(cx)
+            .and_then(|registry| registry.read(cx).kind(item_id))
+            .expect("the item is registered");
+        kind.kill(window, cx)
+    });
+    kill.await.expect("the item is killed");
+    world.cx.run_until_parked();
+
+    assert_eq!(
+        forgotten.borrow().as_slice(),
+        [buffer],
+        "the note's own buffer leaves the session"
+    );
 }

@@ -751,11 +751,6 @@ async fn a_hidden_note_buffer_records_what_its_restorer_rebuilds(cx: &mut TestAp
     let mut env = setup(cx).await;
     env.cx.update(|_, cx| {
         bongos_buffers_core::init(cx);
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
-            });
-        });
     });
     let view = env.new_note();
     let id = env.id(&view);
@@ -797,11 +792,6 @@ async fn the_mode_indicator_shows_notes_mode_in_a_note(cx: &mut TestAppContext) 
     let mut env = setup(cx).await;
     env.cx.update(|_, cx| {
         bongos_buffers_core::init(cx);
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(true);
-            });
-        });
     });
     let indicator = env.cx.update(|window, cx| {
         let indicator = gpui::AppContext::new(cx, bongos_modes::ModeIndicator::new);

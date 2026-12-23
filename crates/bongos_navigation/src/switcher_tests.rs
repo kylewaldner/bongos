@@ -441,11 +441,6 @@ mod live {
         let (workspace, cx_visual) = setup(cx).await;
         cx.update(|cx| {
             bongos_buffers_core::init(cx);
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |content| {
-                    content.buffers.get_or_insert_default().enabled = Some(true);
-                });
-            });
         });
         (workspace, cx_visual)
     }
@@ -623,6 +618,43 @@ mod live {
         register(file, cx);
 
         assert_eq!(names(&workspace, cx), ["hidden.txt"]);
+    }
+
+    #[gpui::test]
+    async fn the_switcher_has_one_source(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = live_setup(cx).await;
+        let cx = &mut cx;
+        let panes = center_panes(&workspace, 2, cx);
+        let notes = register(FakeKind::new("notes.txt", "text-mode", ShowRule::Twice), cx);
+        let hidden = register(
+            FakeKind::new("hidden.txt", "text-mode", ShowRule::Twice),
+            cx,
+        );
+        show(notes, &workspace, &panes[0], cx);
+        // Items no registry entry holds, in both panes: the switcher has no row for them.
+        add_item(&workspace, &panes[0], "PaneOnly.kt", false, cx);
+        add_item(&workspace, &panes[1], "Other.kt", true, cx);
+
+        let rows = rows(&workspace, cx);
+        let listed: Vec<(String, Option<BufferId>)> = rows
+            .iter()
+            .map(|row| {
+                (
+                    row.primary.to_string(),
+                    row.value
+                        .downcast_ref::<LiveTarget>()
+                        .map(|target| target.id),
+                )
+            })
+            .collect();
+        assert_eq!(
+            listed,
+            [
+                ("notes.txt".to_string(), Some(notes)),
+                ("hidden.txt".to_string(), Some(hidden)),
+            ],
+            "every row is a registry buffer, and no pane item has a row of its own"
+        );
     }
 
     #[gpui::test]

@@ -1,5 +1,4 @@
-//! Chat buffers: while the buffer model is on (`buffers.enabled`), a chat is an entry of the live
-//! buffer registry, keyed by its chat id, and `chat: new`, `chat: open` and opening a chat from
+//! Chat buffers: a chat is an entry of the live buffer registry, keyed by its chat id, and `chat: new`, `chat: open` and opening a chat from
 //! the Chats list show it in the active window.
 //!
 //! The buffer holds no state of its own. The runtime owns the chat's terminal and process, and
@@ -412,7 +411,7 @@ pub fn prompts_chat(
         .and_then(|(active, chat_id)| (active == *editor).then_some(chat_id))
 }
 
-/// The active item as a prompts editor with its chat, while buffers are on.
+/// The active item as a prompts editor with its chat.
 fn active_prompts(workspace: &Workspace, cx: &App) -> Option<(Entity<editor::Editor>, String)> {
     if !ChatsSettings::get_global(cx).enabled {
         return None;
@@ -766,12 +765,10 @@ impl ChatBufferView {
         format!("{line}{estimated}  ({CHAT_MODE})")
     }
 
-    fn dispatch_context(&self, cx: &App) -> KeyContext {
+    fn dispatch_context(&self) -> KeyContext {
         let mut context = KeyContext::new_with_defaults();
         context.add(CHAT_BUFFER_CONTEXT);
-        if live::enabled(cx) {
-            modes::apply(&mut context, &ModeName::new(CHAT_MODE), &[]);
-        }
+        modes::apply(&mut context, &ModeName::new(CHAT_MODE), &[]);
         context
     }
 }
@@ -807,7 +804,7 @@ impl Render for ChatBufferView {
         };
         v_flex()
             .id("chat-buffer")
-            .key_context(self.dispatch_context(cx))
+            .key_context(self.dispatch_context())
             .track_focus(&self.focus_handle)
             .size_full()
             .child(body)

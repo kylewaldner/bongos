@@ -157,16 +157,6 @@ fn init_test(cx: &mut TestAppContext) {
     });
 }
 
-fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
-    cx.update(|cx| {
-        cx.update_global::<SettingsStore, _>(|store, cx| {
-            store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
-            });
-        });
-    });
-}
-
 async fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
     let fs = FakeFs::new(cx.executor());
     let project = Project::test(fs, None, cx).await;
@@ -394,7 +384,6 @@ async fn moves_buffer_shown_in_a_second_pane_leaves_the_first(cx: &mut TestAppCo
     let (window, workspace) = open_window(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
-    set_enabled(cx, true);
     let fallbacks = count_fallbacks(cx);
     let kind = TestKind::new("term", ShowRule::Moves);
     let id = register(&kind, cx);
@@ -513,31 +502,22 @@ async fn closing_an_os_window_keeps_the_model(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn hide_hook_follows_buffers_enabled(cx: &mut TestAppContext) {
+async fn a_removed_buffers_enabled_key_in_user_settings_is_ignored(cx: &mut TestAppContext) {
     init_test(cx);
+    let parsed = cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.set_user_settings(r#"{"buffers": {"enabled": false}}"#, cx)
+        })
+    });
+    assert_eq!(parsed.parse_error(), None);
     let (window, workspace) = open_window(cx).await;
     let pane = active_pane(&workspace, cx);
-    let kind = TestKind::new("file", ShowRule::Twice);
-    let id = register(&kind, cx);
+    let id = register(&TestKind::new("file", ShowRule::Twice), cx);
     show(id, &workspace, &pane, window, cx);
     let item = held_items(id, cx).remove(0);
     test_view(item.as_ref()).update(cx, |view, _| view.dirty = true);
 
-    // Off: no hook, so closing a modified view asks to save.
-    set_enabled(cx, false);
-    assert!(!cx.update(|cx| workspace::buffers::should_hide(item.as_ref(), cx)));
-    let close = in_window(cx, window, |window, cx| {
-        pane.update(cx, |pane, cx| {
-            pane.close_item_by_id(item.item_id(), SaveIntent::Close, window, cx)
-        })
-    });
-    assert!(cx.has_pending_prompt());
-    cx.simulate_prompt_answer("Cancel");
-    close.await.unwrap();
-    assert_eq!(items(&pane, cx), vec![item.item_id()]);
-
-    // On: closing only hides it, with no prompt, and the registry keeps the view.
-    set_enabled(cx, true);
+    // The buffer list stays on: closing only hides the buffer, with no prompt.
     assert!(cx.update(|cx| workspace::buffers::should_hide(item.as_ref(), cx)));
     let close = in_window(cx, window, |window, cx| {
         pane.update(cx, |pane, cx| {
@@ -548,11 +528,6 @@ async fn hide_hook_follows_buffers_enabled(cx: &mut TestAppContext) {
     close.await.unwrap();
     assert!(items(&pane, cx).is_empty());
     assert_eq!(held_items(id, cx)[0].item_id(), item.item_id());
-    assert!(test_view(item.as_ref()).read_with(cx, |view, _| view.dirty));
-
-    // Off again: the hook is gone.
-    set_enabled(cx, false);
-    assert!(!cx.update(|cx| workspace::buffers::should_hide(item.as_ref(), cx)));
 }
 
 #[gpui::test]
@@ -740,7 +715,6 @@ async fn twice_show_in_a_pane_with_an_older_view_activates_it(cx: &mut TestAppCo
 #[gpui::test]
 async fn leaving_a_non_empty_pane_emits_one_changed(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window, workspace) = open_window(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
@@ -775,28 +749,16 @@ async fn leaving_a_non_empty_pane_emits_one_changed(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn empty_window_fallback_waits_for_buffers_enabled(cx: &mut TestAppContext) {
+async fn a_hide_that_empties_a_pane_calls_the_empty_window_fallback(cx: &mut TestAppContext) {
     init_test(cx);
     let (window, workspace) = open_window(cx).await;
-    let first = active_pane(&workspace, cx);
-    let second = split(&workspace, window, cx);
+    let pane = active_pane(&workspace, cx);
     let fallbacks = count_fallbacks(cx);
     let id = register(&TestKind::new("term", ShowRule::Moves), cx);
-    set_enabled(cx, false);
-
-    // Off: neither a move nor a hide that empties a pane calls the fallback.
-    show(id, &workspace, &first, window, cx);
-    show(id, &workspace, &second, window, cx);
-    assert!(items(&first, cx).is_empty());
+    show(id, &workspace, &pane, window, cx);
     let item = held_items(id, cx).remove(0);
     hide(item.as_ref(), window, cx);
-    assert!(items(&second, cx).is_empty());
-    assert!(fallbacks.borrow().is_empty());
-
-    // On: the hide that empties a pane calls it.
-    set_enabled(cx, true);
-    show(id, &workspace, &second, window, cx);
-    hide(item.as_ref(), window, cx);
+    assert!(items(&pane, cx).is_empty());
     assert_eq!(*fallbacks.borrow(), vec![workspace.entity_id()]);
 }
 
@@ -830,7 +792,6 @@ async fn a_moves_buffer_requested_in_another_os_window_leaves_the_first_before_i
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window_a, workspace_a) = open_window(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
@@ -901,7 +862,6 @@ async fn a_moves_buffer_requested_in_another_os_window_leaves_the_first_before_i
 #[gpui::test]
 async fn an_os_window_the_move_empties_shows_its_most_recent_other_buffer(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window_a, workspace_a) = open_window(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
@@ -928,7 +888,6 @@ async fn an_os_window_the_move_empties_with_no_other_buffer_gets_the_fallback(
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window_a, workspace_a) = open_window(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
@@ -950,7 +909,6 @@ async fn an_os_window_the_move_empties_with_no_other_buffer_gets_the_fallback(
 #[gpui::test]
 async fn a_twice_buffer_gets_a_view_in_each_os_window(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window_a, workspace_a) = open_window(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
@@ -978,7 +936,6 @@ async fn both_os_windows_asking_for_one_moves_buffer_in_one_turn_the_later_wins(
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window_a, workspace_a) = open_window(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
@@ -1025,7 +982,6 @@ async fn both_os_windows_asking_for_one_moves_buffer_in_one_turn_the_later_wins(
 #[gpui::test]
 async fn with_one_os_window_no_cross_window_path_runs(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window, workspace) = open_window(cx).await;
     let first = active_pane(&workspace, cx);
     let second = split(&workspace, window, cx);
@@ -1046,7 +1002,6 @@ async fn with_one_os_window_no_cross_window_path_runs(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_buffer_hidden_in_one_os_window_shows_in_the_other(cx: &mut TestAppContext) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window_a, workspace_a) = open_window(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);
@@ -1076,7 +1031,6 @@ async fn a_move_whose_new_view_cannot_be_made_still_fills_the_pane_it_emptied(
     cx: &mut TestAppContext,
 ) {
     init_test(cx);
-    set_enabled(cx, true);
     let (window_a, workspace_a) = open_window(cx).await;
     let (window_b, workspace_b) = open_window(cx).await;
     let pane_a = active_pane(&workspace_a, cx);

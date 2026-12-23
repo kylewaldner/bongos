@@ -1024,13 +1024,11 @@ impl TerminalView {
             dispatch_context.add("selection");
         }
 
-        if bongos_buffers_core::live::enabled(cx) {
-            bongos_buffers_core::modes::apply(
-                &mut dispatch_context,
-                &bongos_buffers_model::ModeName::new(buffer::TERMINAL_MODE),
-                &[],
-            );
-        }
+        bongos_buffers_core::modes::apply(
+            &mut dispatch_context,
+            &bongos_buffers_model::ModeName::new(buffer::TERMINAL_MODE),
+            &[],
+        );
 
         dispatch_context
     }
@@ -1675,8 +1673,8 @@ impl Item for TerminalView {
         cx.spawn_in(window, async move |this, cx| {
             let terminal = terminal.await.log_err()?;
             this.update_in(cx, |this, window, cx| {
-                // While buffers are enabled the clone is a terminal buffer of its own; the pane
-                // that gets the view makes it the buffer's view.
+                // The clone is a terminal buffer of its own; the pane that gets the view makes it
+                // the buffer's view.
                 terminals::track_terminal(terminal.clone(), Some(this.project.clone()), cx);
                 cx.new(|cx| {
                     TerminalView::new(

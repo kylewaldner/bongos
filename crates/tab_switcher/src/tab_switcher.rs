@@ -293,8 +293,8 @@ pub struct TabSwitcherDelegate {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
     matches: Vec<TabMatch>,
-    /// While `buffers.enabled` is on, the all panes list shows the live buffer registry's rows
-    /// instead of the panes' tabs, and `matches` is empty.
+    /// With the live buffer registry installed, the all panes list shows its rows instead of the
+    /// panes' tabs, and `matches` is empty.
     live: Option<Vec<BufferRow>>,
     original_items: Vec<(Entity<Pane>, usize)>,
     is_all_panes: bool,
@@ -491,7 +491,7 @@ impl TabSwitcherDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) {
-        if LiveBuffers::global(cx).is_some() && live::enabled(cx) {
+        if LiveBuffers::global(cx).is_some() {
             self.update_live_matches(query, cx);
             return;
         }

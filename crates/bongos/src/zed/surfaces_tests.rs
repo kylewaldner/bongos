@@ -1,5 +1,5 @@
 //! The project tree, the outline, the debugger and the git panel as surface buffers: shown in their
-//! side windows while buffers are enabled; the tree, outline and git panel have no docked form.
+//! side windows; the tree, outline and git panel have no docked form.
 
 use std::{path::Path, sync::Arc, time::Duration};
 
@@ -33,14 +33,13 @@ use super::{
 const TREE_WIDTH: f32 = 320.;
 const DEBUGGER_SIZE: f32 = 300.;
 
-fn init(enabled: bool, cx: &mut TestAppContext) -> Arc<AppState> {
+fn init(cx: &mut TestAppContext) -> Arc<AppState> {
     let app_state = init_test(cx);
     cx.update(|cx| {
         bongos_buffers_core::init(cx);
         bongos_buffers::init(cx);
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.buffers.get_or_insert_default().enabled = Some(enabled);
                 let tree = content.project_panel.get_or_insert_default();
                 tree.default_width = Some(TREE_WIDTH);
             });
@@ -177,7 +176,7 @@ fn entry_id(
 
 #[gpui::test]
 async fn project_tree_opens_at_its_side_and_width(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let hidden = project_tree(&workspace, cx).expect("the tree is made hidden at setup");
@@ -219,7 +218,7 @@ async fn project_tree_opens_at_its_side_and_width(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn opening_a_file_from_the_tree_lands_in_the_main_window(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     let (window, workspace, worktree_id) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let main = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
@@ -256,7 +255,7 @@ async fn opening_a_file_from_the_tree_lands_in_the_main_window(cx: &mut TestAppC
 
 #[gpui::test]
 async fn project_tree_shown_twice_is_selected_not_duplicated(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     focus_main_pane(&workspace, cx);
@@ -293,7 +292,7 @@ async fn project_tree_shown_twice_is_selected_not_duplicated(cx: &mut TestAppCon
 
 #[gpui::test]
 async fn kill_and_show_restore_the_tree_expanded_state(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     let (window, workspace, worktree_id) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     focus_main_pane(&workspace, cx);
@@ -325,7 +324,7 @@ async fn kill_and_show_restore_the_tree_expanded_state(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn outline_follows_the_active_editor_of_the_main_window(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     let (window, workspace, worktree_id) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let main_rs = open_file(&workspace, path(worktree_id, "main.rs"), cx).await;
@@ -438,7 +437,7 @@ fn hide_debugger(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
 
 #[gpui::test]
 async fn debugger_opens_at_its_side(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let hidden = debugger(&workspace, cx).expect("the debugger is made hidden at setup");
@@ -469,7 +468,7 @@ async fn debugger_opens_at_its_side(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn session_started_while_hidden_shows_in_the_debugger_on_show(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let _sessions = project::debugger::test::intercept_debug_sessions(cx, |_| {});
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
@@ -503,7 +502,7 @@ async fn session_started_while_hidden_shows_in_the_debugger_on_show(cx: &mut Tes
 
 #[gpui::test]
 async fn rerun_reaches_the_hidden_debugger(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let _sessions = project::debugger::test::intercept_debug_sessions(cx, |_| {});
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
@@ -524,7 +523,7 @@ async fn rerun_reaches_the_hidden_debugger(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn debugger_is_listed_in_the_buffer_list(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let id = cx
@@ -580,7 +579,7 @@ fn settings_windows(cx: &mut VisualTestContext) -> usize {
 
 #[gpui::test]
 async fn opening_settings_shows_a_settings_mode_buffer(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     cx.update(|cx| settings_ui::init(cx));
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
@@ -622,7 +621,7 @@ async fn opening_settings_shows_a_settings_mode_buffer(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn splitting_right_moves_the_settings(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     cx.update(|cx| {
         settings_ui::init(cx);
         bongos_window::init(cx);
@@ -645,7 +644,7 @@ async fn splitting_right_moves_the_settings(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn killing_the_settings_and_opening_them_again_works(cx: &mut TestAppContext) {
-    let app_state = init(true, cx);
+    let app_state = init(cx);
     cx.update(|cx| settings_ui::init(cx));
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
@@ -673,35 +672,11 @@ async fn killing_the_settings_and_opening_them_again_works(cx: &mut TestAppConte
     assert_eq!(settings_windows(cx), 0);
 }
 
-#[gpui::test]
-async fn off_the_settings_open_in_a_window(cx: &mut TestAppContext) {
-    let app_state = init(false, cx);
-    cx.update(|cx| settings_ui::init(cx));
-    let (window, workspace, _) = open_window(&app_state, cx).await;
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    focus_main_pane(&workspace, cx);
-    dispatch(zed_actions::OpenSettings, cx);
-
-    assert_eq!(
-        settings_windows(cx),
-        1,
-        "the settings open in a window of their own"
-    );
-    assert!(
-        cx.update(|_, cx| surface_buffer::<SettingsWindow>(&workspace, cx))
-            .is_none()
-    );
-    assert_eq!(
-        workspace.read_with(cx, |workspace, _| workspace.center_panes().len()),
-        1
-    );
-}
-
 const GIT_WIDTH: f32 = 280.;
 
 /// Like [`init`], with the git panel at [`GIT_WIDTH`].
-fn init_git(enabled: bool, cx: &mut TestAppContext) -> Arc<AppState> {
-    let app_state = init(enabled, cx);
+fn init_git(cx: &mut TestAppContext) -> Arc<AppState> {
+    let app_state = init(cx);
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
@@ -774,7 +749,7 @@ fn git_pane(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option
 
 #[gpui::test]
 async fn git_surface_opens_at_its_side_and_width(cx: &mut TestAppContext) {
-    let app_state = init_git(true, cx);
+    let app_state = init_git(cx);
     let (window, workspace) = open_repo_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let hidden = git_surface(&workspace, cx).expect("the git surface is made hidden at setup");
@@ -815,7 +790,7 @@ async fn git_surface_opens_at_its_side_and_width(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn git_surface_keeps_its_staged_state_across_a_hide_and_show(cx: &mut TestAppContext) {
-    let app_state = init_git(true, cx);
+    let app_state = init_git(cx);
     let (window, workspace) = open_repo_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     focus_main_pane(&workspace, cx);
@@ -850,7 +825,7 @@ async fn git_surface_keeps_its_staged_state_across_a_hide_and_show(cx: &mut Test
 
 #[gpui::test]
 async fn project_diff_stage_all_reaches_the_hidden_git_surface(cx: &mut TestAppContext) {
-    let app_state = init_git(true, cx);
+    let app_state = init_git(cx);
     let (window, workspace) = open_repo_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     settle(cx);
@@ -874,13 +849,13 @@ async fn project_diff_stage_all_reaches_the_hidden_git_surface(cx: &mut TestAppC
 
 #[gpui::test]
 async fn git_surface_is_listed_in_the_buffer_switcher(cx: &mut TestAppContext) {
-    let app_state = init_git(true, cx);
+    let app_state = init_git(cx);
     let (window, workspace) = open_repo_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let id = cx
         .update(|_, cx| surface_buffer::<GitPanel>(&workspace, cx))
         .expect("the git buffer");
-    // `C-x b` lists every row of the live registry while buffers are enabled.
+    // `C-x b` lists every row of the live registry.
     let row = cx
         .update(|_, cx| live::list(cx))
         .into_iter()
@@ -893,7 +868,7 @@ async fn git_surface_is_listed_in_the_buffer_switcher(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn git_surface_without_a_repository_holds_focus(cx: &mut TestAppContext) {
-    let app_state = init_git(true, cx);
+    let app_state = init_git(cx);
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     focus_main_pane(&workspace, cx);
@@ -910,7 +885,7 @@ async fn git_surface_without_a_repository_holds_focus(cx: &mut TestAppContext) {
 /// over the panel shown there; no dock is involved.
 #[gpui::test]
 async fn commit_modal_opens_from_the_git_side_window(cx: &mut TestAppContext) {
-    let app_state = init_git(true, cx);
+    let app_state = init_git(cx);
     let (window, workspace) = open_repo_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     focus_main_pane(&workspace, cx);
@@ -942,7 +917,7 @@ async fn commit_modal_opens_from_the_git_side_window(cx: &mut TestAppContext) {
 /// side windows, each focused as it is shown, and nothing is docked.
 #[gpui::test]
 async fn the_show_commands_open_each_buffer(cx: &mut TestAppContext) {
-    let app_state = init_git(true, cx);
+    let app_state = init_git(cx);
     let (window, workspace) = open_repo_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
 

@@ -3713,18 +3713,11 @@ mod test {
 
     #[gpui::test]
     async fn test_colon_term_opens_a_terminal_buffer(cx: &mut TestAppContext) {
-        use gpui::BorrowAppContext as _;
-
         VimTestContext::init(cx);
         cx.update(|cx| {
             bongos_buffers_core::init(cx);
             terminal_view::init(cx);
             terminal_view::terminals::use_display_only_terminals(cx);
-            cx.update_global::<settings::SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |content| {
-                    content.buffers.get_or_insert_default().enabled = Some(true);
-                });
-            });
         });
         let mut cx = VimTestContext::new(cx, true).await;
 

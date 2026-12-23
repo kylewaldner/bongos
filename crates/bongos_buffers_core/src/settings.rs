@@ -6,9 +6,6 @@ use settings::{RegisterSetting, Settings, SettingsContent};
 /// The `buffers` settings, read from the settings store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, RegisterSetting)]
 pub struct LiveBuffersSettings {
-    /// Whether the buffer list is on. While it is on, closing a tab of a listed buffer only hides
-    /// it.
-    pub enabled: bool,
     /// How many hidden buffers may keep a live process, between 1 and 64.
     pub max_hidden_live_processes: usize,
     /// How many hidden clean file buffers keep their parsed state.
@@ -19,7 +16,6 @@ impl LiveBuffersSettings {
     /// The same values as the pure model's settings.
     pub fn model(&self) -> BuffersSettings {
         BuffersSettings {
-            enabled: self.enabled,
             max_hidden_live_processes: self.max_hidden_live_processes,
             keep_parsed_hidden_files: self.keep_parsed_hidden_files,
         }
@@ -33,9 +29,6 @@ impl Settings for LiveBuffersSettings {
             .clone()
             .expect("default.json defines `buffers`");
         Self {
-            enabled: buffers
-                .enabled
-                .expect("default.json defines `buffers.enabled`"),
             max_hidden_live_processes: clamp_max_hidden_live_processes(
                 buffers
                     .max_hidden_live_processes

@@ -26,10 +26,8 @@
 //! - `chat: fork`, `chat: fork to task` and `chat: fork to task as` live in [`crate::fork`]; opening
 //!   a chat whose directory is gone offers them.
 //!
-//! Showing a chat opens the Chats dock without moving focus: the terminal never takes focus by
-//! itself. While the buffer model is on (`buffers.enabled`), it shows the chat's buffer in the
-//! active window instead (see [`crate::buffer`]), and `chat: close` and the commands on the shown
-//! chat act on the active chat buffer first. While `chats.enabled` is false every command only
+//! Showing a chat shows the chat's buffer in the active window (see [`crate::buffer`]), and
+//! `chat: close` and the commands on the shown chat act on the active chat buffer first. While `chats.enabled` is false every command only
 //! says so.
 
 use std::collections::BTreeMap;

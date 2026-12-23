@@ -1516,11 +1516,6 @@ pub struct ScratchBuffersSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct BuffersSettingsContent {
-    /// Whether the buffer list is on. While it is on, closing a tab of a listed buffer only hides
-    /// it.
-    ///
-    /// Default: true
-    pub enabled: Option<bool>,
     /// How many hidden buffers may keep a live process. Values are kept between 1 and 64.
     ///
     /// Default: 8
