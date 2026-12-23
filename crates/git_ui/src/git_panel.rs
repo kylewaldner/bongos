@@ -85,7 +85,7 @@ use util::{ResultExt, TryFutureExt, markdown::MarkdownInlineCode, maybe, rel_pat
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
     Item, Workspace,
-    dock::PanelEvent,
+    buffers::SurfaceEvent,
     notifications::{DetachAndPromptErr, NotificationId, NotifyTaskExt},
 };
 use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize};
@@ -1152,7 +1152,7 @@ impl GitPanel {
     }
 
     fn close_panel(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(PanelEvent::Close);
+        cx.emit(SurfaceEvent::Close);
     }
 
     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -7033,7 +7033,7 @@ impl Focusable for GitPanel {
 
 impl EventEmitter<Event> for GitPanel {}
 
-impl EventEmitter<PanelEvent> for GitPanel {}
+impl EventEmitter<SurfaceEvent> for GitPanel {}
 
 pub(crate) struct GitPanelAddon {
     pub(crate) workspace: WeakEntity<Workspace>,
@@ -9750,57 +9750,5 @@ mod tests {
                 EditorMode::AutoHeight { .. }
             ));
         });
-    }
-}
-
-/// A dock stand-in for the tests: their windows render the panel only while a dock holds it. The
-/// app never docks the git panel; it is a surface buffer.
-#[cfg(test)]
-mod test_dock {
-    use super::*;
-    use workspace::dock::{DockPosition, Panel};
-
-    impl Panel for GitPanel {
-        fn persistent_name() -> &'static str {
-            "GitPanel"
-        }
-
-        fn panel_key() -> &'static str {
-            GIT_PANEL_KEY
-        }
-
-        fn position(&self, _: &Window, _: &App) -> DockPosition {
-            DockPosition::Right
-        }
-
-        fn position_is_valid(&self, position: DockPosition) -> bool {
-            matches!(position, DockPosition::Left | DockPosition::Right)
-        }
-
-        fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
-
-        fn default_size(&self, _: &Window, _: &App) -> Pixels {
-            px(360.)
-        }
-
-        fn icon(&self, _: &Window, _: &App) -> Option<ui::IconName> {
-            None
-        }
-
-        fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
-            None
-        }
-
-        fn toggle_action(&self) -> Box<dyn Action> {
-            Box::new(Toggle)
-        }
-
-        fn starts_open(&self, _: &Window, cx: &App) -> bool {
-            GitPanelSettings::get_global(cx).starts_open
-        }
-
-        fn activation_priority(&self) -> u32 {
-            3
-        }
     }
 }

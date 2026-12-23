@@ -93,17 +93,6 @@ impl World {
         })
     }
 
-    /// How many panels the docks of the workspace hold.
-    fn panel_count(&mut self) -> usize {
-        self.workspace.read_with(&self.cx, |workspace, cx| {
-            workspace
-                .all_docks()
-                .iter()
-                .map(|dock| dock.read(cx).panels_len())
-                .sum()
-        })
-    }
-
     fn exit(&mut self, terminal: &Entity<Terminal>) {
         self.cx.update(|_, cx| {
             terminal.update(cx, |terminal, cx| {
@@ -137,7 +126,6 @@ async fn a_task_spawns_as_a_terminal_buffer_in_the_active_window(cx: &mut TestAp
             .update(|_, cx| terminals::buffer_for_terminal(&terminal, cx)),
         Some(rows[0].id)
     );
-    assert_eq!(world.panel_count(), 0, "the task needed no panel");
 
     world.exit(&terminal);
     let status = run.await.expect("the spawn was not cancelled");
@@ -398,7 +386,6 @@ async fn a_task_makes_a_terminal_buffer_in_a_workspace_with_no_terminal_panel(
     cx: &mut TestAppContext,
 ) {
     let mut world = setup(cx).await;
-    assert_eq!(world.panel_count(), 0, "no panel is registered");
     assert!(
         world.cx.update(|_, cx| live::list(cx)).is_empty(),
         "a new workspace has no terminal buffer"
@@ -414,7 +401,6 @@ async fn a_task_makes_a_terminal_buffer_in_a_workspace_with_no_terminal_panel(
 
     let run = world.spawn(build_task());
 
-    assert_eq!(world.panel_count(), 0, "the task added no panel");
     let rows = world.cx.update(|_, cx| live::list(cx));
     assert_eq!(rows.len(), 1, "the task got one terminal buffer");
     assert_eq!(rows[0].kind, "terminal");

@@ -10,7 +10,7 @@ use super::tests::init_keymap_test;
 
 const KILL_BUFFER: &str = "buffer::KillBuffer";
 const DESCRIBE_MODE: &str = "help::DescribeMode";
-const CHAT_TERMINAL: [&str; 5] = ["Workspace", "Dock", "ChatPanel", "ChatSession", "Terminal"];
+const CHAT_TERMINAL: [&str; 5] = ["Workspace", "Pane", "ChatPanel", "ChatSession", "Terminal"];
 const WORK_PANEL: [&str; 2] = ["Workspace", "major_mode=work-mode"];
 const HELIX_NORMAL: [&str; 3] = [
     "Workspace",

@@ -86,7 +86,7 @@ pub async fn init_test_workspace(
     workspace_handle
         .update(cx, |multi, window, cx| {
             multi.workspace().update(cx, |workspace, cx| {
-                workspace.add_panel(debugger_panel, window, cx);
+                workspace::buffers::test::show_in_center(workspace, debugger_panel, window, cx);
             });
         })
         .unwrap();

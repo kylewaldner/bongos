@@ -760,7 +760,7 @@ fn create_worktree_workspace_inner(
         return Task::ready(Err(anyhow!("A worktree creation is already in progress")));
     }
 
-    let previous_state = workspace.capture_state_for_worktree_switch(window, None, cx);
+    let previous_state = workspace.capture_state_for_worktree_switch(cx);
     let workspace_handle = workspace.weak_handle();
     let window_handle = window.window_handle().downcast::<MultiWorkspace>();
     let remote_connection_options = project.read(cx).remote_connection_options(cx);
@@ -892,7 +892,7 @@ pub fn handle_switch_worktree(
         return;
     }
 
-    let previous_state = workspace.capture_state_for_worktree_switch(window, None, cx);
+    let previous_state = workspace.capture_state_for_worktree_switch(cx);
     let workspace_handle = workspace.weak_handle();
     let window_handle = window.window_handle().downcast::<MultiWorkspace>();
     let remote_connection_options = project.read(cx).remote_connection_options(cx);

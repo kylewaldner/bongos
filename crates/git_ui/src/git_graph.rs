@@ -5621,7 +5621,12 @@ mod tests {
             .update(cx, |multi, window, cx| {
                 let workspace = multi.workspace();
                 workspace.update(cx, |workspace, cx| {
-                    workspace.add_panel(git_panel.clone(), window, cx);
+                    workspace::buffers::test::show_in_center(
+                        workspace,
+                        git_panel.clone(),
+                        window,
+                        cx,
+                    );
                 });
             })
             .expect("workspace window should be available");

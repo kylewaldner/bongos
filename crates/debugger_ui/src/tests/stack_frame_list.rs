@@ -210,10 +210,6 @@ async fn test_select_stack_frame(executor: BackgroundExecutor, cx: &mut TestAppC
 
     let project = Project::test(fs, [path!("/project").as_ref()], cx).await;
     let workspace = init_test_workspace(&project, cx).await;
-    let _ = workspace.update(cx, |workspace, window, cx| {
-        workspace.toggle_dock(workspace::dock::DockPosition::Bottom, window, cx);
-    });
-
     let cx = &mut VisualTestContext::from_window(*workspace, cx);
     let session = start_debug_session(&workspace, cx, |_| {}).unwrap();
     let client = session.update(cx, |session, _| session.adapter_client().unwrap());

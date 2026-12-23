@@ -75,7 +75,7 @@ use util::{
 use workspace::{
     DraggedSelection, OpenInTerminal, OpenMode, OpenOptions, OpenVisible, PreviewTabsSettings,
     SelectedEntry, SplitDirection, Workspace,
-    dock::PanelEvent,
+    buffers::SurfaceEvent,
     notifications::{DetachAndPromptErr, NotifyResultExt, NotifyTaskExt},
 };
 use worktree::CreatedEntry;
@@ -695,11 +695,11 @@ impl ProjectPanel {
                             .reveal_entry(project.clone(), *entry_id, false, window, cx)
                             .log_err()
                         {
-                            cx.emit(PanelEvent::Activate);
+                            cx.emit(SurfaceEvent::Show);
                         }
                     }
                     project::Event::ActivateProjectPanel => {
-                        cx.emit(PanelEvent::Activate);
+                        cx.emit(SurfaceEvent::Show);
                     }
                     project::Event::DiskBasedDiagnosticsFinished { .. }
                     | project::Event::DiagnosticsUpdated { .. } => {
@@ -7358,7 +7358,7 @@ impl Render for DraggedProjectEntryView {
 
 impl EventEmitter<Event> for ProjectPanel {}
 
-impl EventEmitter<PanelEvent> for ProjectPanel {}
+impl EventEmitter<SurfaceEvent> for ProjectPanel {}
 
 impl ProjectPanel {
     /// The directories expanded in each worktree.
@@ -7482,63 +7482,3 @@ fn git_status_indicator(git_status: GitSummary) -> Option<(&'static str, Color)>
 #[cfg(test)]
 mod project_panel_tests;
 mod tests;
-
-/// A dock stand-in for the tests: their windows render the panel only while a dock holds it. The
-/// app never docks the project panel; it is a surface buffer.
-#[cfg(test)]
-mod test_dock {
-    use super::*;
-    use workspace::dock::{DockPosition, Panel};
-
-    impl Panel for ProjectPanel {
-        fn persistent_name() -> &'static str {
-            "Project Panel"
-        }
-
-        fn panel_key() -> &'static str {
-            "ProjectPanel"
-        }
-
-        fn position(&self, _: &Window, _: &App) -> DockPosition {
-            DockPosition::Right
-        }
-
-        fn position_is_valid(&self, position: DockPosition) -> bool {
-            matches!(position, DockPosition::Left | DockPosition::Right)
-        }
-
-        fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
-
-        fn default_size(&self, _: &Window, _: &App) -> Pixels {
-            px(240.)
-        }
-
-        fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
-            None
-        }
-
-        fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
-            None
-        }
-
-        fn toggle_action(&self) -> Box<dyn Action> {
-            Box::new(Toggle)
-        }
-
-        fn starts_open(&self, _: &Window, cx: &App) -> bool {
-            if !ProjectPanelSettings::get_global(cx).starts_open {
-                return false;
-            }
-            let project = &self.project.read(cx);
-            project.visible_worktrees(cx).any(|tree| {
-                tree.read(cx)
-                    .root_entry()
-                    .is_some_and(|entry| entry.is_dir())
-            })
-        }
-
-        fn activation_priority(&self) -> u32 {
-            1
-        }
-    }
-}

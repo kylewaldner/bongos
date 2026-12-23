@@ -39,7 +39,7 @@ const EDITOR_KEYS: &[(&str, &str)] = &[
 
 const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
 const PANE: [&str; 2] = ["Workspace", "Pane"];
-const PROJECT_PANEL: [&str; 3] = ["Workspace", "Dock", "ProjectPanel"];
+const PROJECT_PANEL: [&str; 3] = ["Workspace", "Pane", "ProjectPanel"];
 
 /// The keymaps in load order, with the sources the app loads them with (`load_default_keymap`).
 fn load_all(platform: &Platform, emacs: bool, cx: &TestAppContext) -> Vec<KeyBinding> {

@@ -6,11 +6,9 @@
 //! 2. Every named mode in `SURFACES` is registered in the sources.
 //! 3. A violation names the file it is in.
 //! 4. No `impl Panel for` appears outside tests, with no allowance table: every panel is a surface
-//!    buffer. `#[cfg(test)]` items are ignored, which leaves exactly three test-only dock
-//!    stand-ins, the `test_dock` modules of `ProjectPanel` (crates/project_panel), `GitPanel`
-//!    (crates/git_ui) and `DebugPanel` (crates/debugger_ui); later steps remove them. The
-//!    generic test panel of crates/workspace is not a surface's panel and stays. No `bongos_*`
-//!    crate uses the dock API at all, in tests too (see
+//!    buffer. The dock's `Panel` trait itself is gone: no source, test code included, defines,
+//!    implements or names it (see `the_dock_panel_trait_is_gone_everywhere`). No `bongos_*` crate
+//!    uses the dock API at all, in tests too (see
 //!    `no_bongos_crate_uses_the_dock_api_in_its_tests`).
 //! 5. A by-type dock lookup (`panel::<T>`, `focus_panel::<T>`, ...) of a migrated panel type fails
 //!    outside the panel's own file.
@@ -437,12 +435,6 @@ const MOVED_OFF_DOCKS: &[&str] = &[
     "crates/editor/src/edit_prediction_tests.rs",
 ];
 
-/// Files under [`MOVED_OFF_DOCKS`] that still name the dock module, `(path, reason)`.
-const MOVED_OFF_DOCKS_ALLOWED: &[(&str, &str)] = &[(
-    "crates/git_ui/src/git_panel.rs",
-    "the git surface emits the shared panel event, and its tests host it in a stand-in dock",
-)];
-
 /// Uses of the workspace's dock API in `text`; comments are ignored. A settings `DockPosition` is
 /// a settings type, so only the dock module's is matched.
 fn workspace_dock_api_uses(text: &str) -> Vec<&'static str> {
@@ -483,9 +475,6 @@ fn moved_zed_crates_name_no_dock_api() {
             continue;
         }
         scanned += 1;
-        if MOVED_OFF_DOCKS_ALLOWED.iter().any(|row| path == row.0) {
-            continue;
-        }
         for needle in workspace_dock_api_uses(&text) {
             violations.push(format!("{path}: uses the dock API (`{needle}`)"));
         }
@@ -642,6 +631,72 @@ fn no_panel_impl_outside_tests_in_the_workspace() {
         .filter(|line| line.contains("`impl Panel for"))
         .collect();
     assert!(violations.is_empty(), "{violations:#?}");
+}
+
+/// Names of the dock's panel trait and its handle in `text`, test code included; comments are
+/// ignored.
+fn panel_trait_uses(text: &str) -> Vec<&'static str> {
+    let code: String = text
+        .lines()
+        .map(|line| match line.find("//") {
+            Some(at) => &line[..at],
+            None => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut found: Vec<&'static str> = [
+        "trait Panel",
+        "workspace::Panel",
+        "dock::Panel",
+        "PanelHandle",
+        "workspace::dock",
+        "mod dock;",
+    ]
+    .into_iter()
+    .filter(|needle| code.contains(needle))
+    .collect();
+    let implements = impls(&code)
+        .iter()
+        .any(|found| found.trait_path.rsplit("::").next() == Some("Panel"));
+    if implements {
+        found.push("impl Panel for");
+    }
+    found
+}
+
+/// The dock's `Panel` trait is gone: no source anywhere under `crates/`, tests and test files
+/// included, defines it, implements it or names it or its handle.
+#[test]
+fn the_dock_panel_trait_is_gone_everywhere() {
+    let this_file = "crates/bongos/src/zed/surface_inventory_tests.rs";
+    let mut violations = Vec::new();
+    for (path, text) in workspace_sources() {
+        if path == this_file {
+            continue;
+        }
+        for needle in panel_trait_uses(&text) {
+            violations.push(format!("{path}: names the dock panel trait (`{needle}`)"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "the dock panel trait is still used:\n{}",
+        violations.join("\n")
+    );
+}
+
+/// The scan of the test above sees the trait in test code and ignores comments and other panels.
+#[test]
+fn the_panel_trait_scan_sees_test_code() {
+    let in_test = "#[cfg(test)]\nmod test_dock {\n    impl Panel for Stand {\n    }\n}\n";
+    assert_eq!(panel_trait_uses(in_test), vec!["impl Panel for"]);
+    assert!(
+        panel_trait_uses("impl workspace::dock::Panel for DebugPanel {\n}\n")
+            .contains(&"workspace::dock")
+    );
+    assert!(panel_trait_uses("use workspace::Panel;").contains(&"workspace::Panel"));
+    assert!(panel_trait_uses("// impl Panel for Old {}\nstruct GitPanel;").is_empty());
+    assert!(panel_trait_uses("impl Render for DebugPanel {\n}\n").is_empty());
 }
 
 #[test]

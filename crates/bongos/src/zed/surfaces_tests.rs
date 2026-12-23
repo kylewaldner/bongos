@@ -140,15 +140,6 @@ fn root(
     })
 }
 
-fn docked<V: 'static>(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    workspace.read_with(cx, |workspace, cx| {
-        workspace
-            .all_docks()
-            .iter()
-            .any(|dock| dock.read(cx).panel_view::<V>().is_some())
-    })
-}
-
 fn path(worktree_id: WorktreeId, path: &str) -> ProjectPath {
     ProjectPath {
         worktree_id,
@@ -189,8 +180,6 @@ async fn project_tree_opens_at_its_side_and_width(cx: &mut TestAppContext) {
     let app_state = init(true, cx);
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(!docked::<ProjectPanel>(&workspace, cx));
-    assert!(!docked::<OutlinePanel>(&workspace, cx));
     let hidden = project_tree(&workspace, cx).expect("the tree is made hidden at setup");
     assert!(
         cx.update(|_, cx| surface_buffer::<ProjectPanel>(&workspace, cx))
@@ -452,7 +441,6 @@ async fn debugger_opens_at_its_side(cx: &mut TestAppContext) {
     let app_state = init(true, cx);
     let (window, workspace, _) = open_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(!docked::<DebugPanel>(&workspace, cx));
     let hidden = debugger(&workspace, cx).expect("the debugger is made hidden at setup");
     let main = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
 
@@ -789,7 +777,6 @@ async fn git_surface_opens_at_its_side_and_width(cx: &mut TestAppContext) {
     let app_state = init_git(true, cx);
     let (window, workspace) = open_repo_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(!docked::<GitPanel>(&workspace, cx));
     let hidden = git_surface(&workspace, cx).expect("the git surface is made hidden at setup");
     let main = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
 
@@ -949,7 +936,6 @@ async fn commit_modal_opens_from_the_git_side_window(cx: &mut TestAppContext) {
         Some(side),
         "the panel stays in its side window"
     );
-    assert!(!docked::<GitPanel>(&workspace, cx));
 }
 
 /// The show commands open the project tree, the outline and the git panel as buffers in their own
@@ -959,9 +945,6 @@ async fn the_show_commands_open_each_buffer(cx: &mut TestAppContext) {
     let app_state = init_git(true, cx);
     let (window, workspace) = open_repo_window(&app_state, cx).await;
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    assert!(!docked::<ProjectPanel>(&workspace, cx));
-    assert!(!docked::<OutlinePanel>(&workspace, cx));
-    assert!(!docked::<GitPanel>(&workspace, cx));
 
     let tree = project_tree(&workspace, cx).expect("the tree is made hidden at setup");
     let outline = outline(&workspace, cx);
@@ -990,9 +973,6 @@ async fn the_show_commands_open_each_buffer(cx: &mut TestAppContext) {
     assert!(focused, "the git surface is focused once shown");
 
     assert_eq!(project_tree(&workspace, cx), Some(tree));
-    assert!(!docked::<ProjectPanel>(&workspace, cx));
-    assert!(!docked::<OutlinePanel>(&workspace, cx));
-    assert!(!docked::<GitPanel>(&workspace, cx));
 }
 
 /// Settings written while the panels were docked still hold `dock` and `button` keys: they load,

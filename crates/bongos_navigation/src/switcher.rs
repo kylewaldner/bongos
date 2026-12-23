@@ -2,8 +2,7 @@
 //! last so that RET alone goes back to the previous one.
 //!
 //! Highlighting a row previews the item in its own pane (see [`crate::preview`]) without
-//! activating anything. Confirming opens the pane's dock when the item sits in a closed one, then
-//! activates the item in the pane that holds it. After the open items come the recently closed
+//! activating anything. Confirming activates the item in the pane that holds it. After the open items come the recently closed
 //! files, dimmed, which open through the default target. C-k kills the highlighted buffer (see
 //! [`crate::switcher_kill`]) and M-o opens the row in a chosen pane.
 
@@ -346,9 +345,9 @@ fn editor_buffer(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Buffer>> {
         .as_singleton()
 }
 
-/// Opens the dock of `pane` when it sits in a closed one, then activates the item in it.
+/// Activates the item in `pane`.
 fn activate(
-    workspace: &mut Workspace,
+    _workspace: &mut Workspace,
     pane: &Entity<Pane>,
     item: EntityId,
     window: &mut Window,
@@ -361,7 +360,6 @@ fn activate(
     else {
         return;
     };
-    workspace.reveal_pane(pane, window, cx);
     pane.update(cx, |pane, cx| {
         pane.activate_item(ix, true, true, window, cx)
     });
@@ -382,7 +380,6 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
     let mut rows = Vec::new();
     for pane in workspace.item_panes(cx) {
         let name = pane_label(workspace, &pane);
-        let in_dock = !contains(&workspace.center_group().root, &pane);
         let pane_ref = pane.read(cx);
         let active = pane_ref.active_item().map(|item| item.item_id());
         let focused_at = pane_ref.focus_timestamp();
@@ -398,7 +395,7 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
                 stamp = stamp.max(focused_at);
             }
             stamps.push((id, stamp.unwrap_or(0) as u64));
-            rows.push((id, row(item.as_ref(), &pane, name, in_dock, cx)));
+            rows.push((id, row(item.as_ref(), &pane, name, cx)));
         }
     }
     let session = workspace::session_buffers(cx).map(|_| workspace::session_buffers_by_recency(cx));
@@ -541,13 +538,7 @@ fn recently_closed(workspace: &Workspace, cx: &App, held: &HashSet<ProjectPath>)
         .collect()
 }
 
-fn row(
-    item: &dyn ItemHandle,
-    pane: &Entity<Pane>,
-    pane_name: &str,
-    in_dock: bool,
-    cx: &App,
-) -> Candidate {
+fn row(item: &dyn ItemHandle, pane: &Entity<Pane>, pane_name: &str, cx: &App) -> Candidate {
     let dirty = if item.is_dirty(cx) { "● " } else { "" };
     let annotation = extensions::all(cx)
         .iter()
@@ -562,7 +553,6 @@ fn row(
         .filter(|directory| !directory.is_empty());
     let secondary = directory
         .or_else(|| item.telemetry_event_text(cx).map(str::to_string))
-        .or_else(|| in_dock.then(|| "terminal".to_string()))
         .unwrap_or_default();
     Candidate::new(
         item.tab_content_text(0, cx),
@@ -578,7 +568,7 @@ fn row(
     })
 }
 
-/// The name of `pane`: by its place in the center tree, or `dock: terminal` for a dock pane.
+/// The name of `pane`: by its place in the center tree, or `dock: terminal` for a pane outside it.
 fn pane_label(workspace: &Workspace, pane: &Entity<Pane>) -> &'static str {
     let root = &workspace.center_group().root;
     if !contains(root, pane) {
