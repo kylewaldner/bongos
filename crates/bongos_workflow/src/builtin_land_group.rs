@@ -15,11 +15,14 @@
 //! the `task_groups.landing_retries` setting) and `remote` (default `origin`).
 //!
 //! The landing checks of a leaf run through a [`LandingChecksRun`] the node is given
-//! ([`LandGroupNode::with_checks`]); the default runs none.
+//! ([`LandGroupNode::with_checks`]), or one a [`ChecksSource`] chooses for the leaf once its
+//! merged tree is there ([`LandGroupNode::with_checks_source`]); the default runs none. The
+//! registered node chooses through the source the app installed ([`install_checks_source`]), and
+//! runs none while there is none.
 
 use std::future::Future;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, PoisonError, RwLock};
 
 use bongos_project_repo::Git;
 use bongos_work::group_branch::GroupRepo;
@@ -49,12 +52,82 @@ pub type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 pub type ResultSeam =
     Arc<dyn Fn(String, TaskResult) -> BoxFuture<'static, Result<(), String>> + Send + Sync>;
 
-/// Landing checks that pass: the default, until the app supplies the project's.
-struct NoChecks;
+/// Landing checks that pass: the default, and a project's that declares none.
+pub struct NoChecks;
 
 impl LandingChecksRun for NoChecks {
     fn run<'a>(&'a self, _tree: &'a std::path::Path) -> BoxFuture<'a, Result<(), String>> {
         async { Ok(()) }.boxed()
+    }
+}
+
+/// Chooses the landing checks of the leaf task (by id) whose merged tree is to be checked: its
+/// project's, or [`NoChecks`] for a project that declares none. `Err` says why they cannot be
+/// chosen (the project is not open here, its master cannot be read), and stops the landing.
+pub type ChecksSource = Arc<
+    dyn Fn(String) -> BoxFuture<'static, Result<Arc<dyn LandingChecksRun>, String>> + Send + Sync,
+>;
+
+/// The source the app installed, read by the registered node when a try starts.
+static INSTALLED_SOURCE: RwLock<Option<ChecksSource>> = RwLock::new(None);
+
+/// Makes the registered `land-group` node choose each leaf's landing checks through `source`.
+pub fn install_checks_source(source: ChecksSource) {
+    *INSTALLED_SOURCE
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(source);
+}
+
+fn installed_source() -> Option<ChecksSource> {
+    INSTALLED_SOURCE
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// Where a node's landing checks come from.
+#[derive(Clone)]
+pub(crate) enum ChecksChoice {
+    Fixed(Arc<dyn LandingChecksRun>),
+    Source(ChecksSource),
+    /// The source installed when the try starts; none runs no checks.
+    Installed,
+}
+
+/// The landing checks of the leaf `task` under `choice`, where `installed` is the installed
+/// source.
+pub(crate) fn choose_checks(
+    choice: &ChecksChoice,
+    installed: Option<ChecksSource>,
+    task: &str,
+) -> Arc<dyn LandingChecksRun> {
+    let source = match choice {
+        ChecksChoice::Fixed(checks) => return checks.clone(),
+        ChecksChoice::Source(source) => source.clone(),
+        ChecksChoice::Installed => match installed {
+            Some(source) => source,
+            None => return Arc::new(NoChecks),
+        },
+    };
+    Arc::new(SourcedChecks {
+        source,
+        task: task.to_string(),
+    })
+}
+
+/// The checks a source chooses for one leaf, chosen when the merged tree is there.
+struct SourcedChecks {
+    source: ChecksSource,
+    task: String,
+}
+
+impl LandingChecksRun for SourcedChecks {
+    fn run<'a>(&'a self, tree: &'a std::path::Path) -> BoxFuture<'a, Result<(), String>> {
+        async move {
+            let checks = (self.source)(self.task.clone()).await?;
+            checks.run(tree).await
+        }
+        .boxed()
     }
 }
 
@@ -67,7 +140,8 @@ impl LandingResultWriter for SeamWriter {
 }
 
 /// Registers the `land-group` built-in in the global registry. Results are written through the
-/// work store; the default retry bound follows the `task_groups.landing_retries` setting.
+/// work store; the default retry bound follows the `task_groups.landing_retries` setting; the
+/// landing checks are chosen through the installed source ([`install_checks_source`]).
 pub fn register(cx: &mut gpui::App) {
     let git = match Git::locate() {
         Ok(git) => git,
@@ -76,7 +150,8 @@ pub fn register(cx: &mut gpui::App) {
             return;
         }
     };
-    let node = LandGroupNode::new(git, store_writer(cx), Arc::new(bongos_work_model::now));
+    let mut node = LandGroupNode::new(git, store_writer(cx), Arc::new(bongos_work_model::now));
+    node.checks = ChecksChoice::Installed;
     follow_retries(node.retries.clone(), cx);
     BuiltinNodes::register(LAND_GROUP_USE, Arc::new(node), cx);
 }
@@ -139,7 +214,7 @@ struct Plan {
 pub struct LandGroupNode {
     git: Git,
     writer: ResultSeam,
-    checks: Arc<dyn LandingChecksRun>,
+    checks: ChecksChoice,
     now: Clock,
     /// The retry bound of a group that names none.
     retries: Arc<AtomicU32>,
@@ -151,7 +226,7 @@ impl LandGroupNode {
         Self {
             git,
             writer,
-            checks: Arc::new(NoChecks),
+            checks: ChecksChoice::Fixed(Arc::new(NoChecks)),
             now,
             retries: Arc::new(AtomicU32::new(DEFAULT_RETRIES)),
             tries: Tries::default(),
@@ -160,7 +235,13 @@ impl LandGroupNode {
 
     /// The landing checks a leaf's merged tree must pass, instead of none.
     pub fn with_checks(mut self, checks: Arc<dyn LandingChecksRun>) -> Self {
-        self.checks = checks;
+        self.checks = ChecksChoice::Fixed(checks);
+        self
+    }
+
+    /// The landing checks `source` chooses for each leaf, instead of none.
+    pub fn with_checks_source(mut self, source: ChecksSource) -> Self {
+        self.checks = ChecksChoice::Source(source);
         self
     }
 
@@ -319,7 +400,11 @@ fn block_on<T>(future: impl Future<Output = T>) -> T {
 impl BuiltinNode for LandGroupNode {
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
         let plan = self.plan(&start)?;
-        let checks = self.checks.clone();
+        let installed = match self.checks {
+            ChecksChoice::Installed => installed_source(),
+            _ => None,
+        };
+        let checks = choose_checks(&self.checks, installed, &plan.task);
         let writer = SeamWriter(self.writer.clone());
         let now = self.now.clone();
         let key = start.key.clone();

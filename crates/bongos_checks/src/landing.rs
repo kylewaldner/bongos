@@ -91,6 +91,13 @@ pub fn register(engine: &Entity<ChecksEngine>, cx: &mut App) {
 /// Parses the declaration a `run = { check = { ... } }` table holds: one check, as a task's
 /// `[[checks.check]]` entry declares it, whose `name` defaults to what it runs.
 pub fn parse_landing_check(value: &toml::Value) -> Result<Arc<dyn LandingCheck>, String> {
+    Ok(Arc::new(TaskCheckLanding {
+        decl: parse_landing_decl(value)?,
+    }))
+}
+
+/// The declaration a `run = { check = { ... } }` table holds (see [`parse_landing_check`]).
+pub fn parse_landing_decl(value: &toml::Value) -> Result<CheckDecl, String> {
     let mut entry = value
         .as_table()
         .cloned()
@@ -133,12 +140,11 @@ pub fn parse_landing_check(value: &toml::Value) -> Result<Arc<dyn LandingCheck>,
     if !errors.is_empty() {
         return Err(format!("check: {}", errors.join("; ")));
     }
-    let decl = parsed
+    parsed
         .check
         .into_iter()
         .next()
-        .ok_or("check must be a table with run or command")?;
-    Ok(Arc::new(TaskCheckLanding { decl }))
+        .ok_or_else(|| "check must be a table with run or command".to_string())
 }
 
 /// A `[[landing.checks]]` entry `run = { check = { ... } }`: runs the declaration through the
@@ -205,6 +211,14 @@ pub(crate) fn send_job(
     .boxed()
 }
 
+/// Where landing jobs go now: the engine [`register`] set up, none while the feature is off.
+pub(crate) fn engine_jobs() -> Option<smol::channel::Sender<LandingJob>> {
+    LANDING_JOBS
+        .get()
+        .filter(|_| ENABLED.load(Ordering::SeqCst))
+        .cloned()
+}
+
 /// Resolves the tree id of a work tree: what a landing check's record is stored under.
 pub type TreeIdOf = Arc<dyn Fn(&Path) -> Result<String, String> + Send + Sync>;
 
@@ -230,11 +244,7 @@ impl GroupLandingChecks {
         project_id: String,
         tree_of: TreeIdOf,
     ) -> Self {
-        let jobs = LANDING_JOBS
-            .get()
-            .filter(|_| ENABLED.load(Ordering::SeqCst))
-            .cloned();
-        Self::with_jobs(jobs, decls, master, project_id, tree_of)
+        Self::with_jobs(engine_jobs(), decls, master, project_id, tree_of)
     }
 
     pub(crate) fn with_jobs(

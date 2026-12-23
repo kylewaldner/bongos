@@ -16,7 +16,9 @@ use futures::future::BoxFuture;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
-use crate::builtin_land_group::{LandGroupNode, ResultSeam, finish_value};
+use crate::builtin_land_group::{
+    ChecksChoice, ChecksSource, LandGroupNode, NoChecks, ResultSeam, choose_checks, finish_value,
+};
 use crate::builtin_nodes::{BuiltinNode, BuiltinStart};
 use crate::runtime::{RunBinding, RunSetup};
 use crate::worktrees::{RunWorktree, TaskCheckout};
@@ -298,6 +300,101 @@ fn a_landing_that_loses_more_races_than_it_tolerates_halts_as_landing_contended(
     assert_eq!(failure.reason, FailureReason::LandingContended);
     assert_eq!(failure.class, FailureClass::Task);
     assert!(world.written.lock().unwrap().is_empty());
+}
+
+/// Landing checks that fail with `message`.
+struct FailingChecks(&'static str);
+
+impl LandingChecksRun for FailingChecks {
+    fn run<'a>(&'a self, _tree: &'a Path) -> BoxFuture<'a, Result<(), String>> {
+        let message = self.0.to_string();
+        async move { Err(message) }.boxed()
+    }
+}
+
+/// A source that records the tasks it is asked about and answers `answer`.
+fn source_of(
+    asked: Arc<Mutex<Vec<String>>>,
+    answer: impl Fn() -> Result<Arc<dyn LandingChecksRun>, String> + Send + Sync + 'static,
+) -> ChecksSource {
+    Arc::new(move |task| {
+        asked.lock().unwrap().push(task);
+        let answer = answer();
+        async move { answer }.boxed()
+    })
+}
+
+#[test]
+fn a_leaf_runs_the_checks_its_source_chooses_for_it() {
+    let world = World::new(false);
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let source = source_of(asked.clone(), || Ok(Arc::new(FailingChecks("red"))));
+    let node = world.node().with_checks_source(source);
+
+    let failure = world
+        .try_land(&node, vec![name_input()])
+        .expect_err("the check fails the landing");
+
+    assert_eq!(failure.reason, FailureReason::ChecksNotSatisfied);
+    assert!(failure.detail.contains("red"), "{}", failure.detail);
+    assert_eq!(*asked.lock().unwrap(), vec![LEAF.to_string()]);
+    assert_eq!(world.remote_tip(GROUP), world.first);
+    assert!(world.written.lock().unwrap().is_empty());
+}
+
+#[test]
+fn checks_that_cannot_be_chosen_stop_the_landing() {
+    let world = World::new(false);
+    let source = source_of(Arc::default(), || {
+        Err("the project is not open here".to_string())
+    });
+    let node = world.node().with_checks_source(source);
+
+    let failure = world
+        .try_land(&node, vec![name_input()])
+        .expect_err("the landing stops");
+
+    assert_eq!(failure.reason, FailureReason::ChecksNotSatisfied);
+    assert!(failure.detail.contains("not open"), "{}", failure.detail);
+    assert_eq!(world.remote_tip(GROUP), world.first);
+}
+
+#[test]
+fn a_source_that_chooses_no_checks_lets_the_leaf_land() {
+    let world = World::new(false);
+    let source = source_of(Arc::default(), || Ok(Arc::new(NoChecks)));
+    let node = world.node().with_checks_source(source);
+
+    let outcome = world.try_land(&node, vec![name_input()]);
+
+    let head = world.remote_tip(GROUP);
+    assert_eq!(
+        outcome,
+        Ok(json!({ "result": "landed", "group_branch": GROUP, "commit": head }))
+    );
+}
+
+#[test]
+fn the_installed_source_is_used_and_none_installed_runs_no_checks() {
+    let tree = Path::new("/nonexistent");
+    let none = choose_checks(&ChecksChoice::Installed, None, LEAF);
+    assert_eq!(futures::executor::block_on(none.run(tree)), Ok(()));
+
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let source = source_of(asked.clone(), || Ok(Arc::new(FailingChecks("red"))));
+    let chosen = choose_checks(&ChecksChoice::Installed, Some(source), LEAF);
+    assert_eq!(
+        futures::executor::block_on(chosen.run(tree)),
+        Err("red".to_string())
+    );
+    assert_eq!(*asked.lock().unwrap(), vec![LEAF.to_string()]);
+
+    let fixed = choose_checks(
+        &ChecksChoice::Fixed(Arc::new(NoChecks)),
+        Some(source_of(Arc::default(), || Err("unused".to_string()))),
+        LEAF,
+    );
+    assert_eq!(futures::executor::block_on(fixed.run(tree)), Ok(()));
 }
 
 #[test]

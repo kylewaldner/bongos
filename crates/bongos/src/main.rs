@@ -774,6 +774,7 @@ fn main() {
             ))),
             cx,
         );
+        bongos_checks::landing_group::install(cx);
         bongos_lanes::group_jobs::set_records_sink(
             |records, cx| {
                 bongos_work::GroupRecordCache::set(records, cx);

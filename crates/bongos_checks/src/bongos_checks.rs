@@ -28,6 +28,7 @@ pub mod group_decider;
 pub mod holds;
 pub mod host;
 pub mod landing;
+pub mod landing_group;
 pub mod live;
 mod output;
 pub mod output_view;
@@ -73,6 +74,7 @@ pub use host::{
 pub use landing::{
     CHECKS_LOOSENING, CHECKS_OFF, ChecksLoosening, GroupLandingChecks, LANDING_KIND, LandingJob,
     MOVING_TO_HOST, NO_PROJECT_ID, TaskCheckLanding, TreeIdOf, parse_landing_check,
+    parse_landing_decl,
 };
 pub use live::{HoldRow, LiveRow, clear_live, hold_key, live_rows, part_key};
 pub use output::{OutputSummary, cut_marker};
@@ -142,6 +144,8 @@ mod exporter_tests;
 mod group_decider_tests;
 #[cfg(test)]
 mod host_tests;
+#[cfg(test)]
+mod landing_group_tests;
 #[cfg(test)]
 mod landing_tests;
 #[cfg(test)]
