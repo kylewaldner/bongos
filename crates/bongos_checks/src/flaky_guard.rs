@@ -23,7 +23,9 @@
 //! relinked or removed. It reads no proof: the `flaky-registry` check, which every such landing
 //! runs, refuses a difference without one.
 //!
-//! Nothing is registered unless `task_checks.flaky_registry` is on.
+//! The guard is registered at startup whatever `task_checks.flaky_registry` says: the engine
+//! reads that setting afresh on every run, so a change that lands while it is off would otherwise
+//! reach master unchecked and be honored once it is turned on.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -51,7 +53,6 @@ use crate::flaky_state::{
     scan_proof_in,
 };
 use crate::flaky_writer::{RegistryChange, WRITER};
-use crate::settings::TaskChecksSettings;
 
 /// The name of the landing check.
 pub const FLAKY_REGISTRY: &str = "flaky-registry";
@@ -59,13 +60,8 @@ pub const FLAKY_REGISTRY: &str = "flaky-registry";
 const FILE: &str = "flaky.toml";
 
 /// Registers the `flaky-registry` landing check, whose proofs `engine` reads from its own state,
-/// and the [`FlakyWriterScope`] approval hook, while `task_checks.flaky_registry` is on; registers
-/// nothing while it is off.
+/// and the [`FlakyWriterScope`] approval hook, whatever `task_checks.flaky_registry` says.
 pub fn register(engine: &Entity<ChecksEngine>, cx: &mut App) {
-    use ::settings::Settings as _;
-    if !TaskChecksSettings::get_global(cx).flaky_registry {
-        return;
-    }
     let (sender, receiver) = smol::channel::unbounded::<ProofQuery>();
     let engine = engine.downgrade();
     cx.spawn(async move |cx| {

@@ -107,10 +107,11 @@ pub use workflow_node::{ChecksNode, ChecksNodeStatus, NodeJob, node_result};
 /// `checks` state exporter, the `checks` definition folder, the `checks-valid` landing check, the
 /// global [`ChecksEngine`], its workflow completion hook, the built-in behind `use = "checks"`
 /// workflow nodes with its run view status, the `check` landing kind whose jobs the engine
-/// receives, and the approval hook over loosened checks (inert while the setting is off), and,
-/// while `task_checks.flaky_registry` is on, the `flaky-registry` landing check and the parsing of
-/// `checks/flaky.toml` in the folder validator (the engine then also files flaky tests in the fix
-/// queue and their entries in the registry, `flaky_file`).
+/// receives, and the approval hook over loosened checks (inert while the setting is off),
+/// the `flaky-registry` landing check and the parsing of `checks/flaky.toml` in the folder
+/// validator, whatever `task_checks.flaky_registry` says at startup (the engine reads it afresh
+/// and, while it is on, also files flaky tests in the fix queue and their entries in the
+/// registry, `flaky_file`).
 /// Runs before any project opens: the first state writer seals the registry of state hooks.
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
@@ -118,7 +119,7 @@ pub fn init(cx: &mut gpui::App) {
     owed::register_hook(cx);
     holds::init(cx);
     exporter::ChecksExporter::register();
-    definitions::register_with(TaskChecksSettings::get_global(cx).flaky_registry, cx);
+    definitions::register(cx);
     let engine = ChecksEngine::install(ChecksEngine::for_app(cx), cx);
     decider::init(engine.clone(), cx);
     completion::register(cx);

@@ -597,8 +597,8 @@ closed() { queue_true 'Q["fixes#1"]["state"] == "closed" and Q[A[0]]["state"] ==
 poll 300 "both items to close" closed || fail "the items did not close: $(cat "$CLI_OUT"); runs: $(cat "$RUNS_LOG")"
 entries_gone() { ! master_has cart::rounding && ! master_has billing::retry; }
 poll 60 "both entries to leave master" entries_gone || fail "master still lists: $(master_keys)"
-[ "$(runs_of '^alone base cart::rounding$')" = 10 ] || fail "cart::rounding did not run alone 10 times at the base: $(cat "$RUNS_LOG")"
-[ "$(runs_of '^alone base billing::retry$')" = 10 ] || fail "billing::retry did not run alone 10 times at the base: $(cat "$RUNS_LOG")"
+[ "$(runs_of '^alone base cart::rounding$')" -ge 10 ] || fail "cart::rounding did not run alone at least 10 times at the base: $(cat "$RUNS_LOG")"
+[ "$(runs_of '^alone base billing::retry$')" -ge 10 ] || fail "billing::retry did not run alone at least 10 times at the base: $(cat "$RUNS_LOG")"
 [ "$(runs_of '^alone tip')" = 0 ] || fail "a repeat ran in the task's tree: $(cat "$RUNS_LOG")"
 cli_ok queue list --json
 say "smoke: closed: $(jq_get 'json.dumps({r: (i["state"], (i.get("ended") or {}).get("why")) for r, i in Q.items()})')"

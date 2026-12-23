@@ -1,8 +1,8 @@
 //! The check declarations in a project's definitions: the validator of the `checks` folder, which
 //! reads the named sets in `checks/sets/*.toml`, and the landing check `checks-valid`, which reads
 //! the `checks` table of every task definition a change adds or redefines. Both name the file and
-//! the line of each problem, so a broken set never reaches master. While the flaky test registry
-//! is on, the validator also parses `checks/flaky.toml`.
+//! the line of each problem, so a broken set never reaches master. The
+//! validator also parses `checks/flaky.toml`.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
@@ -25,15 +25,11 @@ pub(crate) const SETS_FOLDER: &str = "sets";
 pub const CHECKS_VALID: &str = "checks-valid";
 
 /// Registers the `checks` definition folder and the `checks-valid` landing check. The folder
-/// validator also parses the flaky test registry when `flaky_registry` (the
-/// `task_checks.flaky_registry` setting) is on.
-pub fn register_with(flaky_registry: bool, cx: &mut App) {
-    let validator = if flaky_registry {
-        validate_folder_with_registry
-    } else {
-        validate_folder
-    };
-    DefinitionFolders::register(CHECKS_FOLDER, validator, cx);
+/// validator also parses the flaky test registry whatever `task_checks.flaky_registry` says now:
+/// the setting is read afresh by each run, so a registry that lands while it is off must still
+/// parse.
+pub fn register(cx: &mut App) {
+    DefinitionFolders::register(CHECKS_FOLDER, validate_folder_with_registry, cx);
     LandingChecks::register(std::sync::Arc::new(ChecksValid), cx);
 }
 

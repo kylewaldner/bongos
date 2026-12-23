@@ -608,8 +608,7 @@ impl ChecksEngine {
         if let Some(filer) = &self.flaky_filer {
             return filer.clone();
         }
-        let retries =
-            TaskChecksSettings::try_get(cx).map_or(3, |settings| settings.flaky_land_retries);
+        let retries = TaskChecksSettings::get_global(cx).flaky_land_retries;
         let repo = Rc::new(ProjectRegistryRepo::new(
             self.source.clone(),
             self.now.clone(),

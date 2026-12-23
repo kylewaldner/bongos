@@ -241,3 +241,18 @@ async fn checks_flaky_says_it_is_off_while_the_setting_is_off(cx: &mut TestAppCo
     assert_eq!(flaky(cx, false).await, FLAKY_OFF);
     assert_eq!(flaky(cx, true).await, FLAKY_OFF);
 }
+
+#[gpui::test]
+async fn checks_flaky_lists_the_same_rows_in_a_window_that_only_reads_the_state(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let world = flaky_world(cx, true);
+    let before = flaky(cx, false).await;
+    // The writer let go: this window has no writer to read the histories through.
+    world.writer().release();
+    assert!(world.repo.state().unwrap().writer().is_none());
+
+    assert_eq!(flaky(cx, false).await, before);
+    assert!(before.contains("4 of 20"), "{before}");
+}
