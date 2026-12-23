@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bongos_project_repo_model::checks::compile_secret_patterns;
 
 use crate::format::{Install, Profile, ProfileProblem};
+use crate::secret_paths::reached_secret;
 use crate::tokens::{TokenScope, expand};
 
 /// Variable names whose parts match one of these may not hold a literal.
@@ -196,6 +197,23 @@ impl Check<'_> {
                     self.error(&format!("{at}.paths.{index}"), "cache path is empty");
                 } else {
                     self.token(&format!("{at}.paths.{index}"), path, &scope);
+                    if let Some(secret) = reached_secret(profile, &scope, path) {
+                        let keyed = !cache.key_files.is_empty()
+                            || !cache.key_files_in.is_empty()
+                            || !cache.key_env.is_empty();
+                        let fix = if keyed {
+                            ""
+                        } else {
+                            "; cache `{home}/.cargo/registry` and `{home}/.cargo/git` instead"
+                        };
+                        self.error(
+                            &format!("{at}.paths.{index}"),
+                            format!(
+                                "cache `{}` path `{path}` reaches the secrets path `{secret}`; a cache is not scrubbed{fix}",
+                                cache.name
+                            ),
+                        );
+                    }
                 }
             }
             for (index, file) in cache.key_files.iter().enumerate() {
@@ -349,6 +367,9 @@ impl Check<'_> {
             for source in &secret.from {
                 self.token(&format!("secrets.{name}"), source, plain);
             }
+        }
+        for (position, path) in profile.secret_paths.iter().enumerate() {
+            self.token(&format!("secret_paths.{position}"), path, plain);
         }
         for (position, action) in profile.install.iter().enumerate() {
             let at = format!("install.{position}");
