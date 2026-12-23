@@ -226,6 +226,8 @@ fn graph_edits_schema() -> Value {
                                 "additionalProperties": false,
                             },
                         },
+                        "body": { "type": "string" },
+                        "plans": texts,
                     }), &["parent", "goal"]),
                     op("set", json!({
                         "task": text,

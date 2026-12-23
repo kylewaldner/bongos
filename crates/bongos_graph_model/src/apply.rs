@@ -309,6 +309,8 @@ impl<'c, 'a> Work<'c, 'a> {
                 size,
                 repositories,
                 todos,
+                body,
+                plans,
             } => self.create(
                 reference.as_deref(),
                 parent,
@@ -318,6 +320,7 @@ impl<'c, 'a> Work<'c, 'a> {
                 *size,
                 repositories,
                 todos,
+                description_extra(body.as_deref(), plans),
             ),
             GraphOp::Set {
                 task,
@@ -550,6 +553,7 @@ impl<'c, 'a> Work<'c, 'a> {
         size: Option<u32>,
         repositories: &[String],
         todos: &[NewTodo],
+        extra: Extra,
     ) -> Result<(), EditRefusal> {
         let parent = self.resolve(parent)?;
         self.in_scope(&parent)?;
@@ -609,7 +613,7 @@ impl<'c, 'a> Work<'c, 'a> {
             group_branch: None,
             todos,
             planned_result: None,
-            extra: Extra::new(),
+            extra,
         };
         self.attach(
             &parent,
@@ -1090,6 +1094,45 @@ fn sibling_cycle(parent: &DefinitionNode, from: &str, target: &str) -> Option<Ve
     let file = task.file.as_ref()?;
     rules::cycle(&place, file, target)
 }
+
+/// The `extra` keys of a new task from a create's `body` and `plans`: `body` holds the body
+/// (with a `Plans: a, b` line after it when there are plans) and `plans` the list.
+fn description_extra(body: Option<&str>, plans: &[String]) -> Extra {
+    let mut extra = Extra::new();
+    let body = body.map(str::trim).filter(|body| !body.is_empty());
+    let plans: Vec<&str> = plans
+        .iter()
+        .map(|plan| plan.trim())
+        .filter(|plan| !plan.is_empty())
+        .collect();
+    let plans_line = (!plans.is_empty()).then(|| format!("Plans: {}", plans.join(", ")));
+    let text = match (body, plans_line) {
+        (Some(body), Some(line)) => Some(format!("{body}\n\n{line}")),
+        (Some(body), None) => Some(body.to_string()),
+        (None, line) => line,
+    };
+    if let Some(text) = text {
+        extra.insert(BODY_KEY.to_string(), toml::Value::String(text));
+    }
+    if !plans.is_empty() {
+        extra.insert(
+            PLANS_KEY.to_string(),
+            toml::Value::Array(
+                plans
+                    .into_iter()
+                    .map(|plan| toml::Value::String(plan.to_string()))
+                    .collect(),
+            ),
+        );
+    }
+    extra
+}
+
+/// The key of a task file that holds its body.
+pub const BODY_KEY: &str = "body";
+
+/// The key of a task file that lists the plan documents it follows.
+pub const PLANS_KEY: &str = "plans";
 
 fn clean_work_kind(label: Option<&str>) -> Option<String> {
     label

@@ -6,6 +6,7 @@
 //! the state store, a process or the clock.
 
 pub mod apply;
+pub mod group_children;
 pub mod ops;
 pub mod rebalance;
 pub mod repos;
@@ -18,6 +19,8 @@ pub use run_end::{REBALANCE_VERIFY, lands_at_end};
 
 #[cfg(test)]
 mod apply_tests;
+#[cfg(test)]
+mod group_children_tests;
 #[cfg(test)]
 mod ops_tests;
 #[cfg(test)]
