@@ -247,6 +247,7 @@ fn dispatched_call_reaches_the_handler_and_is_refused_outside_scope() {
     let (_temp, tree) = fixture();
     let flags = DispatchFlags {
         writes_disabled: false,
+        project_writes: false,
         initialized: true,
     };
     let run = |who: &SessionIdentity, name: &str| {

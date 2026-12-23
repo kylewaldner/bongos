@@ -9,6 +9,7 @@ mod dispatch;
 mod handshake;
 mod identity;
 mod log;
+mod project_writes;
 pub mod propose;
 pub mod scope;
 #[cfg(unix)]
@@ -21,6 +22,7 @@ pub use dispatch::*;
 pub use handshake::*;
 pub use identity::*;
 pub use log::*;
+pub use project_writes::*;
 pub use propose::*;
 pub use scope::ScopeTarget;
 #[cfg(unix)]
