@@ -207,13 +207,13 @@ impl<R: Runner> Runtime<R> {
 /// The result of the refused `publish`: like the real one, a task in a branch group has a `target`
 /// by its landing (the group's or its project's, else direct, as test mode reads no settings), so
 /// a group leaf never reaches the rebase.
-pub(crate) fn publish_result(binding: Option<&RunBinding>) -> Value {
+pub(crate) fn publish_result(binding: Option<&RunBinding>, with: &toml::Table) -> Value {
     let mut result = json!({
         "pr": "https://example.invalid/test-mode/pull/0",
         "bongos_test_mode": true
     });
     // A group's own finish opens its pull request into the default branch: `pr` alone.
-    if binding.is_some_and(|binding| finished_group_branch(binding).is_some()) {
+    if binding.is_some_and(|binding| finished_group_branch(binding, with).is_some()) {
         return result;
     }
     match binding.and_then(|binding| group_landing(binding, false)) {
@@ -256,7 +256,7 @@ fn program_refusal(node: &Node, rules: &[Rule], binding: Option<&RunBinding>) ->
         return Some(Shortcut::Refused {
             what: PUBLISH.to_string(),
             detail: "the branch was not pushed and no pull request was opened".to_string(),
-            result: publish_result(binding),
+            result: publish_result(binding, &node.with),
         });
     }
     if used == GROUP_UPDATE_USE {
@@ -288,7 +288,8 @@ fn program_refusal(node: &Node, rules: &[Rule], binding: Option<&RunBinding>) ->
         return Some(Shortcut::Refused {
             what: GROUP_FINISH_GUARD.to_string(),
             detail: "the group branch was not fetched and the steps were not read".to_string(),
-            result: json!({ "result": "passed", "bongos_test_mode": true }),
+            // `head` is required text: no head was fetched, so it is empty.
+            result: json!({ "result": "passed", "head": "", "bongos_test_mode": true }),
         });
     }
     if used != WAIT_USE {

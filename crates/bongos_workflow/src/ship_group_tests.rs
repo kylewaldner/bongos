@@ -544,3 +544,31 @@ fn the_finish_run_waits_at_the_merge_gate_before_merging() {
     let state = runtime.state(FINISH_RUN).unwrap();
     assert_eq!(state.ended, Some((EndState::Succeeded, None)), "{state:#?}");
 }
+
+#[test]
+fn a_test_mode_ship_group_passes_the_guard_and_reaches_publish() {
+    use bongos_workflow_model::schema;
+    let temp = TempDir::new().unwrap();
+    let mut runtime = ship_group_runtime(temp.path());
+    runtime.set_test_mode(FINISH_RUN, true);
+    for _ in 0..10 {
+        runtime.tick();
+    }
+    let state = runtime.state(FINISH_RUN).unwrap();
+    let guard = state
+        .last_finish(&NodeKey::new("guard", 1))
+        .expect("the guard finished");
+    let result = guard.result.clone().expect("the guard passed");
+    assert_eq!(result["result"], "passed", "{state:#?}");
+    let definition = parse(shipped_text("ship-group")).unwrap();
+    let node = definition.node("guard").unwrap();
+    // The guard's declared output, without the test-mode marker every refused node carries.
+    let mut declared = result.clone();
+    declared.as_object_mut().unwrap().remove("bongos_test_mode");
+    let checked = schema::validate(&node.schema, &declared);
+    assert!(checked.is_ok(), "{result}: {checked:?}");
+    let publish = state
+        .last_finish(&NodeKey::new("publish", 1))
+        .expect("publish was reached");
+    assert!(publish.result.is_some(), "{state:#?}");
+}
