@@ -55,6 +55,8 @@ pub enum ProofVerb {
     Enable,
     Disable,
     Regenerate,
+    /// `github: switch`, one key of `[switches]` turned on or off.
+    Switch,
 }
 
 impl ProofVerb {
@@ -64,6 +66,7 @@ impl ProofVerb {
             ProofVerb::Enable => "enable",
             ProofVerb::Disable => "disable",
             ProofVerb::Regenerate => "regenerate",
+            ProofVerb::Switch => "switch",
         }
     }
 
@@ -73,6 +76,7 @@ impl ProofVerb {
             "enable" => ProofVerb::Enable,
             "disable" => ProofVerb::Disable,
             "regenerate" => ProofVerb::Regenerate,
+            "switch" => ProofVerb::Switch,
             _ => return None,
         })
     }
