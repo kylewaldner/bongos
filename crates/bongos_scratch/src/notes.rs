@@ -93,6 +93,21 @@ pub struct NoteList {
     pub now: DateTime<Utc>,
 }
 
+/// A note as its file holds it, read by [`ScratchNotes::flush_and_read`] once its edits are
+/// written.
+#[derive(Clone, Debug)]
+pub struct SavedNote {
+    pub name: String,
+    pub text: String,
+    /// The fingerprint of the file holding `text`.
+    pub fingerprint: Fingerprint,
+    /// The note's modified date in the index.
+    pub modified: DateTime<Utc>,
+}
+
+/// Waits for a flushed note's edits to be on disk: answered with the reason when its write fails.
+type FlushWaiter = futures::channel::oneshot::Sender<Result<(), SharedString>>;
+
 struct GlobalScratchNotes(Entity<ScratchNotes>);
 
 impl Global for GlobalScratchNotes {}
@@ -377,7 +392,7 @@ struct Disk {
     names: Names,
     #[cfg(test)]
     fail_writes: Option<String>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_deletes: Option<String>,
 }
 
@@ -634,7 +649,7 @@ fn delete_text(disk: &Mutex<Disk>, tombstones: &Tombstones, id: &NoteId) -> io::
     let mut guard = disk.lock();
     let disk = &mut *guard;
     disk.ensure_open()?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(error) = &disk.fail_deletes {
         return Err(io::Error::other(error.clone()));
     }
@@ -662,6 +677,29 @@ fn delete_text(disk: &Mutex<Disk>, tombstones: &Tombstones, id: &NoteId) -> io::
         tombstones.finish(id);
     }
     result
+}
+
+/// The note's file as [`ScratchNotes::flush_and_read`] gives it, `None` when it has no file or
+/// no entry. Runs on a background task.
+fn read_saved(disk: &Mutex<Disk>, id: &NoteId) -> io::Result<Option<SavedNote>> {
+    let mut guard = disk.lock();
+    guard.ensure_open()?;
+    let store = guard.store.as_ref().ok_or_else(not_open)?;
+    let (text, fingerprint) = match store.read_note(id) {
+        Ok(read) => read,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok(store
+        .notes()
+        .into_iter()
+        .find(|note| note.id == *id)
+        .map(|note| SavedNote {
+            name: note.name,
+            text,
+            fingerprint,
+            modified: note.modified,
+        }))
 }
 
 /// Sets the opened date of a note that has an entry. Returns false when it has none. Runs on a
@@ -743,6 +781,8 @@ pub struct ScratchNotes {
     fresh: HashSet<NoteId>,
     /// Ids of notes moved to a new id after a refused write, to the id they moved to.
     moved: HashMap<NoteId, NoteId>,
+    /// Callers of [`ScratchNotes::flush_and_read`] waiting for a note's edits to be on disk.
+    flush_waiters: HashMap<NoteId, Vec<FlushWaiter>>,
     windows: HashMap<WindowId, Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -765,7 +805,7 @@ impl ScratchNotes {
             names: names.clone(),
             #[cfg(test)]
             fail_writes: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fail_deletes: None,
         }));
         let subscriptions = vec![
@@ -787,6 +827,7 @@ impl ScratchNotes {
             open: HashMap::new(),
             fresh: HashSet::new(),
             moved: HashMap::new(),
+            flush_waiters: HashMap::new(),
             windows: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -1380,6 +1421,58 @@ impl ScratchNotes {
         }
     }
 
+    /// Writes the note's pending edits now, as [`ScratchNotes::flush`] does, and once they are on
+    /// disk reads its file: its name, text, fingerprint and modified date. `None` when the note
+    /// has no file or no entry (a new note that was never written). Fails with the reason when
+    /// the write fails, the note is being deleted, or it is closed before its edits are written.
+    pub fn flush_and_read(
+        &mut self,
+        id: &NoteId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<SavedNote>, SharedString>> {
+        self.ensure_loading(cx);
+        let id = self.current_id(id);
+        if self.tombstones.contains(&id) {
+            return Task::ready(Err(SharedString::new_static(BEING_DELETED_MESSAGE)));
+        }
+        self.flush(&id, cx);
+        let flushed = self.pending(&id).then(|| {
+            let (sender, receiver) = futures::channel::oneshot::channel();
+            self.flush_waiters
+                .entry(id.clone())
+                .or_default()
+                .push(sender);
+            receiver
+        });
+        let disk = self.disk.clone();
+        cx.spawn(async move |_, cx| {
+            if let Some(flushed) = flushed {
+                flushed.await.map_err(|_| {
+                    SharedString::new_static("the note was closed before its edits were saved")
+                })??;
+            }
+            cx.background_spawn(async move { read_saved(&disk, &id) })
+                .await
+                .map_err(|error| SharedString::from(error.to_string()))
+        })
+    }
+
+    /// Answers the callers waiting for note `id`'s edits to be on disk: with `failure` when a
+    /// write failed, else once nothing of it is pending.
+    fn settle_flush(&mut self, id: &NoteId, failure: Option<SharedString>) {
+        if !self.flush_waiters.contains_key(id) {
+            return;
+        }
+        let answer = match failure {
+            Some(reason) => Err(reason),
+            None if !self.pending(id) => Ok(()),
+            None => return,
+        };
+        for waiter in self.flush_waiters.remove(id).unwrap_or_default() {
+            waiter.send(answer.clone()).ok();
+        }
+    }
+
     /// Checks every open note against its file, as [`ScratchNotes::check_disk`] does.
     pub fn check_all_disk(&mut self, cx: &mut Context<Self>) {
         let ids: Vec<NoteId> = self.open.keys().cloned().collect();
@@ -1606,6 +1699,14 @@ impl ScratchNotes {
             return;
         };
         note.write = None;
+        let failure = match &result {
+            Ok(Saved::Written(_) | Saved::Unchanged) => None,
+            Ok(Saved::Deleted) => Some(SharedString::new_static(BEING_DELETED_MESSAGE)),
+            Ok(Saved::Conflict) => Some(SharedString::new_static(
+                "the note changed in another window",
+            )),
+            Err(error) => Some(SharedString::from(error.to_string())),
+        };
         let mut event = None;
         match result {
             Ok(Saved::Written(print)) => {
@@ -1631,6 +1732,7 @@ impl ScratchNotes {
                 note.autosave.write_finished(false, now);
                 if !note.removing {
                     log::warn!("scratch notes: note {id} changed on disk; keeping it separately");
+                    self.settle_flush(id, failure);
                     let copy = self.move_to_copy(id, cx);
                     self.schedule(&copy, cx);
                     self.close_if_done(&copy);
@@ -1660,6 +1762,7 @@ impl ScratchNotes {
             }
             cx.emit(event);
         }
+        self.settle_flush(id, failure);
         if self.open.get(id).is_some_and(|note| note.removing) {
             self.start_removal(id, cx);
         } else {
@@ -1718,6 +1821,8 @@ impl ScratchNotes {
         });
         if done {
             self.open.remove(id);
+            // Nothing of the note is written any more: a waiter left is told it was closed.
+            self.flush_waiters.remove(id);
             if self.fresh.remove(id) {
                 // The note never got its file: its name is free again.
                 self.names.release(id);
@@ -1795,8 +1900,8 @@ impl ScratchNotes {
     }
 
     /// Makes every deletion fail with `error` (or succeed again with `None`).
-    #[cfg(test)]
-    pub(crate) fn fail_deletes(&self, error: Option<&str>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_deletes(&self, error: Option<&str>) {
         self.disk.lock().fail_deletes = error.map(str::to_string);
     }
 

@@ -15,14 +15,17 @@
 //! A step that fails after the note itself moved (its sidecars, the source's default) is told as
 //! a warning, and the tabs still follow. A tab left at the old path (in another window, or one
 //! that could not be reopened) stays read-only, so a save cannot recreate the note there.
+//!
+//! A scratch note as the source is handled by `scratch_note_move`.
 
 use std::io;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use bongos_notes::{Scope, ScopeKind};
-use bongos_notes_model::ops::{copy_note_as, move_note_as, taken_note_names};
+use bongos_notes_model::ops::{copy_note_as, create_named_note, move_note_as, taken_note_names};
 use bongos_save_flow_model::{Destination, Flow, ProjectRef, Purpose, Setup};
 use bongos_scratch_model::same_name;
 use bongos_work::WorkStore;
@@ -33,8 +36,9 @@ use language::Buffer;
 use workspace::{MinibufferMessageKind, Workspace};
 
 use crate::{
-    ALREADY_SAVING_MESSAGE, Chain, EditorLock, SaveGuard, ask_where, echo, lock_editors,
-    project_entry, project_names, project_not_created_message, project_scopes, take_hooks,
+    ALREADY_SAVING_MESSAGE, Chain, EditorLock, MoveSource, SaveGuard, ask_where, echo,
+    lock_editors, project_entry, project_names, project_not_created_message, project_scopes,
+    take_hooks,
 };
 
 pub mod notes {
@@ -43,9 +47,11 @@ pub mod notes {
     actions!(
         notes,
         [
-            /// Copies the project note of the active editor to another project.
+            /// Copies the project note or scratch note of the active editor (or of the current
+            /// row of `scratch: list`) to another project.
             CopyToOtherProject,
-            /// Moves the project note of the active editor to another project; its tabs follow.
+            /// Moves the project note or scratch note of the active editor (or of the current
+            /// row of `scratch: list`) to another project; its tabs follow.
             MoveToOtherProject,
         ]
     );
@@ -119,6 +125,15 @@ pub const OTHER_TABS_READ_ONLY: &str = "its tabs in other windows stay read-only
 pub(crate) type NoteOp =
     Arc<dyn Fn(&Path, &str, &Path, &str) -> io::Result<PathBuf> + Send + Sync + 'static>;
 
+/// A new project note `<dir>/notes/<name>.md` holding a text, with a modified time when given;
+/// see [`create_named_note`].
+pub(crate) type NoteCreate = Arc<
+    dyn Fn(&Path, &str, &str, Option<SystemTime>) -> io::Result<PathBuf> + Send + Sync + 'static,
+>;
+
+/// Reads a written copy back, for its digest to be checked.
+pub(crate) type ReadBack = Arc<dyn Fn(&Path) -> io::Result<Vec<u8>> + Send + Sync + 'static>;
+
 /// The disk operations of a copy and a move, through the notes store.
 #[derive(Clone)]
 pub(crate) struct NoteOps {
@@ -126,6 +141,10 @@ pub(crate) struct NoteOps {
     pub(crate) copy: NoteOp,
     /// Moves under a file name with its suffix; see [`move_note_as`].
     pub(crate) moves: NoteOp,
+    /// Writes the copy of a scratch note.
+    pub(crate) create: NoteCreate,
+    /// Reads the copy of a scratch note back.
+    pub(crate) readback: ReadBack,
 }
 
 impl Default for NoteOps {
@@ -133,6 +152,8 @@ impl Default for NoteOps {
         Self {
             copy: Arc::new(copy_note_as),
             moves: Arc::new(move_note_as),
+            create: Arc::new(create_named_note),
+            readback: Arc::new(|path| std::fs::read(path)),
         }
     }
 }
@@ -169,6 +190,15 @@ pub(crate) fn transfer(
     dst_dir: &Path,
     name: &str,
 ) -> io::Result<PathBuf> {
+    refuse_taken(dst_dir, name)?;
+    match purpose {
+        Purpose::Move => (ops.moves)(src_dir, rel, dst_dir, &format!("{name}{}", suffix_of(rel))),
+        _ => (ops.copy)(src_dir, rel, dst_dir, name),
+    }
+}
+
+/// Fails with `AlreadyExists` when a note of the project `<dst_dir>` takes `name` (ignoring case).
+pub(crate) fn refuse_taken(dst_dir: &Path, name: &str) -> io::Result<()> {
     if taken_note_names(dst_dir)?
         .iter()
         .any(|taken| same_name(taken, name))
@@ -178,10 +208,7 @@ pub(crate) fn transfer(
             format!("a note named {name} already exists"),
         ));
     }
-    match purpose {
-        Purpose::Move => (ops.moves)(src_dir, rel, dst_dir, &format!("{name}{}", suffix_of(rel))),
-        _ => (ops.copy)(src_dir, rel, dst_dir, name),
-    }
+    Ok(())
 }
 
 /// The note a copy or move starts from.
@@ -259,6 +286,9 @@ fn run(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    if let Some(found) = crate::scratch_note_move::find_source(workspace, cx) {
+        return crate::scratch_note_move::run(purpose, found, window, cx);
+    }
     let (editor, buffer, scope, rel, path) = match find_source(workspace, cx) {
         Ok(found) => found,
         Err(message) => {
@@ -328,7 +358,7 @@ pub(crate) fn start(
                 reply: None,
                 projects: Arc::new(projects),
                 project_slugs: Arc::new(project_slugs),
-                source: Some(source),
+                source: Some(MoveSource::Project(source)),
             };
             cx.update(|window, cx| ask_where(chain, window, cx)).ok();
         })
@@ -336,10 +366,82 @@ pub(crate) fn start(
 }
 
 /// Where the note goes, once the name is answered.
-enum TargetProject {
+pub(crate) enum TargetProject {
     Existing(Scope),
     /// A quick project titled so, made first.
     New(String),
+}
+
+/// The project and the name a copy or move answered with `destination`; `None` for a
+/// destination that is not a project note. A project that is gone is told in the echo area.
+pub(crate) fn target_of(
+    chain: &Chain,
+    purpose: Purpose,
+    destination: Destination,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<(TargetProject, String)> {
+    match destination {
+        Destination::ProjectNote { project, name } => {
+            match chain.projects.iter().find(|scope| scope.id == project.id) {
+                Some(scope) => Some((TargetProject::Existing(scope.clone()), name)),
+                None => {
+                    let reason = format!("project {} is gone", project.name);
+                    let message = not_done_message(purpose, &reason);
+                    echo(window, cx, &message, MinibufferMessageKind::Error);
+                    None
+                }
+            }
+        }
+        Destination::NewProject { title, name } => Some((TargetProject::New(title), name)),
+        Destination::ScratchNote { .. } | Destination::File => None,
+    }
+}
+
+/// The scope of `target`, making the quick project first when one was asked, with the title of
+/// the project made; else the message to show.
+pub(crate) async fn make_target(
+    workspace: &Entity<Workspace>,
+    target: TargetProject,
+    hooks: &crate::Hooks,
+    cx: &mut AsyncWindowContext,
+) -> Result<(Scope, Option<String>), String> {
+    match target {
+        TargetProject::Existing(scope) => Ok((scope, None)),
+        TargetProject::New(title) => {
+            let create = hooks.create_project.clone();
+            let creating = workspace.update_in(cx, |workspace, window, cx| {
+                create(title.clone(), workspace, window, cx)
+            });
+            let created = match creating {
+                Ok(creating) => creating.await,
+                Err(error) => Err(error),
+            };
+            match created {
+                Ok(project) => {
+                    let scope = Scope {
+                        kind: ScopeKind::Project,
+                        directory: project.notes_dir,
+                        id: project.slug,
+                        title: project.title.clone(),
+                        writable: true,
+                        archived: false,
+                    };
+                    Ok((scope, Some(project.title)))
+                }
+                Err(error) => Err(project_not_created_message(&title, &format!("{error:#}"))),
+            }
+        }
+    }
+}
+
+/// The name the echo area gives a project: its title, else its id.
+pub(crate) fn project_label(scope: &Scope) -> String {
+    if scope.title.is_empty() {
+        scope.id.clone()
+    } else {
+        scope.title.clone()
+    }
 }
 
 /// The copy or move once the chain answered `destination`.
@@ -351,20 +453,8 @@ pub(crate) fn confirmed(
     cx: &mut App,
 ) {
     let purpose = source.purpose;
-    let (target, name) = match destination {
-        Destination::ProjectNote { project, name } => {
-            match chain.projects.iter().find(|scope| scope.id == project.id) {
-                Some(scope) => (TargetProject::Existing(scope.clone()), name),
-                None => {
-                    let reason = format!("project {} is gone", project.name);
-                    let message = not_done_message(purpose, &reason);
-                    echo(window, cx, &message, MinibufferMessageKind::Error);
-                    return;
-                }
-            }
-        }
-        Destination::NewProject { title, name } => (TargetProject::New(title), name),
-        Destination::ScratchNote { .. } | Destination::File => return,
+    let Some((target, name)) = target_of(&chain, purpose, destination, window, cx) else {
+        return;
     };
     let Some(workspace) = chain.workspace.upgrade() else {
         return;
@@ -438,35 +528,9 @@ async fn run_transfer(
         Err(error) => return Err((locked, fail(format!("{error:#}")))),
     }
 
-    let (target, made_project) = match target {
-        TargetProject::Existing(scope) => (scope, None),
-        TargetProject::New(title) => {
-            let create = hooks.create_project.clone();
-            let creating = workspace.update_in(cx, |workspace, window, cx| {
-                create(title.clone(), workspace, window, cx)
-            });
-            let created = match creating {
-                Ok(creating) => creating.await,
-                Err(error) => Err(error),
-            };
-            match created {
-                Ok(project) => {
-                    let scope = Scope {
-                        kind: ScopeKind::Project,
-                        directory: project.notes_dir,
-                        id: project.slug,
-                        title: project.title.clone(),
-                        writable: true,
-                        archived: false,
-                    };
-                    (scope, Some(project.title))
-                }
-                Err(error) => {
-                    let message = project_not_created_message(&title, &format!("{error:#}"));
-                    return Err((locked, message));
-                }
-            }
-        }
+    let (target, made_project) = match make_target(workspace, target, &hooks, cx).await {
+        Ok(made) => made,
+        Err(message) => return Err((locked, message)),
     };
 
     // The tabs are read while the note is still where they show it (and saved).
@@ -516,11 +580,7 @@ async fn run_transfer(
     };
 
     let new_name = name_of(&new_path.to_string_lossy());
-    let project_label = if target.title.is_empty() {
-        target.id.clone()
-    } else {
-        target.title.clone()
-    };
+    let project_label = project_label(&target);
     if purpose != Purpose::Move {
         cx.update(|window, cx| {
             locked.unlock(cx);
