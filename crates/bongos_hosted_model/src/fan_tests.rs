@@ -642,7 +642,7 @@ fn fan_request_with_every_new_field_and_result_with_evidence_round_trip() {
 
     let key = evidence_key(&req.id(), 2, 3);
     let done = FanResult {
-        evidence: Some(key.clone()),
+        evidence: Some(key),
         ..result(&req, 2)
     };
     assert_eq!(FanResult::parse(&done.to_toml_string()), Ok(done));
