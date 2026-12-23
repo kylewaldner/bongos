@@ -48,12 +48,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, anyhow};
 use bongos_lanes_model::group_jobs::GroupSlot;
 use bongos_lanes_model::rank::rank_key;
 use bongos_lanes_model::{
-    AssignedWork, Assignment, BusyUnit, Chains, GROUP_JOB_KIND, GroupChild, GroupJob, GroupWait,
+    AssignedWork, Assignment, BehindFact, BusyUnit, Chains, GROUP_JOB_KIND, GroupChild, GroupJob, GroupWait,
     GroupWaitReason, GroupWorkflows, JobRecord, LaneId, LaneTable, LanesState, PickGraph,
     PickGroup, PickOptions, RunSubject, TaskId, short_run,
 };
@@ -71,6 +72,7 @@ use bongos_workflow_model::record::{EndState, Lifecycle};
 use gpui::{App, AppContext as _, Task};
 use serde::{Deserialize, Serialize};
 
+use crate::group_facts::{BehindCache, BranchRepository};
 use crate::pick_extension::{
     ExtensionPick, Holds, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
     instance_room, pick_context, pick_holds, run_at_node, run_created, run_failure,
@@ -198,6 +200,21 @@ pub trait GroupJobsHost: Send + Sync {
     /// Writes `status = done` on group `group`'s task file of `project`, as a command of the
     /// work store. A file already done is no error.
     fn mark_done(&self, project: &str, group: &TaskId, cx: &mut App) -> Task<Result<()>>;
+    /// The checkout of repository `name` of `project` (`None` is the project's only repository)
+    /// that group branches are counted in; `None` when it has none on this machine.
+    fn branch_repository(
+        &self,
+        project: &str,
+        name: Option<&str>,
+        cx: &App,
+    ) -> Option<BranchRepository>;
+    /// Seconds between two behind refreshes of one repository.
+    fn refresh_interval_seconds(&self, cx: &App) -> u64;
+    /// Fetches `repository` from its remote, once for all of its groups.
+    fn fetch(&self, repository: &BranchRepository, cx: &App) -> Task<Result<()>>;
+    /// How many commits group branch `branch` of `repository` is behind its default branch, as
+    /// the last fetch left the remote refs.
+    fn behind(&self, repository: &BranchRepository, branch: &str, cx: &App) -> Task<Result<u32>>;
 }
 
 /// A group job's entry in [`JOBS_NAMESPACE`].
@@ -336,6 +353,9 @@ struct ProjectFacts {
     lines: Vec<String>,
     /// Why each group's last job was refused right before its start, until its next pick.
     refused: BTreeMap<TaskId, String>,
+    /// The checkout of each repository of the groups (by name, `None` the only one), as the last
+    /// refresh resolved it, where the pick reads the behind counts.
+    repositories: BTreeMap<Option<String>, PathBuf>,
 }
 
 impl ProjectFacts {
@@ -353,6 +373,8 @@ struct JobsState {
     /// The last error of each group's `status = done` write that failed, by project and group,
     /// so a write failing the same way at every refresh is logged once.
     done_failed: BTreeMap<(String, TaskId), String>,
+    /// How far each group branch is behind, by repository checkout.
+    behind: BehindCache,
     /// The tests make every local phase write of a pick fail.
     #[cfg(test)]
     fail_phase_writes: bool,
@@ -384,6 +406,12 @@ impl GroupJobs {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// The cached behind count of branch `branch` in the checkout `path`.
+    #[cfg(test)]
+    pub(crate) fn behind_fact(&self, path: &PathBuf, branch: &str) -> Option<BehindFact> {
+        self.lock().behind.fact(path, branch)
     }
 
     fn facts(&self, project: &str) -> Option<ProjectFacts> {
@@ -608,8 +636,11 @@ impl GroupJobs {
                 branch: decl.branch.name.trim().to_string(),
                 policy: groups::policy(&decl.branch, &decl.project, &user),
                 record,
-                // The behind count is not read yet: no threshold update is offered.
-                behind: None,
+                // Read from the cache only: a pick never fetches.
+                behind: facts
+                    .repositories
+                    .get(&decl.branch.repository)
+                    .and_then(|path| self.lock().behind.fact(path, decl.branch.name.trim())),
                 landing_live,
                 children: decl.children.clone(),
                 edges,
@@ -882,8 +913,98 @@ impl GroupJobs {
         }
     }
 
-    /// The refresh of `project`; see the module documentation.
+    /// The refresh of `project`: its records (see the module documentation) and the behind
+    /// counts of its group branches (see [`crate::group_facts`]).
     fn refresh_project(&self, project: &str, cx: &App) -> Task<bool> {
+        let records = self.refresh_records(project, cx);
+        let behind = self.refresh_behind(project, cx);
+        cx.background_spawn(async move {
+            let records = records.await;
+            let behind = behind.await;
+            records || behind
+        })
+    }
+
+    /// Counts how far each group branch of `project` is behind, in each repository whose interval
+    /// passed: one fetch per repository, then one count per group branch in it.
+    fn refresh_behind(&self, project: &str, cx: &App) -> Task<bool> {
+        let groups = self
+            .facts(project)
+            .map(|facts| facts.groups)
+            .unwrap_or_default();
+        let mut repositories: BTreeMap<Option<String>, BranchRepository> = BTreeMap::new();
+        for decl in &groups {
+            let name = decl.branch.repository.clone();
+            if repositories.contains_key(&name) {
+                continue;
+            }
+            if let Some(found) = self.host.branch_repository(project, name.as_deref(), cx) {
+                repositories.insert(name, found);
+            }
+        }
+        let interval = Duration::from_secs(self.host.refresh_interval_seconds(cx).max(1));
+        let now = cx.background_executor().now();
+        let mut due: BTreeMap<PathBuf, (BranchRepository, BTreeSet<String>)> = BTreeMap::new();
+        {
+            let mut state = self.lock();
+            if let Some(facts) = state.projects.get_mut(project) {
+                facts.repositories = repositories
+                    .iter()
+                    .map(|(name, found)| (name.clone(), found.path.clone()))
+                    .collect();
+            }
+            for decl in &groups {
+                let Some(found) = repositories.get(&decl.branch.repository) else {
+                    continue;
+                };
+                let branch = decl.branch.name.trim().to_string();
+                if let Some((_, branches)) = due.get_mut(&found.path) {
+                    branches.insert(branch);
+                } else if state.behind.take_due(&found.path, now, interval) {
+                    due.insert(found.path.clone(), (found.clone(), BTreeSet::from([branch])));
+                }
+            }
+        }
+        if due.is_empty() {
+            return Task::ready(false);
+        }
+        let jobs = self.clone();
+        let host = self.host.clone();
+        let project = project.to_string();
+        cx.spawn(async move |cx| {
+            let mut changed = false;
+            for (path, (found, branches)) in due {
+                let fetched = cx.update(|cx| host.fetch(&found, cx)).await;
+                if let Err(error) = fetched {
+                    log::warn!(
+                        "group jobs: fetching {} for the groups of {project}: {error:#}",
+                        path.display()
+                    );
+                    continue;
+                }
+                for branch in branches {
+                    let counted = cx.update(|cx| host.behind(&found, &branch, cx)).await;
+                    match counted {
+                        Ok(count) => {
+                            let fact = BehindFact {
+                                count,
+                                at: bongos_work_model::now(),
+                            };
+                            changed |= jobs.lock().behind.record(&path, &branch, fact);
+                        }
+                        Err(error) => log::warn!(
+                            "group jobs: counting how far {branch} of {} is behind: {error:#}",
+                            path.display()
+                        ),
+                    }
+                }
+            }
+            changed
+        })
+    }
+
+    /// The refresh of `project`'s group records; see the module documentation.
+    fn refresh_records(&self, project: &str, cx: &App) -> Task<bool> {
         let groups = self.host.groups(project, cx);
         let user = self.host.user_defaults(cx);
         let backing = self.host.backing(project, cx);
@@ -1512,6 +1633,48 @@ impl GroupJobsHost for AppGroupHost {
             )
         })
     }
+
+    fn branch_repository(
+        &self,
+        project: &str,
+        name: Option<&str>,
+        cx: &App,
+    ) -> Option<BranchRepository> {
+        let inputs = crate::locations::LocationInputs::from_app(project, cx).ok()?;
+        let place = match name {
+            Some(name) => inputs
+                .repositories
+                .iter()
+                .find(|place| place.name == name)?,
+            None => match inputs.repositories.as_slice() {
+                [only] => only,
+                _ => return None,
+            },
+        };
+        let declared = bongos_work_engine::repositories_engine::RepositorySource::checked_out(cx)
+            .into_iter()
+            .find(|repository| repository.name == place.name)
+            .and_then(|repository| repository.default_branch);
+        Some(BranchRepository {
+            path: place.path.clone(),
+            default_ref: crate::group_facts::default_ref(declared.as_deref()),
+        })
+    }
+
+    fn refresh_interval_seconds(&self, cx: &App) -> u64 {
+        use settings::Settings as _;
+        bongos_work_engine::group_settings::TaskGroupsSettings::try_get(cx)
+            .map(|settings| u64::from(settings.refresh_interval_seconds))
+            .unwrap_or(crate::group_facts::DEFAULT_REFRESH_INTERVAL_SECONDS)
+    }
+
+    fn fetch(&self, repository: &BranchRepository, cx: &App) -> Task<Result<()>> {
+        crate::group_facts::app_fetch(repository, cx)
+    }
+
+    fn behind(&self, repository: &BranchRepository, branch: &str, cx: &App) -> Task<Result<u32>> {
+        crate::group_facts::app_behind(repository, branch, cx)
+    }
 }
 
 /// The `status = done` write of group `id` on `tree`: the close command, with `done_already` set
@@ -1556,4 +1719,4 @@ pub fn init(cx: &mut App) {
 
 #[cfg(test)]
 #[path = "group_jobs_tests.rs"]
-mod tests;
+pub(crate) mod tests;

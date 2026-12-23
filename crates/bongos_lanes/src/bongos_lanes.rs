@@ -37,6 +37,7 @@ mod fix_facts;
 mod gate_notify;
 mod github_branch;
 pub mod github_host;
+mod group_facts;
 pub mod group_jobs;
 mod hooks;
 mod host;
