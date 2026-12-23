@@ -2087,7 +2087,7 @@ impl Queues {
     /// `max_attempts`, the exhaustion notice then owed. Locally this is one transaction; under a
     /// remote authority one swap of the queue's record ([`RemoteQueueStore::reopen_counted`]),
     /// decided again on a new read after a lost swap, after which this store owes the notice of
-    /// an exhausted item and its copy, when it has one, agrees. An item that is not done is
+    /// an exhausted item and keeps a copy of it, so the notice can be delivered. An item that is not done is
     /// refused with [`NotDone`], a missing one with its number, and nothing is written.
     pub async fn reopen_counted(&self, queue: &str, seq: u64, why: &str, by: &str) -> Result<Item> {
         let now = (self.parts.now)();
@@ -2099,10 +2099,7 @@ impl Queues {
                 .await?;
             if item.state == ItemState::Exhausted
                 && let Err(error) = self.parts.writer.transact(|tx| {
-                    let key = bongos_pools_model::item_key(queue, seq);
-                    if tx.kv(QUEUES_NAMESPACE).get(&key)?.is_some() {
-                        put_item(tx, &item)?;
-                    }
+                    put_item(tx, &item)?;
                     let holds = held_task_names(&item, self.task_graph().as_deref());
                     exhaust_in(tx, &item, &holds, None, true, &now)?;
                     Ok(())

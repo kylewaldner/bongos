@@ -1537,9 +1537,13 @@ async fn a_remote_reopen_through_the_queues_owes_the_exhaustion_notice(_cx: &mut
         .unwrap()
         .expect("the notice is owed");
     assert_eq!(owed.get("item").and_then(toml::Value::as_integer), Some(1));
-    assert!(
-        crate::queues_tests::items(&bench.writer).is_empty(),
-        "no copy is made"
+    let notices = crate::queues::take_exhausted_notices(&bench.writer).unwrap();
+    assert_eq!(
+        notices
+            .iter()
+            .map(|notice| (notice.queue.as_str(), notice.item))
+            .collect::<Vec<_>>(),
+        vec![(QUEUE, 1)]
     );
 }
 
