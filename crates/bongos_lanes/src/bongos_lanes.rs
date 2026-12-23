@@ -36,6 +36,7 @@ pub mod fan_seam;
 mod fix_facts;
 mod gate_notify;
 mod github_branch;
+pub mod group_jobs;
 pub mod github_host;
 mod hooks;
 mod host;
@@ -142,10 +143,11 @@ pub use locations::{
     Fallback, LaneLocation, LaneLocations, Layer, LocationInputs, Place, RepositoryPlace,
     binding_of, check_lanes, check_overlap, resolve_lane, table_lane_ids, tree_name, tree_slug,
 };
+pub use group_jobs::{GroupJobs, group_job_request};
 pub use pick_extension::{
     ExtensionPick, Holds, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
-    instance_room, pick_context, run_failure, task_active_run, transaction_project,
-    with_pick_context,
+    instance_room, pick_context, pick_holds, run_at_node, run_created, run_failure,
+    task_active_run, transaction_project, with_pick_context, with_pick_extensions,
 };
 pub use prepare::{
     FreeSpace, MakeTree, PrepareRequest, PreparedLane, TreeRequest, check_floors, prepare_lane,

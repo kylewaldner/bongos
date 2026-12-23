@@ -307,7 +307,7 @@ fn task(id: &str) -> TaskId {
     TaskId::new(id)
 }
 
-fn policy() -> RetryPolicy {
+pub(crate) fn policy() -> RetryPolicy {
     RetryPolicy {
         max: 3,
         base_delay: Duration::from_millis(10),
@@ -598,9 +598,17 @@ fn remote_harness_with(remote: &Arc<FakeRemote>, graph: PickGraph) -> Harness {
 }
 
 fn remote_harness_of(remote: &Arc<FakeRemote>, graph: PickGraph, lanes: u32) -> Harness {
-    let harness = harness(&builds(lanes), graph, &[]);
+    remote_harness_for(remote, harness(&builds(lanes), graph, &[]), engine())
+}
+
+/// `harness` with its project's shared state on `remote`, as engine `engine`.
+pub(crate) fn remote_harness_for(
+    remote: &Arc<FakeRemote>,
+    harness: Harness,
+    engine: EngineId,
+) -> Harness {
     let system = RemoteSystem {
-        engine: engine(),
+        engine,
         record: AuthorityRecord::default(),
         state: remote.clone(),
     };
