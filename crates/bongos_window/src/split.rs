@@ -17,9 +17,8 @@ use workspace::{Pane, SplitDirection, Workspace, item::ItemHandle};
 use crate::actions::{DeleteWindow, MoveBufferToPane, SplitWindowBelow, SplitWindowRight};
 use crate::layout;
 use crate::picker::pick_pane;
-use crate::targets::{clone_for_split, recent_other_item, targets};
+use crate::targets::{clone_for_split, is_side_window, is_surface, recent_other_item, targets};
 
-const CENTER_ONLY: &str = "Pane commands act on the center panes";
 const SOLE_PANE: &str = "Sole pane";
 
 /// Splits the focused center window, putting the new one below it.
@@ -43,7 +42,7 @@ pub(crate) fn split_window_right(
 }
 
 /// Takes the prefix argument (with one, focus stays in the focused window), un-zooms, and splits
-/// the focused center window. A window in a dock is not split; the echo area says so.
+/// the focused center window.
 fn split_focused(
     workspace: &mut Workspace,
     direction: SplitDirection,
@@ -51,10 +50,6 @@ fn split_focused(
     cx: &mut Context<Workspace>,
 ) {
     let keep_focus = prefix_arg::take(window, cx).is_some();
-    if workspace.focused_dock_position(window, cx).is_some() {
-        bongos_minibuffer::message(window, cx, CENTER_ONLY);
-        return;
-    }
     if workspace.zoomed_item().is_some() {
         workspace.unzoom(window, cx);
     }
@@ -262,10 +257,8 @@ pub(crate) fn move_buffer_to_pane(
         let id = live::id_for_item(item.as_ref(), cx)?;
         Some((item.boxed_clone(), item.item_id(), id))
     });
-    let Some((item, item_id, id)) = listed.filter(|_| {
-        workspace.focused_dock_position(window, cx).is_none()
-            && workspace.center_panes().contains(&source)
-    }) else {
+    let Some((item, item_id, id)) = listed.filter(|_| workspace.center_panes().contains(&source))
+    else {
         layout::move_buffer_to_pane(workspace, action, window, cx);
         return;
     };
@@ -303,11 +296,11 @@ pub(crate) fn move_buffer_to_pane(
     });
 }
 
-/// Un-zooms, then closes the focused window: a dock closes; a center window hands its tabs to
-/// its neighbor, which gets focus, and its dedication ends with it. No buffer is killed: the
-/// tabs move, and while `buffers.enabled` is on a neighbor left without tabs shows the most
-/// recent buffer. The only center window stays,
-/// and the echo area says so.
+/// Un-zooms, then closes the focused window: it hands its tabs to its neighbor, which gets
+/// focus, and its dedication ends with it. A side window hides its surface buffers instead of
+/// handing them over: they stay listed, and no window shows them. No buffer is killed: the tabs
+/// move, and while `buffers.enabled` is on a neighbor left without tabs shows the most recent
+/// buffer. The only center window stays, and the echo area says so.
 pub(crate) fn delete_window(
     workspace: &mut Workspace,
     _: &DeleteWindow,
@@ -317,10 +310,6 @@ pub(crate) fn delete_window(
     if workspace.zoomed_item().is_some() {
         workspace.unzoom(window, cx);
     }
-    if let Some(position) = workspace.focused_dock_position(window, cx) {
-        workspace.toggle_dock(position, window, cx);
-        return;
-    }
     let current = workspace.active_pane().clone();
     let Some(sibling) = workspace
         .center_sibling(&current)
@@ -329,17 +318,33 @@ pub(crate) fn delete_window(
         bongos_minibuffer::message(window, cx, SOLE_PANE);
         return;
     };
+    let to_hide: Vec<Box<dyn ItemHandle>> = if is_side_window(&current, cx) {
+        current
+            .read(cx)
+            .items()
+            .filter(|item| is_surface(item.as_ref(), cx))
+            .map(|item| item.boxed_clone())
+            .collect()
+    } else {
+        Vec::new()
+    };
     let closed = workspace
         .close_pane_keeping_tabs(&current, &sibling, window, cx)
         .log_err();
     if closed.is_some() {
         current.update(cx, |pane, cx| pane.set_dedicated(false, cx));
         window.focus(&sibling.focus_handle(cx), cx);
-        if live::enabled(cx) && sibling.read(cx).items_len() == 0 {
+        let fill = live::enabled(cx);
+        if !to_hide.is_empty() || (fill && sibling.read(cx).items_len() == 0) {
             let workspace = cx.entity();
             // The registry updates the workspace, so this waits for its update to end.
             window.defer(cx, move |window, cx| {
-                show_other_buffer_if_empty(&workspace, &sibling, None, window, cx);
+                for item in &to_hide {
+                    live::hide(item.as_ref(), window, cx);
+                }
+                if fill {
+                    show_other_buffer_if_empty(&workspace, &sibling, None, window, cx);
+                }
             });
         }
     }

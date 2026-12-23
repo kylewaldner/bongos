@@ -1,23 +1,18 @@
 //! Helpers for tests of jump candidates: a workspace window of a fixed size, full editors with
-//! fixed text in panes and in a dock, and stand-ins for the things a jump must skip (a results
-//! view that acts as an editor without being one, a panel without an editor). Panes are split
-//! and terminals opened with the window commands' helpers.
+//! fixed text in panes, and a stand-in for a thing a jump must skip (a results view that acts as
+//! an editor without being one). Panes are split and terminals opened with the window commands'
+//! helpers.
 
 use std::any::TypeId;
 
 use editor::{Editor, MultiBuffer, SelectionEffects};
 use gpui::{
-    Action as _, AnyEntity, App, AppContext as _, Context, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, IntoElement, NoAction, ParentElement as _, Pixels, Render,
-    SharedString, Size, Styled as _, TestAppContext, VisualTestContext, Window, WindowHandle, div,
-    px,
+    AnyEntity, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle,
+    Focusable, IntoElement, ParentElement as _, Pixels, Render, SharedString, Size, Styled as _,
+    TestAppContext, VisualTestContext, Window, WindowHandle, div, px,
 };
 use project::Project;
-use workspace::{
-    AppState, MultiWorkspace, Pane, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
-    item::Item,
-};
+use workspace::{AppState, MultiWorkspace, Pane, Workspace, item::Item};
 
 use crate::visible::{PaneText, panes};
 
@@ -199,107 +194,4 @@ pub fn add_search_results(
         );
     });
     results
-}
-
-/// A dock panel that shows its pane, so an editor in it is painted as in a real dock.
-pub struct EditorPanel {
-    position: DockPosition,
-    pane: Entity<Pane>,
-    focus_handle: FocusHandle,
-}
-
-impl EventEmitter<PanelEvent> for EditorPanel {}
-
-impl Focusable for EditorPanel {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for EditorPanel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.pane.clone())
-    }
-}
-
-impl Panel for EditorPanel {
-    fn persistent_name() -> &'static str {
-        "AvyTestEditorPanel"
-    }
-
-    fn panel_key() -> &'static str {
-        "AvyTestEditorPanel"
-    }
-
-    fn position(&self, _: &Window, _: &App) -> DockPosition {
-        self.position
-    }
-
-    fn position_is_valid(&self, _: DockPosition) -> bool {
-        true
-    }
-
-    fn set_position(&mut self, position: DockPosition, _: &mut Window, _: &mut Context<Self>) {
-        self.position = position;
-    }
-
-    fn default_size(&self, _: &Window, _: &App) -> Pixels {
-        px(300.)
-    }
-
-    fn icon(&self, _: &Window, _: &App) -> Option<ui::IconName> {
-        None
-    }
-
-    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
-        None
-    }
-
-    fn toggle_action(&self) -> Box<dyn gpui::Action> {
-        NoAction.boxed_clone()
-    }
-
-    fn activation_priority(&self) -> u32 {
-        90
-    }
-
-    fn pane(&self) -> Option<Entity<Pane>> {
-        Some(self.pane.clone())
-    }
-}
-
-/// Opens a dock at `position` whose panel shows a new pane with a full editor of `text`.
-pub fn add_dock_editor(
-    workspace: &Entity<Workspace>,
-    position: DockPosition,
-    text: &str,
-    window: &mut Window,
-    cx: &mut App,
-) -> (Entity<Pane>, Entity<Editor>) {
-    let pane = bongos_window::test_support::new_dock_pane(workspace, window, cx);
-    let buffer = MultiBuffer::build_simple(text, cx);
-    let editor = cx.new(|cx| Editor::for_multibuffer(buffer, None, window, cx));
-    pane.update(cx, |pane, cx| {
-        pane.add_item(Box::new(editor.clone()), true, false, None, window, cx);
-    });
-    workspace.update(cx, |workspace, cx| {
-        let panel = cx.new(|cx| EditorPanel {
-            position,
-            pane: pane.clone(),
-            focus_handle: cx.focus_handle(),
-        });
-        workspace.add_panel(panel, window, cx);
-        workspace.toggle_dock(position, window, cx);
-    });
-    (pane, editor)
-}
-
-/// Opens a dock at `position` with a panel that shows no editor, as the project panel.
-pub fn add_project_panel(
-    workspace: &Entity<Workspace>,
-    position: DockPosition,
-    window: &mut Window,
-    cx: &mut App,
-) {
-    bongos_window::test_support::add_panel(workspace, position, 10, None, true, window, cx);
 }

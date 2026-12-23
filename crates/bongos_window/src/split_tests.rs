@@ -17,7 +17,6 @@ use project::{Fs as _, Project, ProjectPath};
 use settings::SettingsStore;
 use workspace::{
     AppState, MultiWorkspace, Pane, SplitDirection, Workspace, WorkspaceHandle as _,
-    dock::DockPosition,
     item::{Item, ItemHandle},
 };
 
@@ -25,7 +24,7 @@ use crate::actions::{
     DeleteWindow, MoveBufferToPane, SplitWindowBelow, SplitWindowRight, ToggleDeleteOtherWindows,
 };
 use crate::test_support::{
-    TreeSnapshot, add_editor, add_panel, add_terminal, layout_snapshot, new_dock_pane, split_center,
+    TreeSnapshot, add_editor, add_side_window, layout_snapshot, split_center,
 };
 
 /// A workspace in a multi-workspace window on a project of three 40-line files, `one.txt`,
@@ -127,7 +126,7 @@ fn active_path(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Option<Projec
     })
 }
 
-/// How many tabs are open in every pane of the window, docks included.
+/// How many tabs are open in every pane of the window.
 fn open_items(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
     cx.update(|_, cx| {
         workspace
@@ -341,37 +340,39 @@ async fn test_delete_window_moves_tabs_to_sibling_and_ends_dedication(cx: &mut T
 }
 
 #[gpui::test]
-async fn test_delete_window_in_dock_closes_dock(cx: &mut TestAppContext) {
-    let (workspace, paths, mut cx) = setup(cx).await;
+async fn test_delete_window_in_side_window_hides_its_buffer(cx: &mut TestAppContext) {
+    let (workspace, paths, mut cx) = buffers_setup(true, cx).await;
     let cx = &mut cx;
     let center = center_panes(&workspace, cx).remove(0);
     open_in(&workspace, &center, &paths[0], cx).await;
-    cx.update(|window, cx| {
-        let terminal_pane = new_dock_pane(&workspace, window, cx);
-        add_terminal(&workspace, &terminal_pane, window, cx);
-        let panel = add_panel(
-            &workspace,
-            DockPosition::Bottom,
-            10,
-            Some(terminal_pane),
-            true,
-            window,
-            cx,
-        );
-        let handle = panel.read(cx).focus_handle.clone();
-        window.focus(&handle, cx);
+    let before = cx.update(|_, cx| layout_snapshot(&workspace, cx));
+    let center_items = item_ids(&center, cx);
+    let (side, id, item) = cx.update(|window, cx| {
+        let (side, id, item) = add_side_window(&workspace, SplitDirection::Down, window, cx);
+        window.focus(&item.item_focus_handle(cx), cx);
+        (side, id, item)
     });
     cx.run_until_parked();
-    let dock_open = |cx: &mut VisualTestContext| {
-        cx.update(|_, cx| workspace.read(cx).bottom_dock().read(cx).is_open())
-    };
-    assert!(dock_open(cx));
-    let before = cx.update(|_, cx| layout_snapshot(&workspace, cx));
-    let items = open_items(&workspace, cx);
+    assert_eq!(
+        center_panes(&workspace, cx),
+        vec![center.clone(), side.clone()]
+    );
+    assert_eq!(focused_pane(&workspace, cx), Some(side));
+
     run(DeleteWindow, cx);
-    assert!(!dock_open(cx));
+    assert_eq!(center_panes(&workspace, cx), vec![center.clone()]);
     assert_eq!(cx.update(|_, cx| layout_snapshot(&workspace, cx)), before);
-    assert_eq!(open_items(&workspace, cx), items);
+    assert_eq!(item_ids(&center, cx), center_items);
+    let shown = cx.update(|_, cx| {
+        workspace
+            .read(cx)
+            .panes()
+            .iter()
+            .any(|pane| pane.read(cx).index_for_item(item.as_ref()).is_some())
+    });
+    assert!(!shown, "no window shows the side window's buffer");
+    assert!(listed(cx).contains(&id), "the buffer is hidden, not killed");
+    assert_eq!(focused_pane(&workspace, cx), Some(center));
     assert_eq!(echoed(cx), Vec::<String>::new());
 }
 

@@ -7,11 +7,11 @@ use editor::{
 };
 use gpui::{Entity, EntityId, IntoElement as _, TestAppContext, VisualTestContext, div, point};
 use language::{Point, language_settings::SoftWrap};
-use workspace::{Workspace, dock::DockPosition};
+use workspace::{SplitDirection, Workspace};
 
 use crate::test_support::{
-    add_buffer_editor, add_dock_editor, add_project_panel, add_search_results, add_text_editor,
-    editor_ids, move_cursor, paint, setup, visible,
+    add_buffer_editor, add_search_results, add_text_editor, editor_ids, move_cursor, paint, setup,
+    visible,
 };
 use crate::visible::{Candidate, Mode, PaneText, collect, panes as visible_panes};
 
@@ -344,17 +344,18 @@ async fn a_zoomed_window_lists_only_the_zoomed_pane(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn terminals_the_project_panel_and_search_results_are_skipped(cx: &mut TestAppContext) {
+async fn terminals_and_search_results_are_skipped(cx: &mut TestAppContext) {
     let (workspace, cx) = setup(cx).await;
-    let (main, results, dock_editor) = cx.update(|window, cx| {
+    let (main, results, edge_editor) = cx.update(|window, cx| {
         let center = split_center(&workspace, 3, window, cx);
         let main = add_text_editor(&workspace, &center[0], "main text", window, cx);
         add_terminal(&workspace, &center[1], window, cx);
         let results = add_search_results(&workspace, &center[2], "result text", window, cx);
-        add_project_panel(&workspace, DockPosition::Left, window, cx);
-        let (_, dock_editor) =
-            add_dock_editor(&workspace, DockPosition::Right, "dock text", window, cx);
-        (main, results, dock_editor)
+        let edge = workspace.update(cx, |workspace, cx| {
+            workspace.split_pane_at_edge(SplitDirection::Right, 0.25, window, cx)
+        });
+        let edge_editor = add_text_editor(&workspace, &edge, "edge text", window, cx);
+        (main, results, edge_editor)
     });
     paint(cx);
 
@@ -368,12 +369,12 @@ async fn terminals_the_project_panel_and_search_results_are_skipped(cx: &mut Tes
     let panes = visible(&workspace, cx);
     assert_eq!(
         editor_ids(&panes),
-        vec![main.entity_id(), dock_editor.entity_id()]
+        vec![main.entity_id(), edge_editor.entity_id()]
     );
     let found = collect(Mode::CharTimer, "text", &panes, main.entity_id());
     assert_eq!(
         starts(&found, cx),
-        vec![(main.entity_id(), 5), (dock_editor.entity_id(), 5)]
+        vec![(main.entity_id(), 5), (edge_editor.entity_id(), 5)]
     );
 }
 
