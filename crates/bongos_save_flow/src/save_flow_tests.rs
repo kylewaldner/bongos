@@ -36,8 +36,8 @@ use crate::write::ProjectWriter;
 use crate::{
     ALREADY_SAVING_MESSAGE, Hooks, LastProjectHint, LastSession, NAME_HOST, NAME_PROMPT,
     PROJECT_HOST, PROJECT_PROMPT, ProjectCreator, SAVING_MESSAGE, SaveRequest, TestHooks,
-    WHERE_HOST, WHERE_PROMPT, changed_message, not_available_message, project_kept_message,
-    project_not_created_message, saved_message,
+    WHERE_HOST, WHERE_PROMPT, changed_message, project_kept_message, project_not_created_message,
+    saved_message,
 };
 
 /// The prompt of the whole `project: new` flow's name question, in the minibuffer.
@@ -65,6 +65,8 @@ struct Options {
     project: bool,
     /// The scratch store's folder cannot be made, so every scratch note write fails.
     blocked_scratch_store: bool,
+    /// `scratch_buffers.save_flow` is on.
+    save_flow: bool,
 }
 
 struct Env {
@@ -130,15 +132,24 @@ async fn setup(cx: &mut TestAppContext, options: Options) -> Env {
         bongos_minibuffer::init(cx);
         bongos_buffers::init(cx);
         bongos_scratch::init(cx);
+        bongos_work::init_palette(cx);
+        crate::init(cx);
+        cx.bind_keys([
+            gpui::KeyBinding::new("ctrl-x ctrl-s", workspace::Save { save_intent: None }, None),
+            gpui::KeyBinding::new("ctrl-x ctrl-w", workspace::SaveAs, None),
+        ]);
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store
                 .set_user_settings(
-                    r#"{
-                        "scratch_buffers": { "enabled": true },
-                        "scratch": { "enabled": true },
-                        "work": { "enabled": true },
-                        "project_repository": { "enabled": false }
-                    }"#,
+                    &format!(
+                        r#"{{
+                        "scratch_buffers": {{ "enabled": true, "save_flow": {} }},
+                        "scratch": {{ "enabled": true }},
+                        "work": {{ "enabled": true }},
+                        "project_repository": {{ "enabled": false }}
+                    }}"#,
+                        options.save_flow
+                    ),
                     cx,
                 )
                 .result()
@@ -149,6 +160,8 @@ async fn setup(cx: &mut TestAppContext, options: Options) -> Env {
                     WHERE_HOST.to_string(),
                     NAME_HOST.to_string(),
                     PROJECT_HOST.to_string(),
+                    bongos_buffers::save::WRITE_FILE_HOST.to_string(),
+                    bongos_buffers::save::OVERWRITE_HOST.to_string(),
                     bongos_work::MINIBUFFER_NAME.to_string(),
                 ]);
                 minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
@@ -851,11 +864,10 @@ async fn canceling_at_any_step_writes_nothing(cx: &mut TestAppContext) {
     env.cancel();
     assert_eq!(env.prompt(), None);
 
-    // The choice this modal does not carry out ends it with a message and changes nothing.
+    // A file choice without a pane to answer ends the modal and changes nothing.
     env.open_save(&editor);
     env.pick("fi");
     assert_eq!(env.prompt(), None);
-    assert!(env.messages().contains(&not_available_message(FILE)));
     env.open_save(&editor);
     env.pick("new project");
     env.cancel();
@@ -1380,3 +1392,6 @@ async fn a_dropped_save_makes_its_editors_writable_again(cx: &mut TestAppContext
         "a kept lock leaves the editor read-only"
     );
 }
+
+#[path = "hook_tests.rs"]
+mod hook_tests;
