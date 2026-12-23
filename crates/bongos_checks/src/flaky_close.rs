@@ -31,7 +31,8 @@
 //! longer `Done` at its re-read and stops.
 //!
 //! A task that is gone, or no longer has the check, leaves the item `Done` with the note
-//! [`CANNOT_VERIFY`]; a person removes the entry. A task whose run is live is busy: its closing is
+//! [`CANNOT_VERIFY`], written on the item in the queue; a person removes the entry. An engine that
+//! holds no evidence of a sighting of the test leaves the item as it is, without the note. A task whose run is live is busy: its closing is
 //! tried again when that run ends. A repeat with no verdict, or a call that failed, stops the
 //! closing of that item; the next pass tries again.
 //!
@@ -121,6 +122,10 @@ pub(crate) enum Closing {
     Changed,
     /// The test cannot be run any more: the item stays `Done` with [`CANNOT_VERIFY`].
     CannotVerify,
+    /// This engine holds no evidence of a sighting of the test, so it has no task to run the
+    /// repeats on: the item is left as it is, without the [`CANNOT_VERIFY`] mark (the check may
+    /// well be there, on an engine that holds the evidence).
+    NoEvidence,
     /// A run of the task is live: tried again when it ends.
     Busy,
     /// The removal waits for the pull request it was sent as.
@@ -285,14 +290,28 @@ impl Closer {
             };
             match &closed {
                 Closing::CannotVerify => {
-                    let fresh = self
-                        .notes
-                        .borrow_mut()
-                        .insert(item.id.clone(), CANNOT_VERIFY.to_string())
-                        .is_none();
-                    if fresh {
-                        log::warn!("checks: {}: {CANNOT_VERIFY}", item.id);
+                    let written = self.notes.borrow().contains_key(&item.id);
+                    if !written {
+                        match queue.note(&master.queue, &item.id, CANNOT_VERIFY).await {
+                            Ok(_) => {
+                                self.notes
+                                    .borrow_mut()
+                                    .insert(item.id.clone(), CANNOT_VERIFY.to_string());
+                                log::warn!("checks: {}: {CANNOT_VERIFY}", item.id);
+                            }
+                            // Not remembered: the next pass writes it again.
+                            Err(error) => log::info!(
+                                "checks: writing the note of {} is retried later: {error}",
+                                item.id
+                            ),
+                        }
                     }
+                }
+                Closing::NoEvidence => {
+                    log::debug!(
+                        "checks: no sighting of the test of {} is held here; left to an engine that holds one",
+                        item.id
+                    );
                 }
                 Closing::Failed(error) => {
                     log::info!("checks: closing {} is retried later: {error}", item.id);
@@ -318,7 +337,7 @@ impl Closer {
         cx: &mut AsyncApp,
     ) -> Closing {
         let Some(task) = latest_sighting_task(state, entry) else {
-            return Closing::CannotVerify;
+            return Closing::NoEvidence;
         };
         let target = cx
             .update(|cx| self.repeats.target(&task, &entry.check, cx))

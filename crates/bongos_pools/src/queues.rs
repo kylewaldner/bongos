@@ -924,6 +924,8 @@ pub fn exhausted_action(decl: &QueueDecl, rule: Option<&RepairRule>) -> Exhauste
 
 /// The field a fix queue must de-duplicate on for self-healing to file stops in it.
 const SIGNATURE_FIELD: &str = "signature";
+/// The field of an item that [`Queues::note_shared`] writes a note in.
+pub const NOTE_FIELD: &str = "note";
 
 /// The fields of the repair of `exhausted`: its own fields, naming the stopped work, with its
 /// `reason` naming the exhausted item too, and its `dedupe` field (the fix queue's) a value of its
@@ -2042,6 +2044,39 @@ impl Queues {
         // A closed fix no longer holds the tasks it stopped.
         remote.release_held_tasks(&closed).await;
         Ok(closed)
+    }
+
+    /// Puts `text` in the `note` field of item `seq` of `queue`, whatever its state, replacing an
+    /// earlier note. Locally one transaction; under a remote authority one swap of the queue's
+    /// record, checked against that record as read, then this store's copy when it has one. A
+    /// missing item is refused and nothing is written.
+    pub async fn note_shared(&self, queue: &str, seq: u64, text: &str) -> Result<Item> {
+        let write = |item: &mut Item| {
+            item.fields.insert(NOTE_FIELD.to_string(), text.to_string());
+            Ok(())
+        };
+        let Some(remote) = &self.remote else {
+            return self.change_item(queue, seq, write);
+        };
+        let noted = remote
+            .change_items(queue, "noting an item of", |items| {
+                let item = items
+                    .iter_mut()
+                    .find(|item| item.seq == seq)
+                    .with_context(|| format!("queue {queue} has no item {seq}"))?;
+                write(item)?;
+                Ok(Some(item.clone()))
+            })
+            .await?
+            .context("a note always writes")?;
+        if self
+            .items(queue)
+            .is_ok_and(|items| items.iter().any(|item| item.seq == seq))
+            && let Err(error) = self.change_item(queue, seq, write)
+        {
+            log::warn!("queues: noting this store's copy of item {seq} of {queue}: {error:#}");
+        }
+        Ok(noted)
     }
 
     /// Ends the heal claim a heal on `engine` made under run id `run` on item `seq` of `queue`,

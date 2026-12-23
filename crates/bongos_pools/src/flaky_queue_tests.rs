@@ -650,3 +650,47 @@ async fn close_closes_an_open_item_and_writes_call_changed(cx: &mut TestAppConte
     assert_eq!(items(&bench.writer)[1].state, ItemState::Done);
     assert_eq!(calls.get(), 3);
 }
+
+// `note` puts the text in the item's `note` field without changing its state, replaces an earlier
+// note, calls the `changed` callbacks, and refuses a missing item.
+#[gpui::test]
+async fn note_writes_the_text_on_a_done_item_and_keeps_its_state(cx: &mut TestAppContext) {
+    let bench = bench();
+    let queue = local(&bench.writer, FLAKY_FIXES, cx);
+    let calls = Rc::new(Cell::new(0));
+    queue.changed(Box::new({
+        let calls = calls.clone();
+        move |_cx| calls.set(calls.get() + 1)
+    }));
+    queue
+        .file("fixes", &sighting("sig-a", "run-1"))
+        .await
+        .unwrap();
+    set_state(&bench.writer, 1, ItemState::Done, 0);
+
+    let noted = queue
+        .note("fixes", "fixes#1", "cannot verify: the check is gone")
+        .await
+        .unwrap();
+
+    assert_eq!(noted.state, FlakyItemState::Done);
+    assert_eq!(calls.get(), 2);
+    let stored = items(&bench.writer);
+    assert_eq!(stored[0].state, ItemState::Done);
+    assert_eq!(
+        stored[0].fields.get("note").map(String::as_str),
+        Some("cannot verify: the check is gone")
+    );
+
+    queue.note("fixes", "fixes#1", "second").await.unwrap();
+    assert_eq!(
+        items(&bench.writer)[0]
+            .fields
+            .get("note")
+            .map(String::as_str),
+        Some("second")
+    );
+
+    let error = queue.note("fixes", "fixes#9", "x").await.unwrap_err();
+    assert!(error.contains("no item 9"), "{error}");
+}

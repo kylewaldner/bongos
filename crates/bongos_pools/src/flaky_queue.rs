@@ -144,6 +144,19 @@ impl FlakyQueue for PoolsFlakyQueue {
         })
     }
 
+    fn note(&self, queue: &str, id: &str, note: &str) -> Task<Result<ItemRef, String>> {
+        let id = id.to_string();
+        let note = note.to_string();
+        self.spawn(queue, true, move |queues, queue| async move {
+            let seq = seq_of(&queue, &id)?;
+            let noted = queues
+                .note_shared(&queue, seq, &note)
+                .await
+                .map_err(|error| format!("noting {id}: {error:#}"))?;
+            Ok(item_ref(&noted))
+        })
+    }
+
     fn done_items(&self, queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
         self.spawn(queue, false, move |queues, queue| async move {
             Ok(read_queue(&queues, &queue)

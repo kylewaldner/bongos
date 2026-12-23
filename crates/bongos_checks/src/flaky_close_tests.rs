@@ -76,6 +76,10 @@ struct QueueState {
     reopens: Vec<(String, String)>,
     /// How many of the next closes fail.
     close_failures: u32,
+    /// The notes written, each with its item.
+    notes: Vec<(String, String)>,
+    /// How many of the next notes fail.
+    note_failures: u32,
 }
 
 #[derive(Clone, Default)]
@@ -123,6 +127,14 @@ impl FakeQueue {
 
     fn reopens(&self) -> Vec<(String, String)> {
         self.0.borrow().reopens.clone()
+    }
+
+    fn notes(&self) -> Vec<(String, String)> {
+        self.0.borrow().notes.clone()
+    }
+
+    fn fail_notes(&self, count: u32) {
+        self.0.borrow_mut().note_failures = count;
     }
 
     fn fail_closes(&self, count: u32) {
@@ -200,6 +212,18 @@ impl FlakyQueue for FakeQueue {
         item.state = FlakyItemState::Closed;
         let reference = FakeQueue::reference(item);
         state.closes.push((id.to_string(), why.to_string()));
+        Task::ready(Ok(reference))
+    }
+
+    fn note(&self, _queue: &str, id: &str, note: &str) -> Task<Result<ItemRef, String>> {
+        let mut state = self.0.borrow_mut();
+        if state.note_failures > 0 {
+            state.note_failures -= 1;
+            return Task::ready(Err("the queue is busy".to_string()));
+        }
+        let item = state.items.iter().find(|item| item.id == id).unwrap();
+        let reference = FakeQueue::reference(item);
+        state.notes.push((id.to_string(), note.to_string()));
         Task::ready(Ok(reference))
     }
 
@@ -884,20 +908,59 @@ async fn a_task_that_is_gone_leaves_the_item_done_with_its_note(cx: &mut TestApp
 
     assert_eq!(ended, self::ended(Closing::CannotVerify));
     assert_eq!(fixture.closer.note(ITEM).as_deref(), Some(CANNOT_VERIFY));
+    assert_eq!(
+        fixture.queue.notes(),
+        [(ITEM.to_string(), CANNOT_VERIFY.to_string())]
+    );
     assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
     assert!(fixture.repo.has_entry());
     assert_eq!(fixture.repeats.runs(), 0);
     assert!(fixture.queue.reopens().is_empty());
 
-    // No sighting of the test is known at all: the same.
+    // The next pass finds the note written and does not write it again.
+    assert_eq!(
+        fixture.pass(&mut cx.to_async()).await,
+        self::ended(Closing::CannotVerify)
+    );
+    assert_eq!(fixture.queue.notes().len(), 1);
+}
+
+#[gpui::test]
+async fn a_note_that_failed_to_write_is_written_by_the_next_pass(cx: &mut TestAppContext) {
+    let fixture = fixture();
+    fixture.repeats.answer_target(Some(RepeatError::Gone));
+    fixture.queue.fail_notes(1);
+
+    let first = fixture.pass(&mut cx.to_async()).await;
+
+    assert_eq!(first, ended(Closing::CannotVerify));
+    assert!(fixture.queue.notes().is_empty());
+    assert_eq!(fixture.closer.note(ITEM), None);
+
+    fixture.pass(&mut cx.to_async()).await;
+
+    assert_eq!(
+        fixture.queue.notes(),
+        [(ITEM.to_string(), CANNOT_VERIFY.to_string())]
+    );
+}
+
+#[gpui::test]
+async fn no_evidence_of_a_sighting_skips_only_the_mark(cx: &mut TestAppContext) {
     let unknown = engine_without_sighting(
         &FakeRepo::new(&registered()),
         &FakeQueue::with_item(FlakyItemState::Done),
     );
+
     let ended = unknown.pass(&mut cx.to_async()).await;
-    assert_eq!(ended, self::ended(Closing::CannotVerify));
-    assert_eq!(unknown.closer.note(ITEM).as_deref(), Some(CANNOT_VERIFY));
+
+    // The item is still taken up and reported; it only gets no mark and no note.
+    assert_eq!(ended, self::ended(Closing::NoEvidence));
+    assert_eq!(unknown.closer.note(ITEM), None);
+    assert!(unknown.queue.notes().is_empty());
     assert_eq!(unknown.queue.item_now(), (FlakyItemState::Done, 0));
+    assert!(unknown.queue.reopens().is_empty());
+    assert!(unknown.queue.closes().is_empty());
 }
 
 #[gpui::test]

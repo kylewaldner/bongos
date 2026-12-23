@@ -215,6 +215,10 @@ impl FlakyQueue for FakeQueue {
         unreachable!("filing never closes an item")
     }
 
+    fn note(&self, _queue: &str, _id: &str, _note: &str) -> Task<Result<ItemRef, String>> {
+        unreachable!("filing never notes an item")
+    }
+
     fn done_items(&self, _queue: &str) -> Task<Result<Vec<(ItemRef, String)>, String>> {
         unreachable!("filing never lists done items")
     }
