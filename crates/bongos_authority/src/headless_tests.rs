@@ -3,13 +3,16 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bongos_approvals_model::{
-    FixedApprovers, FixedKey, ProofPolicy, ProtectedChangeStatement, WeakerRule, generate_pkcs8,
-    key_id, plan_handoff_digest, public_key, sign_protected_change_with, verify_person_proof,
+    ApproverState, FixedApprovers, FixedKey, LandingState, ProofPolicy, ProtectedChangeStatement,
+    RowState, UnverifiedReason, WeakerReason, WeakerRule, generate_pkcs8, key_id,
+    plan_handoff_digest, public_key, sign_protected_change_with, verify_person_proof,
 };
-use bongos_project_repo::{ApprovalBasis, ChangeFilter, ChangeState, Identity, PushFailure};
+use bongos_project_repo::{
+    ApprovalBasis, ChangeFilter, ChangeRow, ChangeState, Identity, PushFailure,
+};
 use bongos_project_repo_model::authority::{GITHUB, LOCAL, RecordKey};
 use bongos_work_model::commands::Context as WorkContext;
 use gpui::TestAppContext;
@@ -650,6 +653,178 @@ async fn a_proof_of_another_hand_over_does_not_land(cx: &mut TestAppContext) {
     assert_eq!(world.remote.main(), main);
     let authority = world.local.authority();
     assert_eq!((authority.system.as_str(), authority.handoff), (LOCAL, 0));
+}
+
+// A proof line names its key, not its approver: a land approval whose name is not the proof
+// key's approver is refused before it is written, and nothing lands.
+#[gpui::test]
+async fn a_proof_of_another_approver_does_not_land(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let main = world.remote.main();
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    let line = sign(&world.keys.person, &kept.statement);
+    // Mallory is proven by her own line of the statement (her key accepted as if agents were
+    // confined); the change is then landed with alice's line.
+    let mallory = verify_person_proof(
+        &sign(&world.keys.minted, &kept.statement),
+        &kept.statement,
+        &world.keys.trusted,
+        Some(&world.keys.root_id),
+        &ProofPolicy {
+            weaker: WeakerRule::Count,
+            require_confined_agents: false,
+            paired_key_ids: Vec::new(),
+            agents_confined: true,
+        },
+        now(),
+    )
+    .unwrap();
+    let ctx = WorkContext::proven(mallory);
+    let handoffs = RealHandoffs::new(world.config(cx), LOCAL.to_string(), now(), None)
+        .with_proof(ctx, line);
+
+    let error = handoffs.hand_over(false).await.unwrap_err();
+
+    assert!(
+        format!("{error:#}").contains("the hand-over proof does not approve change"),
+        "{error:#}"
+    );
+    assert_eq!(world.remote.main(), main);
+    let authority = world.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (LOCAL, 0));
+}
+
+/// Hands `world` over to github with a verified line and answers the line and the landed
+/// definitions change.
+async fn land_headless(world: &World, cx: &TestAppContext) -> (Outstanding, String, ChangeRow) {
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    let line = sign(&world.keys.person, &kept.statement);
+    let answer = world.run(LOCAL, 1, &line, cx).await.unwrap();
+    assert_eq!(answer["handed_over"], Value::Bool(true));
+    let mut landed = world
+        .local
+        .repo
+        .changes(&ChangeFilter {
+            state: Some(ChangeState::Landed),
+            ..ChangeFilter::default()
+        })
+        .unwrap();
+    assert_eq!(landed.len(), 1, "{landed:?}");
+    (kept, line, landed.remove(0))
+}
+
+fn is_paired_alice(state: &ApproverState) -> bool {
+    matches!(
+        state,
+        ApproverState::Row(RowState::Weaker {
+            approver,
+            reason: WeakerReason::Paired,
+            ..
+        }) if approver == "alice"
+    )
+}
+
+// The approval audit and the views read a landed headless hand-over's proof row as the proof's
+// approver's paired approval, as the landing check counted it.
+#[gpui::test]
+async fn a_landed_headless_hand_over_audits_as_the_approver(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let (_, _, change) = land_headless(&world, cx).await;
+
+    let audit = world
+        .local
+        .repo
+        .verify_approvals(|_, _| {}, &AtomicBool::new(false))
+        .await
+        .unwrap();
+    let states = world
+        .local
+        .repo
+        .approver_states(&change, now())
+        .await
+        .unwrap()
+        .unwrap();
+
+    let entry = audit
+        .landings
+        .iter()
+        .find(|landing| landing.change_id == change.change_id)
+        .expect("the hand-over's landing");
+    assert!(
+        matches!(entry.state, LandingState::Weaker { .. }),
+        "{entry:?}"
+    );
+    assert!(
+        matches!(entry.approvers.as_slice(), [state] if is_paired_alice(state)),
+        "{entry:?}"
+    );
+    assert!(
+        matches!(states.as_slice(), [state] if is_paired_alice(state)),
+        "{states:?}"
+    );
+}
+
+// A proof row that is not this landed hand-over's proof, or not the approver's, is unverified:
+// another project's, another definitions commit's, a tampered signature, another approver.
+#[gpui::test]
+async fn a_landed_proof_of_anything_else_is_unverified(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let (kept, line, change) = land_headless(&world, cx).await;
+    let repo = &world.local.repo;
+    let state = |line: String, claimed_by: &'static str| {
+        let change_id = change.change_id.clone();
+        async move {
+            repo.landed_proof_state_for_test(&change_id, &line, claimed_by)
+                .await
+                .unwrap()
+        }
+    };
+    let reason = |state: RowState| match state {
+        RowState::Unverified { reason, .. } => Some(reason),
+        _ => None,
+    };
+    let other_project = sign(
+        &world.keys.person,
+        &ProtectedChangeStatement {
+            project_id: "project-2".to_string(),
+            ..kept.statement.clone()
+        },
+    );
+    let other_base = sign(
+        &world.keys.person,
+        &ProtectedChangeStatement {
+            definitions_commit: "0".repeat(40),
+            ..kept.statement.clone()
+        },
+    );
+    let mut tampered = line.clone().into_bytes();
+    let last = tampered.len() - 2;
+    tampered[last] = if tampered[last] == b'A' { b'B' } else { b'A' };
+    let tampered = String::from_utf8(tampered).unwrap();
+
+    assert!(
+        matches!(state(line.clone(), "alice").await, RowState::Weaker { .. }),
+        "the landed line itself verifies"
+    );
+    assert_eq!(
+        reason(state(other_project, "alice").await),
+        Some(UnverifiedReason::OtherChange)
+    );
+    assert_eq!(
+        reason(state(other_base, "alice").await),
+        Some(UnverifiedReason::OtherChange)
+    );
+    assert_eq!(
+        reason(state(tampered, "alice").await),
+        Some(UnverifiedReason::SignatureMismatch)
+    );
+    assert_eq!(
+        reason(state(line, "mallory").await),
+        Some(UnverifiedReason::ApproverMismatch)
+    );
 }
 
 // (2) A line is used once: run again, it finds no statement and asks for a new one; a new

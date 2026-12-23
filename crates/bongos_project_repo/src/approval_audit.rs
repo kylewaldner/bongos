@@ -18,10 +18,11 @@ use anyhow::{Context as _, Result};
 use bongos_approvals_model::{
     ApproverState, AuditInput, AuthorKind as GrantAuthorKind, Basis, ChangeFacts, EVIDENCE_DIFFERS,
     Expected, GRANT_NOT_COVERING, LandedApproval, LandedEvidence, LandingState, RowState,
-    SignedApproval, SignedGrant, TrustedApprovers, UnverifiedReason, WeakerReason, claimed,
+    SignedApproval, SignedGrant, SignedProtectedChange, TrustedApprovers, UnverifiedReason, WeakerReason, claimed,
     classify, covers, from_trailer, has_format_trailer, parse_trailer_text, verify_grant,
 };
 use bongos_project_repo_model::hosted_approvals::{UNATTENDED_LINE, unattended_approvals};
+use bongos_project_repo_model::checks::ApprovalBasis;
 use bongos_project_repo_model::parse_trailers;
 use chrono::{DateTime, Utc};
 
@@ -294,6 +295,13 @@ fn read_snapshot(read: &StateRead) -> Result<AuditSnapshot> {
             .map(time)
             .transpose()?,
         pinned_root: read.meta(APPROVAL_ROOT_KEY_ID_KEY)?,
+    })
+}
+
+/// The land approval of `landing`'s change that carries `line`, a hand-over proof.
+fn proof_row<'a>(landing: &'a StoredLanding, line: &str) -> Option<&'a ApprovalRecord> {
+    landing.approvals.iter().find(|row| {
+        row.basis == ApprovalBasis::PersonLand && row.signed.as_deref() == Some(line)
     })
 }
 
@@ -628,7 +636,7 @@ impl ProjectRepo {
             (_, None) => (format_trailer, false),
         };
         let judged = match evidence {
-            Some(evidence) => self.judge(snapshot, landing, evidence, trusted),
+            Some(evidence) => self.judge(snapshot, landing, evidence, trusted).await,
             None => Judged::default(),
         };
         // The patch id is checked again only for a squashed landing: a landing without squash
@@ -699,7 +707,7 @@ impl ProjectRepo {
     }
 
     /// Judges the approval `evidence` records for `landing` at its landing time.
-    fn judge(
+    async fn judge(
         &self,
         snapshot: &AuditSnapshot,
         landing: &StoredLanding,
@@ -735,7 +743,12 @@ impl ProjectRepo {
                     ..Judged::default()
                 };
                 for line in rows {
-                    let state = self.person_row_state(landing, line, trusted, root_moved);
+                    let state = if SignedProtectedChange::from_line(line).is_ok() {
+                        self.landed_proof_row_state(snapshot, landing, line, trusted, root_moved)
+                            .await
+                    } else {
+                        self.person_row_state(landing, line, trusted, root_moved)
+                    };
                     match &state {
                         RowState::Verified { .. } => {}
                         RowState::Weaker { reason, .. } => {
@@ -750,6 +763,10 @@ impl ProjectRepo {
                             signed.statement.author_patch_id,
                             signed.statement.amend_patch_id,
                         ));
+                    } else if let Some(row) = proof_row(landing, line) {
+                        judged
+                            .approved
+                            .push((row.author_patch_id.clone(), row.amend_patch_id.clone()));
                     }
                     judged.approvers.push(ApproverState::Row(state));
                 }
@@ -815,6 +832,52 @@ impl ProjectRepo {
             None,
             &expected,
         )
+    }
+
+    /// The state of `line`, a hand-over proof a landing recorded as a person row: it must be the
+    /// line of one of the change's land approvals, and verify as that approver's for the change
+    /// the landing put on master ([`ProjectRepo::landed_proof_of`]). A git read that fails leaves
+    /// it unverified.
+    async fn landed_proof_row_state(
+        &self,
+        snapshot: &AuditSnapshot,
+        landing: &StoredLanding,
+        line: &str,
+        trusted: Option<&dyn TrustedApprovers>,
+        root_moved: bool,
+    ) -> RowState {
+        let row = proof_row(landing, line);
+        let claimed_by = row.map_or_else(|| "unknown".to_string(), |row| row.name.clone());
+        let unverified = |reason| RowState::Unverified {
+            claimed_by: claimed_by.clone(),
+            reason,
+        };
+        if root_moved {
+            return unverified(UnverifiedReason::RootChanged);
+        }
+        if landing.old.is_empty() || landing.commit.is_empty() {
+            return unverified(UnverifiedReason::OtherChange);
+        }
+        match self
+            .landed_proof_of(
+                (&landing.old, &landing.commit),
+                line,
+                row.map(|row| row.name.as_str()),
+                trusted,
+                snapshot.pinned_root.as_deref(),
+                landing.row.updated,
+            )
+            .await
+        {
+            Ok(state) => state,
+            Err(error) => {
+                log::error!(
+                    "reading the hand-over of {} for the approval audit: {error}",
+                    landing.row.change_id
+                );
+                unverified(UnverifiedReason::OtherChange)
+            }
+        }
     }
 
     /// Judges a landing's grant: verified against the trusted approvers with its key not retired
