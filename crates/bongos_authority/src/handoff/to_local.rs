@@ -66,8 +66,8 @@ use util::rel_path::{RelPath, RelPathBuf};
 #[cfg(test)]
 use super::Crashed;
 use super::{
-    DefinitionsChange, HandoffConfig, HandoffRefused, HandoffRequest, HandoffStep, InFlight,
-    LANES_EXPORTER, TRIGGERS_EXPORTER, land_definitions, landed_by, push_swaps, remote_main_now,
+    DefinitionsChange, GROUPS_EXPORTER, HandoffConfig, HandoffRefused, HandoffRequest,
+    HandoffStep, InFlight, LANES_EXPORTER, TRIGGERS_EXPORTER, group_file, land_definitions, landed_by, push_swaps, remote_main_now,
     take_handoff_lock, target_store, writer,
 };
 use crate::cache::{KindRoute, RecordRoute as _};
@@ -437,6 +437,16 @@ fn split_remote(
                 claims.push(key.clone());
                 records.push((key, body));
             }
+            // The group run records are read fresh by their store under github and never cached,
+            // so they come back through the groups exporter here: a design that ran there is
+            // not run again on this machine.
+            RecordKey::Group(_) => {
+                if kept(GROUPS_EXPORTER) {
+                    records.push((key, body));
+                } else {
+                    *unkept.entry(GROUPS_EXPORTER.to_string()).or_default() += 1;
+                }
+            }
             // Merged into this machine's triggers state by its exporter, not through the cache's
             // route (which keeps them out of the app's triggers).
             RecordKey::Trigger(_) => {
@@ -738,8 +748,8 @@ fn lane_gate(
 }
 
 /// Imports the records of `plan` into `state.db` in one transaction through the project's state
-/// exporters: each namespace of [`KindRoute`] with an exporter is replaced by the remote's
-/// records (none clears it), the triggers this machine lacks are added to its triggers state
+/// exporters: each namespace of [`KindRoute`] with an exporter, and the groups namespace, is
+/// replaced by the remote's records (none clears it), the triggers this machine lacks are added to its triggers state
 /// ([`added_triggers`]), and the task claims are adopted into the lanes state, which loses the
 /// owner records an earlier run adopted (with no claim left, too).
 fn import(config: &HandoffConfig, plan: &LocalHandoffPlan, now: DateTime<Utc>) -> Result<()> {
@@ -761,10 +771,15 @@ fn import(config: &HandoffConfig, plan: &LocalHandoffPlan, now: DateTime<Utc>) -
         .collect();
     let mut adopted = Vec::new();
     let mut triggers = Vec::new();
+    let mut groups = Vec::new();
     for (key, body) in &plan.records {
         match key {
             RecordKey::Task(task) => {
                 adopted.push((task.clone(), body.clone()));
+                continue;
+            }
+            RecordKey::Group(group) => {
+                groups.push((group_file(group)?, body.clone()));
                 continue;
             }
             RecordKey::Trigger(name) => {
@@ -788,6 +803,15 @@ fn import(config: &HandoffConfig, plan: &LocalHandoffPlan, now: DateTime<Utc>) -
             only_missing: false,
         })
         .collect();
+    // The remote's group records replace this machine's (none clears them), as a namespace of
+    // the cache's route does.
+    if let Some(exporter) = find(GROUPS_EXPORTER) {
+        imports.push(Import {
+            exporter,
+            files: groups,
+            only_missing: false,
+        });
+    }
     if let Some(exporter) = find(TRIGGERS_EXPORTER)
         && let Some(file) = added_triggers(config, &exporter, &triggers)?
     {

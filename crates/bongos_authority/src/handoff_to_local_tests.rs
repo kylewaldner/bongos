@@ -1178,6 +1178,31 @@ async fn a_lane_running_a_job_after_the_import_refuses_and_the_adoption_is_undon
     project.assert_handed_over(&landed);
 }
 
+// The group run records come back from github through the groups exporter, replacing this
+// machine's, so a design that ran under github is not run again here.
+#[gpui::test]
+async fn group_records_are_imported_into_the_groups_state(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let project = Project::new(cx).await;
+    let groups = Recorder::new("groups");
+    project.local.repo.use_exporters(vec![
+        project.queues.clone(),
+        project.triggers.clone(),
+        project.lanes.clone(),
+        groups.clone(),
+    ]);
+    let design = "finish_requested = false\n\n[design]\nstate = \"done\"\ncreated = 2\n";
+    project.put(&RecordKey::Group("strip".to_string()), 1, design);
+
+    let landed = landed(project.hand_over(project.config(cx)).await.unwrap());
+
+    assert_eq!(
+        groups.last(),
+        Some(vec![("groups/strip.toml".to_string(), design.to_string())])
+    );
+    project.assert_handed_over(&landed);
+}
+
 // Retained (D13 import, triggers): remote trigger records of triggers this machine already has
 // leave its triggers state alone (no import, so its own records, a firing in flight and any
 // pending condition stay), whatever the snapshot on the remote says.
