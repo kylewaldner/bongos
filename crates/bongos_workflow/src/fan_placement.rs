@@ -13,6 +13,8 @@
 //!   finish of that node whose branch encloses the fan's (frozen into [`FanSpec::upstream`]).
 //!   So `run.*`, `task.*`, `branches.*`, an input with no value and a node not upstream all keep
 //!   it;
+//! - a checks node with `with.items_from`, which a detached job cannot resolve from the run's
+//!   state;
 //! - a program node (`script` or a `use` program), which is handed the whole state document of
 //!   the run, none of which is frozen;
 //! - an environment wait (the node polls, is the `wait` program, or one of its keys waits), a
@@ -21,11 +23,14 @@
 //!
 //! Or when it is wider than the spread limit ([`size_check`]); with no limit there is no size
 //! check.
+//!
+//! A list fan (a route with a `to` list and `spread`) has one node per listed branch
+//! ([`FanSpec::nodes`]); each distinct node is checked and one kept node keeps the whole fan.
 
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
-use bongos_workflow_model::definition::{Definition, Node, NodeKind};
+use bongos_workflow_model::definition::{Definition, Node, NodeKind, Target};
 use bongos_workflow_model::inputs::Input;
 use bongos_workflow_model::template::references;
 use bongos_workflow_model::{Failure, NodeKey, RunState, RunToml};
@@ -72,8 +77,11 @@ pub struct FanSpec {
     pub definition_commit: Option<String>,
     /// The fan-out instance: the key of the node whose route spreads.
     pub fan: NodeKey,
-    /// The node each branch runs.
+    /// The node each branch runs: the first key's node.
     pub node: String,
+    /// The node of each branch, in branch order, one per key. A per-item fan repeats its one
+    /// node; a spread list fan names each listed node.
+    pub nodes: Vec<String>,
     /// One item per branch, in branch order.
     pub items: Vec<Value>,
     /// The branch keys, in branch order.
@@ -239,23 +247,38 @@ pub(crate) fn spec_for(
         .first()
         .map(|key| key.node.clone())
         .ok_or("the spread has no branch")?;
-    let node = definition
-        .node(&name)
-        .ok_or_else(|| format!("the definition has no node '{name}'"))?;
-    let prompt = match &node.prompt {
-        None => None,
-        Some(file) => {
-            let unread = |why: String| format!("the prompt of node '{name}' cannot be read: {why}");
-            let binding = binding.ok_or_else(|| unread("the run has no binding".to_string()))?;
-            let path = definition_copy_dir(&binding.attempt_dir, state.definition_rev.unwrap_or(0))
-                .join(&file.value);
-            let text = std::fs::read_to_string(&path)
-                .map_err(|error| unread(format!("{}: {error}", path.display())))?;
-            Some(text)
-        }
-    };
+    let nodes: Vec<String> = keys.iter().map(|key| key.node.clone()).collect();
     let inputs = binding.map_or(&[][..], |binding| binding.inputs.as_slice());
-    let frozen = static_check(node, state, fan, keys, inputs, prompt.as_deref())?;
+    // Each distinct node is checked on its own; one kept node keeps the whole fan.
+    let mut frozen = Frozen::default();
+    let mut checked: Vec<&str> = Vec::new();
+    for listed in &nodes {
+        if checked.contains(&listed.as_str()) {
+            continue;
+        }
+        checked.push(listed);
+        let node = definition
+            .node(listed)
+            .ok_or_else(|| format!("the definition has no node '{listed}'"))?;
+        let prompt = match &node.prompt {
+            None => None,
+            Some(file) => {
+                let unread =
+                    |why: String| format!("the prompt of node '{listed}' cannot be read: {why}");
+                let binding =
+                    binding.ok_or_else(|| unread("the run has no binding".to_string()))?;
+                let path =
+                    definition_copy_dir(&binding.attempt_dir, state.definition_rev.unwrap_or(0))
+                        .join(&file.value);
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|error| unread(format!("{}: {error}", path.display())))?;
+                Some(text)
+            }
+        };
+        let one = static_check(node, state, fan, keys, inputs, prompt.as_deref())?;
+        frozen.inputs.extend(one.inputs);
+        frozen.upstream.extend(one.upstream);
+    }
     let record = binding
         .and_then(|binding| std::fs::read_to_string(binding.run_dir.join(RUN_FILE)).ok())
         .and_then(|text| RunToml::parse(&text).ok());
@@ -277,6 +300,7 @@ pub(crate) fn spec_for(
             .and_then(|attempt| attempt.definition_commit.clone()),
         fan: fan.clone(),
         node: name,
+        nodes,
         items: items_of(definition, state, fan),
         keys: keys.to_vec(),
         inputs: frozen.inputs,
@@ -318,6 +342,11 @@ pub fn static_check(
         .find(|key| state.env_waits.contains_key(&Some((*key).clone())))
     {
         return Err(format!("{key} waits on its environment"));
+    }
+    if node.is_checks() && node.with.contains_key("items_from") {
+        return Err(format!(
+            "node '{name}' reads its items from an earlier node's result"
+        ));
     }
     if node.kind.value == NodeKind::Program {
         return Err(format!(
@@ -455,6 +484,19 @@ pub fn size_check(count: usize, limit: Option<&SpreadLimit>) -> Result<(), Strin
 /// The items the fan `fan` spreads, in branch order: the list its last succeeded result holds
 /// under the `over` of its spreading route.
 pub fn items_of(definition: &Definition, state: &RunState, fan: &NodeKey) -> Vec<Value> {
+    // A spread list route's items are the listed node names, in list order.
+    let listed = definition
+        .node(&fan.node)
+        .into_iter()
+        .flat_map(|node| &node.routes)
+        .filter(|route| route.spread && route.fan_out.is_none())
+        .find_map(|route| match &route.to {
+            Some(Target::Many(targets)) => Some(targets),
+            _ => None,
+        });
+    if let Some(targets) = listed {
+        return targets.iter().cloned().map(Value::String).collect();
+    }
     let Some(result) = state
         .finished
         .iter()

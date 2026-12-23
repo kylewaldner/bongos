@@ -4727,6 +4727,7 @@ dependencies = [
  "bongos_forge",
  "bongos_graph_model",
  "bongos_hosted",
+ "bongos_hosted_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_review_model",
