@@ -6,8 +6,9 @@ use std::{
 };
 
 use crate::{
-    CallOptions, FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, RepoInfo, RepoRef,
-    RunInfo, SecretScope, WorkflowInfo,
+    ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError,
+    JobInfo, PrInfo, PrRequest, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions,
+    WorkflowInfo,
 };
 
 /// One recorded call. Tokens and secret values are never recorded: only `had_token` and the
@@ -63,6 +64,13 @@ struct Inner {
     repo_view: Script<RepoInfo>,
     owner_is_user: Script<bool>,
     file_view: Script<FileContent>,
+    environment_view: Script<EnvironmentInfo>,
+    environment_secret_names: Script<Vec<String>>,
+    organization_secret_names: Script<Vec<String>>,
+    branch_required_checks: Script<Vec<String>>,
+    branch_rules: Script<Vec<BranchRule>>,
+    actions_permissions: Script<ActionsPermissions>,
+    selected_actions: Script<SelectedActions>,
 }
 
 /// Answers each method from its own queue, then from its default, then with
@@ -141,6 +149,96 @@ scripting!(
         bool
     ),
     (file_view, push_file_view, default_file_view, FileContent),
+    (
+        environment_view,
+        push_environment_view,
+        default_environment_view,
+        EnvironmentInfo
+    ),
+    (
+        environment_secret_names,
+        push_environment_secret_names,
+        default_environment_secret_names,
+        Vec<String>
+    ),
+    (
+        organization_secret_names,
+        push_organization_secret_names,
+        default_organization_secret_names,
+        Vec<String>
+    ),
+    (
+        branch_required_checks,
+        push_branch_required_checks,
+        default_branch_required_checks,
+        Vec<String>
+    ),
+    (
+        branch_rules,
+        push_branch_rules,
+        default_branch_rules,
+        Vec<BranchRule>
+    ),
+    (
+        actions_permissions,
+        push_actions_permissions,
+        default_actions_permissions,
+        ActionsPermissions
+    ),
+    (
+        selected_actions,
+        push_selected_actions,
+        default_selected_actions,
+        SelectedActions
+    ),
+);
+
+/// `set_*` answers every later call of the method with the given value (the method's default
+/// answer); each setter is the `default_*` of the same method under the name callers expect.
+macro_rules! setters {
+    ($(($set:ident, $default:ident, $ty:ty)),* $(,)?) => {
+        impl FakeForge {
+            $(
+                pub fn $set(&self, value: $ty) {
+                    self.$default(Ok(value));
+                }
+            )*
+        }
+    };
+}
+
+setters!(
+    (
+        set_environment_view,
+        default_environment_view,
+        EnvironmentInfo
+    ),
+    (
+        set_environment_secret_names,
+        default_environment_secret_names,
+        Vec<String>
+    ),
+    (
+        set_organization_secret_names,
+        default_organization_secret_names,
+        Vec<String>
+    ),
+    (
+        set_branch_required_checks,
+        default_branch_required_checks,
+        Vec<String>
+    ),
+    (set_branch_rules, default_branch_rules, Vec<BranchRule>),
+    (
+        set_actions_permissions,
+        default_actions_permissions,
+        ActionsPermissions
+    ),
+    (
+        set_selected_actions,
+        default_selected_actions,
+        SelectedActions
+    ),
 );
 
 impl FakeForge {
@@ -427,6 +525,108 @@ impl Forge for FakeForge {
             file_view,
             "file_view",
             v([repo.to_string(), path.into(), git_ref.into()])
+        )
+    }
+
+    fn environment_view(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        environment: &str,
+    ) -> Result<EnvironmentInfo, ForgeError> {
+        answer!(
+            self,
+            opts,
+            environment_view,
+            "environment_view",
+            v([repo.to_string(), environment.into()])
+        )
+    }
+
+    fn environment_secret_names(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        environment: &str,
+    ) -> Result<Vec<String>, ForgeError> {
+        answer!(
+            self,
+            opts,
+            environment_secret_names,
+            "environment_secret_names",
+            v([repo.to_string(), environment.into()])
+        )
+    }
+
+    fn repo_organization_secret_names(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+    ) -> Result<Vec<String>, ForgeError> {
+        answer!(
+            self,
+            opts,
+            organization_secret_names,
+            "repo_organization_secret_names",
+            v([repo.to_string()])
+        )
+    }
+
+    fn branch_required_checks(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        branch: &str,
+    ) -> Result<Vec<String>, ForgeError> {
+        answer!(
+            self,
+            opts,
+            branch_required_checks,
+            "branch_required_checks",
+            v([repo.to_string(), branch.into()])
+        )
+    }
+
+    fn branch_rules(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        branch: &str,
+    ) -> Result<Vec<BranchRule>, ForgeError> {
+        answer!(
+            self,
+            opts,
+            branch_rules,
+            "branch_rules",
+            v([repo.to_string(), branch.into()])
+        )
+    }
+
+    fn actions_permissions(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+    ) -> Result<ActionsPermissions, ForgeError> {
+        answer!(
+            self,
+            opts,
+            actions_permissions,
+            "actions_permissions",
+            v([repo.to_string()])
+        )
+    }
+
+    fn selected_actions(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+    ) -> Result<SelectedActions, ForgeError> {
+        answer!(
+            self,
+            opts,
+            selected_actions,
+            "selected_actions",
+            v([repo.to_string()])
         )
     }
 }

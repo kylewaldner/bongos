@@ -1,8 +1,10 @@
 //! The headless starts of the app's own executable: the engine host (`--engine-host`), the watcher
 //! host (`--watcher-host`) and the small re-entry modes an agent or a hook runs (`--chat-report`,
 //! `--slack`, `--mcp-bridge`). [`reentry`] decides from the command line which one a process is.
+//! [`person_proof`] is the proof of a person a person's own command asks for (`--person-proof`).
 
 pub mod engine_host;
+pub mod person_proof;
 pub mod reentry;
 pub mod watcher_host;
 

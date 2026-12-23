@@ -234,3 +234,27 @@ fn a_new_branch_whose_first_push_is_rejected_is_pushed_by_the_retry() {
     assert_eq!(shown(&remote, "set-up", "b.txt"), "b");
     assert_eq!(commits_ahead(&remote, "set-up"), 1);
 }
+
+#[test]
+fn a_failure_never_shows_the_token() {
+    // A variable every test process has; its value is the token, and it is in the remote's path so
+    // that git's own message repeats it.
+    let name = "CARGO_PKG_NAME";
+    let token = std::env::var(name).expect("cargo sets CARGO_PKG_NAME for tests");
+    assert!(!token.is_empty());
+    let remote = remote();
+    let mut writes = writes(&remote, false);
+    writes.tokens = vec![(repo(), name.to_string())];
+    writes.remote_base = remote
+        .base
+        .join(format!("missing-{token}"))
+        .to_str()
+        .unwrap()
+        .to_string();
+    let error = writes
+        .push_branch(&repo(), "main", "set-up", &[file("b.txt", "b\n")], "m")
+        .unwrap_err();
+    assert!(error.starts_with("git clone:"), "{error}");
+    assert!(error.contains("<redacted>"), "{error}");
+    assert!(!error.contains(&token), "{error}");
+}

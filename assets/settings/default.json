@@ -2891,6 +2891,23 @@
     "status_refresh_seconds": 60,
     // Whether a hosted lane may fan its work out over several hosted jobs.
     "fan_out": true,
+    // The headless setup of a hosted project. It names no repository or owner.
+    "setup": {
+      // Whether the setup runs without a window.
+      "headless": true,
+      // How many times a call to the forge is tried before the setup gives up.
+      "api_attempts": 3,
+      // Seconds one call to the forge may take.
+      "api_timeout_seconds": 30,
+      // Seconds the setup waits for the generated files to appear in the repository.
+      "files_wait_seconds": 600,
+      // Seconds the setup waits for the verification run to finish.
+      "verify_wait_seconds": 600,
+      // Seconds between two polls while the setup waits.
+      "poll_seconds": 10,
+      // Seconds the setup waits for the handoff statement.
+      "handoff_statement_seconds": 900,
+    },
   },
   "chats": {
     // Whether chat sessions are on. While they are off, bongos neither indexes

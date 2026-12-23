@@ -22,6 +22,7 @@ pub mod healing;
 pub mod note;
 pub mod plan;
 pub mod requirements;
+pub mod setup;
 
 #[cfg(test)]
 mod fan_tests;
@@ -29,6 +30,8 @@ mod fan_tests;
 mod healing_tests;
 #[cfg(test)]
 mod requirements_tests;
+#[cfg(test)]
+mod setup_tests;
 
 pub const SCHEMA_VERSION: u32 = 1;
 

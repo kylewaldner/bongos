@@ -13518,6 +13518,8 @@ mod tests {
             .as_object()
             .unwrap()
             .keys()
+            // `setup` is a nested block of headless-setup tunables, edited in the settings file.
+            .filter(|key| key.as_str() != "setup")
             .collect();
         assert!(keys.iter().any(|key| *key == "fan_out"));
         let page = work_page(false, false, (false, true), None);

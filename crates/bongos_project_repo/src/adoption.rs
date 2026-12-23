@@ -196,6 +196,9 @@ impl ProjectRepo {
                 }
                 Ok(Some(signed.to_line()))
             }
+            GrantOrigin::HandoffProof { .. } => {
+                bail!("a hand-over proof approves no adoption")
+            }
         }
     }
 

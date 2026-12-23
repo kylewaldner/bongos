@@ -511,3 +511,66 @@ fn the_fan_secret_rows_are_what_the_generator_puts_in_the_fan_workflow_env() {
         );
     }
 }
+
+fn row(kind: Kind, name: &str, presence: Presence) -> Requirement {
+    let mut list = requirements(&host_is_project().build().unwrap());
+    let mut row = list.remove(0);
+    row.kind = kind;
+    row.name = name.to_string();
+    row.presence = presence;
+    row.notes.clear();
+    row
+}
+
+#[test]
+fn exit_class_fails_on_a_checked_item_that_is_missing_or_unknown() {
+    let present = row(Kind::Secret, "A", Presence::Present);
+    let missing = row(Kind::Secret, "B", Presence::Missing);
+    let unknown = row(Kind::Secret, "C", Presence::unknown("offline"));
+    assert_eq!(exit_class(std::slice::from_ref(&present)), ExitClass::Pass);
+    assert_eq!(exit_class(&[present.clone(), missing]), ExitClass::Fail);
+    assert_eq!(exit_class(&[present, unknown]), ExitClass::Fail);
+}
+
+#[test]
+fn exit_class_ignores_the_items_to_check_by_hand() {
+    let by_hand = row(Kind::External, "rulesets", Presence::NotVisible);
+    let billing = row(
+        Kind::WorkflowHost,
+        "host billing",
+        Presence::unknown("not visible"),
+    );
+    assert_eq!(
+        exit_class(&[by_hand.clone(), billing.clone()]),
+        ExitClass::Pass
+    );
+    let both = [by_hand, billing];
+    let (checked, hand) = split(&both);
+    assert!(checked.is_empty());
+    assert_eq!(hand.len(), 2);
+}
+
+#[test]
+fn a_project_with_no_hosted_lane_kind_passes() {
+    let list = requirements(&HostedPlan::default());
+    assert_eq!(exit_class(&list), ExitClass::Pass);
+}
+
+#[test]
+fn render_grouped_puts_the_by_hand_items_under_their_heading() {
+    let mut hand = row(Kind::External, "rulesets", Presence::NotVisible);
+    hand.notes
+        .push("the token cannot read rulesets (HTTP 403); check Settings".into());
+    let list = vec![
+        row(Kind::Secret, "A", Presence::Present),
+        row(Kind::Secret, "B", Presence::Missing),
+        hand,
+    ];
+    let text = render_grouped(&list);
+    let heading = text.find("Check by hand\n").expect("the heading");
+    assert!(text.find("[pass] secret A").unwrap() < heading);
+    assert!(text.find("[fail: missing] secret B").unwrap() < heading);
+    assert!(text[heading..].contains("external rulesets"));
+    assert!(text[heading..].contains("(HTTP 403)"));
+    assert!(!text[..heading].contains("rulesets"));
+}

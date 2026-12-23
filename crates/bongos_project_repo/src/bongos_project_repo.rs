@@ -114,7 +114,8 @@ pub use git::{
     PushFailure, RebaseOutcome, RefSwap, TreeEntry, TreeId, TreeRef, classify_push_failure,
 };
 pub use github_lanes_settings::{
-    DEFAULT_PR_POLL_SECONDS, DEFAULT_STATUS_REFRESH_SECONDS, GithubLanesSettings,
+    DEFAULT_PR_POLL_SECONDS, DEFAULT_SETUP_HANDOFF_STATEMENT_SECONDS,
+    DEFAULT_STATUS_REFRESH_SECONDS, GithubLanesSettings,
 };
 pub use grants::APPROVAL_GRANTS_NAMESPACE;
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};

@@ -313,7 +313,7 @@ fn classify_auth_not_found_other_offline() {
     );
     assert_eq!(
         classify(Some(1), "Resource not accessible by integration (HTTP 403)"),
-        ForgeError::Denied
+        ForgeError::Forbidden
     );
     assert_eq!(
         classify(Some(1), "gh: Not Found (HTTP 404)"),
@@ -466,4 +466,394 @@ fn fake_owner_is_user_replays_and_records() {
     ));
     assert_eq!(forge.calls()[0].method, "owner_is_user");
     assert_eq!(forge.calls()[1].args, strs(&["acme"]));
+}
+
+#[test]
+fn read_args_exact() {
+    assert_eq!(
+        environment_view_args(&repo(), "prod env"),
+        strs(&["api", "repos/acme/widgets/environments/prod%20env"])
+    );
+    assert_eq!(
+        environment_secret_names_args(&repo(), "prod"),
+        strs(&[
+            "secret",
+            "list",
+            "--repo",
+            "acme/widgets",
+            "--env",
+            "prod",
+            "--json",
+            "name"
+        ])
+    );
+    assert_eq!(
+        repo_organization_secret_names_args(&repo()),
+        strs(&["api", "repos/acme/widgets/actions/organization-secrets"])
+    );
+    assert_eq!(
+        branch_required_checks_args(&repo(), "topic/x y"),
+        strs(&["api", "repos/acme/widgets/branches/topic/x%20y/protection"])
+    );
+    assert_eq!(
+        branch_rules_args(&repo(), "main"),
+        strs(&["api", "repos/acme/widgets/rules/branches/main"])
+    );
+    assert_eq!(
+        actions_permissions_args(&repo()),
+        strs(&["api", "repos/acme/widgets/actions/permissions"])
+    );
+    assert_eq!(
+        selected_actions_args(&repo()),
+        strs(&[
+            "api",
+            "repos/acme/widgets/actions/permissions/selected-actions"
+        ])
+    );
+}
+
+#[test]
+fn gh_forge_parses_the_read_answers() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = CallOptions::default();
+    let answer = |json: &str| {
+        script_forge(
+            &dir,
+            &format!("cat <<'EOF'\n{json}\nEOF\n"),
+            Duration::from_secs(20),
+        )
+    };
+    let env = answer(r#"{"name":"prod","protection_rules":[{"type":"required_reviewers"},{"type":"wait_timer","wait_timer":15}]}"#)
+        .environment_view(&opts, &repo(), "prod")
+        .unwrap();
+    assert_eq!(
+        env,
+        EnvironmentInfo {
+            exists: true,
+            wait_timer: Some(15)
+        }
+    );
+    assert_eq!(
+        answer(r#"[{"name":"A"},{"name":"B"}]"#)
+            .environment_secret_names(&opts, &repo(), "prod")
+            .unwrap(),
+        ["A", "B"]
+    );
+    assert_eq!(
+        answer(r#"{"total_count":1,"secrets":[{"name":"ORG_KEY"}]}"#)
+            .repo_organization_secret_names(&opts, &repo())
+            .unwrap(),
+        ["ORG_KEY"]
+    );
+    assert_eq!(
+        answer(r#"{"required_status_checks":{"contexts":["a","b"],"checks":[{"context":"b","app_id":1},{"context":"c"}]}}"#)
+            .branch_required_checks(&opts, &repo(), "main")
+            .unwrap(),
+        ["a", "b", "c"]
+    );
+    assert_eq!(
+        answer(r#"{"required_pull_request_reviews":{}}"#)
+            .branch_required_checks(&opts, &repo(), "main")
+            .unwrap(),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        answer(r#"[{"type":"pull_request","ruleset_id":7},{"type":"deletion"}]"#)
+            .branch_rules(&opts, &repo(), "main")
+            .unwrap(),
+        [
+            BranchRule {
+                kind: "pull_request".into(),
+                ruleset_id: Some(7)
+            },
+            BranchRule {
+                kind: "deletion".into(),
+                ruleset_id: None
+            }
+        ]
+    );
+    assert_eq!(
+        answer(r#"{"enabled":true,"allowed_actions":"selected"}"#)
+            .actions_permissions(&opts, &repo())
+            .unwrap(),
+        ActionsPermissions {
+            enabled: true,
+            allowed_actions: Some("selected".into())
+        }
+    );
+    assert_eq!(
+        answer(
+            r#"{"github_owned_allowed":true,"verified_allowed":false,"patterns_allowed":["x/*"]}"#
+        )
+        .selected_actions(&opts, &repo())
+        .unwrap(),
+        SelectedActions {
+            github_owned_allowed: true,
+            verified_allowed: false,
+            patterns_allowed: vec!["x/*".into()]
+        }
+    );
+}
+
+#[test]
+fn a_404_means_no_protection_and_no_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = script_forge(
+        &dir,
+        "echo 'gh: Not Found (HTTP 404)' >&2\nexit 1\n",
+        Duration::from_secs(20),
+    );
+    let opts = CallOptions::default();
+    assert_eq!(
+        forge.branch_required_checks(&opts, &repo(), "main"),
+        Ok(Vec::new())
+    );
+    assert_eq!(
+        forge.environment_view(&opts, &repo(), "prod"),
+        Ok(EnvironmentInfo {
+            exists: false,
+            wait_timer: None
+        })
+    );
+    // Other reads keep the error.
+    assert_eq!(
+        forge.actions_permissions(&opts, &repo()),
+        Err(ForgeError::NotFound)
+    );
+}
+
+#[test]
+fn a_403_through_gh_forge_is_forbidden() {
+    let dir = tempfile::tempdir().unwrap();
+    let forge = script_forge(
+        &dir,
+        "echo 'gh: Resource not accessible by personal access token (HTTP 403)' >&2\nexit 1\n",
+        Duration::from_secs(20),
+    );
+    let opts = CallOptions::default();
+    assert_eq!(
+        forge.branch_required_checks(&opts, &repo(), "main"),
+        Err(ForgeError::Forbidden)
+    );
+    assert_eq!(
+        forge.selected_actions(&opts, &repo()),
+        Err(ForgeError::Forbidden)
+    );
+    assert_eq!(
+        classify(Some(1), "HTTP 401: Bad credentials"),
+        ForgeError::Denied
+    );
+    assert_eq!(ForgeError::Forbidden.to_string(), "forbidden");
+    assert_eq!(ForgeError::Unsupported.to_string(), "unsupported");
+}
+
+#[test]
+fn fake_forge_answers_the_read_methods_it_was_given() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.set_environment_view(EnvironmentInfo {
+        exists: true,
+        wait_timer: Some(5),
+    });
+    fake.set_environment_secret_names(vec!["E".into()]);
+    fake.set_organization_secret_names(vec!["O".into()]);
+    fake.set_branch_required_checks(vec!["check".into()]);
+    fake.set_branch_rules(vec![BranchRule {
+        kind: "deletion".into(),
+        ruleset_id: None,
+    }]);
+    fake.set_actions_permissions(ActionsPermissions {
+        enabled: false,
+        allowed_actions: None,
+    });
+    fake.set_selected_actions(SelectedActions {
+        github_owned_allowed: true,
+        verified_allowed: true,
+        patterns_allowed: vec![],
+    });
+    assert_eq!(
+        fake.environment_view(&opts, &repo(), "prod")
+            .unwrap()
+            .wait_timer,
+        Some(5)
+    );
+    assert_eq!(
+        fake.environment_secret_names(&opts, &repo(), "prod")
+            .unwrap(),
+        ["E"]
+    );
+    assert_eq!(
+        fake.repo_organization_secret_names(&opts, &repo()).unwrap(),
+        ["O"]
+    );
+    assert_eq!(
+        fake.branch_required_checks(&opts, &repo(), "main").unwrap(),
+        ["check"]
+    );
+    assert_eq!(fake.branch_rules(&opts, &repo(), "main").unwrap().len(), 1);
+    assert!(!fake.actions_permissions(&opts, &repo()).unwrap().enabled);
+    assert!(
+        fake.selected_actions(&opts, &repo())
+            .unwrap()
+            .verified_allowed
+    );
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 7);
+    assert_eq!(calls[0].method, "environment_view");
+    assert_eq!(calls[0].args, strs(&["acme/widgets", "prod"]));
+    assert_eq!(calls[6].method, "selected_actions");
+    // Unset answers follow the fake's convention.
+    let empty = FakeForge::new();
+    assert_eq!(
+        empty.branch_rules(&opts, &repo(), "main"),
+        Err(ForgeError::Other("unscripted branch_rules".into()))
+    );
+}
+
+#[test]
+fn an_implementor_without_the_read_methods_is_unsupported() {
+    struct Bare;
+    impl Forge for Bare {
+        fn pr_open(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &PrRequest,
+        ) -> Result<PrInfo, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn pr_find(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+        ) -> Result<Option<PrInfo>, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn pr_view(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<PrInfo, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn workflow_dispatch(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+            _: &str,
+            _: &[(String, String)],
+        ) -> Result<(), ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn workflow_enable(&self, _: &CallOptions, _: &RepoRef, _: &str) -> Result<(), ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn workflow_disable(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+        ) -> Result<(), ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn workflow_view(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+        ) -> Result<WorkflowInfo, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn runs_list(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+            _: u32,
+        ) -> Result<Vec<RunInfo>, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn run_view(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<RunInfo, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn run_cancel(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<(), ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn run_jobs(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: u64,
+        ) -> Result<Vec<JobInfo>, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn secret_names(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &SecretScope,
+        ) -> Result<Vec<String>, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn environment_put(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn repo_view(&self, _: &CallOptions, _: &RepoRef) -> Result<RepoInfo, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn owner_is_user(&self, _: &CallOptions, _: &str) -> Result<bool, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn file_view(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+            _: &str,
+        ) -> Result<FileContent, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+    }
+    let forge = Bare;
+    let opts = CallOptions::default();
+    let unsupported = ForgeError::Unsupported;
+    assert_eq!(
+        forge.environment_view(&opts, &repo(), "e").unwrap_err(),
+        unsupported
+    );
+    assert_eq!(
+        forge
+            .environment_secret_names(&opts, &repo(), "e")
+            .unwrap_err(),
+        unsupported
+    );
+    assert_eq!(
+        forge
+            .repo_organization_secret_names(&opts, &repo())
+            .unwrap_err(),
+        unsupported
+    );
+    assert_eq!(
+        forge
+            .branch_required_checks(&opts, &repo(), "b")
+            .unwrap_err(),
+        unsupported
+    );
+    assert_eq!(
+        forge.branch_rules(&opts, &repo(), "b").unwrap_err(),
+        unsupported
+    );
+    assert_eq!(
+        forge.actions_permissions(&opts, &repo()).unwrap_err(),
+        unsupported
+    );
+    assert_eq!(
+        forge.selected_actions(&opts, &repo()).unwrap_err(),
+        unsupported
+    );
 }

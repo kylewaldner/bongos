@@ -747,7 +747,7 @@ fn only_the_lanes_words_are_taken() {
     assert!(is_lanes_word(Some("run")));
     assert!(is_lanes_word(Some("host")));
     for word in [
-        "trigger", "queue", "pool", "profile", "wait", "decision", "ledger", "github",
+        "trigger", "queue", "pool", "profile", "wait", "decision", "ledger", "github", "project",
     ] {
         assert!(is_lanes_word(Some(word)), "{word}");
     }
@@ -2181,8 +2181,8 @@ fn the_github_verbs_of_the_word_are_the_hosted_verbs() {
 }
 
 #[test]
-fn there_are_twelve_words_and_the_usage_lists_each() {
-    assert_eq!(WORDS.len(), 12);
+fn there_are_thirteen_words_and_the_usage_lists_each() {
+    assert_eq!(WORDS.len(), 13);
     let usage = usage();
     for word in WORDS {
         assert!(is_lanes_word(Some(word)), "{word}");
@@ -2722,4 +2722,23 @@ fn github_help_lists_the_evidence_command() {
     assert!(help.contains("evidence"), "{help}");
     let outcome = Fake::new().run("github --help");
     assert!(outcome.stdout.contains("evidence"), "{outcome:?}");
+}
+
+#[test]
+fn github_requirements_prints_the_report_and_exits_with_the_code_the_writer_names() {
+    let report = "[fail: missing] token APP_TOKEN\nCheck by hand\n  workflow host billing\n";
+    let failing = Fake::new()
+        .with_writer(host_writer())
+        .replying(move |_| Ok(json!({ "message": report, "exit": 1 })));
+    let outcome = failing.run("github requirements");
+    assert_eq!(outcome.code, 1);
+    assert_eq!(outcome.stdout, report);
+    assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
+
+    let passing = Fake::new()
+        .with_writer(host_writer())
+        .replying(move |_| Ok(json!({ "message": "Check by hand\n" })));
+    let outcome = passing.run("github requirements");
+    assert_eq!(outcome.code, EXIT_DONE);
+    assert_eq!(outcome.stdout, "Check by hand\n");
 }

@@ -54,6 +54,8 @@ const ALLOWED: &[&str] = &[
     "bongos_notion/src/docs_home.rs",
     // `diagram: toggle human-only` hides or shares the diagram as the person who pressed the key.
     "bongos_diagram/src/actions.rs",
+    // The hosted set up actions act as the person who pressed the key.
+    "bongos_hosted_ui/src/actions.rs",
 ];
 
 /// The one file that defines `from_action`.

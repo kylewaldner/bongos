@@ -5,8 +5,9 @@ use bongos_hosted::dispatch::{PassOptions, Records, Stored, VERIFY_RECORD, Verif
 use bongos_hosted::set_up::Writes;
 use bongos_hosted_model::generate::{FileTarget, GeneratedFile};
 use bongos_hosted_model::{HostedSettings, Switches};
-use bongos_project_repo_model::AuthorKind;
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_work_model::commands::Context;
+use bongos_work_model::{Author, PersonAtKeyboard};
 
 use crate::switch::{
     SETTINGS_PATH, SwitchInput, WorkflowSteps, change_switch, with_switch, workflow_steps,
@@ -35,6 +36,10 @@ impl Writes for FakeWrites {
             .push((files.to_vec(), message.to_string()));
         Ok(())
     }
+}
+
+fn person() -> Author {
+    Context::at_keyboard(PersonAtKeyboard::for_test()).author
 }
 
 fn options(forge_ref: &str) -> PassOptions {
@@ -78,7 +83,7 @@ fn forge() -> std::sync::Arc<FakeForge> {
 
 fn run(
     text: &str,
-    author: AuthorKind,
+    author: Author,
     key: &str,
     on: bool,
     records: &Records,
@@ -123,15 +128,7 @@ fn each_switch_lands_as_a_persons_change() {
         let forge = forge();
         let writes = FakeWrites::default();
         let text = settings_text(false, false);
-        let lines = run(
-            &text,
-            AuthorKind::Person,
-            key,
-            true,
-            &no_records(),
-            &forge,
-            &writes,
-        );
+        let lines = run(&text, person(), key, true, &no_records(), &forge, &writes);
         if key == "dispatch" {
             assert!(
                 lines[0].starts_with("refused: dispatch stays off"),
@@ -154,16 +151,16 @@ fn each_switch_lands_as_a_persons_change() {
 #[test]
 fn a_jobs_same_change_is_refused_and_writes_nothing() {
     for author in [
-        AuthorKind::Agent,
-        AuthorKind::Workflow,
-        AuthorKind::Healer,
-        AuthorKind::Unattributed,
+        Author::agent("a"),
+        Author::workflow("w"),
+        Author::healer("h"),
+        Author::unattributed("u"),
     ] {
         let forge = forge();
         let writes = FakeWrites::default();
         let lines = run(
             &settings_text(false, false),
-            author,
+            author.clone(),
             "cancel",
             true,
             &no_records(),
@@ -186,7 +183,7 @@ fn dispatch_on_is_refused_before_verify_with_the_reason() {
     let writes = FakeWrites::default();
     let lines = run(
         &settings_text(false, false),
-        AuthorKind::Person,
+        person(),
         "dispatch",
         true,
         &no_records(),
@@ -217,7 +214,7 @@ fn a_failed_verify_gives_its_reason() {
     let writes = FakeWrites::default();
     let lines = run(
         &settings_text(false, false),
-        AuthorKind::Person,
+        person(),
         "dispatch",
         true,
         &records,
@@ -280,7 +277,7 @@ fn health_actions_on_enables_and_dispatches_once() {
     let writes = FakeWrites::default();
     let lines = run(
         &settings_text(false, false),
-        AuthorKind::Person,
+        person(),
         "health_actions",
         true,
         &no_records(),
@@ -299,7 +296,7 @@ fn both_off_disables_the_workflows_and_dispatches_nothing() {
     let writes = FakeWrites::default();
     let lines = run(
         &settings_text(false, true),
-        AuthorKind::Person,
+        person(),
         "health_actions",
         false,
         &no_records(),
@@ -318,7 +315,7 @@ fn an_unchanged_switch_writes_nothing() {
     let writes = FakeWrites::default();
     let lines = run(
         &settings_text(false, true),
-        AuthorKind::Person,
+        person(),
         "health_actions",
         true,
         &no_records(),
@@ -327,5 +324,87 @@ fn an_unchanged_switch_writes_nothing() {
     );
     assert!(lines[0].contains("already on"), "{lines:?}");
     assert!(writes.landed.borrow().is_empty());
+    assert!(forge.calls().is_empty());
+}
+
+/// Writes the one settings file into a folder of its own, and counts the writes.
+struct FileWrites {
+    path: std::path::PathBuf,
+    writes: RefCell<usize>,
+}
+
+impl Writes for FileWrites {
+    fn push_branch(
+        &self,
+        _: &RepoRef,
+        _: &str,
+        _: &str,
+        _: &[GeneratedFile],
+        _: &str,
+    ) -> Result<(), String> {
+        Err("not used".into())
+    }
+
+    fn land(&self, files: &[GeneratedFile], _: &str) -> Result<(), String> {
+        *self.writes.borrow_mut() += 1;
+        std::fs::write(&self.path, &files[0].content).map_err(|error| error.to_string())
+    }
+}
+
+fn settings_file(text: &str) -> (tempfile::TempDir, FileWrites) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("github.toml");
+    std::fs::write(&path, text).unwrap();
+    let writes = FileWrites {
+        path,
+        writes: RefCell::new(0),
+    };
+    (dir, writes)
+}
+
+#[test]
+fn a_jobs_author_is_refused_and_the_file_stays_as_it_was() {
+    let text = settings_text(false, false);
+    let (_dir, writes) = settings_file(&text);
+    let forge = forge();
+    let options = options("main");
+    let records = no_records();
+    for author in [Author::agent("a"), Author::unattributed("u")] {
+        let input = SwitchInput {
+            text: &text,
+            author,
+            records: &records,
+            options: &options,
+        };
+        let lines = change_switch(&input, "cancel", true, &*forge, &writes);
+        assert!(
+            lines[0].contains("only a person can change it"),
+            "{lines:?}"
+        );
+    }
+    assert_eq!(*writes.writes.borrow(), 0);
+    assert_eq!(std::fs::read_to_string(&writes.path).unwrap(), text);
+    assert!(forge.calls().is_empty());
+}
+
+#[test]
+fn a_switch_already_at_the_value_changes_nothing() {
+    let text = settings_text(false, true);
+    let (_dir, writes) = settings_file(&text);
+    let forge = forge();
+    let options = options("main");
+    let records = no_records();
+    let input = SwitchInput {
+        text: &text,
+        author: person(),
+        records: &records,
+        options: &options,
+    };
+    for (key, on) in [("health_actions", true), ("dispatch", false)] {
+        let lines = change_switch(&input, key, on, &*forge, &writes);
+        assert!(lines[0].contains("nothing changed"), "{lines:?}");
+    }
+    assert_eq!(*writes.writes.borrow(), 0);
+    assert_eq!(std::fs::read_to_string(&writes.path).unwrap(), text);
     assert!(forge.calls().is_empty());
 }

@@ -7,10 +7,12 @@
 //! The choices are in `bongos_hosted::set_up`.
 
 use bongos_forge::{GhForge, RepoRef};
+use bongos_hosted::scrub::Scrub;
 use bongos_hosted::set_up::{
     Choices, FileChange, PlannedFile, Proposal, RegeneratePlan, Report, apply_regenerate,
     plan_regenerate,
 };
+use bongos_hosted::setup_listing::regenerate_listing;
 use bongos_hosted_model::generate::{FileTarget, WORKFLOWS_DIR};
 use bongos_lanes::github_host::actions_call;
 use smol::process::Command;
@@ -23,6 +25,14 @@ pub const REGENERATE_TITLE: &str = "GitHub regenerate";
 /// What the report says when no file differs from what the generator writes.
 pub const NOTHING_CHANGED: &str =
     "every workflow file is as generated; no branch, no pull request, no landing\n";
+
+/// The listing of `plan` as text, the lines of the same listing set up shows: one line per file
+/// with its repository and what happens to it, or `Nothing to change.` alone.
+pub fn listing_text(plan: &RegeneratePlan) -> String {
+    let mut text = regenerate_listing(plan).lines().join("\n");
+    text.push('\n');
+    text
+}
 
 /// The title of the diff buffer of `path`.
 pub fn diff_title(path: &str) -> String {
@@ -120,12 +130,12 @@ pub fn line_diff(old: &str, new: &str) -> String {
     out
 }
 
-/// The report buffer's text.
-pub fn report_text(plan: &RegeneratePlan, report: &Report) -> String {
+/// The report buffer's text, each line through `scrub`.
+pub fn report_text(plan: &RegeneratePlan, report: &Report, scrub: &Scrub) -> String {
     if !plan.has_changes() {
         return NOTHING_CHANGED.to_string();
     }
-    crate::set_up::report_text(report)
+    crate::set_up::report_text(report, scrub)
 }
 
 /// The bongos workflow files `repo` holds now (paths), by `gh api`. Blocks. A repository with no

@@ -14,10 +14,15 @@
 //! - [`health`]: the dispatcher pass's health step, which gives back the claims of dead jobs.
 //! - [`job`]: the driver of `github job`, one hosted job run in the foreground.
 //! - [`progress`]: the progress a hosted lane publishes for its live run, and the cancel record.
+//! - [`requirements_api`]: the requirements the API can tell, with retries ([`retry`]).
+//! - [`scrub`]: the scrub of printed lines (secret values, private repository names), built from
+//!   a hosted plan and the environment it is given.
 //! - [`set_up`]: the logic of `github: set up`, UI-free.
+//! - [`setup_listing`]: the listing of what a setup writes, read from the repositories.
 //! - [`triggers`]: the trigger sweep of the dispatcher pass and the trigger job.
 //! - [`watch`]: the dispatcher pass's watchers over the hosted lanes' progress.
 //! - [`verify_job`]: the verify job of `github verify-job` and the window's wait for its record.
+//! - [`verify_wait`]: the wait after set up for the files to land and for the verify record.
 
 pub mod checkouts;
 pub mod dispatch;
@@ -32,9 +37,14 @@ pub mod health;
 pub mod job;
 pub mod progress;
 pub mod requirements;
+pub mod requirements_api;
+pub mod retry;
+pub mod scrub;
 pub mod set_up;
+pub mod setup_listing;
 pub mod triggers;
 pub mod verify_job;
+pub mod verify_wait;
 pub mod watch;
 
 #[cfg(test)]
@@ -62,12 +72,22 @@ mod job_tests;
 #[cfg(test)]
 mod progress_tests;
 #[cfg(test)]
+mod requirements_api_tests;
+#[cfg(test)]
 mod requirements_tests;
 #[cfg(test)]
+mod retry_tests;
+#[cfg(test)]
+mod scrub_tests;
+#[cfg(test)]
 mod set_up_tests;
+#[cfg(test)]
+mod setup_listing_tests;
 #[cfg(test)]
 mod triggers_tests;
 #[cfg(test)]
 mod verify_job_tests;
+#[cfg(test)]
+mod verify_wait_tests;
 #[cfg(test)]
 mod watch_tests;

@@ -37,7 +37,7 @@ fn the_requirements_buffer_shows_each_row_with_its_provenance_label() {
     let text = requirements_text(&list, &Provenance::Remote { at: NOW - 4 }, NOW);
     assert_eq!(
         text,
-        "[present (remote, 4 s ago)] secret BONGOS_TOKEN\n\
+        "[pass (remote, 4 s ago)] secret BONGOS_TOKEN\n\
          \x20   purpose: purpose of BONGOS_TOKEN\n\
          \x20   scope: none\n\
          \x20   where: the project repository\n\
@@ -56,7 +56,10 @@ fn the_requirements_buffer_shows_each_row_with_its_provenance_label() {
 fn a_live_provenance_adds_no_label_and_an_empty_list_says_nothing_is_required() {
     let list = vec![requirement(Kind::Token, "actions", Presence::Missing)];
     let text = requirements_text(&list, &Provenance::Live, NOW);
-    assert!(text.starts_with("[missing] token actions\n"), "{text}");
+    assert!(
+        text.starts_with("[fail: missing] token actions\n"),
+        "{text}"
+    );
     assert_eq!(
         requirements_text(&[], &Provenance::Live, NOW),
         "no hosted lane kind is declared; nothing is required\n"
@@ -353,6 +356,7 @@ fn the_window_and_the_word_agree_on_one_read() {
         options: PresenceOptions::default(),
         current_hash: Box::new(|_, _| None),
         live: Some(live),
+        limits: Default::default(),
     };
     let word_text = word(&loaded, false);
     let total = fixture.hosted.caps.total;

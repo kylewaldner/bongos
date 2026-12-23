@@ -153,3 +153,34 @@ fn the_setting_is_read_from_master_never_from_the_change() {
         ApprovalOpinion::NoOpinion
     );
 }
+
+/// The hook ignores the author; that a person must land such a change is covered by the check-9
+/// tests of the project repository. Only the waiting half is asserted here.
+fn approval_table_change_waits(author: Author, master: &str, change: &str) {
+    let trees = Trees::new(Some(ON));
+    write(trees.master.path(), "project.toml", master);
+    write(trees.change.path(), "project.toml", change);
+    let ApprovalOpinion::NeedsPerson(reason) = trees.opinion(&["project.toml"], author.clone())
+    else {
+        panic!("{author:?} expected to wait for a person");
+    };
+    assert!(reason.contains("project-tables"), "{reason}");
+}
+
+#[test]
+fn a_workflow_adding_a_paired_key_id_waits_for_a_person() {
+    approval_table_change_waits(
+        Author::workflow("run 3"),
+        "[approval]\npaired_key_ids = []\n",
+        "[approval]\npaired_key_ids = [\"key-1\"]\n",
+    );
+}
+
+#[test]
+fn an_agent_dropping_confinement_waits_for_a_person() {
+    approval_table_change_waits(
+        Author::agent("chat 1"),
+        "[approval]\nagent = \"person\"\n",
+        "[approval]\nagent = \"person\"\nrequire_confined_agents = false\n",
+    );
+}

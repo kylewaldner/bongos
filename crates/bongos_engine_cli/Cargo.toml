@@ -13,6 +13,7 @@ path = "src/bongos_engine_cli.rs"
 doctest = false
 
 [dependencies]
+bongos_approvals_model.workspace = true
 bongos_hosted.workspace = true
 bongos_hosted_model.workspace = true
 bongos_project_profile_model.workspace = true
@@ -30,4 +31,6 @@ toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_approvals.workspace = true
+futures.workspace = true
 tempfile.workspace = true

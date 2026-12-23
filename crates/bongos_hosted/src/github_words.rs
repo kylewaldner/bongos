@@ -11,14 +11,14 @@ use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::healing::Ending;
 use bongos_hosted_model::note::HostedNote;
 use bongos_hosted_model::plan::HostedPlan;
-use bongos_hosted_model::requirements::{
-    Kind, Presence, Requirement, mark_gate_rules, render_json, render_text,
-};
+use bongos_hosted_model::requirements::{Kind, Presence, Requirement, mark_gate_rules};
 use bongos_project_repo_model::authority::RecordKey;
 
 use crate::dispatch::{PASS_RECORD, Records, VERIFY_RECORD, lane_key};
 use crate::fan_pass::{listed_fans, live as fan_live};
-use crate::requirements::{PresenceOptions, with_presence_options};
+use crate::requirements::PresenceOptions;
+use crate::requirements_api::{ApiLimits, checked_list};
+use crate::retry::SystemClock;
 
 /// What every verb says under local authority.
 pub const AUTHORITY_REFUSAL: &str =
@@ -68,6 +68,9 @@ pub const VERBS: [&str; 8] = [
 pub struct Refusal {
     pub code: i32,
     pub message: String,
+    /// Whether the message is an answer for standard output (a requirements report that found
+    /// something failing) and not an error for standard error.
+    pub report: bool,
 }
 
 impl Refusal {
@@ -75,6 +78,7 @@ impl Refusal {
         Self {
             code: 1,
             message: message.into(),
+            report: false,
         }
     }
 
@@ -82,6 +86,7 @@ impl Refusal {
         Self {
             code: 2,
             message: message.into(),
+            report: false,
         }
     }
 }
@@ -100,6 +105,8 @@ pub struct Loaded {
     /// How many jobs are live, from one fresh read of the shared state; `None` when none was read
     /// (the `status` answer then shows no live count).
     pub live: Option<LiveCounts>,
+    /// How often and how long one forge call is tried (`github_lanes.setup`).
+    pub limits: ApiLimits,
 }
 
 /// One hosted kind with its cap and how many of its slots hold a task now.
@@ -265,7 +272,13 @@ fn parse_json_flag(verb: &str, args: &[String]) -> Result<bool, Refusal> {
 
 /// The requirements of the plan with their presence from the forge.
 pub fn requirements_list(loaded: &Loaded, forge: &dyn Forge) -> Vec<Requirement> {
-    let mut list = with_presence_options(&loaded.plan, forge, &loaded.options);
+    let mut list = checked_list(
+        &loaded.plan,
+        forge,
+        &loaded.options,
+        loaded.limits,
+        &SystemClock::new(),
+    );
     mark_gate_rules(&mut list, &loaded.current_hash);
     for requirement in &mut list {
         if requirement.kind == Kind::Environment && requirement.presence == Presence::NotChecked {
@@ -277,13 +290,34 @@ pub fn requirements_list(loaded: &Loaded, forge: &dyn Forge) -> Vec<Requirement>
 
 fn requirements_answer(loaded: &Loaded, forge: &dyn Forge, json: bool) -> Result<String, Refusal> {
     let list = requirements_list(loaded, forge);
-    Ok(if json {
-        render_json(&list)
+    let scrub = crate::scrub::for_plan(
+        &loaded.plan,
+        loaded.options.project_repository.as_ref(),
+        |name| std::env::var(name).ok(),
+    );
+    let text = scrub.text(&if json {
+        render_json_by_hand(&list)
     } else if list.is_empty() {
         "no hosted lane kind is declared; nothing is required\n".to_string()
     } else {
-        render_text(&list)
-    })
+        bongos_hosted_model::requirements::render_grouped(&list)
+    });
+    // The last verify is not read here (no record of it is passed in), so it never decides.
+    let decided: Vec<Requirement> = list
+        .iter()
+        .filter(|requirement| requirement.kind != Kind::Verify)
+        .cloned()
+        .collect();
+    if bongos_hosted_model::requirements::exit_class(&decided)
+        == bongos_hosted_model::requirements::ExitClass::Fail
+    {
+        return Err(Refusal {
+            code: 1,
+            message: text,
+            report: true,
+        });
+    }
+    Ok(text)
 }
 
 /// The switches and caps of the hosted settings, as text or as JSON.
@@ -397,4 +431,16 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
         hosted.timing.stop_new_work_minutes
     ));
     out
+}
+
+/// The requirements as JSON: the plain JSON list with a `by_hand` flag on each item.
+fn render_json_by_hand(list: &[Requirement]) -> String {
+    let mut items = serde_json::to_value(list).unwrap_or_else(|_| serde_json::json!([]));
+    if let Some(items) = items.as_array_mut() {
+        for (item, requirement) in items.iter_mut().zip(list) {
+            item["by_hand"] =
+                serde_json::Value::Bool(bongos_hosted_model::requirements::is_by_hand(requirement));
+        }
+    }
+    serde_json::to_string_pretty(&items).unwrap_or_else(|_| "[]".into())
 }
