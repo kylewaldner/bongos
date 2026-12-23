@@ -433,10 +433,12 @@ fn only_a_group_run_may_settle_with_no_todo(cx: &mut TestAppContext) {
     let group_run = linked.start(on_base(BRANCH_GROUP, "give", &repo, GROUP_BRANCH), cx);
     let todo_run = linked.start(StartRequest::new(LEAF), cx);
 
-    let settles = |run: &str, cx: &mut TestAppContext| {
-        cx.update(|cx| linked.engine.can_settle(run, cx))
-    };
-    assert!(settles(&group_run, cx), "a group run has no todo and settles");
+    let settles =
+        |run: &str, cx: &mut TestAppContext| cx.update(|cx| linked.engine.can_settle(run, cx));
+    assert!(
+        settles(&group_run, cx),
+        "a group run has no todo and settles"
+    );
     assert!(settles(&todo_run, cx), "a todo run settles");
 
     // A record that is no group run's but names no todo is not settled, as before.
