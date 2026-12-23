@@ -503,6 +503,10 @@ pub(crate) fn switch_mode(args: &[String], cx: &mut App) -> Task<anyhow::Result<
                 env: &env,
             })
             .map_err(|refusal| refused(refusal.to_string()))?;
+            let mut plan = plan;
+            // What a person's command acquires the proof under; outside the statement.
+            plan.document[crate::person::PERSON_KEY] =
+                crate::person::person_context(&repo, &input.options.definitions_commit).await;
             return Ok(plan.render());
         }
         let approval = approval_policy_at(&repo, &input.options.definitions_commit).await;
