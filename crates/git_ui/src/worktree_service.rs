@@ -18,9 +18,7 @@ use project::trusted_worktrees::{PathTrust, TrustedWorktrees};
 use remote::RemoteConnectionOptions;
 use settings::Settings;
 use ui::prelude::*;
-use workspace::{
-    MultiWorkspace, OpenMode, PreviousWorkspaceState, ToastView, Workspace, dock::DockPosition,
-};
+use workspace::{MultiWorkspace, OpenMode, PreviousWorkspaceState, ToastView, Workspace};
 use zed_actions::NewWorktreeBranchTarget;
 
 use git::repository::{FetchOptions, Remote};
@@ -121,8 +119,8 @@ pub fn worktree_create_targets(
 }
 
 /// Whether a worktree operation is creating a new one or switching to an
-/// existing one. Controls whether the source workspace's state (dock layout,
-/// open files, agent panel draft) is inherited by the destination.
+/// existing one. Controls whether the source workspace's state (open files,
+/// agent panel draft) is inherited by the destination.
 enum WorktreeOperation {
     Create,
     Switch,
@@ -179,7 +177,6 @@ struct WorktreeFetchFailedToast {
     workspace: WeakEntity<Workspace>,
     worktree_name: Option<String>,
     branch_target: NewWorktreeBranchTarget,
-    focused_dock: Option<DockPosition>,
     remote_branch_name: String,
     operation: SharedString,
     output: String,
@@ -191,7 +188,6 @@ impl WorktreeFetchFailedToast {
         workspace: WeakEntity<Workspace>,
         worktree_name: Option<String>,
         branch_target: NewWorktreeBranchTarget,
-        focused_dock: Option<DockPosition>,
         fetch_error: &WorktreeFetchError,
         cx: &mut gpui::Context<Self>,
     ) -> Self {
@@ -199,7 +195,6 @@ impl WorktreeFetchFailedToast {
             workspace,
             worktree_name,
             branch_target,
-            focused_dock,
             remote_branch_name: fetch_error.remote_branch_name(),
             operation: format!("fetch {}", fetch_error.remote_name).into(),
             output: fetch_error.output(),
@@ -231,7 +226,6 @@ impl Render for WorktreeFetchFailedToast {
         let workspace_for_retry = self.workspace.clone();
         let worktree_name = self.worktree_name.clone();
         let branch_target = self.branch_target.clone();
-        let focused_dock = self.focused_dock;
 
         let workspace_for_log = self.workspace.clone();
         let operation = self.operation.clone();
@@ -273,7 +267,6 @@ impl Render for WorktreeFetchFailedToast {
                                     branch_target: branch_target.clone(),
                                 },
                                 window,
-                                focused_dock,
                                 RemoteBranchFetchMode::UseLocal,
                                 // User-initiated retry of a foreground create.
                                 true,
@@ -679,14 +672,12 @@ pub fn handle_create_worktree(
     workspace: &mut Workspace,
     action: &zed_actions::CreateWorktree,
     window: &mut gpui::Window,
-    fallback_focused_dock: Option<DockPosition>,
     cx: &mut gpui::Context<Workspace>,
 ) {
     let task = create_worktree_workspace_inner(
         workspace,
         action,
         window,
-        fallback_focused_dock,
         RemoteBranchFetchMode::Fetch,
         // The user explicitly asked to create a worktree, so foreground it.
         true,
@@ -720,21 +711,19 @@ pub struct CreatedWorktreeWorkspace {
 ///
 /// The new workspace is opened in the **background** (added as a retained
 /// tab without switching to it or moving focus), and it's a clean checkout
-/// rather than inheriting the source workspace's open files and dock layout.
+/// rather than inheriting the source workspace's open files.
 /// This mirrors how the agent's non-worktree threads are created in the
 /// background rather than yanking the user away from what they're doing.
 pub fn create_worktree_workspace(
     workspace: &mut Workspace,
     action: &zed_actions::CreateWorktree,
     window: &mut gpui::Window,
-    fallback_focused_dock: Option<DockPosition>,
     cx: &mut gpui::Context<Workspace>,
 ) -> Task<anyhow::Result<CreatedWorktreeWorkspace>> {
     create_worktree_workspace_inner(
         workspace,
         action,
         window,
-        fallback_focused_dock,
         RemoteBranchFetchMode::Fetch,
         // Agent-created worktree workspaces open in the background.
         false,
@@ -746,7 +735,6 @@ fn create_worktree_workspace_inner(
     workspace: &mut Workspace,
     action: &zed_actions::CreateWorktree,
     window: &mut gpui::Window,
-    fallback_focused_dock: Option<DockPosition>,
     remote_branch_fetch_mode: RemoteBranchFetchMode,
     activate: bool,
     cx: &mut gpui::Context<Workspace>,
@@ -772,8 +760,7 @@ fn create_worktree_workspace_inner(
         return Task::ready(Err(anyhow!("A worktree creation is already in progress")));
     }
 
-    let previous_state =
-        workspace.capture_state_for_worktree_switch(window, fallback_focused_dock, cx);
+    let previous_state = workspace.capture_state_for_worktree_switch(window, None, cx);
     let workspace_handle = workspace.weak_handle();
     let window_handle = window.window_handle().downcast::<MultiWorkspace>();
     let remote_connection_options = project.read(cx).remote_connection_options(cx);
@@ -867,7 +854,6 @@ fn create_worktree_workspace_inner(
                                 workspace.weak_handle(),
                                 worktree_name,
                                 branch_target,
-                                fallback_focused_dock,
                                 fetch_error,
                                 cx,
                             )
@@ -888,7 +874,6 @@ pub fn handle_switch_worktree(
     workspace: &mut Workspace,
     action: &zed_actions::SwitchWorktree,
     window: &mut gpui::Window,
-    fallback_focused_dock: Option<DockPosition>,
     cx: &mut gpui::Context<Workspace>,
 ) {
     let project = workspace.project().clone();
@@ -907,8 +892,7 @@ pub fn handle_switch_worktree(
         return;
     }
 
-    let previous_state =
-        workspace.capture_state_for_worktree_switch(window, fallback_focused_dock, cx);
+    let previous_state = workspace.capture_state_for_worktree_switch(window, None, cx);
     let workspace_handle = workspace.weak_handle();
     let window_handle = window.window_handle().downcast::<MultiWorkspace>();
     let remote_connection_options = project.read(cx).remote_connection_options(cx);
@@ -1153,14 +1137,12 @@ async fn open_worktree_workspace(
     let window_handle = window_handle
         .ok_or_else(|| anyhow!("No window handle available for workspace creation"))?;
 
-    let focused_dock = previous_state.focused_dock;
-
     let is_creating_new_worktree = matches!(operation, WorktreeOperation::Create);
 
     // When `activate` is false the new workspace is opened in the background
     // (e.g. the agent's `create_thread` tool), so it should be a clean
-    // checkout rather than inheriting the source workspace's open files and
-    // dock layout. The state transfer only applies when we're foregrounding
+    // checkout rather than inheriting the source workspace's open files. The
+    // state transfer only applies when we're foregrounding
     // a freshly-created worktree for the user.
     let transfer_state = is_creating_new_worktree && activate;
 
@@ -1176,24 +1158,6 @@ async fn open_worktree_workspace(
             let active_workspace = multi_workspace.workspace().clone();
             let modal_workspace = active_workspace.clone();
 
-            let init: Option<
-                Box<
-                    dyn FnOnce(&mut Workspace, &mut gpui::Window, &mut gpui::Context<Workspace>)
-                        + Send,
-                >,
-            > = if transfer_state {
-                let dock_structure = previous_state.dock_structure;
-                Some(Box::new(
-                    move |workspace: &mut Workspace,
-                          window: &mut gpui::Window,
-                          cx: &mut gpui::Context<Workspace>| {
-                        workspace.set_dock_structure(dock_structure, window, cx);
-                    },
-                ))
-            } else {
-                None
-            };
-
             let task = multi_workspace.find_or_create_workspace_with_source_workspace(
                 path_list,
                 remote_connection_options,
@@ -1207,7 +1171,7 @@ async fn open_worktree_workspace(
                     )
                 },
                 &[],
-                init,
+                None,
                 OpenMode::Add,
                 source_for_transfer.clone(),
                 window,
@@ -1313,7 +1277,6 @@ async fn open_worktree_workspace(
                 }
 
                 if !paths_to_open.is_empty() {
-                    let should_focus_center = focused_dock.is_none();
                     let open_task = workspace.open_paths(
                         paths_to_open,
                         workspace::OpenOptions {
@@ -1328,11 +1291,10 @@ async fn open_worktree_workspace(
                         for item in open_task.await.into_iter().flatten() {
                             item.log_err();
                         }
-                        if should_focus_center {
-                            workspace.update_in(cx, |workspace, window, cx| {
-                                workspace.focus_center_pane(window, cx);
-                            })?;
-                        }
+                        // Focus returns to the active center pane.
+                        workspace.update_in(cx, |workspace, window, cx| {
+                            workspace.focus_center_pane(window, cx);
+                        })?;
                         anyhow::Ok(())
                     })
                     .detach_and_log_err(cx);
@@ -1363,13 +1325,6 @@ async fn open_worktree_workspace(
                 // Run create-worktree setup hooks regardless of foreground vs
                 // background — the worktree was created either way.
                 workspace.run_create_worktree_tasks(window, cx);
-
-                if activate && let Some(dock_position) = focused_dock {
-                    let dock = workspace.dock_at_position(dock_position);
-                    if let Some(panel) = dock.read(cx).active_panel() {
-                        panel.panel_focus_handle(cx).focus(window, cx);
-                    }
-                }
             });
         }
     })?;
@@ -1534,7 +1489,6 @@ mod tests {
                     branch_target: NewWorktreeBranchTarget::CurrentBranch,
                 },
                 window,
-                None,
                 cx,
             );
         });
@@ -1573,7 +1527,6 @@ mod tests {
                     display_name: "project".to_string(),
                 },
                 window,
-                None,
                 cx,
             );
         });
@@ -1668,7 +1621,6 @@ mod tests {
                     branch_target: NewWorktreeBranchTarget::CurrentBranch,
                 },
                 window,
-                None,
                 cx,
             );
         });

@@ -150,24 +150,14 @@ impl TabSwitcher {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let mut weak_pane = workspace.active_pane().downgrade();
-        for dock in [
-            workspace.left_dock(),
-            workspace.bottom_dock(),
-            workspace.right_dock(),
-        ] {
-            dock.update(cx, |this, cx| {
-                let Some(panel) = this
-                    .active_panel()
-                    .filter(|panel| panel.panel_focus_handle(cx).contains_focused(window, cx))
-                else {
-                    return;
-                };
-                if let Some(pane) = panel.pane(cx) {
-                    weak_pane = pane.downgrade();
-                }
-            })
-        }
+        // The center pane holding focus, a side window's dedicated pane included, else the
+        // active one.
+        let weak_pane = workspace
+            .panes()
+            .iter()
+            .find(|pane| pane.focus_handle(cx).contains_focused(window, cx))
+            .unwrap_or_else(|| workspace.active_pane())
+            .downgrade();
 
         let weak_workspace = workspace.weak_handle();
 
