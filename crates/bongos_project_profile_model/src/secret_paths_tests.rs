@@ -150,6 +150,52 @@ fn a_glob_that_matches_a_secret_file_is_refused() {
 }
 
 #[test]
+fn a_glob_that_overlaps_a_secret_pattern_is_refused() {
+    refused("\"{loc.x}/server-*.pem\"", "*.pem");
+    refused("\"{loc.x}/.env.prod*\"", ".env.*");
+    refused("\"{loc.x}/.env.loc?l\"", ".env.*");
+    refused("\"{loc.x}/prod?.key\"", "*.key");
+    refused("\"{loc.x}/id_rsa_?ork\"", "id_rsa*");
+    refused("\"{loc.x}/[i]d_ecdsa.pub\"", "id_ecdsa*");
+    refused("\"{loc.x}/*rsa*\"", "id_rsa*");
+    assert!(cache("\"{loc.x}/***\", \"{loc.x}/out/*.json\", \"{loc.x}/[!.]env\"").is_empty());
+}
+
+#[test]
+fn a_glob_in_the_first_part_of_a_two_part_secret_is_refused() {
+    refused("\"/srv/u/.c?nfig/**\"", "{home}/.config/gcloud");
+    refused("\"/srv/u/.carg?/*\"", "{home}/.cargo/credentials");
+    refused("\"/srv/u/.carg?\"", "{home}/.cargo/credentials");
+    refused("\"/srv/u/.config/g?\"", "{home}/.config/gh");
+}
+
+#[test]
+fn a_repo_folder_named_like_a_home_folder_is_accepted() {
+    assert!(cache("\"{loc.x}/.gradle\", \"{loc.x}/.m2\", \"{loc.x}/.config\"").is_empty());
+    refused("\"{loc.x}/.cargo\"", "{home}/.cargo/credentials");
+    refused("\"{home}/.config\"", "{home}/.config/gcloud");
+    refused("\"/home/kyle/.gradle\"", "{home}/.gradle/gradle.properties");
+    refused("\"/Users/kyle/.m?\"", "{home}/.m2/settings.xml");
+    refused("\"/root/.config\"", "{home}/.config/gcloud");
+}
+
+#[test]
+fn a_component_with_many_stars_is_judged_quickly() {
+    let stars = format!("{}q", "*".repeat(40));
+    assert!(cache(&format!("\"{{loc.x}}/{stars}\"")).is_empty());
+    let many = format!("{}z", "a*".repeat(40));
+    assert!(cache(&format!("\"{{loc.x}}/{many}\"")).is_empty());
+    refused(&format!("\"{{loc.x}}/{stars}.pem\""), "*.pem");
+}
+
+#[test]
+fn home_folders_are_compared_without_case() {
+    refused("\"/users\"", "/Users");
+    refused("\"/USERS/kyle\"", "/Users/kyle");
+    refused("\"/Home/kyle\"", "/home/kyle");
+}
+
+#[test]
 fn secret_names_are_compared_without_case() {
     refused("\"{loc.x}/.ENV\"", ".env");
     refused("\"{loc.x}/deploy/Server.PEM\"", "*.pem");

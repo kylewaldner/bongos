@@ -45,21 +45,6 @@ const SECRET_NAMES: [&str; 9] = [
     "id_ecdsa*",
 ];
 
-/// Names a glob component of a cache path is tried against: one glob that matches any of
-/// them would cache a secret file.
-const SAMPLE_SECRET_NAMES: [&str; 10] = [
-    ".env",
-    ".env.x",
-    "x.env",
-    "x.pem",
-    "x.key",
-    "x.p12",
-    "id_rsa",
-    "id_ed25519",
-    "id_ecdsa",
-    "id_rsa.pub",
-];
-
 /// Absolute paths whose every user's home lies below, or is: a cache that equals or contains
 /// one of them reaches every credential folder.
 const HOME_ROOTS: [&str; 3] = ["home", "root", "Users"];
@@ -67,54 +52,44 @@ const HOME_ROOTS: [&str; 3] = ["home", "root", "Users"];
 /// What a cache whose `..` climbs out of a token that is only resolved later may reach.
 const UNKNOWN_REACH: &str = "{home}";
 
-/// The pattern of `SECRET_NAMES` a file name matches, if any, ignoring case.
-fn secret_name(name: &str) -> Option<&'static str> {
-    let name = name.to_lowercase();
-    SECRET_NAMES.iter().copied().find(|pattern| {
-        match (pattern.strip_prefix('*'), pattern.strip_suffix('*')) {
-            (Some(suffix), _) => name.ends_with(suffix),
-            (_, Some(prefix)) => name.starts_with(prefix),
-            _ => name == *pattern,
+/// One piece of a glob, lowercased: a run of `*`, a `?`, a `[...]` class or a plain character.
+#[derive(Clone, PartialEq)]
+enum Token {
+    Star,
+    Any,
+    Char(char),
+    Class { set: Vec<char>, negated: bool },
+}
+
+/// The tokens of the glob `pattern` (`*`, `?` and `[...]`, with `!` or `^` to negate and
+/// `a-z` ranges), ignoring case. A run of `*` is one `Star`; an unclosed `[` is a character.
+fn glob_tokens(pattern: &str) -> Vec<Token> {
+    let chars: Vec<char> = pattern.to_lowercase().chars().collect();
+    let mut tokens = Vec::new();
+    let mut index = 0;
+    while index < chars.len() {
+        let token = match chars[index] {
+            '*' => Token::Star,
+            '?' => Token::Any,
+            '[' => match bracket(&chars[index + 1..]) {
+                Some((set, negated, after)) => {
+                    tokens.push(Token::Class {
+                        set: set.to_vec(),
+                        negated,
+                    });
+                    index = chars.len() - after.len();
+                    continue;
+                }
+                None => Token::Char('['),
+            },
+            other => Token::Char(other),
+        };
+        index += 1;
+        if !(token == Token::Star && tokens.last() == Some(&Token::Star)) {
+            tokens.push(token);
         }
-    })
-}
-
-/// The pattern of `SECRET_NAMES` a glob component could match, if any. A component that is
-/// only `*` or `**` is left alone: it says "everything here", and the folder it sits in is
-/// what is judged.
-fn secret_glob(part: &str) -> Option<&'static str> {
-    if !is_glob_part(part) || part == "*" || part == "**" {
-        return None;
     }
-    SAMPLE_SECRET_NAMES
-        .iter()
-        .find(|sample| glob_matches(part, sample))
-        .and_then(|sample| secret_name(sample))
-}
-
-/// Whether the glob `pattern` (`*`, `?` and `[...]`, with `!` or `^` to negate and `a-z`
-/// ranges) matches all of `name`, ignoring case.
-fn glob_matches(pattern: &str, name: &str) -> bool {
-    let pattern: Vec<char> = pattern.to_lowercase().chars().collect();
-    let name: Vec<char> = name.to_lowercase().chars().collect();
-    glob_from(&pattern, &name)
-}
-
-fn glob_from(pattern: &[char], name: &[char]) -> bool {
-    let Some((&first, rest)) = pattern.split_first() else {
-        return name.is_empty();
-    };
-    match first {
-        '*' => (0..=name.len()).any(|skip| glob_from(rest, &name[skip..])),
-        '?' => !name.is_empty() && glob_from(rest, &name[1..]),
-        '[' => match bracket(rest) {
-            Some((set, negated, after)) => name
-                .first()
-                .is_some_and(|&c| in_set(set, c) != negated && glob_from(after, &name[1..])),
-            None => name.first() == Some(&'[') && glob_from(rest, &name[1..]),
-        },
-        literal => name.first() == Some(&literal) && glob_from(rest, &name[1..]),
-    }
+    tokens
 }
 
 /// The members of a `[...]` read from just after its `[`, whether it is negated, and the
@@ -146,6 +121,98 @@ fn in_set(set: &[char], c: char) -> bool {
         }
     }
     false
+}
+
+/// The tokens of a plain name, every character literal, ignoring case.
+fn literal_tokens(name: &str) -> Vec<Token> {
+    name.to_lowercase().chars().map(Token::Char).collect()
+}
+
+fn without_stars(tokens: &[Token]) -> Vec<Token> {
+    tokens
+        .iter()
+        .filter(|token| **token != Token::Star)
+        .cloned()
+        .collect()
+}
+
+/// Whether one character is accepted by both single-character tokens. Two classes, or a
+/// class and a `?`, are taken to share one.
+fn chars_overlap(first: &Token, second: &Token) -> bool {
+    match (first, second) {
+        (Token::Char(a), Token::Char(b)) => a == b,
+        (Token::Char(c), Token::Class { set, negated })
+        | (Token::Class { set, negated }, Token::Char(c)) => in_set(set, *c) != *negated,
+        _ => true,
+    }
+}
+
+/// Whether some string matches both token lists: a search over the pairs of positions, each
+/// visited once, so it takes time in proportion to the product of their lengths.
+fn overlap(first: &[Token], second: &[Token]) -> bool {
+    let width = second.len() + 1;
+    let mut seen = vec![false; (first.len() + 1) * width];
+    let mut pending = vec![(0, 0)];
+    while let Some((i, j)) = pending.pop() {
+        if std::mem::replace(&mut seen[i * width + j], true) {
+            continue;
+        }
+        if i == first.len() && j == second.len() {
+            return true;
+        }
+        match (first.get(i), second.get(j)) {
+            (Some(Token::Star), _) => {
+                pending.push((i + 1, j));
+                if j < second.len() {
+                    pending.push((i, j + 1));
+                }
+            }
+            (_, Some(Token::Star)) => {
+                pending.push((i, j + 1));
+                if i < first.len() {
+                    pending.push((i + 1, j));
+                }
+            }
+            (Some(a), Some(b)) if chars_overlap(a, b) => pending.push((i + 1, j + 1)),
+            _ => {}
+        }
+    }
+    false
+}
+
+/// Whether the glob `pattern` matches all of `name`, ignoring case.
+fn glob_matches(pattern: &str, name: &str) -> bool {
+    overlap(&glob_tokens(pattern), &literal_tokens(name))
+}
+
+/// Whether a path component is only `*` or `**` (or a longer run of `*`).
+fn is_bare_star(part: &str) -> bool {
+    !part.is_empty() && part.chars().all(|c| c == '*')
+}
+
+/// The pattern of `SECRET_NAMES` a file name matches, if any, ignoring case.
+fn secret_name(name: &str) -> Option<&'static str> {
+    SECRET_NAMES
+        .iter()
+        .copied()
+        .find(|pattern| glob_matches(pattern, name))
+}
+
+/// The pattern of `SECRET_NAMES` a glob component could match, if any: a name matched by
+/// both, found with the stars of one side or the other matching nothing. Letting both sides'
+/// stars stretch at once would refuse every `*.ext` (`*.rlib` and `id_rsa*` share
+/// `id_rsa.rlib`). A component that is only `*` or `**` is left alone: it says "everything
+/// here", and the folder it sits in is what is judged.
+fn secret_glob(part: &str) -> Option<&'static str> {
+    if !is_glob_part(part) || is_bare_star(part) {
+        return None;
+    }
+    let cache = glob_tokens(part);
+    let cache_bare = without_stars(&cache);
+    SECRET_NAMES.iter().copied().find(|pattern| {
+        let secret = glob_tokens(pattern);
+        overlap(&cache_bare, &secret) || overlap(&cache, &without_stars(&secret))
+    })
 }
 
 /// Splits `path` at `/`, resolving `.` and `..` without touching the filesystem. The first
@@ -193,48 +260,79 @@ fn literal_part(parts: &[String]) -> &[String] {
 /// without case, or a glob other than a bare `*` or `**` that matches it.
 fn names_component(part: &str, secret: &str) -> bool {
     if is_glob_part(part) {
-        part != "*" && part != "**" && glob_matches(part, secret)
+        !is_bare_star(part) && glob_matches(part, secret)
     } else {
         part.eq_ignore_ascii_case(secret)
     }
 }
 
+/// Whether `base` is a home folder: `{home}` as expanded, `/root`, or one user's folder
+/// right below `/home` or `/Users`, ignoring case.
+fn is_home_base(base: &[String], home: Option<&[String]>) -> bool {
+    match base {
+        [first, root] if first.is_empty() && root.eq_ignore_ascii_case("root") => true,
+        [first, root, _] if first.is_empty() => {
+            root.eq_ignore_ascii_case("home") || root.eq_ignore_ascii_case("Users")
+        }
+        _ => home.is_some_and(|home| base == home),
+    }
+}
+
 /// The `HOME_SECRETS` entry the cache reaches wherever its home is, if any: the entry's
-/// components appear in a row anywhere in `parts`, or `literal` ends with the entry's first
-/// components (a folder that holds it).
-fn home_secret_anywhere(parts: &[String], literal: &[String]) -> Option<&'static str> {
+/// components appear in a row anywhere in `parts`, a bare `*` or `**` standing for any but
+/// the first; or `parts`, less any trailing bare `*` or `**`, ends with the entry's first
+/// components (a folder that holds it). A folder holding an entry counts only right below a
+/// home folder (`home`), or for `.cargo`, which is refused wherever it is because
+/// `.cargo/credentials` lives in it; a repo's own `.config` or `.gradle` is left alone.
+fn home_secret_anywhere(parts: &[String], home: Option<&[String]>) -> Option<&'static str> {
+    let stem_len = parts.len()
+        - parts
+            .iter()
+            .rev()
+            .take_while(|part| is_bare_star(part))
+            .count();
+    let stem = &parts[..stem_len];
     HOME_SECRETS.iter().copied().find(|entry| {
         let run: Vec<&str> = entry.split('/').collect();
         let inside = parts.windows(run.len()).any(|window| {
             window
                 .iter()
                 .zip(&run)
-                .all(|(part, secret)| names_component(part, secret))
+                .enumerate()
+                .all(|(index, (part, secret))| {
+                    (index > 0 && is_bare_star(part)) || names_component(part, secret)
+                })
         });
         let holds = (1..run.len()).any(|count| {
-            literal.len() >= count
-                && literal[literal.len() - count..]
+            stem.len() >= count
+                && stem[stem.len() - count..]
                     .iter()
                     .zip(&run[..count])
-                    .all(|(part, secret)| part.eq_ignore_ascii_case(secret))
+                    .all(|(part, secret)| names_component(part, secret))
+                && (run[0] == ".cargo" || is_home_base(&stem[..stem.len() - count], home))
         });
         inside || holds
     })
 }
 
 /// The home folder an absolute cache path equals or contains, if any: `/home`, `/root`,
-/// `/Users`, or one user's home right below `/home` or `/Users`. `/` itself already contains
-/// every fixed secrets path.
+/// `/Users`, or one user's home right below `/home` or `/Users`, all ignoring case. `/`
+/// itself already contains every fixed secrets path.
 fn home_root(literal: &[String]) -> Option<String> {
     if literal.first().is_none_or(|first| !first.is_empty()) {
         return None;
     }
-    match literal {
-        [_, root] => HOME_ROOTS
+    let root_named = |root: &str| {
+        HOME_ROOTS
             .iter()
+            .copied()
             .find(|name| root.eq_ignore_ascii_case(name))
-            .map(|name| format!("/{name}")),
-        [_, root, user] if root == "home" || root == "Users" => Some(format!("/{root}/{user}")),
+    };
+    match literal {
+        [_, root] => root_named(root).map(|name| format!("/{name}")),
+        [_, root, user] => root_named(root)
+            .filter(|name| *name != "root")
+            .map(|name| format!("/{name}/{user}")),
         _ => None,
     }
 }
@@ -288,7 +386,8 @@ pub fn reached_secret(profile: &Profile, scope: &TokenScope, path: &str) -> Opti
         return Some(pattern.to_string());
     }
 
-    if let Some(entry) = home_secret_anywhere(&parts, literal) {
+    let home = expand("{home}", scope).ok().map(|home| normalize(&home).0);
+    if let Some(entry) = home_secret_anywhere(&parts, home.as_deref()) {
         return Some(format!("{{home}}/{entry}"));
     }
     home_root(literal)
