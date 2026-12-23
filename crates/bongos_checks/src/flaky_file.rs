@@ -18,8 +18,12 @@
 //! entry master already has is deleted unfiled. A registry change the landing sent as a pull
 //! request keeps its row, naming the sent change, until master holds the entry: while the request
 //! waits a retry sends nothing, and once it landed or was abandoned the retry reads master again
-//! (and lands the change anew when it is not there). Nothing here changes a check's result: that
-//! is decided by the outcome alone.
+//! (and lands the change anew when it is not there). A new flake of the test while the request
+//! waits files its sighting and keeps the sent change, so it sends no second request. A crash
+//! between the landing answering that it sent the change and the row saving it leaves the row
+//! without it: the retry sends the change again as a second pull request. Nothing is lost, and
+//! whichever request lands first puts the entry at master. Nothing here changes a check's
+//! result: that is decided by the outcome alone.
 //!
 //! Each project's registry changes land through one [`RegistryWriter`], whose proof seam
 //! ([`StateProof`]) writes the change's proof row, naming the evidence record that holds the
@@ -44,7 +48,7 @@ use crate::flaky_guard::{proof_row, prune_proofs};
 use crate::flaky_repo::ProjectRegistryRepo;
 use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, Sighting};
 use crate::flaky_state::{
-    PendingRow, delete_pending, proof_key, put_pending, put_proof, scan_pending,
+    PendingRow, delete_pending, get_pending_in, proof_key, put_pending, put_proof, scan_pending,
 };
 use crate::flaky_writer::{Applied, RegistryChange, RegistryProof, RegistryRepo, RegistryWriter};
 use crate::run::Now;
@@ -264,14 +268,21 @@ impl Filer {
     }
 
     /// Writes the pending rows `filing` owes, before any call, and marks them in flight; the rows
-    /// to hand to [`Self::work_owed`].
+    /// to hand to [`Self::work_owed`]. A row of the same signature and kind that names a sent
+    /// change keeps it: a test that flakes again while its pull request waits files its new
+    /// sighting, but sends no second request.
     pub(crate) fn owe(&self, filing: &Filing<'_>) -> Vec<(String, PendingRow)> {
-        let rows = owed(filing.registry, filing.record, filing.outcome);
+        let mut rows = owed(filing.registry, filing.record, filing.outcome);
         if rows.is_empty() {
             return rows;
         }
         let written = filing.state.transact(|tx| {
-            for (signature, row) in &rows {
+            for (signature, row) in &mut rows {
+                if let Some(earlier) = get_pending_in(tx, signature)?
+                    && earlier.kind == row.kind
+                {
+                    row.sent = earlier.sent;
+                }
                 put_pending(tx, signature, row)?;
             }
             Ok(())

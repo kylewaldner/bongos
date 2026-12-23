@@ -424,8 +424,11 @@ fn first_time(verdict: &TestVerdict) -> bool {
     matches!(verdict, TestVerdict::FirstTime { .. })
 }
 
-/// A verdict the filer files a sighting for. A relink is only of an entry master has, and a
-/// registered test is not accepted only past the rate threshold, which files a sighting too.
+/// A verdict that may prove a relink. `NotAccepted` stands for two cases: a registered test past
+/// the rate threshold, which files a sighting, and an unregistered test past the first-time cap,
+/// which files nothing. The guard cannot tell them apart from the record, so it accepts both; that
+/// is safe because a relink is only of an entry master has, and an add is proven by
+/// [`first_time`] alone, so a `NotAccepted` record never proves an add.
 fn sighted(verdict: &TestVerdict) -> bool {
     matches!(
         verdict,

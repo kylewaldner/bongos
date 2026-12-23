@@ -1184,6 +1184,40 @@ async fn a_change_sent_as_a_pull_request_keeps_its_row_until_master_holds_the_en
 }
 
 #[gpui::test]
+async fn a_test_that_flakes_again_while_its_pull_request_waits_sends_no_second_request(
+    cx: &mut TestAppContext,
+) {
+    let master = registered();
+    let fixture = fixture(Some(&master), FakeQueue::default());
+    fixture.repo.script(Script::Send);
+    let mut acx = cx.to_async();
+    let first = failed(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
+    fixture.file(&master, &first, &mut acx).await;
+    assert_eq!(fixture.repo.waiting(), ["c1"]);
+
+    // The same test flakes again in another run, against the same pin, while c1 waits.
+    let again = failed("failed-2", &outcome(&[(INVOICE, first_time())]));
+    let results = fixture.file(&master, &again, &mut acx).await;
+
+    assert_eq!(results, [(signature(INVOICE), Ok(()))]);
+    // The new sighting folds into the same item, but no second change is made or sent.
+    assert_eq!(fixture.queue.files(), 2);
+    assert_eq!(fixture.repo.copies_made(), 1);
+    assert_eq!(fixture.repo.waiting(), ["c1"]);
+    let pending = fixture.pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1.sent.as_deref(), Some("c1"));
+    assert_eq!(pending[0].1.item.as_deref(), Some("fixes#1"));
+    assert_eq!(pending[0].1.evidence, "failed-2");
+
+    // Once c1 is merged, the retry finds the entry at master and the row goes.
+    fixture.repo.merge("c1");
+    fixture.retry(&mut acx).await;
+    assert!(fixture.pending().is_empty());
+    assert_eq!(fixture.repo.copies_made(), 1);
+}
+
+#[gpui::test]
 async fn a_relink_sent_as_a_pull_request_is_sent_again_once_the_request_is_abandoned(
     cx: &mut TestAppContext,
 ) {
