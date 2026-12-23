@@ -1558,7 +1558,7 @@ impl RemoteQueues {
 /// The queues of one project this process is the writer of.
 pub struct Queues {
     parts: QueuesParts,
-    remote: Option<Arc<RemoteQueueStore>>,
+    pub(crate) remote: Option<Arc<RemoteQueueStore>>,
     /// The setting `queues.links`: while off, a push or link with links is refused.
     links_on: bool,
     /// The pick graph task links resolve against; with none only items can be linked.
