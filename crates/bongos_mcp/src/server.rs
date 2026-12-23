@@ -31,6 +31,7 @@ use bongos_mcp_model::{
     SessionKind, SocketDirInputs, SystemClock, ToolSpec, bind_socket, dispatch, tool_error_reply,
 };
 use bongos_work::WorkStore;
+use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::launch_extras::{
     self as node_seam, NodeLaunchExtras, NodeLaunchExtrasOutput, NodeLaunchInfo,
 };
@@ -340,6 +341,7 @@ struct Lines {
     calls: Sender<CallRequest>,
     initialized: Mutex<HashSet<ConnectionId>>,
     writes_disabled: Arc<AtomicBool>,
+    project_writes: Arc<AtomicBool>,
     log: McpLog,
 }
 
@@ -353,6 +355,7 @@ impl LineHandler for Lines {
     fn handle_line(&self, context: &ConnectionContext, line: String) -> BoxFuture<Vec<String>> {
         let flags = DispatchFlags {
             writes_disabled: self.writes_disabled.load(Ordering::SeqCst),
+            project_writes: self.project_writes.load(Ordering::SeqCst),
             initialized: context.resume || self.initialized.lock().contains(&context.connection),
         };
         let replies = match dispatch(&line, &context.identity, &flags) {
@@ -477,6 +480,8 @@ pub struct McpService {
     enabled: bool,
     manual: Option<Registration>,
     writes_disabled: Arc<AtomicBool>,
+    /// `workflows.project_writes`, kept current for the dispatcher on the background.
+    project_writes: Arc<AtomicBool>,
     seams_installed: bool,
     liveness: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -539,6 +544,7 @@ impl McpService {
             enabled: false,
             manual: None,
             writes_disabled: Arc::new(AtomicBool::new(false)),
+            project_writes: Arc::new(AtomicBool::new(false)),
             seams_installed: false,
             liveness: None,
             _subscriptions: subscriptions,
@@ -608,6 +614,9 @@ impl McpService {
 
     /// Starts or stops the server to follow `mcp.enabled`.
     fn apply_settings(&mut self, cx: &mut Context<Self>) {
+        let project_writes =
+            WorkflowsSettings::try_get(cx).is_some_and(|settings| settings.project_writes);
+        self.project_writes.store(project_writes, Ordering::SeqCst);
         let enabled = McpSettings::get_global(cx).enabled;
         if enabled == self.enabled {
             return;
@@ -741,6 +750,7 @@ impl McpService {
             calls,
             initialized: Mutex::new(HashSet::new()),
             writes_disabled: self.writes_disabled.clone(),
+            project_writes: self.project_writes.clone(),
             log: log.clone(),
         });
         let spawner = Arc::new(StoppableSpawner {
