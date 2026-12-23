@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 use super::{DECLINED, HEADLESS_OFF, spell_set_up};
 use crate::lanes_cli::{
     EXIT_DONE, EXIT_HOST_START, EXIT_PENDING, EXIT_REFUSED, EXIT_USAGE, Env, Outcome, PersonProof,
-    ProjectRef, ReadOutput, RequestError, Session, StartFailure, WriterInfo, execute,
+    ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure, WriterInfo, execute,
 };
 
 const APPROVER: &str = "alice";
@@ -81,6 +81,8 @@ struct Fake {
     apply: Result<ReadOutput, String>,
     answer: Option<String>,
     store_unavailable: bool,
+    /// Why the proof's process does not start, when it does not.
+    proof_not_started: Option<String>,
     /// The process environment the proof is acquired in.
     process_env: HashMap<String, String>,
     vars: HashMap<String, String>,
@@ -113,6 +115,7 @@ impl Fake {
             )),
             answer: Some("y\n".into()),
             store_unavailable: false,
+            proof_not_started: None,
             process_env: HashMap::new(),
             vars: HashMap::new(),
             shows: false,
@@ -231,12 +234,19 @@ impl Env for Fake {
         self.answer.clone()
     }
 
-    fn person_proof(&self, _project: &ProjectRef, plan: &Value) -> Result<PersonProof, String> {
+    fn person_proof(
+        &self,
+        _project: &ProjectRef,
+        plan: &Value,
+    ) -> Result<PersonProof, ProofFailure> {
         self.log.borrow_mut().push("person_proof".into());
         assert_eq!(
             plan["statement"]["nonce"], "nonce-1",
             "the plan's statement"
         );
+        if let Some(text) = &self.proof_not_started {
+            return Err(ProofFailure::NotStarted(text.clone()));
+        }
         let store = FakeKeyStore::new();
         let key = block_on(store.create(APPROVER)).unwrap();
         store.set_unavailable(self.store_unavailable);
@@ -267,7 +277,7 @@ impl Env for Fake {
             },
             &mut |line| mode = line.to_string(),
         ))
-        .map_err(|refusal| refusal.to_string())?;
+        .map_err(|refusal| ProofFailure::Refused(refusal.to_string()))?;
         Ok(PersonProof {
             line: proof.line(),
             mode,
@@ -429,20 +439,58 @@ fn a_pending_step_exits_pending() {
     );
 }
 
+const INSIDE_JOB: &str =
+    "Refused: this command runs inside a bongos job (run build-1); a job is never the person.\n";
+
 #[test]
 fn a_run_marker_refuses_and_writes_nothing() {
+    let marker = HashMap::from([("BONGOS_LANE".to_string(), "build-1".to_string())]);
+    for words in [
+        "github set-up --yes",
+        "github set-up --dry-run",
+        "github regenerate",
+        "github switch dispatch on --yes",
+    ] {
+        let fake = Fake {
+            vars: marker.clone(),
+            process_env: marker.clone(),
+            ..Fake::new()
+        };
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_REFUSED, "{words}: {outcome:?}");
+        assert_eq!(outcome.stderr, INSIDE_JOB, "{words}");
+        assert_eq!(outcome.stdout, "", "{words}");
+        // Refused before the plan, the listing or the question.
+        assert!(fake.log().is_empty(), "{words}: {:?}", fake.log());
+    }
+}
+
+#[test]
+fn the_proofs_process_refuses_a_run_marker_the_command_did_not_see() {
     let fake = Fake {
         process_env: HashMap::from([("BONGOS_LANE".to_string(), "build-1".to_string())]),
         ..Fake::new()
     };
     let outcome = fake.run("github set-up --yes");
     assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
-    assert_eq!(
-        outcome.stderr,
-        "Refused: this command runs inside a bongos job (run build-1); a job is never the person.\n"
-    );
+    assert_eq!(outcome.stderr, INSIDE_JOB);
     assert!(!outcome.stdout.contains("proof:"));
     assert!(!fake.wrote());
+}
+
+#[test]
+fn a_proof_process_that_does_not_start_exits_3_and_writes_nothing() {
+    let fake = Fake {
+        proof_not_started: Some("running /bin/bongos: not found".into()),
+        ..Fake::new()
+    };
+    let outcome = fake.run("github set-up --yes");
+    assert_eq!(outcome.code, EXIT_HOST_START, "{outcome:?}");
+    assert_eq!(
+        outcome.stderr,
+        "github set-up: the proof's process did not start, so nothing was written: running /bin/bongos: not found\n"
+    );
+    assert!(fake.acquired() && !fake.wrote(), "{:?}", fake.log());
 }
 
 #[test]
