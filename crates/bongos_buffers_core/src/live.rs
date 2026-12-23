@@ -19,8 +19,8 @@ use std::{
 use anyhow::Result;
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use gpui::{
-    AnyWindowHandle, App, AppContext as _, Entity, EntityId, EventEmitter, Global, SharedString,
-    Subscription, Task, WeakEntity, Window, WindowId,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global,
+    SharedString, Subscription, Task, WeakEntity, Window, WindowId,
 };
 use project::{Project, ProjectPath};
 use workspace::{
@@ -148,6 +148,8 @@ pub enum LiveBuffersEvent {
 
 type KillHandler =
     Rc<dyn Fn(Vec<BufferId>, &Entity<Workspace>, &mut Window, &mut App) -> Task<Result<()>>>;
+type CreateHandler =
+    Rc<dyn Fn(&str, &Entity<Pane>, &mut Workspace, &mut Window, &mut Context<Workspace>)>;
 type EmptyWindowFallback = Rc<dyn Fn(&Entity<Workspace>, &mut Window, &mut App)>;
 
 /// A pane the registry follows the events of.
@@ -173,6 +175,7 @@ pub struct LiveBuffers {
     counter: u64,
     panes: HashMap<EntityId, WatchedPane>,
     kill_handler: Option<KillHandler>,
+    create_handler: Option<CreateHandler>,
     empty_window_fallback: Option<EmptyWindowFallback>,
     /// The buffers a kill is under way for, with the shows that wait for its result.
     killing: HashMap<BufferId, Vec<PendingShow>>,
@@ -334,6 +337,7 @@ pub fn init(cx: &mut App) {
         counter: 0,
         panes: HashMap::new(),
         kill_handler: None,
+        create_handler: None,
         empty_window_fallback: None,
         killing: HashMap::new(),
         show_requests: HashMap::new(),
@@ -383,6 +387,27 @@ pub fn hidden_dirty_views(cx: &App) -> Vec<Box<dyn ItemHandle>> {
                 .or_else(|| entry.views.first())
                 .map(|view| view.item.boxed_clone())
         })
+        .collect()
+}
+
+/// The names of the buffers with unsaved changes that have no view at all, most recent first:
+/// a window close left them with none and their kind made none in any open window, so no prompt
+/// can save them.
+pub fn unviewable_dirty_names(cx: &App) -> Vec<SharedString> {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return Vec::new();
+    };
+    let this = registry.read(cx);
+    let mut entries: Vec<&Entry> = this
+        .entries
+        .values()
+        .filter(|entry| entry.views.is_empty() && entry.older_views.is_empty())
+        .filter(|entry| entry.kind.kill_check(cx) == KillCheck::Modified)
+        .collect();
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.recency));
+    entries
+        .into_iter()
+        .map(|entry| entry.kind.name(cx))
         .collect()
 }
 
@@ -1081,6 +1106,41 @@ pub fn set_empty_window_fallback(
         registry.update(cx, |this, _| {
             this.empty_window_fallback = Some(Rc::new(fallback))
         });
+    }
+}
+
+/// Installs the handler [`create`] forwards to: it makes a buffer of a typed name shown in a pane.
+/// Replaces any handler set before.
+pub fn set_create_handler(
+    handler: impl Fn(&str, &Entity<Pane>, &mut Workspace, &mut Window, &mut Context<Workspace>)
+    + 'static,
+    cx: &mut App,
+) {
+    let registry = LiveBuffers::global(cx);
+    if let Some(registry) = registry {
+        registry.update(cx, |this, _| this.create_handler = Some(Rc::new(handler)));
+    } else {
+        // Call after the registry is installed: with none, the handler is dropped and the
+        // switcher cannot create buffers. Tests that skip the registry hit this on purpose.
+        log::warn!(
+            "set_create_handler: no live buffer registry is installed, the handler is dropped"
+        );
+    }
+}
+
+/// Makes a buffer named `name` shown in `pane` through the create handler, as the switcher does
+/// for a typed name that matches no row. Does nothing with none set.
+pub fn create(
+    name: &str,
+    pane: &Entity<Pane>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let handler =
+        LiveBuffers::global(cx).and_then(|registry| registry.read(cx).create_handler.clone());
+    if let Some(handler) = handler {
+        handler(name, pane, workspace, window, cx);
     }
 }
 

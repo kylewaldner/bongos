@@ -2339,6 +2339,7 @@ dependencies = [
  "bongos_buffers_model",
  "db",
  "gpui",
+ "log",
  "project",
  "serde_json",
  "settings",

@@ -1048,3 +1048,54 @@ async fn a_move_whose_new_view_cannot_be_made_still_fills_the_pane_it_emptied(
     assert_eq!(*fallbacks.borrow(), vec![workspace_a.entity_id()]);
     assert!(has_echo(&workspace_b, &cannot_show_message("term"), cx));
 }
+
+#[gpui::test]
+async fn the_quit_asks_once_about_a_modified_buffer_no_window_can_show(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (window, workspace) = open_window(cx).await;
+    let kind = TestKind::new("unshowable", ShowRule::Twice);
+    kind.can_show.set(false);
+    kind.modified.set(true);
+    register(&kind, cx);
+    let shown = TestKind::new("shown", ShowRule::Twice);
+    shown.modified.set(true);
+    let shown_id = register(&shown, cx);
+    show(
+        shown_id,
+        &workspace,
+        &active_pane(&workspace, cx),
+        window,
+        cx,
+    );
+    assert_eq!(
+        cx.update(|cx| live::unviewable_dirty_names(cx)),
+        vec![SharedString::from("unshowable")],
+        "only the buffer with no view at all is listed"
+    );
+    let mut cx = gpui::VisualTestContext::from_window(window, cx);
+    let quit = |cx: &mut gpui::VisualTestContext| {
+        let task = workspace.update_in(cx, |workspace, window, cx| {
+            workspace.prepare_to_close(workspace::CloseIntent::Quit, window, cx)
+        });
+        cx.run_until_parked();
+        task
+    };
+    let expected = "unshowable contains unsaved edits but cannot be shown in any window, so it \
+                    cannot be saved. Quit and lose them?";
+
+    let cancelled = quit(&mut cx);
+    let (message, _) = cx.pending_prompt().expect("the quit asks");
+    assert_eq!(message, expected);
+    cx.simulate_prompt_answer("Cancel");
+    assert!(!cancelled.await.expect("the quit runs"), "cancel stops it");
+
+    let going_on = quit(&mut cx);
+    let (message, _) = cx.pending_prompt().expect("a new quit asks again");
+    assert_eq!(message, expected);
+    cx.simulate_prompt_answer("Quit Anyway");
+    assert!(going_on.await.expect("the quit runs"));
+
+    let again = quit(&mut cx);
+    assert!(!cx.has_pending_prompt(), "the same quit asks once");
+    assert!(again.await.expect("the quit runs"));
+}

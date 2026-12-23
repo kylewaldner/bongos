@@ -526,3 +526,72 @@ async fn killing_an_item_forgets_a_buffer_no_entry_owns(cx: &mut TestAppContext)
         "the note's own buffer leaves the session"
     );
 }
+
+#[gpui::test]
+async fn killing_one_of_two_items_over_one_buffer_keeps_the_buffer(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let forgotten = Rc::new(RefCell::new(Vec::new()));
+    world.cx.update(|_, cx| {
+        workspace::set_session_buffers(Some(Rc::new(Forgetting(forgotten.clone()))), cx)
+    });
+    let buffer = world
+        .cx
+        .update(|_, cx| cx.new(|cx| Buffer::local("note", cx)));
+    let editor = world
+        .cx
+        .update(|window, cx| cx.new(|cx| Editor::for_buffer(buffer.clone(), None, window, cx)));
+    for _ in 0..2 {
+        let note = world.cx.update(|_, cx| {
+            cx.new(|cx| PreviewItem {
+                focus_handle: cx.focus_handle(),
+                source: editor.clone(),
+            })
+        });
+        world
+            .workspace
+            .update_in(&mut world.cx, |workspace, window, cx| {
+                workspace.add_item_to_active_pane(Box::new(note), None, true, window, cx)
+            });
+    }
+    world.cx.run_until_parked();
+    let ids: Vec<_> = world
+        .rows()
+        .iter()
+        .filter(|row| row.kind == "item")
+        .map(|row| row.id)
+        .collect();
+    assert_eq!(ids.len(), 2, "each view is an entry");
+
+    let kill = world.cx.update(|window, cx| {
+        let kind = LiveBuffers::global(cx)
+            .and_then(|registry| registry.read(cx).kind(ids[0]))
+            .expect("the item is registered");
+        kind.kill(window, cx)
+    });
+    kill.await.expect("the item is killed");
+    // The kill handler removes the entry after the kind's kill.
+    world
+        .cx
+        .update(|_, cx| assert!(live::remove(ids[0], cx), "the first entry is removed"));
+    world.cx.run_until_parked();
+
+    assert!(
+        forgotten.borrow().is_empty(),
+        "the other item still shows the buffer"
+    );
+
+    let kill = world.cx.update(|window, cx| {
+        let kind = LiveBuffers::global(cx)
+            .and_then(|registry| registry.read(cx).kind(ids[1]))
+            .expect("the second item is registered");
+        kind.kill(window, cx)
+    });
+    kill.await.expect("the second item is killed");
+    world.cx.run_until_parked();
+
+    assert_eq!(
+        forgotten.borrow().len(),
+        1,
+        "killing the last item showing the buffer forgets it"
+    );
+}

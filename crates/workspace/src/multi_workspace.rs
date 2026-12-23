@@ -225,15 +225,23 @@ impl MultiWorkspace {
         this: WeakEntity<Self>,
         cx: &mut AsyncWindowContext,
     ) -> anyhow::Result<bool> {
+        // The workspaces whose close already went through once. A later pass only asks them
+        // about the items they kept, so nothing they asked is asked again.
+        let mut closed = collections::HashSet::default();
         loop {
             let workspaces = this.update(cx, |multi_workspace, _cx| {
                 multi_workspace.workspaces().cloned().collect::<Vec<_>>()
             })?;
 
             for workspace in &workspaces {
+                let recheck = !closed.insert(workspace.entity_id());
                 let should_continue = workspace
                     .update_in(cx, |workspace, window, cx| {
-                        workspace.prepare_to_close(CloseIntent::CloseWindow, window, cx)
+                        if recheck {
+                            workspace.ask_kept_hidden_buffers(window, cx)
+                        } else {
+                            workspace.prepare_to_close(CloseIntent::CloseWindow, window, cx)
+                        }
                     })?
                     .await?;
                 if !should_continue {
@@ -265,7 +273,7 @@ impl MultiWorkspace {
             // A workspace that left its hidden-buffer items unasked counted on another window
             // to keep them. Checked in the same update that removes the window, so no close or
             // quit can start in between: when no other window stays open any more, the window
-            // stays and its workspaces are asked again, this time about those items too.
+            // stays and its workspaces are asked again, only about those items.
             let removed = cx.update(|window, cx| {
                 let kept = workspaces
                     .iter()

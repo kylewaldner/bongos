@@ -6,15 +6,13 @@ use bongos_emacs::prefix_arg;
 use bongos_minibuffer::{Outcome, Session};
 use bongos_navigation::target::{PaneChoice, realize, resolve};
 use editor::Editor;
-use gpui::{Action as _, App, Context, Entity, Window};
+use gpui::{App, Context, Entity, Window};
 use language::{Buffer, Capability};
 use settings::Settings as _;
-use workspace::{CloseActiveItem, ItemHandle, MinibufferMessageKind, MinibufferRouting, Workspace};
+use workspace::{ItemHandle, MinibufferMessageKind, MinibufferRouting, Workspace};
 
 use crate::ScratchBuffersSettings;
-use crate::actions::{
-    FundamentalMode, KillScratch, NewScratch, OFF_MESSAGE, Scratch, ToggleReadOnly,
-};
+use crate::actions::{FundamentalMode, NewScratch, OFF_MESSAGE, Scratch, ToggleReadOnly};
 use crate::registry::{Origin, ScratchBuffers};
 
 /// The name the name prompt is routed under (`minibuffer.enabled_for`).
@@ -49,9 +47,6 @@ pub(crate) fn register(workspace: &mut Workspace) {
     });
     workspace.register_action(|workspace, _: &FundamentalMode, window, cx| {
         fundamental_mode(workspace, window, cx);
-    });
-    workspace.register_action(|workspace, _: &KillScratch, window, cx| {
-        kill_scratch(workspace, window, cx);
     });
     workspace.register_action(|workspace, _: &ToggleReadOnly, window, cx| {
         toggle_read_only(workspace, window, cx);
@@ -197,26 +192,6 @@ fn fundamental_mode(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
         project.set_fundamental(&buffer, true, cx);
     });
     echo(window, cx, FUNDAMENTAL_MESSAGE);
-}
-
-/// Kills the active scratch buffer through the registry, and closes any other item as the close
-/// command does.
-fn kill_scratch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    if !enabled(window, cx) {
-        return;
-    }
-    let name = active_text_buffer(workspace, cx).and_then(|buffer| {
-        ScratchBuffers::global(cx)?
-            .read(cx)
-            .name_of(&buffer)
-            .map(str::to_string)
-    });
-    match name {
-        Some(name) => {
-            ScratchBuffers::kill(&name, cx);
-        }
-        None => window.dispatch_action(CloseActiveItem::default().boxed_clone(), cx),
-    }
 }
 
 /// Switches the active buffer between read-only and editable. The tab's own read-only state

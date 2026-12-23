@@ -19,7 +19,9 @@ use gpui::App;
 
 use crate::live;
 
-/// Installs the hidden dirty items hook.
+/// Installs the hidden dirty items hook, and the hook that names the unsaved buffers no window
+/// can show, which the quit cannot ask to save and says it loses instead.
 pub(crate) fn install(cx: &mut App) {
     workspace::buffers::set_hidden_dirty_hook(live::hidden_dirty_views, cx);
+    workspace::buffers::set_unviewable_dirty_hook(live::unviewable_dirty_names, cx);
 }

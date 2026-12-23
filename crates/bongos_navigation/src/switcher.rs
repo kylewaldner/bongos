@@ -16,7 +16,7 @@ use bongos_navigation_model::{
     rows::{PanePosition, pane_name},
 };
 use editor::Editor;
-use gpui::{App, AppContext as _, Axis, Context, Entity, EntityId, SharedString, Window};
+use gpui::{App, AppContext as _, Axis, Context, Entity, EntityId, Window};
 use language::Buffer;
 use project::ProjectPath;
 use settings::Settings as _;
@@ -37,15 +37,6 @@ pub const HOST: &str = "switch_buffer";
 
 /// The key context of the switcher's session.
 pub const KEY_CONTEXT: &str = "NavSwitcher";
-
-pub mod extensions;
-
-/// What a hidden row of an extension stands for. The row's action is found again by label and
-/// kind when it is confirmed, since the action itself is not `Send`.
-pub(crate) struct HiddenTarget {
-    label: SharedString,
-    kind: SharedString,
-}
 
 /// What a session row stands for when this window shows no item of the buffer: opening it opens
 /// the buffer in the active pane of the workspace of its project.
@@ -166,7 +157,7 @@ pub(crate) fn start_with(
 }
 
 /// Makes a buffer of the typed name, which matched no row, in the pane the default target
-/// realizes; the extensions decide what kind of buffer.
+/// realizes; the registry's create handler decides what kind of buffer.
 fn create_buffer(
     workspace: &mut Workspace,
     name: &str,
@@ -179,7 +170,7 @@ fn create_buffer(
     }
     let resolved = resolve(workspace, &PaneChoice::Default, cx);
     let pane = realize(workspace, resolved, window, cx);
-    extensions::create_buffer(name, &pane, workspace, window, cx);
+    live::create(name, &pane, workspace, window, cx);
 }
 
 /// What a highlighted row previews: an open item in its own pane, a recently closed file in the
@@ -230,14 +221,6 @@ fn open_row(
         show_live(workspace, target.id, choice, window, cx);
     } else if let Some(target) = value.downcast_ref::<BufferTarget>() {
         open_buffer(workspace, &target.buffer, choice, window, cx);
-    } else if let Some(target) = value.downcast_ref::<HiddenTarget>() {
-        let open = extensions::hidden_rows(workspace, cx)
-            .into_iter()
-            .find(|row| row.label == target.label && row.kind == target.kind)
-            .map(|row| row.open);
-        if let Some(open) = open {
-            open(workspace, window, cx);
-        }
     } else if let Some(target) = value.downcast_ref::<FileTarget>() {
         goto_file_open::open(workspace, target, choice, window, cx);
     }
@@ -438,20 +421,6 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
             Some(rows.swap_remove(position).1)
         }))
         .collect();
-    rows.extend(
-        extensions::hidden_rows(workspace, cx)
-            .into_iter()
-            .map(|hidden| {
-                Candidate::new(
-                    hidden.label.clone(),
-                    HiddenTarget {
-                        label: hidden.label,
-                        kind: hidden.kind.clone(),
-                    },
-                )
-                .kind(hidden.kind)
-            }),
-    );
     if NavigationSettings::get_global(cx).include_recent_closed {
         rows.extend(recently_closed(workspace, cx, &HashSet::default()));
     }
@@ -539,9 +508,6 @@ fn recently_closed(workspace: &Workspace, cx: &App, held: &HashSet<ProjectPath>)
 
 fn row(item: &dyn ItemHandle, pane: &Entity<Pane>, pane_name: &str, cx: &App) -> Candidate {
     let dirty = if item.is_dirty(cx) { "● " } else { "" };
-    let annotation = extensions::all(cx)
-        .iter()
-        .find_map(|extension| extension.annotate(item, cx));
     let directory = item
         .project_path(cx)
         .and_then(|path| {
@@ -561,10 +527,7 @@ fn row(item: &dyn ItemHandle, pane: &Entity<Pane>, pane_name: &str, cx: &App) ->
         },
     )
     .secondary(secondary)
-    .kind(match annotation {
-        Some(annotation) => format!("{dirty}{annotation} {pane_name}"),
-        None => format!("{dirty}{pane_name}"),
-    })
+    .kind(format!("{dirty}{pane_name}"))
 }
 
 /// The name of `pane`: by its place in the center tree, or `dock: terminal` for a pane outside it.
@@ -610,10 +573,6 @@ fn place(member: &Member, pane: &Entity<Pane>, axis: Axis) -> (usize, usize) {
 #[cfg(test)]
 #[path = "switcher_tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "switcher_extensions_tests.rs"]
-mod extension_tests;
 
 #[cfg(test)]
 #[path = "switcher_session_tests.rs"]

@@ -127,12 +127,6 @@ pub fn kill(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Wor
         kill_live(&active, id, window, cx);
         return;
     }
-    if crate::switcher::extensions::all(cx)
-        .iter()
-        .any(|extension| extension.kill(item.as_ref(), window, cx))
-    {
-        return;
-    }
     if item.is_dirty(cx) {
         ask(&active, workspace, item, window, cx);
         return;

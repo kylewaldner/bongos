@@ -549,8 +549,16 @@ struct HiddenBufferNotSaved;
 struct PendingHiddenDiscards {
     notes: Vec<PendingHiddenDiscard>,
     /// Whether a quit is under way: a window that closes meanwhile cannot count on any other to
-    /// keep its buffers.
+    /// keep its buffers. Set by the quit's first workspace close; a workspace close of the quit
+    /// that goes through leaves it set for the next one.
     quitting: bool,
+    /// The quit's workspace closes still going on. Two quits may overlap (a second one started
+    /// while the first waits on a prompt): one that is cancelled ends the quit only once no
+    /// other is going on, so it does not clear the notes of one still asking.
+    quit_closes: usize,
+    /// Whether the quit was told to go on without the unsaved buffers no window can show, which
+    /// it cannot save (see `buffers::unviewable_dirty_buffers`).
+    unviewable_answered: bool,
 }
 
 struct PendingHiddenDiscard {
@@ -585,25 +593,46 @@ impl PendingHiddenDiscards {
             });
     }
 
-    /// Forgets the notes of `owner`, whose close or quit is over: the next one asks again. Ending
-    /// a quit also ends its `quitting`.
+    /// Forgets the notes of window close `owner`, which is over: the next one asks again.
     pub(crate) fn forget(owner: CloseOwner, cx: &mut App) {
         if cx.has_global::<Self>() {
-            let pending = cx.global_mut::<Self>();
-            pending.notes.retain(|note| note.owner != owner);
-            if owner == CloseOwner::Quit {
-                pending.quitting = false;
-            }
+            cx.global_mut::<Self>()
+                .notes
+                .retain(|note| note.owner != owner);
         }
     }
 
-    /// Marks a quit under way. A new quit starts with no notes of an earlier one.
+    /// Marks a workspace close of a quit as going on. A new quit starts with no notes of an
+    /// earlier one.
     fn start_quit(cx: &mut App) {
         let pending = cx.default_global::<Self>();
         if !pending.quitting {
             pending.notes.retain(|note| note.owner != CloseOwner::Quit);
+            pending.unviewable_answered = false;
             pending.quitting = true;
         }
+        pending.quit_closes += 1;
+    }
+
+    /// Ends a workspace close `start_quit` began. One that did not go through ends the quit, its
+    /// notes and its `quitting`, once no other workspace close of a quit is going on.
+    fn end_quit_close(went_through: bool, cx: &mut App) {
+        let pending = cx.default_global::<Self>();
+        pending.quit_closes = pending.quit_closes.saturating_sub(1);
+        if !went_through && pending.quit_closes == 0 {
+            pending.notes.retain(|note| note.owner != CloseOwner::Quit);
+            pending.unviewable_answered = false;
+            pending.quitting = false;
+        }
+    }
+
+    fn unviewable_answered(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|pending| pending.unviewable_answered)
+    }
+
+    fn note_unviewable_answered(cx: &mut App) {
+        cx.default_global::<Self>().unviewable_answered = true;
     }
 
     fn quitting(cx: &App) -> bool {
@@ -3186,30 +3215,30 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
-        let owner = match close_intent {
-            CloseIntent::Quit => Some(CloseOwner::Quit),
-            CloseIntent::CloseWindow => {
-                Some(CloseOwner::Window(window.window_handle().window_id()))
-            }
-            CloseIntent::ReplaceWindow => None,
-        };
-        let is_window_close = close_intent == CloseIntent::CloseWindow;
+        let window_owner = (close_intent == CloseIntent::CloseWindow)
+            .then(|| CloseOwner::Window(window.window_handle().window_id()));
+        // The quit already asked about every unsaved buffer at once: such a close asks nothing,
+        // so it is not counted as one of the quit's.
+        let quit_close = close_intent == CloseIntent::Quit && !quit_answered(cx);
+        if quit_close {
+            PendingHiddenDiscards::start_quit(cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             let result = Self::close_steps(this.clone(), close_intent, cx).await;
+            let went_through = matches!(result, Ok(true));
             // A close or quit that does not go on, cancelled or failed, leaves the workspace
             // open and forgets what it noted, so the next one asks again. Only a window close
             // marks the workspace as being removed.
-            if !matches!(result, Ok(true)) {
-                let app: &AsyncApp = cx;
-                app.update(|cx| {
-                    if is_window_close {
-                        this.update(cx, |this, _| this.cancel_removal()).ok();
-                    }
-                    if let Some(owner) = owner {
-                        PendingHiddenDiscards::forget(owner, cx);
-                    }
-                });
-            }
+            let app: &AsyncApp = cx;
+            app.update(|cx| {
+                if quit_close {
+                    PendingHiddenDiscards::end_quit_close(went_through, cx);
+                }
+                if !went_through && let Some(owner) = window_owner {
+                    this.update(cx, |this, _| this.cancel_removal()).ok();
+                    PendingHiddenDiscards::forget(owner, cx);
+                }
+            });
             result
         })
     }
@@ -3231,9 +3260,6 @@ impl Workspace {
             // kept in recovery files): no prompt per workspace.
             if close_intent == CloseIntent::Quit && cx.update(|_window, cx| quit_answered(cx))? {
                 return Ok(true);
-            }
-            if close_intent == CloseIntent::Quit {
-                cx.update(|_, cx| PendingHiddenDiscards::start_quit(cx))?;
             }
 
             // On Linux and Windows, closing the last window should restore the last workspace.
@@ -3332,6 +3358,50 @@ impl Workspace {
                 }
             }
 
+            // Unsaved buffers of the buffer layer that no window can show have no view to save
+            // them through: the quit says it loses them and may be cancelled, once per quit.
+            if close_intent == CloseIntent::Quit {
+                let unviewable = cx.update(|_, cx| {
+                    if PendingHiddenDiscards::unviewable_answered(cx) {
+                        Vec::new()
+                    } else {
+                        crate::buffers::unviewable_dirty_buffers(cx)
+                    }
+                })?;
+                if !unviewable.is_empty() {
+                    let answer = this.update_in(cx, |_, window, cx| {
+                        cx.emit(Event::Activate);
+                        let message = if unviewable.len() == 1 {
+                            format!(
+                                "{} contains unsaved edits but cannot be shown in any window, \
+                                 so it cannot be saved. Quit and lose them?",
+                                unviewable[0]
+                            )
+                        } else {
+                            format!(
+                                "{} buffers contain unsaved edits but cannot be shown in any \
+                                 window, so they cannot be saved. Quit and lose them?",
+                                unviewable.len()
+                            )
+                        };
+                        let detail = unviewable.join("\n");
+                        window.prompt(
+                            PromptLevel::Warning,
+                            &message,
+                            Some(&detail),
+                            &["Quit Anyway", "Cancel"],
+                            cx,
+                        )
+                    })?;
+                    match answer.await {
+                        Ok(0) => {
+                            cx.update(|_, cx| PendingHiddenDiscards::note_unviewable_answered(cx))?
+                        }
+                        _ => return Ok(false),
+                    }
+                }
+            }
+
             // Closing one window of a project the session keeps alive loses
             // nothing while another open window shows the same project: the
             // session holds the dirty buffers, so there is no save prompt.
@@ -3397,6 +3467,52 @@ impl Workspace {
     /// another window staying open to keep them.
     pub(crate) fn kept_hidden_buffers(&self) -> bool {
         self.kept_hidden_buffers
+    }
+
+    /// The second pass of a window close whose workspace kept the buffer layer's items for
+    /// another window that no longer stays open: asks about those items now, each on its own.
+    /// The pane items the first pass asked about (or wrote to the hot exit store) are not asked
+    /// again, even one answered Don't Save that stays dirty, and the workspace is not removed
+    /// from the session a second time. Answers false when the close should stop.
+    pub(crate) fn ask_kept_hidden_buffers(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool>> {
+        if !self.kept_hidden_buffers {
+            return Task::ready(Ok(true));
+        }
+        self.kept_hidden_buffers = false;
+        let owner = CloseOwner::Window(window.window_handle().window_id());
+        let asked = self
+            .panes
+            .iter()
+            .flat_map(|pane| pane.read(cx).items().map(|item| item.boxed_clone()))
+            .collect::<Vec<_>>();
+        let asked = asked
+            .into_iter()
+            .filter(|item| !crate::buffers::should_hide(item.as_ref(), cx))
+            .collect::<Vec<_>>();
+        let items = self.dirty_items_to_save(HiddenBuffers::AskBeforeClose(owner), &asked, cx);
+        let project = self.project.clone();
+        cx.spawn_in(window, async move |workspace, cx| {
+            for (pane, item) in items {
+                let saved = Self::save_dirty_item(
+                    &project,
+                    &workspace,
+                    pane.as_ref(),
+                    &*item,
+                    SaveIntent::Close,
+                    Some(owner),
+                    cx,
+                )
+                .await?;
+                if !saved {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
     }
 
     /// Ends a close of this workspace's window that did not go through: the workspace is no
@@ -10497,261 +10613,6 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn test_close_pane_items(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.executor());
-
-        let project = Project::test(fs, None, cx).await;
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
-
-        let item1 = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_project_items(&[dirty_project_item(1, "1.txt", cx)])
-        });
-        let item2 = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_conflict(true)
-                .with_project_items(&[dirty_project_item(2, "2.txt", cx)])
-        });
-        let item3 = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_conflict(true)
-                .with_project_items(&[dirty_project_item(3, "3.txt", cx)])
-        });
-        let item4 = cx.new(|cx| {
-            TestItem::new(cx).with_dirty(true).with_project_items(&[{
-                let project_item = TestProjectItem::new_untitled(cx);
-                project_item.update(cx, |project_item, _| project_item.is_dirty = true);
-                project_item
-            }])
-        });
-        let pane = workspace.update_in(cx, |workspace, window, cx| {
-            workspace.add_item_to_active_pane(Box::new(item1.clone()), None, true, window, cx);
-            workspace.add_item_to_active_pane(Box::new(item2.clone()), None, true, window, cx);
-            workspace.add_item_to_active_pane(Box::new(item3.clone()), None, true, window, cx);
-            workspace.add_item_to_active_pane(Box::new(item4.clone()), None, true, window, cx);
-            workspace.active_pane().clone()
-        });
-
-        let close_items = pane.update_in(cx, |pane, window, cx| {
-            pane.activate_item(1, true, true, window, cx);
-            assert_eq!(pane.active_item().unwrap().item_id(), item2.item_id());
-            let item1_id = item1.item_id();
-            let item3_id = item3.item_id();
-            let item4_id = item4.item_id();
-            pane.close_items(window, cx, SaveIntent::Close, &move |id| {
-                [item1_id, item3_id, item4_id].contains(&id)
-            })
-        });
-        cx.executor().run_until_parked();
-
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Save all");
-
-        cx.executor().run_until_parked();
-
-        // Item 1 is saved. There's a prompt to save item 3.
-        pane.update(cx, |pane, cx| {
-            assert_eq!(item1.read(cx).save_count, 1);
-            assert_eq!(item1.read(cx).save_as_count, 0);
-            assert_eq!(item1.read(cx).reload_count, 0);
-            assert_eq!(pane.items_len(), 3);
-            assert_eq!(pane.active_item().unwrap().item_id(), item3.item_id());
-        });
-        assert!(cx.has_pending_prompt());
-
-        // Cancel saving item 3.
-        cx.simulate_prompt_answer("Discard");
-        cx.executor().run_until_parked();
-
-        // Item 3 is reloaded. There's a prompt to save item 4.
-        pane.update(cx, |pane, cx| {
-            assert_eq!(item3.read(cx).save_count, 0);
-            assert_eq!(item3.read(cx).save_as_count, 0);
-            assert_eq!(item3.read(cx).reload_count, 1);
-            assert_eq!(pane.items_len(), 2);
-            assert_eq!(pane.active_item().unwrap().item_id(), item4.item_id());
-        });
-
-        // There's a prompt for a path for item 4.
-        cx.simulate_new_path_selection(|_| Some(Default::default()));
-        close_items.await.unwrap();
-
-        // The requested items are closed.
-        pane.update(cx, |pane, cx| {
-            assert_eq!(item4.read(cx).save_count, 1);
-            assert_eq!(item4.read(cx).save_as_count, 1);
-            assert_eq!(item4.read(cx).reload_count, 0);
-            assert_eq!(pane.items_len(), 1);
-            assert_eq!(pane.active_item().unwrap().item_id(), item2.item_id());
-        });
-    }
-
-    #[gpui::test]
-    async fn test_prompting_to_save_only_on_last_item_for_entry(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.executor());
-        let project = Project::test(fs, [], cx).await;
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
-
-        // Create several workspace items with single project entries, and two
-        // workspace items with multiple project entries.
-        let single_entry_items = (0..=4)
-            .map(|project_entry_id| {
-                cx.new(|cx| {
-                    TestItem::new(cx)
-                        .with_dirty(true)
-                        .with_project_items(&[dirty_project_item(
-                            project_entry_id,
-                            &format!("{project_entry_id}.txt"),
-                            cx,
-                        )])
-                })
-            })
-            .collect::<Vec<_>>();
-        let item_2_3 = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_buffer_kind(ItemBufferKind::Multibuffer)
-                .with_project_items(&[
-                    single_entry_items[2].read(cx).project_items[0].clone(),
-                    single_entry_items[3].read(cx).project_items[0].clone(),
-                ])
-        });
-        let item_3_4 = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_buffer_kind(ItemBufferKind::Multibuffer)
-                .with_project_items(&[
-                    single_entry_items[3].read(cx).project_items[0].clone(),
-                    single_entry_items[4].read(cx).project_items[0].clone(),
-                ])
-        });
-
-        // Create two panes that contain the following project entries:
-        //   left pane:
-        //     multi-entry items:   (2, 3)
-        //     single-entry items:  0, 2, 3, 4
-        //   right pane:
-        //     single-entry items:  4, 1
-        //     multi-entry items:   (3, 4)
-        let (left_pane, right_pane) = workspace.update_in(cx, |workspace, window, cx| {
-            let left_pane = workspace.active_pane().clone();
-            workspace.add_item_to_active_pane(Box::new(item_2_3.clone()), None, true, window, cx);
-            workspace.add_item_to_active_pane(
-                single_entry_items[0].boxed_clone(),
-                None,
-                true,
-                window,
-                cx,
-            );
-            workspace.add_item_to_active_pane(
-                single_entry_items[2].boxed_clone(),
-                None,
-                true,
-                window,
-                cx,
-            );
-            workspace.add_item_to_active_pane(
-                single_entry_items[3].boxed_clone(),
-                None,
-                true,
-                window,
-                cx,
-            );
-            workspace.add_item_to_active_pane(
-                single_entry_items[4].boxed_clone(),
-                None,
-                true,
-                window,
-                cx,
-            );
-
-            let right_pane =
-                workspace.split_and_clone(left_pane.clone(), SplitDirection::Right, window, cx);
-
-            let boxed_clone = single_entry_items[1].boxed_clone();
-            let right_pane = window.spawn(cx, async move |cx| {
-                right_pane.await.inspect(|right_pane| {
-                    right_pane
-                        .update_in(cx, |pane, window, cx| {
-                            pane.add_item(boxed_clone, true, true, None, window, cx);
-                            pane.add_item(Box::new(item_3_4.clone()), true, true, None, window, cx);
-                        })
-                        .unwrap();
-                })
-            });
-
-            (left_pane, right_pane)
-        });
-        let right_pane = right_pane.await.unwrap();
-        cx.focus(&right_pane);
-
-        let close = right_pane.update_in(cx, |pane, window, cx| {
-            pane.close_all_items(&CloseAllItems::default(), window, cx)
-                .unwrap()
-        });
-        cx.executor().run_until_parked();
-
-        let msg = cx.pending_prompt().unwrap().0;
-        assert!(msg.contains("1.txt"));
-        assert!(!msg.contains("2.txt"));
-        assert!(!msg.contains("3.txt"));
-        assert!(!msg.contains("4.txt"));
-
-        // With best-effort close, cancelling item 1 keeps it open but items 4
-        // and (3,4) still close since their entries exist in left pane.
-        cx.simulate_prompt_answer("Cancel");
-        close.await;
-
-        right_pane.read_with(cx, |pane, _| {
-            assert_eq!(pane.items_len(), 1);
-        });
-
-        // Remove item 3 from left pane, making (2,3) the only item with entry 3.
-        left_pane
-            .update_in(cx, |left_pane, window, cx| {
-                left_pane.close_item_by_id(
-                    single_entry_items[3].entity_id(),
-                    SaveIntent::Skip,
-                    window,
-                    cx,
-                )
-            })
-            .await
-            .unwrap();
-
-        let close = left_pane.update_in(cx, |pane, window, cx| {
-            pane.close_all_items(&CloseAllItems::default(), window, cx)
-                .unwrap()
-        });
-        cx.executor().run_until_parked();
-
-        let details = cx.pending_prompt().unwrap().1;
-        assert!(details.contains("0.txt"));
-        assert!(details.contains("3.txt"));
-        assert!(details.contains("4.txt"));
-        // Ideally 2.txt wouldn't appear since entry 2 still exists in item 2.
-        // But we can only save whole items, so saving (2,3) for entry 3 includes 2.
-        // assert!(!details.contains("2.txt"));
-
-        cx.simulate_prompt_answer("Save all");
-        cx.executor().run_until_parked();
-        close.await;
-
-        left_pane.read_with(cx, |pane, _| {
-            assert_eq!(pane.items_len(), 0);
-        });
-    }
-
-    #[gpui::test]
     async fn test_autosave(cx: &mut gpui::TestAppContext) {
         init_test(cx);
 
@@ -10843,14 +10704,14 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(250));
         item.read_with(cx, |item, _| assert_eq!(item.save_count, 4));
 
-        // // Ensure auto save with delay saves the item on close, even if the timer hasn't yet run out.
+        // Closing a tab only hides it: no save on close, whatever the autosave setting.
         pane.update_in(cx, |pane, window, cx| {
             pane.close_items(window, cx, SaveIntent::Close, &move |id| id == item_id)
         })
         .await
         .unwrap();
         assert!(!cx.has_pending_prompt());
-        item.read_with(cx, |item, _| assert_eq!(item.save_count, 5));
+        item.read_with(cx, |item, _| assert_eq!(item.save_count, 4));
 
         // Add the item again, ensuring autosave is prevented if the underlying file has been deleted.
         workspace.update_in(cx, |workspace, window, cx| {
@@ -10863,7 +10724,7 @@ mod tests {
             }
         });
         cx.run_until_parked();
-        item.read_with(cx, |item, _| assert_eq!(item.save_count, 5));
+        item.read_with(cx, |item, _| assert_eq!(item.save_count, 4));
 
         // Autosave on focus change, ensuring closing the tab counts as such.
         item.update(cx, |item, cx| {
@@ -10884,7 +10745,7 @@ mod tests {
         .await
         .unwrap();
         assert!(!cx.has_pending_prompt());
-        item.read_with(cx, |item, _| assert_eq!(item.save_count, 6));
+        item.read_with(cx, |item, _| assert_eq!(item.save_count, 4));
 
         // Add the item again, ensuring autosave is prevented if the underlying file has been deleted.
         workspace.update_in(cx, |workspace, window, cx| {
@@ -10898,15 +10759,15 @@ mod tests {
             window.blur();
         });
         cx.run_until_parked();
-        item.read_with(cx, |item, _| assert_eq!(item.save_count, 6));
+        item.read_with(cx, |item, _| assert_eq!(item.save_count, 4));
 
-        // Ensure autosave is prevented for deleted files also when closing the buffer.
+        // Closing the tab of a deleted file asks nothing either.
         let _close_items = pane.update_in(cx, |pane, window, cx| {
             pane.close_items(window, cx, SaveIntent::Close, &move |id| id == item_id)
         });
         cx.run_until_parked();
-        assert!(cx.has_pending_prompt());
-        item.read_with(cx, |item, _| assert_eq!(item.save_count, 6));
+        assert!(!cx.has_pending_prompt());
+        item.read_with(cx, |item, _| assert_eq!(item.save_count, 4));
     }
 
     #[gpui::test]
@@ -12438,237 +12299,6 @@ mod tests {
         assert_eq!(pane_item_ids(&right, cx).len(), 3);
     }
 
-    #[gpui::test]
-    async fn test_no_save_prompt_when_multi_buffer_dirty_items_closed(cx: &mut TestAppContext) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.background_executor.clone());
-        let project = Project::test(fs, [], cx).await;
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
-        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-
-        let dirty_regular_buffer = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_label("1.txt")
-                .with_project_items(&[dirty_project_item(1, "1.txt", cx)])
-        });
-        let dirty_regular_buffer_2 = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_label("2.txt")
-                .with_project_items(&[dirty_project_item(2, "2.txt", cx)])
-        });
-        let dirty_multi_buffer_with_both = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_buffer_kind(ItemBufferKind::Multibuffer)
-                .with_label("Fake Project Search")
-                .with_project_items(&[
-                    dirty_regular_buffer.read(cx).project_items[0].clone(),
-                    dirty_regular_buffer_2.read(cx).project_items[0].clone(),
-                ])
-        });
-        let multi_buffer_with_both_files_id = dirty_multi_buffer_with_both.item_id();
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.add_item(
-                pane.clone(),
-                Box::new(dirty_regular_buffer.clone()),
-                None,
-                false,
-                false,
-                window,
-                cx,
-            );
-            workspace.add_item(
-                pane.clone(),
-                Box::new(dirty_regular_buffer_2.clone()),
-                None,
-                false,
-                false,
-                window,
-                cx,
-            );
-            workspace.add_item(
-                pane.clone(),
-                Box::new(dirty_multi_buffer_with_both.clone()),
-                None,
-                false,
-                false,
-                window,
-                cx,
-            );
-        });
-
-        pane.update_in(cx, |pane, window, cx| {
-            pane.activate_item(2, true, true, window, cx);
-            assert_eq!(
-                pane.active_item().unwrap().item_id(),
-                multi_buffer_with_both_files_id,
-                "Should select the multi buffer in the pane"
-            );
-        });
-        let close_all_but_multi_buffer_task = pane.update_in(cx, |pane, window, cx| {
-            pane.close_other_items(
-                &CloseOtherItems {
-                    save_intent: Some(SaveIntent::Save),
-                    close_pinned: true,
-                },
-                None,
-                window,
-                cx,
-            )
-        });
-        cx.background_executor.run_until_parked();
-        assert!(!cx.has_pending_prompt());
-        close_all_but_multi_buffer_task
-            .await
-            .expect("Closing all buffers but the multi buffer failed");
-        pane.update(cx, |pane, cx| {
-            assert_eq!(dirty_regular_buffer.read(cx).save_count, 1);
-            assert_eq!(dirty_multi_buffer_with_both.read(cx).save_count, 0);
-            assert_eq!(dirty_regular_buffer_2.read(cx).save_count, 1);
-            assert_eq!(pane.items_len(), 1);
-            assert_eq!(
-                pane.active_item().unwrap().item_id(),
-                multi_buffer_with_both_files_id,
-                "Should have only the multi buffer left in the pane"
-            );
-            assert!(
-                dirty_multi_buffer_with_both.read(cx).is_dirty,
-                "The multi buffer containing the unsaved buffer should still be dirty"
-            );
-        });
-
-        dirty_regular_buffer.update(cx, |buffer, cx| {
-            buffer.project_items[0].update(cx, |pi, _| pi.is_dirty = true)
-        });
-
-        let close_multi_buffer_task = pane.update_in(cx, |pane, window, cx| {
-            pane.close_active_item(
-                &CloseActiveItem {
-                    save_intent: Some(SaveIntent::Close),
-                    close_pinned: false,
-                },
-                window,
-                cx,
-            )
-        });
-        cx.background_executor.run_until_parked();
-        assert!(
-            cx.has_pending_prompt(),
-            "Dirty multi buffer should prompt a save dialog"
-        );
-        cx.simulate_prompt_answer("Save");
-        cx.background_executor.run_until_parked();
-        close_multi_buffer_task
-            .await
-            .expect("Closing the multi buffer failed");
-        pane.update(cx, |pane, cx| {
-            assert_eq!(
-                dirty_multi_buffer_with_both.read(cx).save_count,
-                1,
-                "Multi buffer item should get be saved"
-            );
-            // Test impl does not save inner items, so we do not assert them
-            assert_eq!(
-                pane.items_len(),
-                0,
-                "No more items should be left in the pane"
-            );
-            assert!(pane.active_item().is_none());
-        });
-    }
-
-    #[gpui::test]
-    async fn test_save_prompt_when_dirty_multi_buffer_closed_with_some_of_its_dirty_items_not_present_in_the_pane(
-        cx: &mut TestAppContext,
-    ) {
-        init_test(cx);
-
-        let fs = FakeFs::new(cx.background_executor.clone());
-        let project = Project::test(fs, [], cx).await;
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
-        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
-
-        let dirty_regular_buffer = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_label("1.txt")
-                .with_project_items(&[dirty_project_item(1, "1.txt", cx)])
-        });
-        let dirty_regular_buffer_2 = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_label("2.txt")
-                .with_project_items(&[dirty_project_item(2, "2.txt", cx)])
-        });
-        let clear_regular_buffer = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_label("3.txt")
-                .with_project_items(&[TestProjectItem::new(3, "3.txt", cx)])
-        });
-
-        let dirty_multi_buffer_with_both = cx.new(|cx| {
-            TestItem::new(cx)
-                .with_dirty(true)
-                .with_buffer_kind(ItemBufferKind::Multibuffer)
-                .with_label("Fake Project Search")
-                .with_project_items(&[
-                    dirty_regular_buffer.read(cx).project_items[0].clone(),
-                    dirty_regular_buffer_2.read(cx).project_items[0].clone(),
-                    clear_regular_buffer.read(cx).project_items[0].clone(),
-                ])
-        });
-        let multi_buffer_with_both_files_id = dirty_multi_buffer_with_both.item_id();
-        workspace.update_in(cx, |workspace, window, cx| {
-            workspace.add_item(
-                pane.clone(),
-                Box::new(dirty_regular_buffer.clone()),
-                None,
-                false,
-                false,
-                window,
-                cx,
-            );
-            workspace.add_item(
-                pane.clone(),
-                Box::new(dirty_multi_buffer_with_both.clone()),
-                None,
-                false,
-                false,
-                window,
-                cx,
-            );
-        });
-
-        pane.update_in(cx, |pane, window, cx| {
-            pane.activate_item(1, true, true, window, cx);
-            assert_eq!(
-                pane.active_item().unwrap().item_id(),
-                multi_buffer_with_both_files_id,
-                "Should select the multi buffer in the pane"
-            );
-        });
-        let _close_multi_buffer_task = pane.update_in(cx, |pane, window, cx| {
-            pane.close_active_item(
-                &CloseActiveItem {
-                    save_intent: None,
-                    close_pinned: false,
-                },
-                window,
-                cx,
-            )
-        });
-        cx.background_executor.run_until_parked();
-        assert!(
-            cx.has_pending_prompt(),
-            "With one dirty item from the multi buffer not being in the pane, a save prompt should be shown"
-        );
-    }
-
     /// Tests that when `close_on_file_delete` is enabled, files are automatically
     /// closed when they are deleted from disk.
     #[gpui::test]
@@ -13883,6 +13513,8 @@ mod tests {
             cx.set_global(settings_store);
             cx.set_global(db::AppDatabase::test_new());
             theme_settings::init(theme::LoadThemes::JustBase, cx);
+            // Like the registry, keep every item alive: closing hides without a prompt.
+            crate::buffers::set_hide_hook(|_, _| true, cx);
         });
     }
 

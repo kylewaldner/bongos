@@ -3603,7 +3603,6 @@ mod tests {
             .unwrap();
         executor.run_until_parked();
 
-        cx.simulate_prompt_answer("Don't Save");
         close.await.unwrap();
 
         // Advance the clock to ensure that the item has been serialized and dropped from the queue
@@ -3633,8 +3632,9 @@ mod tests {
                         .downcast::<Editor>()
                         .unwrap();
 
+                    // The closed tab only hid the buffer, so its edit is still there.
                     editor.update(cx, |editor, cx| {
-                        assert_eq!(editor.text(cx), "hey");
+                        assert_eq!(editor.text(cx), "EDIThey");
                     });
                 });
             })
@@ -3651,7 +3651,7 @@ mod tests {
                     .unwrap()
             })
             .unwrap();
-        assert!(!window_is_edited(window, cx));
+        assert!(window_is_edited(window, cx));
 
         // Editing the buffer marks the window as edited.
         window
@@ -4809,7 +4809,6 @@ mod tests {
             close_pinned: false,
         });
         cx.background_executor.run_until_parked();
-        cx.simulate_prompt_answer("Don't Save");
         cx.background_executor.run_until_parked();
 
         workspace.read_with(cx, |workspace, cx| {
@@ -6200,6 +6199,8 @@ mod tests {
             theme_settings::init(theme::LoadThemes::JustBase, cx);
             audio::init(cx);
             workspace::init(app_state.clone(), cx);
+            // The real app installs this through the buffers registry; closing a tab only hides it.
+            workspace::buffers::set_hide_hook(|_, _| true, cx);
             release_channel::init(Version::new(0, 0, 0), cx);
             command_palette::init(cx);
             editor::init(cx);
@@ -6957,7 +6958,6 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
-        cx.simulate_prompt_answer("Don't Save");
         close_task.await.ok();
         cx.run_until_parked();
 
@@ -7034,7 +7034,6 @@ mod tests {
             })
             .unwrap();
         cx.run_until_parked();
-        cx.simulate_prompt_answer("Don't Save");
         close_task.await.ok();
         cx.run_until_parked();
 

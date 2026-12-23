@@ -21,8 +21,6 @@ actions!(
         NewScratch,
         /// Switches the buffer to fundamental mode.
         FundamentalMode,
-        /// Kills the scratch buffer.
-        KillScratch,
         /// Switches the buffer between read-only and editable.
         ToggleReadOnly,
         /// Kills the active buffer: closes it in every window, after asking when that would lose
@@ -38,10 +36,9 @@ pub const OFF_MESSAGE: &str = "Scratch buffers are off (scratch_buffers.enabled)
 pub const READS: [&str; 1] = ["buffer::Scratch"];
 
 /// The actions that have no use for a prefix argument.
-pub const IGNORED: [&str; 4] = [
+pub const IGNORED: [&str; 3] = [
     "buffer::NewScratch",
     "buffer::FundamentalMode",
-    "buffer::KillScratch",
     "buffer::ToggleReadOnly",
 ];
 
@@ -54,7 +51,6 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<Scratch>(),
         TypeId::of::<NewScratch>(),
         TypeId::of::<FundamentalMode>(),
-        TypeId::of::<KillScratch>(),
         TypeId::of::<ToggleReadOnly>(),
     ]
 }
