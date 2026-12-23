@@ -1500,12 +1500,18 @@ pub(crate) async fn key_of(
         .map_err(|error| NoVerdictReason::TreeUnavailable(error.to_string()))
 }
 
-/// The merge-base of each tip's `HEAD` and the task's base branch, resolved now.
+/// The commits a base-kind run checks out: those `at` names, else the merge-base of each tip's
+/// `HEAD` and the task's base branch, resolved now.
 async fn base_commits(
     git: &TaskGit,
     tips: &[RepoTree],
     branch: Option<&str>,
+    at: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    if let Some(at) = at {
+        let repos: Vec<&str> = tips.iter().map(|tip| tip.repo.as_str()).collect();
+        return at_commits(&repos, at);
+    }
     let branch = branch.ok_or_else(|| "the task has no base branch".to_string())?;
     let mut commits = Vec::with_capacity(tips.len());
     for tip in tips {
@@ -1515,6 +1521,46 @@ async fn base_commits(
         commits.push(commit);
     }
     Ok(commits)
+}
+
+/// The commits of a run's `at`, one per repository of the tips, in their order: the one commit for a single
+/// repository, else `<repository>=<commit>` pairs separated by spaces (as `base_text` writes).
+pub(crate) fn at_commits(repos: &[&str], at: &str) -> Result<Vec<String>, String> {
+    let words: Vec<&str> = at.split_whitespace().collect();
+    if words.is_empty() {
+        return Err("the base commit is empty".to_string());
+    }
+    if let ([_], [word]) = (repos, &words[..])
+        && !word.contains('=')
+    {
+        return Ok(vec![word.to_string()]);
+    }
+    let mut pairs = Vec::with_capacity(words.len());
+    for word in &words {
+        let (repo, commit) = word
+            .split_once('=')
+            .filter(|(repo, commit)| !repo.is_empty() && !commit.is_empty())
+            .ok_or_else(|| format!("the base commit {word:?} is not <repository>=<commit>"))?;
+        if !repos.contains(&repo) {
+            return Err(format!(
+                "the base commit names an unknown repository {repo:?}"
+            ));
+        }
+        if pairs.iter().any(|(seen, _): &(&str, &str)| *seen == repo) {
+            return Err(format!("the base commit names {repo:?} twice"));
+        }
+        pairs.push((repo, commit));
+    }
+    repos
+        .iter()
+        .map(|repo| {
+            pairs
+                .iter()
+                .find(|(named, _)| named == repo)
+                .map(|(_, commit)| commit.to_string())
+                .ok_or_else(|| format!("the base commit names no commit for {repo:?}"))
+        })
+        .collect()
 }
 
 /// The base commits as a record keeps them: the commit for one repository, else
@@ -1704,7 +1750,13 @@ async fn prepare(
     let tips = tip_trees(plan, &decl)?;
     let tip_key = key_of(&git, &tips, &task.index_dir).await?;
     let kind = plan.request.tree_kind();
-    let commits = base_commits(&git, &tips, task.base_branch.as_deref()).await;
+    let at = plan
+        .request
+        .params
+        .as_ref()
+        .and_then(|params| params.at.as_deref())
+        .filter(|_| kind == TreeKind::Base);
+    let commits = base_commits(&git, &tips, task.base_branch.as_deref(), at).await;
     let base = commits
         .as_ref()
         .ok()
