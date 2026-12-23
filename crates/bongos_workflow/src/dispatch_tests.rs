@@ -287,6 +287,7 @@ fn start(
         resume: None,
         reply: None,
         routed: None,
+        frozen: None,
     })
 }
 

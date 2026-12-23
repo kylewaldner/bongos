@@ -124,6 +124,13 @@ fn the_state_document_has_every_field() {
     );
 }
 
+/// The text of a plain node's document, byte for byte as before branch documents existed.
+#[test]
+fn a_plain_document_is_byte_for_byte_unchanged() {
+    let before = "{\n  \"inputs\": {\n    \"goal\": \"Ship it\",\n    \"pr\": null\n  },\n  \"results\": {\n    \"triage\": {\n      \"mode\": \"planned\"\n    },\n    \"write\": [\n      {\n        \"branch\": \"plan-0\",\n        \"pass\": 1,\n        \"result\": {\n          \"n\": 0\n        }\n      },\n      {\n        \"branch\": \"plan-1\",\n        \"pass\": 1,\n        \"result\": {\n          \"n\": 1\n        }\n      }\n    ]\n  },\n  \"run\": {\n    \"id\": \"01928c4e-7b3a-7c2d-9e4f-0123456789ab\",\n    \"workflow\": \"pr-ship\",\n    \"todo\": {\n      \"index\": 0,\n      \"name\": \"implement\"\n    },\n    \"task_id\": \"task-1\",\n    \"task_dir\": \"/root/projects/p/tasks/leaf\",\n    \"branch\": \"feature/parser\",\n    \"run_branch\": \"run/feature/parser/1\",\n    \"passes\": {\n      \"write\": 1\n    },\n    \"cost_usd\": 2.0\n  },\n  \"settings\": {\n    \"command\": \"cargo test\",\n    \"retries\": 2\n  },\n  \"paths\": {\n    \"worktree\": \"/worktrees/run-1\",\n    \"scratch\": \"/scratch/node\",\n    \"trees\": {}\n  },\n  \"graph_edits\": {}\n}";
+    assert_eq!(doc().to_json(), before);
+}
+
 fn doc_of(events: &[Event]) -> Value {
     let state = replay(events);
     let settings = toml::Table::new();

@@ -827,7 +827,10 @@ fn a_mixed_list_fan_is_kept_until_the_request_carries_its_nodes() {
         keys: vec![NodeKey::new("lint", 0), NodeKey::new("review", 1)],
         inputs: BTreeMap::new(),
         upstream: BTreeMap::new(),
+        results: BTreeMap::new(),
         branch: "run-branch".to_string(),
+        task_id: String::new(),
+        task_branch: String::new(),
         repository: "acme/app".to_string(),
         started_by: None,
     });
@@ -863,7 +866,10 @@ fn a_request_still_being_ended_is_not_placed_again() {
         keys: (0..3).map(each).collect(),
         inputs: BTreeMap::new(),
         upstream: BTreeMap::new(),
+        results: BTreeMap::new(),
         branch: "run-branch".to_string(),
+        task_id: String::new(),
+        task_branch: String::new(),
         repository: "acme/app".to_string(),
         started_by: None,
     });
