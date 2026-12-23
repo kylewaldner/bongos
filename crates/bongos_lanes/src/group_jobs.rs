@@ -603,7 +603,12 @@ impl GroupJobs {
             .iter()
             .map(|waiting| wait_line(&waiting.group, waiting.job, &waiting.reason))
             .collect();
-        gdbg(format!("{lane} groups {} waits {:?} candidates {}", facts_of.len(), lines, found.before_pick().len()));
+        gdbg(format!(
+            "{lane} groups {} waits {:?} candidates {}",
+            facts_of.len(),
+            lines,
+            found.before_pick().len()
+        ));
         let candidates = match slot {
             GroupSlot::BeforePick => found.before_pick(),
             GroupSlot::AfterPick => found.after_pick(),

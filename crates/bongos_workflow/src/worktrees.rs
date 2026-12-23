@@ -58,6 +58,8 @@ impl Git {
             .env("GIT_NO_REPLACE_OBJECTS", "1")
             .args(args.iter().map(OsString::from))
             .envs(self.envs.iter().map(|(key, value)| (key, value)))
+            // A call dropped on a timeout (a behind fetch) must not orphan its git children.
+            .kill_on_drop(true)
             .output()
             .await
             .map_err(|error| GitError {

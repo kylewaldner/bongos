@@ -762,7 +762,14 @@ impl Dispatcher {
         // lend its work to this job: both entries are forgotten before any is set.
         CurrentRunWork::clear(&pending.lane, cx);
         let started = self.parts().engine.start(request, cx);
-        log::info!("GDBG start_run {} {:?}", pending.lane, started.as_ref().map(|_| ()).map_err(|refusal| refusal.to_string()));
+        log::info!(
+            "GDBG start_run {} {:?}",
+            pending.lane,
+            started
+                .as_ref()
+                .map(|_| ())
+                .map_err(|refusal| refusal.to_string())
+        );
         match started {
             Ok(_) => {
                 if let Some(trees) = trees {

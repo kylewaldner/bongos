@@ -1278,6 +1278,79 @@ fn work_page_with(
         ]
     }
 
+    fn task_groups_section() -> [SettingsPageItem; 6] {
+        macro_rules! groups_item {
+            ($title:expr, $description:expr, $key:ident) => {
+                SettingsPageItem::SettingItem(SettingItem {
+                    title: $title,
+                    description: $description,
+                    field: Box::new(SettingField {
+                        organization_override: None,
+                        json_path: Some(concat!("task_groups.", stringify!($key))),
+                        pick: |settings_content| {
+                            settings_content.task_groups.as_ref()?.$key.as_ref()
+                        },
+                        write: |settings_content, value, _| {
+                            settings_content.task_groups.get_or_insert_default().$key = value;
+                        },
+                    }),
+                    metadata: None,
+                    files: USER,
+                })
+            };
+            ($title:expr, $description:expr, $key:ident, unimplemented) => {
+                SettingsPageItem::SettingItem(SettingItem {
+                    title: $title,
+                    description: $description,
+                    field: Box::new(
+                        SettingField {
+                            organization_override: None,
+                            json_path: Some(concat!("task_groups.", stringify!($key))),
+                            pick: |settings_content| {
+                                settings_content.task_groups.as_ref()?.$key.as_ref()
+                            },
+                            write: |settings_content, value, _| {
+                                settings_content.task_groups.get_or_insert_default().$key = value;
+                            },
+                        }
+                        .unimplemented(),
+                    ),
+                    metadata: None,
+                    files: USER,
+                })
+            };
+        }
+        [
+            SettingsPageItem::SectionHeader("Task Group Branches"),
+            groups_item!(
+                "Group Branches",
+                "Whether task groups may own a branch for their children. While it is off, `[group_branch]` tables are not acted on.",
+                branches
+            ),
+            groups_item!(
+                "Landing",
+                "How a group branch lands: direct or pull-request. A project's [task_groups] table and a group's own landing override it. Edit in settings.json.",
+                landing,
+                unimplemented
+            ),
+            groups_item!(
+                "Landing Retries",
+                "How many times landing is retried before the group waits on a person.",
+                landing_retries
+            ),
+            groups_item!(
+                "Update When Behind",
+                "How many commits behind its base a group branch may fall before it is updated.",
+                update_when_behind
+            ),
+            groups_item!(
+                "Refresh Interval Seconds",
+                "Seconds between two refreshes of a group branch's state.",
+                refresh_interval_seconds
+            ),
+        ]
+    }
+
     fn lanes_section() -> [SettingsPageItem; 10] {
         macro_rules! lanes_item {
             ($title:expr, $description:expr, $key:ident) => {
@@ -1829,6 +1902,7 @@ fn work_page_with(
             confinement_section(agent_steps, task_checks),
             notes_section(),
             lanes_section(),
+            task_groups_section(),
             github_lanes_section(),
             pools_section(effective.as_ref()),
             queues_section(effective.as_ref()),

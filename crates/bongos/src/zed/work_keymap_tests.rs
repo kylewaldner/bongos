@@ -210,6 +210,32 @@ async fn emacs_binds_every_work_key(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn vim_with_the_emacs_profile_binds_the_group_branch_keys(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for macos in [false, true] {
+        let bindings = cx.update(|cx| {
+            super::profile_key_bindings(
+                settings::BaseKeymap::Emacs,
+                true,
+                macos,
+                settings::MetaModifier::Alt,
+                cx,
+            )
+        });
+        let keymap = Keymap::new(bindings);
+        for (input, action) in WORK_KEYS.iter().filter(|(input, _)| input.contains(" B ")) {
+            let (names, pending) = resolve(&keymap, input, &["Workspace", "Pane"]);
+            assert_eq!(names.first(), Some(action), "macos={macos}: {input}");
+            assert!(!pending, "macos={macos}: {input}");
+        }
+        assert!(
+            resolve(&keymap, "ctrl-c w g B", &["Workspace", "Pane"]).1,
+            "macos={macos}"
+        );
+    }
+}
+
+#[gpui::test]
 async fn show_blockers_has_its_own_key_under_ctrl_c_w(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for (default, emacs) in [LINUX, MACOS] {
