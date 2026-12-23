@@ -6,6 +6,7 @@
 
 pub mod binding;
 pub mod graph;
+pub mod group_jobs;
 pub mod picker;
 pub mod problem;
 pub mod rank;
@@ -17,6 +18,11 @@ pub use binding::{TokenError, TokenValues, check_tokens, expand_tokens};
 pub use bongos_workflow_model::EnvEdit;
 pub use graph::{
     EdgeKind, LiveFacts, OpenTodo, PickEdge, PickGraph, PickTask, Shape, TaskState, from_work_tree,
+};
+pub use group_jobs::{
+    BehindFact, BusyUnit, GROUP_JOB_KIND, GroupCandidate, GroupChild, GroupJob, GroupPick,
+    GroupWait, GroupWaitReason, GroupWaiting, GroupWorkflows, PickGroup, group_candidates,
+    updated_since_landing,
 };
 pub use picker::{
     AreaExemption, AssignedWork, Assignment, DryRun, ExtensionTree, HOSTED_ENGINE_PREFIX,
@@ -46,6 +52,8 @@ mod area_order_tests;
 mod binding_tests;
 #[cfg(test)]
 mod graph_tests;
+#[cfg(test)]
+mod group_jobs_tests;
 #[cfg(test)]
 mod picker_tests;
 #[cfg(test)]
