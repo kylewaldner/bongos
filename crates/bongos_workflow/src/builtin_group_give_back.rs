@@ -115,11 +115,16 @@ impl GroupGiveBackNode {
                 "the run's tree is on no branch to give back",
             ));
         }
-        let repo = GroupRepo::new(
-            self.git.clone(),
-            binding.worktree.path.clone(),
-            target.remote,
-        );
+        // Git runs from the trusted checkout `start_group` set, never the run's tree: the run's
+        // agent wrote that tree, so a crafted `.git` there could run code or redirect pushes.
+        let directory = binding.checkout.worktree.clone().ok_or_else(|| {
+            failure(
+                FailureReason::WorktreeUnavailable,
+                start.key,
+                "the group run has no trusted checkout to give its branch back from",
+            )
+        })?;
+        let repo = GroupRepo::new(self.git.clone(), directory, target.remote);
         #[cfg(test)]
         let repo = match &self.before_push {
             Some(hook) => {
@@ -175,12 +180,18 @@ pub(crate) fn finish_value(key: &NodeKey, outcome: &LandOutcome) -> Result<Value
             recovered: true,
         } => Ok(json!({ "result": "up-to-date", "commit": commit })),
         LandOutcome::NothingToLand(_) => Ok(json!({ "result": "up-to-date" })),
-        other => Err(failure(
-            other
+        LandOutcome::Conflict { .. }
+        | LandOutcome::CheckFailed(_)
+        | LandOutcome::Halted(_)
+        | LandOutcome::RemoteUnreachable(_)
+        | LandOutcome::Denied(_)
+        | LandOutcome::Unrecorded { .. }
+        | LandOutcome::Failed(_) => Err(failure(
+            outcome
                 .failure_reason()
                 .unwrap_or(FailureReason::WorktreeUnavailable),
             key,
-            other.to_string(),
+            outcome.to_string(),
         )),
     }
 }

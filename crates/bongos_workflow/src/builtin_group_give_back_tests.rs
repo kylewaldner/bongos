@@ -571,3 +571,34 @@ fn every_landing_outcome_is_an_output_or_a_failure() {
         Ok(json!({ "result": "up-to-date" }))
     );
 }
+
+#[test]
+fn a_give_back_runs_git_from_the_trusted_checkout_not_the_run_tree() {
+    let world = World::new();
+    world.cut_run_tree();
+    let binding = world.binding();
+    let commit = world.commit_in_tree("run.txt", "run\n");
+    // The agent wrote the run's tree: its `.git` now points nowhere, so git run there would fail.
+    std::fs::write(world.tree.join(".git"), "gitdir: /nonexistent/tampered\n").unwrap();
+
+    let outcome = world.give_back(&world.node(), &binding);
+    let tip = world.remote_tip(GROUP);
+    assert_eq!(
+        outcome,
+        Ok(json!({ "result": "given-back", "commit": tip }))
+    );
+    assert_eq!(parents(&world, &tip), [world.first.clone(), commit]);
+}
+
+#[test]
+fn a_give_back_with_no_trusted_checkout_fails_instead_of_using_the_run_tree() {
+    let world = World::new();
+    world.cut_run_tree();
+    world.commit_in_tree("run.txt", "run\n");
+    let mut binding = world.binding();
+    binding.checkout.worktree = None;
+
+    let outcome = world.give_back(&world.node(), &binding);
+    assert!(outcome.is_err(), "{outcome:?}");
+    assert_eq!(world.remote_tip(GROUP), world.first, "nothing was pushed");
+}
