@@ -312,7 +312,7 @@ fn any_other_task_run_naming_a_base_is_still_refused() {
     // The branch group with a repository and no base.
     unsupported(StartRequest {
         tree: RunTree::Fresh {
-            repo: Some(repo.clone()),
+            repo: Some(repo),
             base: None,
             merge_into: None,
         },
