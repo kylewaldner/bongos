@@ -98,8 +98,9 @@ focus_center() {
 }
 
 # Every work toast is logged at debug by bongos_work::commands; the window's log keeps them, so a
-# stage can read what a command said. Unset again at the end of the scenario.
-export RUST_LOG="info,bongos_work::commands=debug"
+# stage can read what a command said. The directive names the crate: a module directive alone
+# does not raise the logger's level. Unset again at the end of the scenario.
+export RUST_LOG="info,bongos_work=debug"
 
 launch_drawn() {
   launch "$@"
