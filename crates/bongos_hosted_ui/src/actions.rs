@@ -195,7 +195,10 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
                 return;
             }
         };
-        let detail = crate::set_up::confirmation_detail(&proposal);
+        let for_detail = proposal.clone();
+        let detail = cx
+            .background_spawn(async move { crate::set_up::confirmation_detail(&for_detail) })
+            .await;
         let answer = workspace.update_in(cx, |_, window, cx| {
             window.prompt(
                 gpui::PromptLevel::Info,
@@ -231,8 +234,12 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
             .ok();
         // Once the files are on the host's default branch (a pull request merged, a landing
         // done, within a bound): the verify job, and its record.
+        let times = cx
+            .update(|_, cx| crate::set_up::verify_times(cx))
+            .unwrap_or_default();
         let text =
-            smol::unblock(move || crate::set_up::verify_after_set_up(&proposal, &repo)).await;
+            smol::unblock(move || crate::set_up::verify_after_set_up(&proposal, &repo, &times))
+                .await;
         workspace
             .update_in(cx, |workspace, window, cx| {
                 open_text_buffer(
@@ -290,11 +297,16 @@ fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         if !plan.has_changes() {
             open(
                 crate::regenerate::REGENERATE_TITLE.to_string(),
-                crate::regenerate::NOTHING_CHANGED.to_string(),
+                crate::regenerate::listing_text(&plan),
                 cx,
             );
             return;
         }
+        open(
+            crate::regenerate::REGENERATE_TITLE.to_string(),
+            crate::regenerate::listing_text(&plan),
+            cx,
+        );
         for file in plan.files.iter().filter(|file| file.shows_diff()) {
             open(
                 crate::regenerate::diff_title(&file.path),
