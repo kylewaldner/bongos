@@ -16,6 +16,7 @@ pub mod builtin_land_group;
 pub mod builtin_merge;
 pub mod builtin_nodes;
 pub mod builtin_publish;
+pub mod builtin_queue_push;
 pub mod builtin_run;
 pub mod builtin_wait;
 pub mod commands;
@@ -176,6 +177,8 @@ mod builtin_group_update_tests;
 mod builtin_land_group_tests;
 #[cfg(test)]
 mod builtin_publish_tests;
+#[cfg(test)]
+mod builtin_queue_push_tests;
 #[cfg(test)]
 mod builtin_run_tests;
 #[cfg(test)]

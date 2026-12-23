@@ -129,6 +129,7 @@ pub fn register(cx: &mut gpui::App) {
     crate::builtin_group_give_back::register(cx);
     crate::builtin_group_guard::register(cx);
     crate::builtin_document_write::register(cx);
+    crate::builtin_queue_push::register(cx);
 }
 
 /// The primary checkout of each repository of `work.repositories` by name, kept current with the
