@@ -93,6 +93,18 @@ impl GroupRepo {
             .collect())
     }
 
+    /// Whether the remote has the branch `name`, by `git ls-remote`. A name git would not take as
+    /// a branch name is an error before git runs.
+    pub async fn branch_exists(&self, name: &str) -> Result<bool, GroupBranchError> {
+        if !is_valid_branch_name(name) {
+            return Err(GroupBranchError::InvalidName {
+                what: "branch",
+                name: name.to_string(),
+            });
+        }
+        Ok(!self.remote_heads(&[name]).await?.is_empty())
+    }
+
     /// Fetches `branch` of the remote into its remote-tracking ref here; the commit it is at.
     pub(crate) async fn fetch(&self, branch: &str) -> Result<String, GroupBranchError> {
         let tracking = format!("refs/remotes/{}/{branch}", self.remote);

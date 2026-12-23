@@ -1,0 +1,508 @@
+//! The group branch actions: hidden and refusing while `task_groups.branches` is off, and what
+//! each does while it is on. The run records and the remote are fakes; nothing runs git.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+
+use anyhow::Result;
+use bongos_work_engine::group_settings::TaskGroupsSettings;
+use bongos_work_model::commands::default_todos;
+use bongos_work_model::groups::{GroupJob, GroupRecord, Phase, Transition};
+use bongos_work_model::{Extra, GroupBranch, Kind, LandingMode, Status, TaskFile, serialize_task};
+use command_palette_hooks::CommandPaletteFilter;
+use futures::FutureExt as _;
+use futures::future::BoxFuture;
+use gpui::{TestAppContext, UpdateGlobal as _, VisualTestContext};
+use parking_lot::Mutex;
+use settings::{Settings as _, SettingsStore};
+
+use crate::command_tests::{Harness, Input, dispatch, harness, leaf_toml, wait_until};
+use crate::commands::LastWorkToast;
+use crate::group_branch_commands::{
+    FinishStarter, GroupBranchSeams, GroupRecords, GroupTransition, OFF, RemoteBranches,
+    action_types, install_seams,
+};
+use crate::store_tests::write;
+use bongos_work_model::layout;
+
+const NAMES: [&str; 4] = [
+    "task::OwnBranch",
+    "task::UpdateGroupBranch",
+    "task::ShipGroup",
+    "task::OpenGroupPullRequest",
+];
+
+#[derive(Default)]
+struct FakeRecords(Mutex<BTreeMap<String, GroupRecord>>);
+
+impl FakeRecords {
+    fn get(&self, group: &str) -> GroupRecord {
+        self.0.lock().get(group).cloned().unwrap_or_default()
+    }
+
+    fn put(&self, group: &str, record: GroupRecord) {
+        self.0.lock().insert(group.to_string(), record);
+    }
+}
+
+struct Records(Arc<FakeRecords>);
+
+impl GroupRecords for Records {
+    fn read(&self, group: String) -> BoxFuture<'static, Result<GroupRecord>> {
+        let record = self.0.get(&group);
+        async move { Ok(record) }.boxed()
+    }
+
+    fn apply(
+        &self,
+        group: String,
+        mut transition: GroupTransition,
+    ) -> BoxFuture<'static, Result<Transition>> {
+        let records = self.0.clone();
+        async move {
+            let mut all = records.0.lock();
+            let record = all.get(&group).cloned().unwrap_or_default();
+            let decided = transition(&record);
+            if let Ok(next) = &decided {
+                all.insert(group, next.clone());
+            }
+            Ok(decided)
+        }
+        .boxed()
+    }
+}
+
+#[derive(Default)]
+struct FakeRemote {
+    taken: BTreeSet<String>,
+    asked: Mutex<Vec<String>>,
+}
+
+impl RemoteBranches for Arc<FakeRemote> {
+    fn exists(
+        &self,
+        _: Option<std::path::PathBuf>,
+        name: String,
+    ) -> BoxFuture<'static, Result<bool>> {
+        self.asked.lock().push(name.clone());
+        let taken = self.taken.contains(&name);
+        async move { Ok(taken) }.boxed()
+    }
+}
+
+struct Starter(Mutex<Vec<String>>);
+
+impl FinishStarter for Arc<Starter> {
+    fn start(&self, group: String) -> BoxFuture<'static, Result<bool>> {
+        self.0.lock().push(group);
+        async { Ok(true) }.boxed()
+    }
+}
+
+struct Fakes {
+    records: Arc<FakeRecords>,
+    remote: Arc<FakeRemote>,
+}
+
+fn install(cx: &mut VisualTestContext, taken: &[&str]) -> Fakes {
+    let records = Arc::new(FakeRecords::default());
+    let remote = Arc::new(FakeRemote {
+        taken: taken.iter().map(|name| name.to_string()).collect(),
+        asked: Mutex::new(Vec::new()),
+    });
+    cx.update(|_, cx| {
+        install_seams(
+            GroupBranchSeams {
+                records: Some(Arc::new(Records(records.clone()))),
+                remote: Some(Arc::new(remote.clone())),
+                starter: None,
+            },
+            cx,
+        )
+    });
+    Fakes { records, remote }
+}
+
+fn set_branches(cx: &mut VisualTestContext, on: bool) {
+    cx.update(|_, cx| {
+        if TaskGroupsSettings::try_get(cx).is_none() {
+            TaskGroupsSettings::register(cx);
+        }
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.task_groups.get_or_insert_default().branches = Some(on);
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn hidden(cx: &mut VisualTestContext) -> Vec<bool> {
+    cx.update(|_, cx| {
+        let filter = CommandPaletteFilter::try_global(cx).unwrap();
+        NAMES
+            .iter()
+            .map(|name| filter.is_hidden(&*cx.build_action(name, None).unwrap()))
+            .collect()
+    })
+}
+
+fn last_toast(cx: &mut VisualTestContext) -> String {
+    cx.update(|_, cx| cx.global::<LastWorkToast>().0.clone())
+}
+
+fn toml_of(file: &TaskFile) -> String {
+    serialize_task(file).unwrap()
+}
+
+fn leaf_file(id: &str, status: Status, branch: Option<&str>) -> String {
+    let mut file = TaskFile::new(id, Kind::PrShip);
+    file.id = id.to_string();
+    file.todos = default_todos(Kind::PrShip);
+    file.status = status;
+    file.branch = branch.map(str::to_string);
+    toml_of(&file)
+}
+
+fn table(name: &str) -> GroupBranch {
+    GroupBranch {
+        name: name.to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Extra::new(),
+    }
+}
+
+/// Rewrites `phase` (`g2`) so it owns a branch, and waits until the store has seen it.
+async fn own_phase(harness: &Harness, cx: &mut VisualTestContext) {
+    let mut file = TaskFile::new("Phase", Kind::PrShip);
+    file.id = "g2".to_string();
+    file.group_branch = Some(Box::new(table("topic/phase")));
+    write(
+        &layout::task_file(&harness.task_dir(&["phase"])),
+        &toml_of(&file),
+    );
+    wait_until(cx, "phase to own a branch", |cx| {
+        harness.file(cx, &["phase"]).group_branch.is_some()
+    })
+    .await;
+}
+
+/// Rewrites a child of `phase` as `text` and waits until `done` holds of its file.
+async fn rewrite(
+    harness: &Harness,
+    cx: &mut VisualTestContext,
+    child: &str,
+    text: String,
+    done: impl Fn(&TaskFile) -> bool,
+) {
+    write(
+        &layout::task_file(&harness.task_dir(&["phase", child])),
+        &text,
+    );
+    wait_until(cx, "the rewritten child", |cx| {
+        done(&harness.file(cx, &["phase", child]))
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn the_four_actions_are_hidden_and_refuse_while_the_setting_is_off(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    install(cx, &[]);
+    set_branches(cx, false);
+    assert_eq!(action_types().len(), NAMES.len());
+    assert!(hidden(cx).iter().all(|hidden| *hidden), "hidden while off");
+    for name in NAMES {
+        harness.clear_toasts(cx);
+        dispatch(cx, name);
+        assert!(harness.has_toast(cx), "{name} showed no toast");
+        assert_eq!(last_toast(cx), OFF);
+        assert!(harness.picker(cx).is_none(), "{name} opened a picker");
+    }
+    set_branches(cx, true);
+    assert!(hidden(cx).iter().all(|hidden| !*hidden), "shown while on");
+    set_branches(cx, false);
+    assert!(hidden(cx).iter().all(|hidden| *hidden), "hidden again");
+}
+
+#[gpui::test]
+async fn own_branch_writes_the_table(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let fakes = install(cx, &[]);
+    set_branches(cx, true);
+    harness
+        .run_and_wait(
+            cx,
+            "task::OwnBranch",
+            &[
+                Input::Pick("phase"),
+                Input::Text("topic/phase"),
+                Input::Pick("pull-request"),
+            ],
+        )
+        .await;
+    let file = harness.file(cx, &["phase"]);
+    let table = file.group_branch.expect("the table was written");
+    assert_eq!(table.name, "topic/phase");
+    assert_eq!(table.landing, Some(LandingMode::PullRequest));
+    assert_eq!(*fakes.remote.asked.lock(), ["topic/phase"]);
+    assert_eq!(file.history.last().unwrap().event, "group branch set");
+}
+
+#[gpui::test]
+async fn own_branch_refuses_a_leaf(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let fakes = install(cx, &[]);
+    set_branches(cx, true);
+    let before = harness.writes(cx);
+    harness
+        .run(cx, "task::OwnBranch", &[Input::Pick("backfill")])
+        .await;
+    assert!(last_toast(cx).contains("leaf"), "{}", last_toast(cx));
+    assert!(harness.prompt(cx).is_none(), "no question was asked");
+    assert!(fakes.remote.asked.lock().is_empty());
+    assert_eq!(harness.writes(cx), before);
+}
+
+#[gpui::test]
+async fn own_branch_refuses_a_nested_group(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    install(cx, &[]);
+    set_branches(cx, true);
+    let inner = harness.task_dir(&["phase", "inner"]);
+    let mut group = TaskFile::new("Inner", Kind::PrShip);
+    group.id = "g4".to_string();
+    write(&layout::task_file(&inner), &toml_of(&group));
+    write(
+        &layout::task_file(&layout::child_dir(&inner, "deep")),
+        &leaf_toml("l5", "Deep", Kind::PrShip),
+    );
+    wait_until(cx, "the nested group", |cx| {
+        harness.tree(cx).task_by_id("l5").is_some()
+    })
+    .await;
+    let before = harness.writes(cx);
+    harness
+        .run(cx, "task::OwnBranch", &[Input::Pick("phase")])
+        .await;
+    assert!(last_toast(cx).contains("do not nest"), "{}", last_toast(cx));
+    assert!(harness.prompt(cx).is_none());
+    assert_eq!(harness.writes(cx), before);
+}
+
+#[gpui::test]
+async fn own_branch_refuses_a_group_with_a_started_child(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    install(cx, &[]);
+    set_branches(cx, true);
+    rewrite(
+        &harness,
+        cx,
+        "beta",
+        leaf_file("l3", Status::Open, Some("beta-work")),
+        |file| file.branch.is_some(),
+    )
+    .await;
+    let before = harness.writes(cx);
+    harness
+        .run(cx, "task::OwnBranch", &[Input::Pick("phase")])
+        .await;
+    let toast = last_toast(cx);
+    assert!(toast.contains("beta is started"), "{toast}");
+    assert!(harness.prompt(cx).is_none());
+    assert_eq!(harness.writes(cx), before);
+}
+
+#[gpui::test]
+async fn own_branch_refuses_a_name_the_remote_has(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let fakes = install(cx, &["topic/phase"]);
+    set_branches(cx, true);
+    let before = harness.writes(cx);
+    harness
+        .run(
+            cx,
+            "task::OwnBranch",
+            &[
+                Input::Pick("phase"),
+                Input::Text("topic/phase"),
+                Input::Pick("direct"),
+            ],
+        )
+        .await;
+    assert_eq!(last_toast(cx), "branch name topic/phase is taken");
+    assert_eq!(*fakes.remote.asked.lock(), ["topic/phase"]);
+    assert!(harness.file(cx, &["phase"]).group_branch.is_none());
+    assert_eq!(harness.writes(cx), before);
+}
+
+#[gpui::test]
+async fn update_group_branch_sets_the_request(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let fakes = install(cx, &[]);
+    set_branches(cx, true);
+    own_phase(&harness, cx).await;
+    harness
+        .run(cx, "task::UpdateGroupBranch", &[Input::Pick("phase")])
+        .await;
+    assert!(fakes.records.get("g2").update.is_some());
+}
+
+#[gpui::test]
+async fn ship_group_refuses_naming_the_open_child_then_sets_the_request(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let fakes = install(cx, &[]);
+    set_branches(cx, true);
+    own_phase(&harness, cx).await;
+    rewrite(
+        &harness,
+        cx,
+        "beta",
+        leaf_file("l3", Status::Done, None),
+        |file| file.status == Status::Done,
+    )
+    .await;
+
+    harness
+        .run(cx, "task::ShipGroup", &[Input::Pick("phase")])
+        .await;
+    assert_eq!(last_toast(cx), "alpha is open");
+    assert!(!fakes.records.get("g2").finish_requested);
+
+    rewrite(
+        &harness,
+        cx,
+        "alpha",
+        leaf_file("l2", Status::Cancelled, None),
+        |file| file.status == Status::Cancelled,
+    )
+    .await;
+    harness
+        .run(cx, "task::ShipGroup", &[Input::Pick("phase")])
+        .await;
+    assert_eq!(
+        last_toast(cx),
+        "finish requested; the next free lane takes it"
+    );
+    assert!(fakes.records.get("g2").finish_requested);
+}
+
+#[gpui::test]
+async fn ship_group_starts_the_finish_through_an_installed_starter(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let fakes = install(cx, &[]);
+    let starter = Arc::new(Starter(Mutex::new(Vec::new())));
+    cx.update(|_, cx| {
+        install_seams(
+            GroupBranchSeams {
+                records: Some(Arc::new(Records(fakes.records.clone()))),
+                remote: None,
+                starter: Some(Arc::new(starter.clone())),
+            },
+            cx,
+        )
+    });
+    set_branches(cx, true);
+    own_phase(&harness, cx).await;
+    for (child, id) in [("alpha", "l2"), ("beta", "l3")] {
+        rewrite(
+            &harness,
+            cx,
+            child,
+            leaf_file(id, Status::Done, None),
+            |file| file.status == Status::Done,
+        )
+        .await;
+    }
+    harness
+        .run(cx, "task::ShipGroup", &[Input::Pick("phase")])
+        .await;
+    assert_eq!(last_toast(cx), "finish started");
+    assert_eq!(*starter.0.lock(), ["g2"]);
+    assert!(fakes.records.get("g2").finish_requested);
+}
+
+fn failed(reason: &str) -> Phase {
+    Phase::Failed {
+        reason: reason.to_string(),
+        fix: None,
+    }
+}
+
+#[gpui::test]
+async fn ship_group_retakes_a_failed_finish_and_sets_the_request(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let fakes = install(cx, &[]);
+    set_branches(cx, true);
+    own_phase(&harness, cx).await;
+    for (child, id) in [("alpha", "l2"), ("beta", "l3")] {
+        rewrite(
+            &harness,
+            cx,
+            child,
+            leaf_file(id, Status::Done, None),
+            |file| file.status == Status::Done,
+        )
+        .await;
+    }
+    fakes.records.put(
+        "g2",
+        GroupRecord {
+            finish: failed("landing failed"),
+            ..GroupRecord::default()
+        },
+    );
+    harness
+        .run(cx, "task::ShipGroup", &[Input::Pick("phase")])
+        .await;
+    let record = fakes.records.get("g2");
+    assert_eq!(*record.phase(GroupJob::Finish), Phase::NotRun);
+    assert!(record.finish_requested);
+    let toast = last_toast(cx);
+    assert!(
+        toast.starts_with("retaking the failed finish of phase"),
+        "{toast}"
+    );
+}
+
+#[gpui::test]
+async fn ship_group_retakes_only_a_failed_design(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let fakes = install(cx, &[]);
+    set_branches(cx, true);
+    own_phase(&harness, cx).await;
+    fakes.records.put(
+        "g2",
+        GroupRecord {
+            design: failed("no children"),
+            ..GroupRecord::default()
+        },
+    );
+    harness
+        .run(cx, "task::ShipGroup", &[Input::Pick("phase")])
+        .await;
+    let record = fakes.records.get("g2");
+    assert_eq!(*record.phase(GroupJob::Design), Phase::NotRun);
+    assert!(!record.finish_requested);
+    assert_eq!(last_toast(cx), "retaking the failed design of phase");
+}
+
+#[gpui::test]
+async fn open_group_pull_request_without_one_says_the_phase(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    install(cx, &[]);
+    set_branches(cx, true);
+    own_phase(&harness, cx).await;
+    harness
+        .run(cx, "task::OpenGroupPullRequest", &[Input::Pick("phase")])
+        .await;
+    assert_eq!(
+        last_toast(cx),
+        "no pull request yet: phase is not designed yet"
+    );
+}

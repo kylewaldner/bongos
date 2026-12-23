@@ -81,6 +81,19 @@ pub mod task {
             OpenWorktree,
             /// Picks a task whose result is a PR and opens it in the browser.
             OpenPr,
+            /// Makes the group at point own one branch for its children: asks for the branch name
+            /// and how it lands. Hidden while `task_groups.branches` is off.
+            OwnBranch,
+            /// Asks for the branch of the group at point to be brought up to date with its base.
+            /// Hidden while `task_groups.branches` is off.
+            UpdateGroupBranch,
+            /// Asks for the finish run of the group at point once every child is done, landed or
+            /// cancelled; retakes a failed design or finish. Hidden while `task_groups.branches`
+            /// is off.
+            ShipGroup,
+            /// Opens the pull request of the group at point, or says why it has none. Hidden while
+            /// `task_groups.branches` is off.
+            OpenGroupPullRequest,
             /// Picks a task and copies the path of its worktree, or of its directory when it has
             /// no worktree.
             CopyPath,
