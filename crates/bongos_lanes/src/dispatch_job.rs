@@ -1243,6 +1243,7 @@ impl Dispatcher {
                 branch,
                 work,
                 succeeded: status == RunStatus::Succeeded,
+                guard: branch_sync::SnapshotGuard::default(),
             },
         })
     }

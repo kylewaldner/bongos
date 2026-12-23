@@ -771,6 +771,39 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             .map_err(|error| anyhow!("{error}"))?;
         if let Some(token) = loaded.hosted.tokens.project.as_deref() {
             checkouts::configure_checkout(&repo.location().repository, token, &headless).await?;
+            // The documents view of this job's runs is fetched from the project repository with
+            // the project token; it is read only while `workflows.project_writes` is on.
+            let url = repo
+                .git()
+                .run(
+                    &repo.location().repository,
+                    &["remote", "get-url", "origin"],
+                )
+                .await
+                .ok();
+            if let Some(url) = url
+                .map(|url| url.trim().to_string())
+                .filter(|url| !url.is_empty())
+            {
+                let documents = bongos_hosted::documents_view::ProjectDocuments::new(
+                    paths::state_dir(),
+                    &url,
+                    token,
+                    &headless,
+                    &clones,
+                )
+                .map_err(|error| anyhow!("{error}"))?;
+                cx.update(|cx| {
+                    bongos_workflow::project_writes::set_documents_source(
+                        Arc::new(
+                            bongos_workflow::documents_source::HostedDocumentsSource::new(
+                                documents,
+                            ),
+                        ),
+                        cx,
+                    )
+                });
+            }
         }
         Ok(json!({
             "message": format!("prepared: {} code repositories", clones.len())
@@ -1174,6 +1207,7 @@ impl GiveBackSeams for HostGiveBack {
             branch: push.branch.clone(),
             work: push.work.clone(),
             succeeded: false,
+            guard: bongos_work_engine::branch_sync::SnapshotGuard::default(),
         };
         // A last snapshot that fails is a failed push: the claim is not released after it.
         smol::block_on(bongos_work_engine::branch_sync::give_back_strict(
