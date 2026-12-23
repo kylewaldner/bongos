@@ -23,6 +23,7 @@ fn pending(kind: &str) -> PendingRow {
         note: Some("seen twice".to_string()),
         queue: None,
         error: Some("no fix queue is available".to_string()),
+        item: None,
     }
 }
 

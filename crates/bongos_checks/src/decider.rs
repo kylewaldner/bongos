@@ -365,6 +365,8 @@ impl ChecksEngine {
             })
             .ok();
         });
+        // A writer taken anew: the flaky filings it owes are tried again.
+        self.start_flaky(&project, &writer, cx);
         let retention = self.start_retention(&writer, repo.location().files.clone(), cx);
         self.decider.projects.insert(
             project,

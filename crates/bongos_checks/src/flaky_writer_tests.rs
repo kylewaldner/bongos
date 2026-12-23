@@ -648,4 +648,20 @@ fn a_moved_master_is_told_apart_from_other_refusals() {
             commit: "abc".to_string(),
         }
     );
+    assert_eq!(
+        land_outcome(LandingResult::NoVerdict {
+            reason: "sent as pull request #7".to_string(),
+        }),
+        LandOutcome::Sent {
+            reason: "sent as pull request #7".to_string(),
+        }
+    );
+    assert_eq!(
+        land_outcome(LandingResult::NoVerdict {
+            reason: "the landing engine is busy".to_string(),
+        }),
+        LandOutcome::Refused {
+            reason: "the landing engine is busy".to_string(),
+        }
+    );
 }

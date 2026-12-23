@@ -1,0 +1,654 @@
+//! The filing of flaky tests: after a classification's outcome is written, each test it cleared
+//! (known, known and not rerun, or a first-time flake) and each registered test past the rate
+//! threshold is filed as a sighting in the registry's fix queue ([`FlakyQueue::file`], which folds
+//! it into the open item of the test's signature, or reopens a done one first). The threshold's
+//! sighting carries the note [`TOO_OFTEN`]. A first-time flake then gets its registry entry naming
+//! the item the queue answered: item first, entry second, so an entry always names an item. Two
+//! lanes on one new test get the same item from the fold and land the same entry once (the second
+//! finds it at master). A registered test whose entry names a closed or missing item is relinked
+//! to the item its sighting made. Regressions, unclassified tests and first-time flakes past the
+//! cap file nothing.
+//!
+//! What a test owes is written as a pending row (`checks.flaky.pending`, by signature) before any
+//! call and deleted once the work is done. A failed call (no fix queue, a refused landing) or a
+//! crash leaves it; once the sighting was filed the row holds its item, so a retry files nothing
+//! twice. A crash between the item and the entry leaves the row without its item: the retry files
+//! the sighting again, the fold answers the same item, and the entry lands then. Pending rows are
+//! retried at engine start, after each check run and whenever the fix queue changes; an add whose
+//! entry master already has is deleted unfiled. Nothing here changes a check's result: that is
+//! decided by the outcome alone.
+//!
+//! Each project's registry changes land through one [`RegistryWriter`], whose proof seam
+//! ([`StateProof`]) writes the change's proof row, naming the evidence record that holds the
+//! outcome, before each landing. Proof rows whose change master holds are pruned after each
+//! landing and at engine start.
+//!
+//! Nothing runs unless `task_checks.flaky_registry` is on.
+
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
+use std::sync::Arc;
+
+use bongos_checks_model::decl::Severity;
+use bongos_checks_model::evidence::{EvidenceRecord, StartedBy};
+use bongos_checks_model::flaky::{self, Entry, FlakyOutcome, Registry, TestVerdict};
+use bongos_project_repo::{StateHandle, StateWriter};
+use gpui::{App, AsyncApp, Context};
+
+use crate::engine::ChecksEngine;
+use crate::flaky_guard::{proof_row, prune_proofs};
+use crate::flaky_repo::ProjectRegistryRepo;
+use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, Sighting};
+use crate::flaky_state::{
+    PendingRow, delete_pending, proof_key, put_pending, put_proof, scan_pending,
+};
+use crate::flaky_writer::{Applied, RegistryChange, RegistryProof, RegistryRepo, RegistryWriter};
+use crate::run::Now;
+use crate::settings::TaskChecksSettings;
+
+/// The note of a sighting of a registered test past the rate threshold.
+pub const TOO_OFTEN: &str = "flaking too often to hide";
+/// The pending kind of a registered test's sighting.
+pub const SIGHTING: &str = "sighting";
+/// The pending kind of a first-time flake: its sighting, then its entry.
+pub const ADD: &str = "add";
+
+/// One written outcome to file.
+pub(crate) struct Filing<'a> {
+    /// The project id; the registry writer reaches master through it.
+    pub project: &'a str,
+    pub state: &'a Arc<StateWriter>,
+    /// The registry of the run's pin, which the outcome was classified against.
+    pub registry: &'a Registry,
+    /// The failed record the outcome is written on.
+    pub record: &'a EvidenceRecord,
+    pub outcome: &'a FlakyOutcome,
+}
+
+/// The run a record was started by, when a workflow run started it.
+fn run_of(started_by: &StartedBy) -> Option<String> {
+    match started_by {
+        StartedBy::Run { run_id, .. } => Some(run_id.clone()),
+        _ => None,
+    }
+}
+
+/// What `outcome` owes the fix queue and the registry, by signature: a sighting for each known
+/// test and each registered test past the rate threshold (not accepted while registered), an add
+/// for each first-time flake. Nothing for any other verdict.
+pub(crate) fn owed(
+    registry: &Registry,
+    record: &EvidenceRecord,
+    outcome: &FlakyOutcome,
+) -> Vec<(String, PendingRow)> {
+    outcome
+        .tests
+        .iter()
+        .filter_map(|test| {
+            let entry = registry.lookup(&test.check, &test.key);
+            let (kind, note) = match (&test.verdict, entry) {
+                (TestVerdict::Known { .. } | TestVerdict::KnownNotRerun, Some(_)) => {
+                    (SIGHTING, None)
+                }
+                // A registered test is not accepted only past the rate threshold.
+                (TestVerdict::NotAccepted { .. }, Some(_)) => (SIGHTING, Some(TOO_OFTEN)),
+                (TestVerdict::FirstTime { .. }, None) => (ADD, None),
+                _ => return None,
+            };
+            let row = PendingRow {
+                kind: kind.to_string(),
+                check: test.check.clone(),
+                key: test.key.clone(),
+                group: entry.and_then(|entry| entry.group.clone()),
+                task: record.task_id.clone(),
+                run: run_of(&record.started_by),
+                evidence: record.id.clone(),
+                first_time: kind == ADD,
+                note: note.map(str::to_string),
+                queue: Some(registry.queue.clone()),
+                error: None,
+                item: None,
+            };
+            Some((flaky::signature(&test.check, &test.key), row))
+        })
+        .collect()
+}
+
+fn sighting(signature: &str, row: &PendingRow) -> Sighting {
+    Sighting {
+        check: row.check.clone(),
+        key: row.key.clone(),
+        group: row.group.clone(),
+        signature: signature.to_string(),
+        task: row.task.clone(),
+        run: row.run.clone(),
+        evidence: row.evidence.clone(),
+        first_time: row.first_time,
+        note: row.note.clone(),
+    }
+}
+
+/// The engine's proof seam: before each landing of a registry change it writes the change's proof
+/// row, with the record ids the filing named for it, into the filing's state store.
+pub(crate) struct StateProof {
+    now: Now,
+    /// By proof key: the state, the record ids, and how many applies owe it.
+    owed: RefCell<BTreeMap<String, (Arc<StateWriter>, Vec<String>, usize)>>,
+}
+
+impl StateProof {
+    pub(crate) fn new(now: Now) -> Self {
+        Self {
+            now,
+            owed: RefCell::default(),
+        }
+    }
+
+    fn key(change: &RegistryChange) -> String {
+        let (signature, kind, _) = proof_row(change, Vec::new(), "");
+        proof_key(&signature, kind)
+    }
+
+    /// Names the records `change` rests on, until [`Self::settle`].
+    fn owe(&self, change: &RegistryChange, state: Arc<StateWriter>, record_ids: Vec<String>) {
+        let mut owed = self.owed.borrow_mut();
+        let entry = owed
+            .entry(Self::key(change))
+            .or_insert_with(|| (state.clone(), Vec::new(), 0));
+        entry.0 = state;
+        entry.1 = record_ids;
+        entry.2 += 1;
+    }
+
+    fn settle(&self, change: &RegistryChange) {
+        let key = Self::key(change);
+        let mut owed = self.owed.borrow_mut();
+        if let Some(entry) = owed.get_mut(&key) {
+            entry.2 = entry.2.saturating_sub(1);
+            if entry.2 == 0 {
+                owed.remove(&key);
+            }
+        }
+    }
+}
+
+impl RegistryProof for StateProof {
+    fn put_proof(&self, change: &RegistryChange, _cx: &mut App) -> Result<(), String> {
+        let (state, record_ids) = self
+            .owed
+            .borrow()
+            .get(&Self::key(change))
+            .map(|(state, ids, _)| (state.clone(), ids.clone()))
+            .ok_or_else(|| format!("no evidence is known to {}", change.subject()))?;
+        let (signature, kind, row) = proof_row(change, record_ids, (self.now)());
+        state
+            .transact(|tx| put_proof(tx, &signature, kind, &row))
+            .map_err(|error| format!("writing the proof to {}: {error:#}", change.subject()))
+    }
+}
+
+/// Files the outcomes of one engine and retries what they still owe.
+pub(crate) struct Filer {
+    repo: Rc<dyn RegistryRepo>,
+    land_retries: u32,
+    now: Now,
+    /// The writer of each project and its proof seam.
+    writers: RefCell<BTreeMap<String, (Rc<RegistryWriter>, Rc<StateProof>)>>,
+    /// The `(project, signature)` pairs whose work runs now; a retry leaves them alone.
+    in_flight: RefCell<BTreeMap<(String, String), usize>>,
+    /// The projects whose pending rows are being retried.
+    retrying: RefCell<BTreeSet<String>>,
+}
+
+impl Filer {
+    pub(crate) fn new(repo: Rc<dyn RegistryRepo>, land_retries: u32, now: Now) -> Self {
+        Self {
+            repo,
+            land_retries,
+            now,
+            writers: RefCell::default(),
+            in_flight: RefCell::default(),
+            retrying: RefCell::default(),
+        }
+    }
+
+    fn writer_of(&self, project: &str) -> (Rc<RegistryWriter>, Rc<StateProof>) {
+        self.writers
+            .borrow_mut()
+            .entry(project.to_string())
+            .or_insert_with(|| {
+                let proof = Rc::new(StateProof::new(self.now.clone()));
+                let writer = RegistryWriter::new(self.repo.clone(), self.land_retries)
+                    .with_proof(proof.clone());
+                (Rc::new(writer), proof)
+            })
+            .clone()
+    }
+
+    fn enter(&self, project: &str, signature: &str) {
+        *self
+            .in_flight
+            .borrow_mut()
+            .entry((project.to_string(), signature.to_string()))
+            .or_default() += 1;
+    }
+
+    fn leave(&self, project: &str, signature: &str) {
+        let key = (project.to_string(), signature.to_string());
+        let mut in_flight = self.in_flight.borrow_mut();
+        if let Some(count) = in_flight.get_mut(&key) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                in_flight.remove(&key);
+            }
+        }
+    }
+
+    fn is_in_flight(&self, project: &str, signature: &str) -> bool {
+        self.in_flight
+            .borrow()
+            .contains_key(&(project.to_string(), signature.to_string()))
+    }
+
+    /// Writes the pending rows `filing` owes, before any call, and marks them in flight; the rows
+    /// to hand to [`Self::work_owed`].
+    pub(crate) fn owe(&self, filing: &Filing<'_>) -> Vec<(String, PendingRow)> {
+        let rows = owed(filing.registry, filing.record, filing.outcome);
+        if rows.is_empty() {
+            return rows;
+        }
+        let written = filing.state.transact(|tx| {
+            for (signature, row) in &rows {
+                put_pending(tx, signature, row)?;
+            }
+            Ok(())
+        });
+        if let Err(error) = written {
+            log::error!(
+                "checks: writing the flaky filings of {}: {error:#}",
+                filing.record.id
+            );
+        }
+        for (signature, _) in &rows {
+            self.enter(filing.project, signature);
+        }
+        rows
+    }
+
+    /// Does the work of `rows`, which [`Self::owe`] gave, one at a time; each signature's result.
+    pub(crate) async fn work_owed(
+        &self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        rows: Vec<(String, PendingRow)>,
+        queue: &dyn FlakyQueue,
+        cx: &mut AsyncApp,
+    ) -> Vec<(String, Result<(), String>)> {
+        let mut results = Vec::with_capacity(rows.len());
+        for (signature, row) in rows {
+            let result = self
+                .settle(project, state, &signature, row, queue, cx)
+                .await;
+            self.leave(project, &signature);
+            results.push((signature, result));
+        }
+        results
+    }
+
+    /// Files `filing` (see the module docs) and waits for its work; each signature's result.
+    #[cfg(test)]
+    pub(crate) async fn file(
+        &self,
+        filing: Filing<'_>,
+        queue: &dyn FlakyQueue,
+        cx: &mut AsyncApp,
+    ) -> Vec<(String, Result<(), String>)> {
+        let rows = self.owe(&filing);
+        self.work_owed(filing.project, filing.state, rows, queue, cx)
+            .await
+    }
+
+    /// Retries the pending rows of `project` whose work does not run now. An add whose entry
+    /// master already has is deleted unfiled. A retry that runs already makes this one nothing.
+    pub(crate) async fn retry_pending(
+        &self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        queue: &dyn FlakyQueue,
+        cx: &mut AsyncApp,
+    ) {
+        if !self.retrying.borrow_mut().insert(project.to_string()) {
+            return;
+        }
+        let rows = match state.read(scan_pending) {
+            Ok(rows) => rows,
+            Err(error) => {
+                log::error!("checks: reading the pending flaky filings: {error:#}");
+                Vec::new()
+            }
+        };
+        let rows: Vec<(String, PendingRow)> = rows
+            .into_iter()
+            .filter(|(signature, row)| {
+                (row.kind == SIGHTING || row.kind == ADD) && !self.is_in_flight(project, signature)
+            })
+            .collect();
+        let master = if rows.iter().any(|(_, row)| row.kind == ADD) {
+            self.master(project, cx).await.ok().flatten()
+        } else {
+            None
+        };
+        for (signature, row) in rows {
+            if self.is_in_flight(project, &signature) {
+                continue;
+            }
+            let present = master
+                .as_ref()
+                .is_some_and(|master| master.lookup(&row.check, &row.key).is_some());
+            if row.kind == ADD && present {
+                if let Err(error) = state.transact(|tx| delete_pending(tx, &signature)) {
+                    log::warn!("checks: deleting the pending flaky filing {signature}: {error:#}");
+                }
+                continue;
+            }
+            self.enter(project, &signature);
+            if let Err(error) = self
+                .settle(project, state, &signature, row, queue, cx)
+                .await
+            {
+                log::info!("checks: the flaky filing of {signature} is still pending: {error}");
+            }
+            self.leave(project, &signature);
+        }
+        self.retrying.borrow_mut().remove(project);
+    }
+
+    /// What the engine does when it takes the state of `project`: prunes the proofs master
+    /// holds, then retries the pending rows.
+    pub(crate) async fn start(
+        &self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        queue: &dyn FlakyQueue,
+        cx: &mut AsyncApp,
+    ) {
+        self.prune(project, state, cx).await;
+        self.retry_pending(project, state, queue, cx).await;
+    }
+
+    /// Does `row`'s work; deletes its pending row when done, and writes it with the error when
+    /// not.
+    async fn settle(
+        &self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        signature: &str,
+        mut row: PendingRow,
+        queue: &dyn FlakyQueue,
+        cx: &mut AsyncApp,
+    ) -> Result<(), String> {
+        let result = self
+            .work(project, state, signature, &mut row, queue, cx)
+            .await;
+        let written = match &result {
+            Ok(()) => state.transact(|tx| delete_pending(tx, signature)),
+            Err(error) => {
+                row.error = Some(error.clone());
+                state.transact(|tx| put_pending(tx, signature, &row))
+            }
+        };
+        if let Err(error) = written {
+            log::error!("checks: writing the pending flaky filing {signature}: {error:#}");
+        }
+        result
+    }
+
+    async fn work(
+        &self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        signature: &str,
+        row: &mut PendingRow,
+        queue: &dyn FlakyQueue,
+        cx: &mut AsyncApp,
+    ) -> Result<(), String> {
+        let queue_name = row
+            .queue
+            .clone()
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| "the filing names no fix queue".to_string())?;
+        let item = match row.item.clone() {
+            Some(item) => item,
+            None => {
+                let filed = queue.file(&queue_name, &sighting(signature, row)).await?;
+                row.item = Some(filed.id.clone());
+                // The sighting is filed: a retry after a failure below files it no more.
+                if let Err(error) = state.transact(|tx| put_pending(tx, signature, row)) {
+                    log::warn!("checks: writing the pending flaky filing {signature}: {error:#}");
+                }
+                filed.id
+            }
+        };
+        let Some(master) = self.master(project, cx).await? else {
+            // A person took the registry away: there is no entry to make.
+            return Ok(());
+        };
+        let entry = master.lookup(&row.check, &row.key);
+        let change = if row.kind == ADD {
+            if entry.is_some() {
+                return Ok(());
+            }
+            RegistryChange::Add(Entry {
+                check: row.check.clone(),
+                key: row.key.clone(),
+                group: row.group.clone(),
+                first_seen: Some((self.now)()),
+                evidence: vec![row.evidence.clone()],
+                item: Some(item),
+                line: 0,
+            })
+        } else {
+            let Some(entry) = entry else {
+                // Removed since the run: the next flake is a first-time one.
+                return Ok(());
+            };
+            if entry.item.as_deref() == Some(item.as_str()) {
+                return Ok(());
+            }
+            if let Some(old) = &entry.item {
+                let old = queue.item(&queue_name, old).await?;
+                if !matches!(old.state, FlakyItemState::Closed | FlakyItemState::Missing) {
+                    return Ok(());
+                }
+            }
+            RegistryChange::Relink {
+                check: row.check.clone(),
+                key: row.key.clone(),
+                item,
+            }
+        };
+        self.apply(project, state, change, vec![row.evidence.clone()], cx)
+            .await
+    }
+
+    /// Master's registry of `project`; `None` when it has none.
+    async fn master(&self, project: &str, cx: &mut AsyncApp) -> Result<Option<Registry>, String> {
+        let text = cx
+            .update(|cx| self.repo.master_registry(project, cx))
+            .await?;
+        let Some(text) = text else {
+            return Ok(None);
+        };
+        let (registry, findings) = flaky::parse(&text);
+        if let Some(finding) = findings
+            .iter()
+            .find(|finding| finding.severity == Severity::Error)
+        {
+            return Err(format!(
+                "flaky.toml at master is invalid: line {}: {}",
+                finding.line.unwrap_or(1),
+                finding.message
+            ));
+        }
+        Ok(Some(registry))
+    }
+
+    /// Lands `change`, whose proof is `record_ids`, through the project's writer, then prunes the
+    /// proofs master holds.
+    async fn apply(
+        &self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        change: RegistryChange,
+        record_ids: Vec<String>,
+        cx: &mut AsyncApp,
+    ) -> Result<(), String> {
+        let (writer, proof) = self.writer_of(project);
+        proof.owe(&change, state.clone(), record_ids);
+        let applied = cx
+            .update(|cx| writer.apply(project, change.clone(), cx))
+            .await;
+        proof.settle(&change);
+        match &applied {
+            Ok(Applied::Landed { commit, .. }) => {
+                log::info!("checks: {} landed as {commit}", change.subject());
+            }
+            Ok(Applied::Sent { reason, .. }) => {
+                log::info!("checks: {}: {reason}", change.subject());
+            }
+            Ok(Applied::Unchanged) | Err(_) => {}
+        }
+        if applied.is_ok() {
+            self.prune(project, state, cx).await;
+        }
+        applied.map(|_| ())
+    }
+
+    /// Deletes the proof rows whose change master holds.
+    pub(crate) async fn prune(&self, project: &str, state: &Arc<StateWriter>, cx: &mut AsyncApp) {
+        match self.master(project, cx).await {
+            Ok(Some(master)) => {
+                if let Err(error) = state.transact(|tx| prune_proofs(tx, &master)) {
+                    log::warn!("checks: pruning the flaky proofs: {error:#}");
+                }
+            }
+            Ok(None) => {}
+            Err(error) => log::warn!("checks: pruning the flaky proofs: {error}"),
+        }
+    }
+}
+
+/// Whether `task_checks.flaky_registry` is on.
+fn flaky_on(cx: &App) -> bool {
+    use ::settings::Settings as _;
+    TaskChecksSettings::try_get(cx).is_some_and(|settings| settings.flaky_registry)
+}
+
+impl ChecksEngine {
+    /// The engine's filer, made at its first use.
+    pub(crate) fn flaky_filer(&mut self, cx: &App) -> Rc<Filer> {
+        use ::settings::Settings as _;
+        if let Some(filer) = &self.flaky_filer {
+            return filer.clone();
+        }
+        let retries =
+            TaskChecksSettings::try_get(cx).map_or(3, |settings| settings.flaky_land_retries);
+        let repo = Rc::new(ProjectRegistryRepo::new(self.source.clone()));
+        let filer = Rc::new(Filer::new(repo, retries, self.now.clone()));
+        self.flaky_filer = Some(filer.clone());
+        filer
+    }
+
+    /// Files the written `outcome` of `record`, classified against `registry` in `project`: its
+    /// pending rows are written now, and the work runs on its own, so the run goes on at once.
+    pub(crate) fn file_flaky(
+        &mut self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        registry: &Registry,
+        record: &EvidenceRecord,
+        outcome: &FlakyOutcome,
+        cx: &mut Context<Self>,
+    ) {
+        let filer = self.flaky_filer(cx);
+        let rows = filer.owe(&Filing {
+            project,
+            state,
+            registry,
+            record,
+            outcome,
+        });
+        if rows.is_empty() {
+            return;
+        }
+        let queue = FlakyQueueRegistry::get(cx);
+        let project = project.to_string();
+        let state = state.clone();
+        cx.spawn(async move |_, cx| {
+            filer.work_owed(&project, &state, rows, &*queue, cx).await;
+        })
+        .detach();
+    }
+
+    /// Retries the pending filings of `project` on their own.
+    pub(crate) fn retry_flaky(
+        &mut self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        cx: &mut Context<Self>,
+    ) {
+        if !flaky_on(cx) {
+            return;
+        }
+        let filer = self.flaky_filer(cx);
+        let queue = FlakyQueueRegistry::get(cx);
+        let project = project.to_string();
+        let state = state.clone();
+        cx.spawn(async move |_, cx| {
+            filer.retry_pending(&project, &state, &*queue, cx).await;
+        })
+        .detach();
+    }
+
+    /// At engine start for `project` (its state writer taken): prunes the proofs master holds and
+    /// retries the pending filings, and from the first project on retries them whenever the fix
+    /// queue changes.
+    pub(crate) fn start_flaky(
+        &mut self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        cx: &mut Context<Self>,
+    ) {
+        if !flaky_on(cx) {
+            return;
+        }
+        if !self.flaky_watching {
+            self.flaky_watching = true;
+            let engine = cx.entity().downgrade();
+            FlakyQueueRegistry::get(cx).changed(Box::new(move |cx| {
+                engine
+                    .update(cx, |engine, cx| engine.retry_flaky_everywhere(cx))
+                    .ok();
+            }));
+        }
+        let filer = self.flaky_filer(cx);
+        let queue = FlakyQueueRegistry::get(cx);
+        let project = project.to_string();
+        let state = state.clone();
+        cx.spawn(async move |_, cx| {
+            filer.start(&project, &state, &*queue, cx).await;
+        })
+        .detach();
+    }
+
+    /// Retries the pending filings of every open project this process writes.
+    fn retry_flaky_everywhere(&mut self, cx: &mut Context<Self>) {
+        for repo in self.source.projects(cx) {
+            let Some(state) = repo.state().and_then(StateHandle::writer).cloned() else {
+                continue;
+            };
+            self.retry_flaky(&repo.location().id, &state, cx);
+        }
+    }
+}

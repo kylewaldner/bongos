@@ -80,6 +80,10 @@ pub struct PendingRow {
     pub queue: Option<String>,
     /// Why the last attempt failed.
     pub error: Option<String>,
+    /// The fix queue item the sighting was filed as, once it was; a retry then files nothing
+    /// again and only finishes the registry change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// The repeat runs of a closing item.

@@ -468,6 +468,10 @@ pub struct ChecksEngine {
     /// over this engine: whether their checks run, or they wait (for the next repeat, behind
     /// another run of the task, or for the drain to end). A drain names them all.
     pub(crate) node_tries: Vec<NodeTries>,
+    /// Files flaky tests and retries what they owe ([`crate::flaky_file`]), made at first use.
+    pub(crate) flaky_filer: Option<Rc<crate::flaky_file::Filer>>,
+    /// Whether the engine follows the changes of the fix queue.
+    pub(crate) flaky_watching: bool,
 }
 
 /// Reads the `(run, key)` of a checks node's tries in flight.
@@ -504,6 +508,8 @@ impl ChecksEngine {
             next_landing: 0,
             landing_jobs: None,
             node_tries: Vec::new(),
+            flaky_filer: None,
+            flaky_watching: false,
         }
     }
 
@@ -1325,6 +1331,14 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
             break;
         }
     }
+    // What earlier filings of this project still owe is tried again after each run.
+    if plan.settings.flaky_registry && plan.request.params.is_none() {
+        let project = plan.task.project.location().id.clone();
+        this.update(cx, |engine, cx| {
+            engine.retry_flaky(&project, &plan.writer, cx)
+        })
+        .ok();
+    }
     RunOutcome::Ran { results, cancelled }
 }
 
@@ -1390,6 +1404,16 @@ async fn classify_failed_row(
     .await;
     // Each rerun lets go of its second trees when it ends; none is held past the reruns.
     plan.leases.borrow_mut().clear();
+    // The outcome alone decides the row; filing it runs on its own and changes nothing of it.
+    if let Classified::Written(outcome) = &classified
+        && let Some(registry) = flaky_run::registry_at(pin)
+    {
+        let project = plan.task.project.location().id.clone();
+        this.update(cx, |engine, cx| {
+            engine.file_flaky(&project, &plan.writer, &registry, record, outcome, cx)
+        })
+        .ok();
+    }
     classified
 }
 
