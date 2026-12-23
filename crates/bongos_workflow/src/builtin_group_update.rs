@@ -40,7 +40,7 @@ use crate::dispatch_program::expand_with;
 use crate::runtime::{Finish, RunBinding};
 
 /// The `use` name of the node.
-pub const GROUP_UPDATE_USE: &str = "group-update";
+pub const GROUP_UPDATE_USE: &str = bongos_workflow_model::validate::GROUP_UPDATE;
 
 /// The run records of the group a run's binding names, or why there are none.
 pub type GroupStores = Arc<dyn Fn(&RunBinding) -> Result<Arc<GroupStore>, String> + Send + Sync>;
@@ -78,7 +78,7 @@ pub fn register(cx: &mut gpui::App) {
 }
 
 /// Keeps `retries` at the `task_groups.landing_retries` setting.
-fn follow_retries(retries: Arc<AtomicU32>, cx: &mut gpui::App) {
+pub(crate) fn follow_retries(retries: Arc<AtomicU32>, cx: &mut gpui::App) {
     use ::settings::Settings as _;
     fn read(cx: &gpui::App) -> Option<u32> {
         bongos_work::group_settings::TaskGroupsSettings::try_get(cx)
@@ -99,7 +99,7 @@ fn follow_retries(retries: Arc<AtomicU32>, cx: &mut gpui::App) {
 
 /// The retry bound when neither the node, an input nor the group names one, until the settings
 /// are read.
-const DEFAULT_RETRIES: u32 = 3;
+pub(crate) const DEFAULT_RETRIES: u32 = 3;
 
 /// What a try needs, read at its start.
 struct Plan {
@@ -147,6 +147,48 @@ impl GroupUpdateNode {
     fn plan(&self, start: &BuiltinStart<'_>) -> Result<Plan, Failure> {
         let key = start.key;
         let binding = binding(start)?;
+        let target = GroupTarget::read(start, self.retries.load(Ordering::SeqCst))?;
+        let directory = binding
+            .checkout
+            .worktree
+            .clone()
+            .unwrap_or_else(|| binding.worktree.path.clone());
+        let store = (self.stores)(binding).map_err(|error| {
+            failure(
+                FailureReason::ServiceUnavailable,
+                key,
+                format!("the group's run record cannot be reached: {error}"),
+            )
+        })?;
+        Ok(Plan {
+            group: binding.task_id.clone(),
+            store,
+            repo: GroupRepo::new(self.git.clone(), directory, target.remote),
+            group_branch: target.group_branch,
+            default_branch: target.default_branch,
+            retries: target.retries,
+            scratch: target.scratch,
+        })
+    }
+}
+
+/// The group branch a group built-in writes and how, read from the node's `with`, the run's
+/// inputs and the task at the start of a try.
+pub(crate) struct GroupTarget {
+    pub group_branch: String,
+    pub default_branch: String,
+    pub retries: u32,
+    pub remote: String,
+    /// The run's directory, where temporary worktrees are made.
+    pub scratch: PathBuf,
+}
+
+impl GroupTarget {
+    /// The target of the try `start` (see the module documentation for the `with` keys);
+    /// `default_retries` is the bound when neither the node, an input nor the group names one.
+    pub(crate) fn read(start: &BuiltinStart<'_>, default_retries: u32) -> Result<Self, Failure> {
+        let key = start.key;
+        let binding = binding(start)?;
         let mut scope = crate::task_link::prompt_scope(&binding.inputs);
         crate::dispatch_agent::add_results(&mut scope, start.state);
         let with = expand_with(node_with(start)?, &scope, true)
@@ -161,7 +203,7 @@ impl GroupUpdateNode {
             }
         };
         // A declared input of the source wins over the task itself, so a definition that declares
-        // no `task.group_branch.*` input still updates the group's own branch.
+        // no `task.group_branch.*` input still writes the group's own branch.
         let input = |source: &str| {
             binding
                 .inputs
@@ -210,36 +252,22 @@ impl GroupUpdateNode {
                 Some(text) => count(text, "the input `task.group_branch.landing_retries`")?,
                 None => declared
                     .and_then(|group| group.landing_retries)
-                    .unwrap_or_else(|| self.retries.load(Ordering::SeqCst)),
+                    .unwrap_or(default_retries),
             },
         };
         let remote = option("remote")?.unwrap_or_else(|| "origin".to_string());
-        let directory = binding
-            .checkout
-            .worktree
-            .clone()
-            .unwrap_or_else(|| binding.worktree.path.clone());
         let scratch = start.scratch().ok_or_else(|| {
             failure(
                 FailureReason::WorktreeUnavailable,
                 key,
-                "the run has no directory to update the group branch in",
+                "the run has no directory to write the group branch from",
             )
         })?;
-        let store = (self.stores)(binding).map_err(|error| {
-            failure(
-                FailureReason::ServiceUnavailable,
-                key,
-                format!("the group's run record cannot be reached: {error}"),
-            )
-        })?;
-        Ok(Plan {
-            group: binding.task_id.clone(),
-            store,
-            repo: GroupRepo::new(self.git.clone(), directory, remote),
+        Ok(Self {
             group_branch,
             default_branch,
             retries,
+            remote,
             scratch,
         })
     }

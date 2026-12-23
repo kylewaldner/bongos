@@ -142,7 +142,7 @@ pub async fn update(request: UpdateRequest<'_>) -> UpdateOutcome {
             Ok(merged) => merged,
             Err(outcome) => return outcome,
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(hook) = &repo.before_push {
             hook();
         }
