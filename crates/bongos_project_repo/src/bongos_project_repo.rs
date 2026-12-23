@@ -16,6 +16,7 @@ mod convert;
 mod create;
 mod declared_checks;
 mod diffs;
+mod document_checks;
 mod git;
 mod github_lanes_settings;
 mod grants;
@@ -109,6 +110,10 @@ pub use create::MAIN_BRANCH;
 pub use create::{CreateError, CreateRequest, LayoutTemplates, ProjectRepo};
 pub use declared_checks::DeclaredCheck;
 pub use diffs::{TaskAwareDiff, TaskMove};
+pub use document_checks::{
+    DOCUMENT_CHANGED, DOCUMENT_CONFINED_CHECK, DOCUMENT_UNCHANGED_CHECK, DOCUMENT_WRITES_NAMESPACE,
+    DocumentWrite,
+};
 pub use git::{
     CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity, ListedCommit,
     PushFailure, RebaseOutcome, RefSwap, TreeEntry, TreeId, TreeRef, classify_push_failure,
@@ -211,6 +216,8 @@ mod check_fakes;
 mod convert_tests;
 #[cfg(test)]
 mod create_tests;
+#[cfg(test)]
+mod document_checks_tests;
 #[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]
