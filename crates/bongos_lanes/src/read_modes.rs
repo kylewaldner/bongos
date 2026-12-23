@@ -68,12 +68,12 @@ fn parse_args(args: &[String]) -> Result<ReadArgs> {
     Ok(parsed)
 }
 
-pub(crate) fn location(cx: &App) -> Result<Location> {
+pub fn location(cx: &App) -> Result<Location> {
     ReadProject::get(cx).context("no project is open for this read")
 }
 
 /// The project's repository with its store open for reading only.
-pub(crate) fn read_only_repo(location: &Location) -> Result<ProjectRepo> {
+pub fn read_only_repo(location: &Location) -> Result<ProjectRepo> {
     let git = Git::locate().map_err(|error| anyhow!("{error}"))?;
     let reader = StateStore::open_reader(location)?;
     Ok(ProjectRepo::new(location.clone(), git).with_state(StateHandle::Reader(Arc::new(reader))))
