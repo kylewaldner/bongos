@@ -821,9 +821,11 @@ impl ProjectRepo {
             self.refuse_deferred_land(change_id).await?;
         }
         let mut running_elsewhere = false;
-        let result = self
-            .land_steps(change_id, &request, grant, now, &mut running_elsewhere)
-            .await;
+        // Boxed: the landing's state is large, and held inline it overflows the stack of a
+        // caller that nests the landing in a deep future (a handoff on the test thread).
+        let result =
+            Box::pin(self.land_steps(change_id, &request, grant, now, &mut running_elsewhere))
+                .await;
         // A call that found the change already landing reports nothing, not even its own error:
         // the running landing reports its end.
         if !running_elsewhere && let Some(event) = event_for(&result) {
