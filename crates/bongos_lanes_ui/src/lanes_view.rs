@@ -15,6 +15,7 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use bongos_lanes_model::{DryRun, LaneId, TaskId, explain};
 use bongos_project_repo::{ProjectRepo, StateEvent};
+use bongos_work_model::groups::GroupRecord;
 use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
 use futures::channel::mpsc;
@@ -197,6 +198,10 @@ pub trait LanesSource {
     fn goal(&self, _task: &TaskId, _cx: &App) -> Option<String> {
         None
     }
+    /// The run record of branch group `group`, to name the group job a lane runs.
+    fn group_record(&self, _group: &TaskId, _cx: &App) -> Option<GroupRecord> {
+        None
+    }
     /// The lifecycle of a run (`running`, `halted`, ...), for the lane rows.
     fn run_lifecycle(&self, _run: &str, _cx: &App) -> Option<String> {
         None
@@ -286,6 +291,10 @@ impl LanesSource for StoreLanes {
 
     fn arrival(&self, task: &TaskId, cx: &App) -> Option<bongos_work::ItemArrival> {
         bongos_work::task_arrival(&self.repo.location().id, &task.0, cx)
+    }
+
+    fn group_record(&self, group: &TaskId, cx: &App) -> Option<GroupRecord> {
+        Some(bongos_work::GroupRecordCache::get(&group.0, cx))
     }
 
     fn run_lifecycle(&self, run: &str, cx: &App) -> Option<String> {
@@ -492,6 +501,7 @@ impl LanesView {
                     goal: &|task| source.goal(task, cx),
                     run_lifecycle: &|run| source.run_lifecycle(run, cx),
                     exemption: &|exemption| source.exemption_text(exemption, cx),
+                    group_record: &|group| source.group_record(group, cx),
                 },
                 self.dry.as_ref(),
                 &WaitTextFormatters::global(cx),
@@ -735,7 +745,7 @@ impl Render for LanesView {
                 if let Some(task) = &lane.task {
                     text.push_str(&format!("  {}", lane.goal.as_ref().unwrap_or(&task.0)));
                 }
-                if let Some(workflow) = &lane.workflow {
+                if let Some(workflow) = lane.job_text() {
                     text.push_str(&format!("  {workflow}"));
                     if let Some(lifecycle) = &lane.run_lifecycle {
                         text.push_str(&format!(" ({lifecycle})"));

@@ -7,6 +7,7 @@ use bongos_work_model::UnblockPoint;
 use bongos_work_model::deps::DepGraph;
 use bongos_work_model::derive;
 use bongos_work_model::graph::state_label;
+use bongos_work_model::groups::branch_group_of;
 use bongos_work_model::rules::Place;
 use bongos_work_model::store::{Task, WorkTree};
 
@@ -124,6 +125,15 @@ pub fn blockers_text_with(
             "  state: {}\n",
             state_label(derive::state(blocker, tree))
         ));
+        if let Some(branch) = shared_branch(tree, place.task, blocker) {
+            let landed = blocker
+                .file
+                .as_ref()
+                .and_then(|file| file.result.as_ref())
+                .is_some_and(|result| result.landed().is_some());
+            let not = if landed { "" } else { "not " };
+            out.push_str(&format!("  {not}landed in {branch}\n"));
+        }
         if let (Some(project), Some(blocker_id)) = (place.project, blocker.id()) {
             let top = top_level_of(&project.task, blocker)
                 .and_then(Task::id)
@@ -146,6 +156,16 @@ pub fn blockers_text_with(
         }
     }
     out
+}
+
+/// The branch name when `task` and `blocker` sit under the same branch-owning group.
+fn shared_branch<'a>(tree: &'a WorkTree, task: &Task, blocker: &Task) -> Option<&'a str> {
+    let group = branch_group_of(task, tree)?;
+    let other = branch_group_of(blocker, tree)?;
+    if group.dir != other.dir {
+        return None;
+    }
+    Some(group.file.as_ref()?.group_branch.as_ref()?.name.as_str())
 }
 
 /// The child of `top_group` that holds `task` (or is it).

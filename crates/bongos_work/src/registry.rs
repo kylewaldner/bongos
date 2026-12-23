@@ -18,6 +18,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_project_repo::{LoadedProject, StateEvent};
+use bongos_work_model::groups::GroupRecord;
 use gpui::{App, Context, Global, SharedString, Task, Window};
 use workspace::Workspace;
 
@@ -90,6 +91,30 @@ impl RowChipsRegistry {
             .into_iter()
             .flat_map(|source| source.badges(task_id, cx))
             .collect()
+    }
+}
+
+/// The run records of the branch groups, by group id, as the rows show them. Whoever reads the
+/// group store keeps them here; a group with no entry reads as [`GroupRecord::default`].
+#[derive(Default)]
+struct GroupRecordsGlobal(std::collections::BTreeMap<String, GroupRecord>);
+
+impl Global for GroupRecordsGlobal {}
+
+/// The run records of the branch groups. A namespace for the global.
+pub struct GroupRecordCache;
+
+impl GroupRecordCache {
+    /// Replaces the records shown on rows. It does not redraw; the next rebuild reads them.
+    pub fn set(records: std::collections::BTreeMap<String, GroupRecord>, cx: &mut App) {
+        cx.set_global(GroupRecordsGlobal(records));
+    }
+
+    /// The record of the group `group_id`; the default for a group with none.
+    pub fn get(group_id: &str, cx: &App) -> GroupRecord {
+        cx.try_global::<GroupRecordsGlobal>()
+            .and_then(|records| records.0.get(group_id).cloned())
+            .unwrap_or_default()
     }
 }
 

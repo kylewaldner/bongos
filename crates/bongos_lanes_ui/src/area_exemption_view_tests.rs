@@ -172,6 +172,7 @@ fn the_lanes_view_row_shows_the_exemption() {
             goal: &|_| None,
             run_lifecycle: &|_| None,
             exemption: &|exemption| exemption.text(&graph),
+            group_record: &|_| None,
         },
         Some(&dry),
         &WaitTextFormatters::default(),

@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use bongos_hosted_model::note::{EndClass, HostedNote};
 use bongos_lanes_model::{
-    AssignedWork, Assignment, GroupChild, LaneId, LaneState, OwnerState, PickGraph, PickTask,
-    RankKey, RunSubject, TaskId, TaskState, WaitReason,
+    AssignedWork, Assignment, GroupChild, GroupJob, GroupWait, GroupWaitReason, LaneId, LaneState,
+    OwnerState, PickGraph, PickTask, RankKey, RunSubject, TaskId, TaskState, WaitReason,
 };
 use bongos_project_repo::{
     Fresh, LedgerAppend, RecordWrite, SharedState, StateError, StateTx, StateWriter, Swapped,
@@ -27,7 +27,7 @@ use gpui::{App, AppContext as _, Task, TestAppContext};
 
 use super::{
     FALLBACK_DEFAULTS, GroupBacking, GroupDecl, GroupJobs, GroupJobsHost, JOBS_NAMESPACE,
-    group_job_request,
+    group_job_request, wait_line,
 };
 use crate::dispatcher::LanesStarted;
 use crate::dispatcher_tests::{Harness, builds, harness_in, leaf, start, start_request};
@@ -70,6 +70,10 @@ pub(crate) struct TestGroups {
     pub(crate) fail_count: AtomicBool,
     /// Every fetch never answers.
     pub(crate) hang_fetch: AtomicBool,
+    /// Group branches are off (`task_groups.branches`).
+    pub(crate) branches_off: AtomicBool,
+    /// Every set of records the host was handed, in order.
+    pub(crate) published: Mutex<Vec<BTreeMap<String, GroupRecord>>>,
 }
 
 impl TestGroups {
@@ -95,6 +99,14 @@ impl TestGroups {
 }
 
 impl GroupJobsHost for TestGroups {
+    fn branches_on(&self, _cx: &App) -> bool {
+        !self.branches_off.load(Ordering::SeqCst)
+    }
+
+    fn publish_records(&self, records: BTreeMap<String, GroupRecord>, _cx: &mut App) {
+        self.published.lock().unwrap().push(records);
+    }
+
     fn groups(&self, project: &str, _cx: &App) -> Vec<GroupDecl> {
         self.groups
             .lock()
@@ -536,6 +548,84 @@ async fn the_recheck_refuses_a_finish_with_an_open_child(cx: &mut TestAppContext
         lines.iter().any(|line| line.contains("c1 is open")),
         "{lines:?}"
     );
+}
+
+// With group branches off no group is declared: the lane's job is the picker's, nothing is
+// published and the dry run has no group line.
+#[gpui::test]
+async fn nothing_runs_or_shows_while_group_branches_are_off(cx: &mut TestAppContext) {
+    let groups = Arc::new(TestGroups::default());
+    groups.set_groups(PROJECT, vec![decl(Vec::new())]);
+    groups.branches_off.store(true, Ordering::SeqCst);
+    let harness = local(&groups, PROJECT, group_graph(&[]), 1);
+    let jobs = register(&groups, cx);
+
+    let _started = start(&harness, start_request(), cx).await;
+
+    assert_eq!(job_entries(&harness), 0);
+    assert_eq!(record(&harness), GroupRecord::default());
+    assert!(groups.published.lock().unwrap().is_empty());
+    let table = bongos_lanes_model::parse(&format!("schema = 1\n{}", builds(1))).unwrap();
+    assert!(jobs.explain(PROJECT, &harness.state(), &table).is_empty());
+}
+
+// The records of the groups go to the host, for the rows, when a refresh reads them.
+#[gpui::test]
+async fn the_records_read_by_a_refresh_are_published(cx: &mut TestAppContext) {
+    let groups = Arc::new(TestGroups::default());
+    groups.set_groups(PROJECT, vec![decl(Vec::new())]);
+    let harness = local(&groups, PROJECT, group_graph(&[]), 1);
+    register(&groups, cx);
+
+    let _started = start(&harness, start_request(), cx).await;
+
+    let run = harness.run_of(GROUP);
+    let published = groups.published.lock().unwrap();
+    let last = published.last().expect("the records were published");
+    assert_eq!(last[GROUP].design, running(&run));
+}
+
+// Each wait of a group job reads as a line that names the group and the job.
+#[test]
+fn each_group_wait_has_a_line_that_names_the_group_and_the_job() {
+    let wait = |job, wait| wait_line(&TaskId::new("g"), job, &GroupWaitReason::Group(wait));
+    let cases = [
+        (
+            GroupJob::Finish,
+            GroupWait::ChildOpen {
+                child: TaskId::new("c1"),
+            },
+            "group g finish: waits: c1 is not done",
+        ),
+        (
+            GroupJob::Update,
+            GroupWait::NotUpdated,
+            "group g update: waits: the group branch has not been updated since the last landing",
+        ),
+        (
+            GroupJob::Update,
+            GroupWait::Landing,
+            "group g update: waits: a leaf is landing",
+        ),
+        (
+            GroupJob::Design,
+            GroupWait::DesignDone,
+            "group g design: design already done",
+        ),
+        (
+            GroupJob::Finish,
+            GroupWait::FinishStarted,
+            "group g finish: finish already started",
+        ),
+        (
+            GroupJob::Design,
+            GroupWait::NoWorkflow,
+            "group g design: no workflow declared for this job",
+        ),
+    ];
+    for (job, group_wait, line) in cases {
+        assert_eq!(wait(job, group_wait), line);
+    }
 }
 
 /// A pick extension that assigns a queue job with no task before the picker, every time.
