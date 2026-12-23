@@ -14,10 +14,10 @@ use gpui::{
 use project::Project;
 use settings::{MinibufferStyleContent, SettingsStore};
 use ui::prelude::*;
-use workspace::dock::{DockPosition, test::TestPanel};
+use workspace::item::test::TestItem;
 use workspace::{
     AppState, MinibufferHost, MinibufferMessageOutcome, ModalLayer, ModalPreview, MultiWorkspace,
-    Workspace,
+    SplitDirection, Workspace,
 };
 use zed_actions::minibuffer;
 
@@ -258,13 +258,17 @@ async fn minibuffer_two_windows_each_have_their_own_dialog_and_keys(cx: &mut Tes
 async fn minibuffer_dialog_over_a_terminal_takes_the_keys_and_esc_returns(cx: &mut TestAppContext) {
     let app_state = init(cx);
     let mut window = add_window(cx, &app_state, FIRST).await;
-    // A bottom dock panel stands in for the terminal pane.
+    // An item in a split pane stands in for the terminal pane.
     let panel = window
         .workspace
         .update_in(&mut window.cx, |workspace, window, cx| {
-            let panel = cx.new(|cx| TestPanel::new(DockPosition::Bottom, 100, cx));
-            workspace.add_panel(panel.clone(), window, cx);
-            workspace.toggle_panel_focus::<TestPanel>(window, cx);
+            let pane = workspace.active_pane().clone();
+            let new_pane = workspace.split_pane(pane, SplitDirection::Right, window, cx);
+            let panel = cx.new(TestItem::new);
+            new_pane.update(cx, |pane, cx| {
+                pane.add_item(Box::new(panel.clone()), true, true, None, window, cx)
+            });
+            window.focus(&panel.focus_handle(cx), cx);
             panel
         });
     window.cx.run_until_parked();

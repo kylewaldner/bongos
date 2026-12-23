@@ -9,8 +9,9 @@
 //!    buffer. `#[cfg(test)]` items are ignored, which leaves exactly three test-only dock
 //!    stand-ins, the `test_dock` modules of `ProjectPanel` (crates/project_panel), `GitPanel`
 //!    (crates/git_ui) and `DebugPanel` (crates/debugger_ui); later steps remove them. The
-//!    generic test panels of crates/workspace, crates/bongos_avy and crates/bongos_navigation
-//!    are not surfaces' panels and stay.
+//!    generic test panel of crates/workspace is not a surface's panel and stays. No `bongos_*`
+//!    crate uses the dock API at all, in tests too (see
+//!    `no_bongos_crate_uses_the_dock_api_in_its_tests`).
 //! 5. A by-type dock lookup (`panel::<T>`, `focus_panel::<T>`, ...) of a migrated panel type fails
 //!    outside the panel's own file.
 
@@ -374,6 +375,65 @@ fn every_item_impl_is_listed() {
     for (name, reason) in EXCEPTIONS {
         assert!(!reason.is_empty(), "exception {name} has no reason");
     }
+}
+
+/// Files of the `bongos_*` crates that still use the dock API, `(path, reason)`. The window
+/// commands' own test helpers build dock panels to test zoom and dedication of dock panes.
+const DOCK_API_ALLOWED: &[(&str, &str)] = &[(
+    "crates/bongos_window/",
+    "the window commands' dock-pane tests",
+)];
+
+/// Dock API uses in a `bongos_*` source, test code included; comments are ignored.
+fn dock_api_uses(text: &str) -> Vec<&'static str> {
+    let code: String = text
+        .lines()
+        .map(|line| match line.find("//") {
+            Some(at) => &line[..at],
+            None => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    let mut found = Vec::new();
+    for needle in [
+        "workspace::dock",
+        "impl Panel for",
+        ".add_panel(",
+        "toggle_panel_focus",
+        "focus_panel::<",
+        ".toggle_dock(",
+        ".bottom_dock(",
+        ".left_dock(",
+        ".right_dock(",
+        "DockPosition",
+    ] {
+        if code.contains(needle) {
+            found.push(needle);
+        }
+    }
+    found
+}
+
+/// No `bongos_*` crate uses the dock API, in tests or out of them: their tests host what they test
+/// in center panes, so a dock is not needed to build a window.
+#[test]
+fn no_bongos_crate_uses_the_dock_api_in_its_tests() {
+    let mut violations = Vec::new();
+    for (path, text) in workspace_sources() {
+        if !path.starts_with("crates/bongos_")
+            || DOCK_API_ALLOWED.iter().any(|row| path.starts_with(row.0))
+        {
+            continue;
+        }
+        for needle in dock_api_uses(&text) {
+            violations.push(format!("{path}: uses the dock API (`{needle}`)"));
+        }
+    }
+    assert!(
+        violations.is_empty(),
+        "the dock API is used by bongos crates:\n{}",
+        violations.join("\n")
+    );
 }
 
 /// The Runs panel and the inbox sidebar are gone: no source implements `Panel` for them or names

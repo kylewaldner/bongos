@@ -4,19 +4,13 @@
 use bongos_minibuffer::{Candidate, SessionHandle};
 use bongos_window::test_support::{add_terminal, split_center};
 use gpui::{
-    Action as _, App, AppContext as _, BorrowAppContext as _, Context, Entity, EntityId,
-    EventEmitter, FocusHandle, Focusable, IntoElement, NoAction, Pixels, Render, Styled as _,
-    TestAppContext, VisualTestContext, Window, WindowHandle, div, px,
+    App, AppContext as _, BorrowAppContext as _, Entity, EntityId, Focusable, TestAppContext,
+    VisualTestContext, Window, WindowHandle,
 };
 use project::Project;
 use settings::SettingsStore;
 use terminal_view::TerminalView;
-use ui::{IconName, ParentElement as _};
-use workspace::{
-    AppState, MultiWorkspace, Pane, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
-    item::test::TestItem,
-};
+use workspace::{AppState, MultiWorkspace, Pane, Workspace, item::test::TestItem};
 use zed_actions::minibuffer;
 
 use crate::actions::SwitchBuffer;
@@ -87,106 +81,15 @@ fn add_item(
     item
 }
 
-/// A dock panel that draws its pane, as the terminal panel does, so the focus given to an item
-/// of the pane stays in the window's tree.
-struct PanePanel {
-    focus_handle: FocusHandle,
-    pane: Entity<Pane>,
-}
-
-impl EventEmitter<PanelEvent> for PanePanel {}
-
-impl Focusable for PanePanel {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for PanePanel {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child(self.pane.clone())
-    }
-}
-
-impl Panel for PanePanel {
-    fn persistent_name() -> &'static str {
-        "NavigationTestPanel"
-    }
-
-    fn panel_key() -> &'static str {
-        "NavigationTestPanel"
-    }
-
-    fn position(&self, _: &Window, _: &App) -> DockPosition {
-        DockPosition::Bottom
-    }
-
-    fn position_is_valid(&self, position: DockPosition) -> bool {
-        position == DockPosition::Bottom
-    }
-
-    fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn default_size(&self, _: &Window, _: &App) -> Pixels {
-        px(200.)
-    }
-
-    fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
-        None
-    }
-
-    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
-        None
-    }
-
-    fn toggle_action(&self) -> Box<dyn gpui::Action> {
-        NoAction.boxed_clone()
-    }
-
-    fn pane(&self) -> Option<Entity<Pane>> {
-        Some(self.pane.clone())
-    }
-
-    fn activation_priority(&self) -> u32 {
-        10
-    }
-}
-
-/// A bottom dock, closed, whose only pane shows a terminal.
-fn closed_terminal_dock(
+/// Adds a terminal to `pane` as its active item.
+fn terminal_in(
     workspace: &Entity<Workspace>,
+    pane: &Entity<Pane>,
     cx: &mut VisualTestContext,
-) -> (Entity<Pane>, Entity<TerminalView>) {
-    let made = cx.update(|window, cx| {
-        let (clock, project) = workspace.read_with(cx, |workspace, _| {
-            (
-                workspace.pane_history_timestamp(),
-                workspace.project().clone(),
-            )
-        });
-        let weak = workspace.downgrade();
-        let pane = cx.new(|cx| {
-            Pane::new(
-                weak,
-                project,
-                clock,
-                None,
-                NoAction.boxed_clone(),
-                false,
-                window,
-                cx,
-            )
-        });
-        let panel = cx.new(|cx| PanePanel {
-            focus_handle: cx.focus_handle(),
-            pane: pane.clone(),
-        });
-        workspace.update(cx, |workspace, cx| workspace.add_panel(panel, window, cx));
-        let terminal = add_terminal(workspace, &pane, window, cx);
-        (pane, terminal)
-    });
+) -> Entity<TerminalView> {
+    let terminal = cx.update(|window, cx| add_terminal(workspace, pane, window, cx));
     cx.run_until_parked();
-    made
+    terminal
 }
 
 fn center_panes(
@@ -271,7 +174,7 @@ async fn switcher_lists_items_of_every_pane_most_recent_first_with_the_current_o
     let (workspace, mut cx) = setup(cx).await;
     let cx = &mut cx;
     let panes = center_panes(&workspace, 2, cx);
-    let (_, terminal) = closed_terminal_dock(&workspace, cx);
+    let terminal = terminal_in(&workspace, &panes[0], cx);
     let left_old = add_item(&workspace, &panes[0], "Old.kt", false, cx);
     let right = add_item(&workspace, &panes[1], "Right.kt", false, cx);
     let left_current = add_item(&workspace, &panes[0], "Current.kt", false, cx);
@@ -293,7 +196,7 @@ async fn switcher_rows_name_the_pane_and_mark_dirty_items(cx: &mut TestAppContex
     let (workspace, mut cx) = setup(cx).await;
     let cx = &mut cx;
     let panes = center_panes(&workspace, 2, cx);
-    let (_, terminal) = closed_terminal_dock(&workspace, cx);
+    let terminal = terminal_in(&workspace, &panes[1], cx);
     add_item(&workspace, &panes[0], "Dirty.kt", true, cx);
     add_item(&workspace, &panes[1], "Clean.kt", false, cx);
 
@@ -309,8 +212,7 @@ async fn switcher_rows_name_the_pane_and_mark_dirty_items(cx: &mut TestAppContex
         .iter()
         .find(|row| item_of(row) == terminal.entity_id())
         .expect("a row for the terminal");
-    assert_eq!(terminal_row.kind.as_deref(), Some("dock: terminal"));
-    assert_eq!(terminal_row.secondary.as_deref(), Some("terminal"));
+    assert_eq!(terminal_row.kind.as_deref(), Some("right"));
 }
 
 #[gpui::test]
@@ -419,30 +321,24 @@ async fn switcher_item_active_in_another_pane_needs_no_preview_slot(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn switcher_confirm_on_a_terminal_in_a_closed_dock_opens_the_dock_and_focuses_it(
+async fn switcher_confirm_on_a_terminal_in_another_pane_activates_and_focuses_it(
     cx: &mut TestAppContext,
 ) {
     let (workspace, mut cx) = setup(cx).await;
     let cx = &mut cx;
     let panes = center_panes(&workspace, 2, cx);
-    let (dock_pane, terminal) = closed_terminal_dock(&workspace, cx);
+    let terminal = terminal_in(&workspace, &panes[1], cx);
     add_item(&workspace, &panes[0], "One.kt", false, cx);
     add_item(&workspace, &panes[1], "Two.kt", false, cx);
-    let dock_is_open = |cx: &mut VisualTestContext| {
-        cx.read(|cx| workspace.read(cx).bottom_dock().read(cx).is_open())
-    };
-    assert!(!dock_is_open(cx));
+    assert_ne!(active_item(&panes[1], cx), Some(terminal.entity_id()));
 
     let handle = open_switcher(&workspace, cx);
     select_next(cx);
     assert_eq!(selected_item(&handle, cx), Some(terminal.entity_id()));
-    assert!(!dock_is_open(cx), "highlighting opens no dock");
     confirm(cx);
     let focused = cx.update(|window, cx| terminal.read(cx).focus_handle(cx).is_focused(window));
 
-    assert!(dock_is_open(cx));
-    assert!(cx.read(|cx| workspace.read(cx).pane_is_visible(&dock_pane, cx)));
-    assert_eq!(active_item(&dock_pane, cx), Some(terminal.entity_id()));
+    assert_eq!(active_item(&panes[1], cx), Some(terminal.entity_id()));
     assert!(focused, "the terminal has the focus");
 }
 
