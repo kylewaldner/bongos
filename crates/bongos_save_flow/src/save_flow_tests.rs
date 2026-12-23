@@ -20,7 +20,10 @@ use bongos_work::{WorkDirs, WorkStore};
 use chrono::{DateTime, TimeZone as _, Utc};
 use editor::{Editor, MultiBufferOffset, SelectionEffects};
 use futures::channel::oneshot;
-use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
+use gpui::{
+    AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
+    VisualTestContext,
+};
 use language::{Buffer, LanguageRegistry};
 use parking_lot::Mutex;
 use project::Project;
@@ -29,12 +32,16 @@ use tempfile::TempDir;
 use workspace::{AppState, MinibufferRouting, MultiWorkspace, Workspace};
 use zed_actions::minibuffer;
 
-use crate::write::{self, ProjectWriter};
+use crate::write::ProjectWriter;
 use crate::{
-    ALREADY_SAVING_MESSAGE, Hooks, LastSession, NAME_HOST, NAME_PROMPT, SAVING_MESSAGE,
-    SaveRequest, TestHooks, WHERE_HOST, WHERE_PROMPT, changed_message, not_available_message,
-    saved_message,
+    ALREADY_SAVING_MESSAGE, Hooks, LastProjectHint, LastSession, NAME_HOST, NAME_PROMPT,
+    PROJECT_HOST, PROJECT_PROMPT, ProjectCreator, SAVING_MESSAGE, SaveRequest, TestHooks,
+    WHERE_HOST, WHERE_PROMPT, changed_message, not_available_message, project_kept_message,
+    project_not_created_message, saved_message,
 };
+
+/// The prompt of the whole `project: new` flow's name question, in the minibuffer.
+const FULL_SETUP_PROMPT: &str = "Name of the new project: ";
 
 /// The clock the scratch store writes its dates with, pinned.
 struct TestClock(Mutex<DateTime<Utc>>);
@@ -63,6 +70,7 @@ struct Options {
 struct Env {
     workspace: Entity<Workspace>,
     notes: Entity<ScratchNotes>,
+    store: Entity<WorkStore>,
     scratch_root: PathBuf,
     work_root: PathBuf,
     messages: Rc<RefCell<Vec<String>>>,
@@ -137,7 +145,12 @@ async fn setup(cx: &mut TestAppContext, options: Options) -> Env {
                 .unwrap();
             store.update_user_settings(cx, |content| {
                 let minibuffer = content.minibuffer.get_or_insert_default();
-                minibuffer.enabled_for = Some(vec![WHERE_HOST.to_string(), NAME_HOST.to_string()]);
+                minibuffer.enabled_for = Some(vec![
+                    WHERE_HOST.to_string(),
+                    NAME_HOST.to_string(),
+                    PROJECT_HOST.to_string(),
+                    bongos_work::MINIBUFFER_NAME.to_string(),
+                ]);
                 minibuffer.style = Some(settings::MinibufferStyleContent::Minibuffer);
             });
         });
@@ -171,6 +184,7 @@ async fn setup(cx: &mut TestAppContext, options: Options) -> Env {
     let mut env = Env {
         workspace,
         notes,
+        store: store.clone(),
         scratch_root,
         work_root,
         messages,
@@ -397,26 +411,94 @@ impl Env {
     /// used.
     fn hold_next_write(&mut self) -> oneshot::Sender<()> {
         let (sender, receiver) = oneshot::channel();
-        self.set_hooks(Hooks {
-            gate: Some(receiver),
-            project_writer: write::create_project_note,
-        });
+        self.update_hooks(|hooks| hooks.gate = Some(receiver));
         sender
     }
 
-    fn set_project_writer(&mut self, project_writer: ProjectWriter) {
-        self.set_hooks(Hooks {
-            gate: None,
-            project_writer,
-        });
+    fn set_project_writer(
+        &mut self,
+        project_writer: impl Fn(&Path, &str, &str) -> io::Result<PathBuf> + Send + Sync + 'static,
+    ) {
+        let project_writer: ProjectWriter = Arc::new(project_writer);
+        self.update_hooks(|hooks| hooks.project_writer = project_writer);
     }
 
-    fn set_hooks(&mut self, hooks: Hooks) {
-        self.cx.update(|_, cx| cx.set_global(TestHooks(hooks)));
+    fn set_project_creator(&mut self, create_project: ProjectCreator) {
+        self.update_hooks(|hooks| hooks.create_project = create_project);
+    }
+
+    /// Changes the hooks of the next save, starting from the defaults.
+    fn update_hooks(&mut self, change: impl FnOnce(&mut Hooks)) {
+        self.cx.update(|_, cx| {
+            let mut hooks = if cx.has_global::<TestHooks>() {
+                cx.remove_global::<TestHooks>().0
+            } else {
+                Hooks::default()
+            };
+            change(&mut hooks);
+            cx.set_global(TestHooks(hooks));
+        });
     }
 
     fn project_notes(&self) -> PathBuf {
         layout::project_dir(&self.work_root, PROJECT_SLUG).join(layout::NOTES_DIR)
+    }
+
+    /// The titles of the projects the Work tree shows.
+    fn project_titles(&mut self) -> Vec<String> {
+        self.store.read_with(&self.cx, |store, _| {
+            store
+                .snapshot()
+                .map(|tree| {
+                    tree.projects
+                        .iter()
+                        .map(|project| {
+                            project
+                                .file
+                                .as_ref()
+                                .map_or_else(|| project.slug.clone(), |file| file.title.clone())
+                        })
+                        .collect()
+                })
+                .unwrap_or_default()
+        })
+    }
+
+    /// The notes folder of the project the Work tree shows titled `title`.
+    fn notes_of(&mut self, title: &str) -> Option<PathBuf> {
+        self.store.read_with(&self.cx, |store, _| {
+            let tree = store.snapshot()?;
+            tree.projects
+                .iter()
+                .find(|project| {
+                    project
+                        .file
+                        .as_ref()
+                        .is_some_and(|file| file.title == title)
+                })
+                .map(|project| project.task.dir.join(layout::NOTES_DIR))
+        })
+    }
+
+    /// The project folders on disk, sorted.
+    fn project_folders(&self) -> Vec<String> {
+        file_names(&layout::projects_dir(&self.work_root))
+    }
+
+    /// Types `text` (nothing for the default) into the quick project name session and confirms
+    /// it.
+    fn answer_project(&mut self, text: &str) {
+        assert_eq!(self.prompt().as_deref(), Some(PROJECT_PROMPT));
+        if !text.is_empty() {
+            self.cx.simulate_input(text);
+            self.cx.run_until_parked();
+        }
+        self.cx.dispatch_action(minibuffer::Confirm);
+        self.cx.run_until_parked();
+    }
+
+    fn project_hint(&mut self) -> String {
+        self.cx.read(|cx| cx.global::<LastProjectHint>().0.clone())
     }
 
     /// The texts of the scratch note files, in file name order.
@@ -769,17 +851,15 @@ async fn canceling_at_any_step_writes_nothing(cx: &mut TestAppContext) {
     env.cancel();
     assert_eq!(env.prompt(), None);
 
-    // The choices this modal does not carry out end it with a message and change nothing.
+    // The choice this modal does not carry out ends it with a message and changes nothing.
     env.open_save(&editor);
     env.pick("fi");
     assert_eq!(env.prompt(), None);
     assert!(env.messages().contains(&not_available_message(FILE)));
     env.open_save(&editor);
     env.pick("new project");
-    assert!(
-        env.messages()
-            .contains(&not_available_message(MAKE_PROJECT))
-    );
+    env.cancel();
+    assert_eq!(env.prompt(), None);
 
     env.cx.run_until_parked();
     assert_eq!(file_names(&env.project_notes()), ["todo.md"]);
@@ -908,4 +988,291 @@ async fn an_invalid_or_taken_name_is_refused_and_keeps_the_session_open(cx: &mut
         "a taken scratch name keeps the session open"
     );
     assert_eq!(env.scratch_note_texts(), ["milk\n"]);
+}
+
+/// The `.md` files of `dir`, sorted; none when it is missing.
+fn note_files(dir: &Path) -> Vec<String> {
+    file_names(dir)
+        .into_iter()
+        .filter(|name| name.ends_with(".md"))
+        .collect()
+}
+
+/// The real quick project create, recording `project created` in `events` once it resolved.
+fn recording_creator(events: Arc<Mutex<Vec<String>>>) -> ProjectCreator {
+    Rc::new(move |title, workspace, window, cx| {
+        let creating = bongos_work::create_quick(title, workspace, window, cx);
+        let events = events.clone();
+        cx.background_spawn(async move {
+            let created = creating.await;
+            if created.is_ok() {
+                events.lock().push("project created".to_string());
+            }
+            created
+        })
+    })
+}
+
+/// A quick project create that fails before making anything.
+fn failing_creator() -> ProjectCreator {
+    Rc::new(|_, _, _, _| gpui::Task::ready(Err(anyhow::anyhow!("disk full"))))
+}
+
+#[gpui::test]
+async fn with_no_projects_the_quick_project_hint_is_project_1_and_is_taken_by_default(
+    cx: &mut TestAppContext,
+) {
+    let mut env = setup(cx, Options::default()).await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    env.open_save(&editor);
+    env.pick("new project");
+
+    assert_eq!(env.prompt().as_deref(), Some(PROJECT_PROMPT));
+    assert_eq!(env.project_hint(), "project-1");
+    env.answer_project("");
+    env.answer("");
+    env.wait_until("the note to replace the scratch buffer", |env| {
+        !env.scratch_names().contains(&"*scratch*".to_string())
+    })
+    .await;
+
+    assert_eq!(env.project_titles(), ["project-1"]);
+    let notes = env.notes_of("project-1").expect("the project is shown");
+    let files = note_files(&notes);
+    assert_eq!(files.len(), 1, "one note: {files:?}");
+    assert_eq!(fs::read_to_string(notes.join(&files[0])).unwrap(), "milk\n");
+}
+
+#[gpui::test]
+async fn a_quick_project_is_created_before_its_note_which_takes_the_tab_and_cursor(
+    cx: &mut TestAppContext,
+) {
+    let mut env = setup(cx, Options::default()).await;
+    env.scratch_tab("*left*", "");
+    let editor = env.scratch_tab("*scratch*", "first line\nsecond\n");
+    env.scratch_tab("*right*", "");
+    env.activate(&editor);
+    env.set_cursor(&editor, 7);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    env.set_project_creator(recording_creator(events.clone()));
+    let written = events.clone();
+    env.set_project_writer(move |dir, name, text| {
+        let project_there = layout::project_file(dir).exists();
+        written
+            .lock()
+            .push(format!("note written, project there: {project_there}"));
+        crate::write::create_project_note(dir, name, text)
+    });
+    env.open_save(&editor);
+    env.pick("new project");
+    env.answer_project("Payments");
+    assert!(
+        events.lock().is_empty(),
+        "nothing is made before the last answer"
+    );
+    assert_eq!(env.project_folders(), Vec::<String>::new());
+    env.answer("plan");
+    env.wait_until("the note to replace the scratch buffer", |env| {
+        !env.scratch_names().contains(&"*scratch*".to_string())
+            && env.tabs().len() == 3
+            && env.active_editor().is_some_and(|active| active != editor)
+    })
+    .await;
+
+    assert_eq!(
+        *events.lock(),
+        ["project created", "note written, project there: true"]
+    );
+    let notes = env.notes_of("Payments").expect("the project is shown");
+    assert_eq!(
+        fs::read_to_string(notes.join("plan.md")).unwrap(),
+        "first line\nsecond\n"
+    );
+    let tabs = env.tabs();
+    assert_eq!([tabs[0].as_str(), tabs[2].as_str()], ["*left*", "*right*"]);
+    assert!(
+        tabs[1].ends_with("notes/plan.md"),
+        "the note took the scratch buffer's tab: {tabs:?}"
+    );
+    let note = env.active_editor().unwrap();
+    assert_eq!(env.cursor(&note), 7);
+    assert!(env.messages().contains(&saved_message("plan")));
+}
+
+#[gpui::test]
+async fn a_failed_project_create_writes_no_note_and_keeps_the_scratch_buffer(
+    cx: &mut TestAppContext,
+) {
+    let mut env = setup(cx, Options::default()).await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    env.set_project_creator(failing_creator());
+    let writes = Arc::new(Mutex::new(0));
+    let counted = writes.clone();
+    env.set_project_writer(move |dir, name, text| {
+        *counted.lock() += 1;
+        crate::write::create_project_note(dir, name, text)
+    });
+    env.open_save(&editor);
+    env.pick("new project");
+    env.answer_project("Payments");
+    env.answer("plan");
+    let failure = project_not_created_message("Payments", "disk full");
+    env.wait_until("the failure to be echoed", |env| {
+        env.messages().contains(&failure)
+    })
+    .await;
+
+    assert_eq!(*writes.lock(), 0, "no note write was started");
+    assert_eq!(env.project_folders(), Vec::<String>::new());
+    assert_eq!(env.project_titles(), Vec::<String>::new());
+    assert_eq!(env.text(&editor), "milk\n");
+    assert!(!env.read_only(&editor), "the buffer is writable again");
+    assert_eq!(env.scratch_names(), ["*scratch*"]);
+    assert_eq!(env.active_editor(), Some(editor.clone()));
+    env.type_text(&editor, "eggs");
+    assert_eq!(env.text(&editor), "milk\neggs");
+}
+
+#[gpui::test]
+async fn a_failed_note_write_keeps_the_new_project_and_names_it(cx: &mut TestAppContext) {
+    let mut env = setup(cx, Options::default()).await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    env.set_project_writer(|_, _, _| Err(io::Error::other("disk full")));
+    env.open_save(&editor);
+    env.pick("new project");
+    env.answer_project("Payments");
+    env.answer("plan");
+    let failure = project_kept_message("Payments", "disk full");
+    env.wait_until("the failure to be echoed", |env| {
+        env.messages().contains(&failure)
+    })
+    .await;
+
+    assert_eq!(env.project_titles(), ["Payments"], "the project stays");
+    let notes = env.notes_of("Payments").expect("the project is shown");
+    assert_eq!(note_files(&notes), Vec::<String>::new(), "the project is empty");
+    assert_eq!(env.text(&editor), "milk\n");
+    assert!(!env.read_only(&editor));
+    assert_eq!(env.scratch_names(), ["*scratch*"]);
+    assert!(!env.messages().contains(&saved_message("plan")));
+}
+
+#[gpui::test]
+async fn between_the_project_and_its_note_the_project_exists_empty(cx: &mut TestAppContext) {
+    let mut env = setup(cx, Options::default()).await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    let release = env.hold_next_write();
+    env.open_save(&editor);
+    env.pick("new project");
+    env.answer_project("Payments");
+    env.answer("plan");
+    env.wait_until("the project to be shown", |env| {
+        env.project_titles() == ["Payments"]
+    })
+    .await;
+
+    let notes = env.notes_of("Payments").expect("the project is shown");
+    assert_eq!(note_files(&notes), Vec::<String>::new(), "no note yet");
+    assert!(env.read_only(&editor), "the buffer waits on the write");
+    assert_eq!(env.scratch_names(), ["*scratch*"]);
+
+    release.send(()).unwrap();
+    env.wait_until("the note to replace the scratch buffer", |env| {
+        !env.scratch_names().contains(&"*scratch*".to_string())
+    })
+    .await;
+    assert_eq!(fs::read_to_string(notes.join("plan.md")).unwrap(), "milk\n");
+}
+
+#[gpui::test]
+async fn canceling_before_the_last_answer_creates_no_project(cx: &mut TestAppContext) {
+    let mut env = setup(
+        cx,
+        Options {
+            project: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+
+    env.open_save(&editor);
+    env.pick("new project");
+    env.answer_project("invoicing");
+    assert_eq!(
+        env.prompt().as_deref(),
+        Some(PROJECT_PROMPT),
+        "a name a project uses keeps the session open"
+    );
+    env.cancel();
+
+    env.open_save(&editor);
+    env.pick("new project");
+    env.answer_project("Payments");
+    assert_eq!(env.prompt().as_deref(), Some(NAME_PROMPT));
+    env.cancel();
+    env.cx.run_until_parked();
+
+    assert_eq!(env.prompt(), None);
+    assert_eq!(env.project_folders(), [PROJECT_SLUG]);
+    assert_eq!(env.project_titles(), [PROJECT_TITLE]);
+    assert!(!env.messages().iter().any(|line| line == SAVING_MESSAGE));
+    assert_eq!(env.text(&editor), "milk\n");
+    assert!(!env.read_only(&editor));
+    assert_eq!(env.scratch_names(), ["*scratch*"]);
+}
+
+#[gpui::test]
+async fn full_setup_saves_into_the_project_it_made(cx: &mut TestAppContext) {
+    let mut env = setup(cx, Options::default()).await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    env.open_save(&editor);
+    env.pick("new project");
+    env.cx.simulate_input("full");
+    env.cx.run_until_parked();
+    env.cx.dispatch_action(minibuffer::Confirm);
+    env.cx.run_until_parked();
+
+    assert_eq!(env.prompt().as_deref(), Some(FULL_SETUP_PROMPT));
+    env.cx.simulate_input("Payments");
+    env.cx.run_until_parked();
+    env.cx.dispatch_action(minibuffer::Confirm);
+    env.wait_until("the note name step", |env| {
+        env.prompt().as_deref() == Some(NAME_PROMPT)
+    })
+    .await;
+    assert_eq!(env.project_titles(), ["Payments"]);
+
+    env.answer("plan");
+    env.wait_until("the note to replace the scratch buffer", |env| {
+        !env.scratch_names().contains(&"*scratch*".to_string())
+            && env.active_editor().is_some_and(|active| active != editor)
+    })
+    .await;
+    let notes = env.notes_of("Payments").expect("the project is shown");
+    assert_eq!(fs::read_to_string(notes.join("plan.md")).unwrap(), "milk\n");
+    assert!(env.messages().contains(&saved_message("plan")));
+}
+
+#[gpui::test]
+async fn canceling_full_setup_reopens_the_first_step(cx: &mut TestAppContext) {
+    let mut env = setup(cx, Options::default()).await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    env.open_save(&editor);
+    env.pick("new project");
+    env.cx.simulate_input("full");
+    env.cx.run_until_parked();
+    env.cx.dispatch_action(minibuffer::Confirm);
+    env.cx.run_until_parked();
+    assert_eq!(env.prompt().as_deref(), Some(FULL_SETUP_PROMPT));
+
+    env.cancel();
+    env.wait_until("the first step to reopen", |env| {
+        env.prompt().as_deref() == Some(WHERE_PROMPT)
+    })
+    .await;
+    assert_eq!(env.rows(), [MAKE_PROJECT, SCRATCH_NOTE, FILE]);
+    assert_eq!(env.project_folders(), Vec::<String>::new());
+    assert!(!env.read_only(&editor));
+    assert_eq!(env.scratch_names(), ["*scratch*"]);
 }

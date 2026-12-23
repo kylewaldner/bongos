@@ -6,6 +6,13 @@
 //! its placeholder, and an invalid or taken name is refused while the session stays open.
 //! Canceling any session ends the chain with nothing written.
 //!
+//! `Make a new project` first asks the project's name (hint `project-<n>`, refused when a
+//! project's title or slug uses it), then the note's name. The project is made only on the last
+//! RET, before the note is written, so canceling on the way makes nothing. A failed create writes
+//! no note; a note that fails after the project was made leaves the project, empty. Typing a
+//! prefix of `Full setup` at the project name shows that row: it runs the whole `project: new`
+//! flow, whose project the note name step then saves to; canceling it reopens the first session.
+//!
 //! The save never runs on the input path. On the last RET the session closes, the buffer's
 //! snapshot (a cheap clone) is taken and every editor of the buffer made read-only, so nothing
 //! typed after the answer is lost; the text is built and written on a background task. A written note opens in
@@ -23,18 +30,18 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use bongos_buffers::ScratchBuffers;
 use bongos_minibuffer::{Candidate, DynamicSource, Outcome, Session, Source};
-use bongos_notes::Scope;
+use bongos_notes::{Scope, ScopeKind};
 use bongos_save_flow_model::{
     Advance, Destination, Flow, FlowResult, ProjectEntry, ProjectRef, Purpose, Row, Setup, Step,
     Target,
 };
 use bongos_scratch::{NoteId, ScratchNotes};
-use bongos_work::WorkStore;
+use bongos_work::{Then, WorkStore};
 use editor::{Editor, MultiBufferOffset, SelectionEffects};
 use futures::channel::{mpsc, oneshot};
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Entity, EntityId, Global, SharedString, WeakEntity,
-    Window,
+    App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId, Global, SharedString,
+    Task, WeakEntity, Window,
 };
 use language::Buffer;
 use project::ProjectPath;
@@ -58,6 +65,23 @@ pub const WHERE_PROMPT: &str = "Save to: ";
 
 /// The prompt of the note name session.
 pub const NAME_PROMPT: &str = "Note name: ";
+
+/// The prompt of the quick project name session.
+pub const PROJECT_PROMPT: &str = "Project name: ";
+
+/// The row of the quick project name session that runs the whole `project: new` flow instead.
+/// It shows while the input is a prefix of it; C-j answers such an input as a project name.
+pub const FULL_SETUP_LABEL: &str = "Full setup";
+
+/// What the echo area says when the quick project could not be made, so no note was written.
+pub fn project_not_created_message(title: &str, reason: &str) -> String {
+    format!("Not saved: project {title} could not be created: {reason}")
+}
+
+/// What the echo area says when the quick project was made but its note could not be written.
+pub fn project_kept_message(title: &str, reason: &str) -> String {
+    format!("Created project {title}, but the note was not saved: {reason}")
+}
 
 /// What the echo area says while a note is written.
 pub const SAVING_MESSAGE: &str = "Saving…";
@@ -249,6 +273,39 @@ impl Chain {
         }
     }
 
+    /// The chain at the note name step for `project`, which the full `project: new` flow made.
+    /// The projects are read again so the save finds the new one.
+    fn with_created_project(&self, project: bongos_work::ProjectRef, cx: &App) -> Chain {
+        let mut scopes = project_scopes(cx);
+        let scope = match scopes
+            .iter()
+            .find(|scope| scope.directory == project.notes_dir)
+        {
+            Some(scope) => scope.clone(),
+            None => {
+                let scope = Scope {
+                    kind: ScopeKind::Project,
+                    directory: project.notes_dir,
+                    id: project.slug,
+                    title: project.title,
+                    writable: true,
+                    archived: false,
+                };
+                scopes.push(scope.clone());
+                scope
+            }
+        };
+        let flow = self.flow.project_created(ProjectRef {
+            id: scope.id,
+            name: scope.title,
+        });
+        Chain {
+            flow,
+            projects: Arc::new(scopes),
+            ..self.clone()
+        }
+    }
+
     fn open(&self, session: Session, window: &mut Window, cx: &mut App) {
         let opened = self.workspace.update(cx, |workspace, cx| {
             bongos_minibuffer::open(workspace, session, window, cx)
@@ -268,6 +325,13 @@ struct LastSession(bongos_minibuffer::SessionHandle);
 
 #[cfg(test)]
 impl gpui::Global for LastSession {}
+
+/// The default the quick project name session opened with last, for tests to read.
+#[cfg(test)]
+struct LastProjectHint(String);
+
+#[cfg(test)]
+impl gpui::Global for LastProjectHint {}
 
 /// The first session: the rows of the flow for the typed text, projects first.
 fn ask_where(chain: Chain, window: &mut Window, cx: &mut App) {
@@ -301,7 +365,10 @@ fn chose(chain: Chain, row: &Row, window: &mut Window, cx: &mut App) {
         Advance::Next(flow) if matches!(flow.step(), Step::NoteName { .. }) => {
             ask_name(chain.at(flow), window, cx)
         }
-        // A new project, its full setup and a file are not carried out here.
+        Advance::Next(flow) if matches!(flow.step(), Step::NewProjectName) => {
+            ask_project_name(chain.at(flow), window, cx)
+        }
+        // A file is not carried out here.
         _ => echo(
             window,
             cx,
@@ -309,6 +376,97 @@ fn chose(chain: Chain, row: &Row, window: &mut Window, cx: &mut App) {
             MinibufferMessageKind::Message,
         ),
     }
+}
+
+/// The value of the `Full setup` row.
+struct FullSetupRow;
+
+/// Whether the project name session shows the `Full setup` row for `query`: a prefix of it.
+fn shows_full_setup(query: &str) -> bool {
+    let query = query.trim_start().to_lowercase();
+    !query.is_empty() && FULL_SETUP_LABEL.to_lowercase().starts_with(&query)
+}
+
+/// The quick project name session: the input is empty and shows the default (`project-<n>`); a
+/// name a project's title or slug uses is refused and keeps the session open. Nothing is made
+/// here: the project is created on the note name step's RET.
+fn ask_project_name(chain: Chain, window: &mut Window, cx: &mut App) {
+    let hint = chain.flow.hint();
+    #[cfg(test)]
+    cx.set_global(LastProjectHint(hint.clone()));
+    let source: DynamicSource = Box::new(move |query, _, _| {
+        let rows = if shows_full_setup(&query) {
+            vec![Candidate::new(FULL_SETUP_LABEL, FullSetupRow)]
+        } else {
+            Vec::new()
+        };
+        let (mut sender, receiver) = mpsc::channel(1);
+        sender.try_send(rows).ok();
+        receiver
+    });
+    let check_flow = chain.flow.clone();
+    let next = chain.clone();
+    let session = Session::completing_read(PROJECT_HOST, PROJECT_PROMPT)
+        .source(Source::Dynamic(source))
+        .free_input(true)
+        .default(hint)
+        .default_as_placeholder()
+        .no_history()
+        .check(move |input| {
+            check_flow
+                .submit(input)
+                .map(|_| ())
+                .map_err(|refusal| SharedString::from(refusal.message()))
+        })
+        .on_confirm(move |outcome, window, cx| match outcome {
+            Outcome::Candidate(value) if value.downcast_ref::<FullSetupRow>().is_some() => {
+                if next.flow.full_setup().is_some() {
+                    full_setup(next, window, cx);
+                }
+            }
+            Outcome::Candidate(_) => {}
+            Outcome::Input(input) => match next.flow.submit(&input) {
+                Ok(Advance::Next(flow)) if matches!(flow.step(), Step::NoteName { .. }) => {
+                    ask_name(next.at(flow), window, cx)
+                }
+                Ok(_) => {}
+                Err(refusal) => echo(window, cx, &refusal.message(), MinibufferMessageKind::Error),
+            },
+        });
+    chain.open(session, window, cx);
+}
+
+/// Hands the chain to the whole `project: new` flow. The project it makes is saved to from the
+/// note name step; when it ends without one (canceled, or failed with its own message), the
+/// first session opens again. The flow calls nothing on a cancel, so its end is seen as the drop
+/// of the continuation it was given.
+fn full_setup(chain: Chain, window: &mut Window, cx: &mut App) {
+    let (sender, receiver) = oneshot::channel::<bongos_work::ProjectRef>();
+    let on_done: Then<bongos_work::ProjectRef> = Box::new(move |project, _, _, _| {
+        sender.send(project).ok();
+    });
+    let started = chain.workspace.update(cx, |workspace, cx| {
+        bongos_work::new_project_then(on_done, workspace, window, cx)
+    });
+    if started.is_err() {
+        return;
+    }
+    window
+        .spawn(cx, async move |cx| {
+            let made = receiver.await;
+            cx.update(|window, cx| match made {
+                Ok(project) => {
+                    let chain = chain.with_created_project(project, cx);
+                    ask_name(chain, window, cx)
+                }
+                Err(_) => {
+                    let flow = chain.flow.full_setup_canceled();
+                    ask_where(chain.at(flow), window, cx)
+                }
+            })
+            .ok();
+        })
+        .detach();
 }
 
 /// The note name session: the input is empty and shows the default; the check refuses an invalid
@@ -368,10 +526,25 @@ enum Write {
         notes: std::path::PathBuf,
         name: String,
     },
+    /// A note in a quick project titled `title`, which is created first.
+    NewProject {
+        title: String,
+        name: String,
+    },
     Scratch {
         name: String,
     },
 }
+
+/// Makes the quick project titled `title` and resolves once the Work tree shows it.
+type ProjectCreator = Rc<
+    dyn Fn(
+        String,
+        &mut Workspace,
+        &Window,
+        &mut Context<Workspace>,
+    ) -> Task<Result<bongos_work::ProjectRef>>,
+>;
 
 /// What a successful write made.
 enum Written {
@@ -405,16 +578,7 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
             }
         }
         Destination::ScratchNote { name } => Write::Scratch { name },
-        Destination::NewProject { .. } => {
-            let label = Row::MakeNewProject.label().to_string();
-            echo(
-                window,
-                cx,
-                &not_available_message(&label),
-                MinibufferMessageKind::Message,
-            );
-            return;
-        }
+        Destination::NewProject { title, name } => Write::NewProject { title, name },
         Destination::File => {
             let label = Row::SaveAsFile.label().to_string();
             echo(
@@ -465,12 +629,47 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
     let hooks = take_hooks(cx);
     let notes = ScratchNotes::global(cx);
     let name = match &write {
-        Write::Project { name, .. } | Write::Scratch { name } => name.clone(),
+        Write::Project { name, .. } | Write::NewProject { name, .. } | Write::Scratch { name } => {
+            name.clone()
+        }
     };
     let workspace = chain.workspace.clone();
     window
         .spawn(cx, async move |cx| {
             let _guard = guard;
+            // A quick project is made before its note, and only here, on the last answer.
+            let (write, made_project) = match write {
+                Write::NewProject { title, name } => {
+                    let create = hooks.create_project.clone();
+                    let creating = workspace.update_in(cx, |workspace, window, cx| {
+                        create(title.clone(), workspace, window, cx)
+                    });
+                    let created = match creating {
+                        Ok(creating) => creating.await,
+                        Err(error) => Err(error),
+                    };
+                    match created {
+                        Ok(project) => (
+                            Write::Project {
+                                notes: project.notes_dir,
+                                name,
+                            },
+                            Some(project.title),
+                        ),
+                        Err(error) => {
+                            cx.update(|window, cx| {
+                                unlock_editors(&locked, cx);
+                                let message =
+                                    project_not_created_message(&title, &format!("{error:#}"));
+                                echo(window, cx, &message, MinibufferMessageKind::Error);
+                            })
+                            .ok();
+                            return;
+                        }
+                    }
+                }
+                write => (write, None),
+            };
             let gate = hooks.gate;
             let text = cx
                 .background_spawn(async move {
@@ -485,7 +684,12 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
                 Err(error) => {
                     cx.update(|window, cx| {
                         unlock_editors(&locked, cx);
-                        let message = not_saved_message(&format!("{error:#}"));
+                        let reason = format!("{error:#}");
+                        // The quick project is real and stays, empty; the message names it.
+                        let message = match &made_project {
+                            Some(title) => project_kept_message(title, &reason),
+                            None => not_saved_message(&reason),
+                        };
                         echo(window, cx, &message, MinibufferMessageKind::Error);
                     })
                     .ok();
@@ -594,11 +798,12 @@ async fn write_note(
         Write::Project { notes, name } => {
             let path = cx
                 .background_spawn(async move {
-                    write::write_project_note(&notes, &name, &text, project_writer)
+                    write::write_project_note(&notes, &name, &text, &project_writer)
                 })
                 .await?;
             Ok(Written::Project(path))
         }
+        Write::NewProject { .. } => Err(anyhow!("the project is not created yet")),
         Write::Scratch { name } => {
             let notes = notes.ok_or_else(|| anyhow!("scratch notes are not set up"))?;
             let creating = cx.update(|_, cx| {
@@ -690,17 +895,22 @@ fn echo(window: &mut Window, cx: &mut App, text: &str, kind: MinibufferMessageKi
 }
 
 /// What a save takes from its surroundings: a gate the background task waits on before it builds
-/// the text (none outside tests) and the project note writer.
+/// the text, after a quick project was made (none outside tests), the project note writer and the
+/// quick project create.
 struct Hooks {
     gate: Option<oneshot::Receiver<()>>,
     project_writer: ProjectWriter,
+    create_project: ProjectCreator,
 }
 
 impl Default for Hooks {
     fn default() -> Self {
         Self {
             gate: None,
-            project_writer: write::create_project_note,
+            project_writer: Arc::new(write::create_project_note),
+            create_project: Rc::new(|title, workspace, window, cx| {
+                bongos_work::create_quick(title, workspace, window, cx)
+            }),
         }
     }
 }
