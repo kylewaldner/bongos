@@ -17,7 +17,9 @@ use gpui::{App, AsyncApp, Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::evidence_store::store_record;
-use crate::flaky_close::{CANNOT_VERIFY, Closer, Closing, RepeatError, Repeats, Target};
+use crate::flaky_close::{
+    CANNOT_VERIFY, Closer, Closing, NO_EVIDENCE, RepeatError, Repeats, Target,
+};
 use crate::flaky_file::Filer;
 use crate::flaky_guard::{diff, proven, read_facts};
 use crate::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
@@ -946,18 +948,30 @@ async fn a_note_that_failed_to_write_is_written_by_the_next_pass(cx: &mut TestAp
 }
 
 #[gpui::test]
-async fn no_evidence_of_a_sighting_skips_only_the_mark(cx: &mut TestAppContext) {
+async fn no_evidence_of_a_sighting_leaves_the_item_done_with_its_note(cx: &mut TestAppContext) {
     let unknown = engine_without_sighting(
         &FakeRepo::new(&registered()),
         &FakeQueue::with_item(FlakyItemState::Done),
     );
+    unknown.queue.fail_notes(1);
 
+    // The note failed to write: nothing is remembered, and the item is not touched.
     let ended = unknown.pass(&mut cx.to_async()).await;
-
-    // The item is still taken up and reported; it only gets no mark and no note.
     assert_eq!(ended, self::ended(Closing::NoEvidence));
     assert_eq!(unknown.closer.note(ITEM), None);
     assert!(unknown.queue.notes().is_empty());
+
+    // The next pass writes it, and the one after does not write it again.
+    assert_eq!(
+        unknown.pass(&mut cx.to_async()).await,
+        self::ended(Closing::NoEvidence)
+    );
+    assert_eq!(unknown.closer.note(ITEM).as_deref(), Some(NO_EVIDENCE));
+    unknown.pass(&mut cx.to_async()).await;
+    assert_eq!(
+        unknown.queue.notes(),
+        [(ITEM.to_string(), NO_EVIDENCE.to_string())]
+    );
     assert_eq!(unknown.queue.item_now(), (FlakyItemState::Done, 0));
     assert!(unknown.queue.reopens().is_empty());
     assert!(unknown.queue.closes().is_empty());

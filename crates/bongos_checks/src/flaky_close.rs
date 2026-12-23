@@ -32,9 +32,10 @@
 //!
 //! A task that is gone, or no longer has the check, leaves the item `Done` with the note
 //! [`CANNOT_VERIFY`], written on the item in the queue; a person removes the entry. An engine that
-//! holds no evidence of a sighting of the test leaves the item as it is, without the note. A task whose run is live is busy: its closing is
-//! tried again when that run ends. A repeat with no verdict, or a call that failed, stops the
-//! closing of that item; the next pass tries again.
+//! holds no evidence of a sighting of the test leaves the item `Done` with the note [`NO_EVIDENCE`]
+//! and does not mark, reopen or close it; a person removes the entry. A task whose run is live is
+//! busy: its closing is tried again when that run ends. A repeat with no verdict, or a call that
+//! failed, stops the closing of that item; the next pass tries again.
 //!
 //! One closer serves the engine of the writer process, and one pass runs per project at a time: a
 //! pass asked for while one runs makes that one go over the items once more.
@@ -64,6 +65,10 @@ use crate::trees::TaskTreesRegistry;
 /// The note of an item whose test cannot be run any more.
 pub const CANNOT_VERIFY: &str =
     "cannot verify: the check of this test is gone; a person removes the entry";
+
+/// The note of an item whose test this engine holds no evidence of a sighting of.
+pub const NO_EVIDENCE: &str =
+    "no sighting evidence held by this engine; a person removes the entry";
 
 /// Why an item closes after `repeats` passing repeat runs.
 pub fn passed(repeats: usize) -> String {
@@ -123,8 +128,7 @@ pub(crate) enum Closing {
     /// The test cannot be run any more: the item stays `Done` with [`CANNOT_VERIFY`].
     CannotVerify,
     /// This engine holds no evidence of a sighting of the test, so it has no task to run the
-    /// repeats on: the item is left as it is, without the [`CANNOT_VERIFY`] mark (the check may
-    /// well be there, on an engine that holds the evidence).
+    /// repeats on: the item stays `Done` with [`NO_EVIDENCE`], not marked, reopened or closed.
     NoEvidence,
     /// A run of the task is live: tried again when it ends.
     Busy,
@@ -290,28 +294,10 @@ impl Closer {
             };
             match &closed {
                 Closing::CannotVerify => {
-                    let written = self.notes.borrow().contains_key(&item.id);
-                    if !written {
-                        match queue.note(&master.queue, &item.id, CANNOT_VERIFY).await {
-                            Ok(_) => {
-                                self.notes
-                                    .borrow_mut()
-                                    .insert(item.id.clone(), CANNOT_VERIFY.to_string());
-                                log::warn!("checks: {}: {CANNOT_VERIFY}", item.id);
-                            }
-                            // Not remembered: the next pass writes it again.
-                            Err(error) => log::info!(
-                                "checks: writing the note of {} is retried later: {error}",
-                                item.id
-                            ),
-                        }
-                    }
+                    self.write_note(&master.queue, &item.id, CANNOT_VERIFY, queue).await;
                 }
                 Closing::NoEvidence => {
-                    log::debug!(
-                        "checks: no sighting of the test of {} is held here; left to an engine that holds one",
-                        item.id
-                    );
+                    self.write_note(&master.queue, &item.id, NO_EVIDENCE, queue).await;
                 }
                 Closing::Failed(error) => {
                     log::info!("checks: closing {} is retried later: {error}", item.id);
@@ -321,6 +307,25 @@ impl Closer {
             ended.push((item.id.clone(), closed));
         }
         ended
+    }
+
+    /// Writes `note` on item `id` once: a note already written is not written again, and one
+    /// that failed to write is written by the next pass.
+    async fn write_note(&self, queue_name: &str, id: &str, note: &str, queue: &dyn FlakyQueue) {
+        if self.notes.borrow().get(id).is_some_and(|held| held == note) {
+            return;
+        }
+        match queue.note(queue_name, id, note).await {
+            Ok(_) => {
+                self.notes.borrow_mut().insert(id.to_string(), note.to_string());
+                log::warn!("checks: {id}: {note}");
+            }
+            // Not remembered: the next pass writes it again.
+            Err(error) => log::info!(
+                "checks: writing the note of {} is retried later: {error}",
+                id
+            ),
+        }
     }
 
     /// Runs the repeats of `entry`'s test for `item`, then lands and closes when every one passed.
