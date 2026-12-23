@@ -50,6 +50,8 @@ const LINE_PREFIX: &str = "bpc1";
 /// The protected change a proof is for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProofVerb {
+    /// `github: set up`, the headless set up of the hosted workflows.
+    SetUp,
     Enable,
     Disable,
     Regenerate,
@@ -58,6 +60,7 @@ pub enum ProofVerb {
 impl ProofVerb {
     pub fn as_word(self) -> &'static str {
         match self {
+            ProofVerb::SetUp => "set-up",
             ProofVerb::Enable => "enable",
             ProofVerb::Disable => "disable",
             ProofVerb::Regenerate => "regenerate",
@@ -66,6 +69,7 @@ impl ProofVerb {
 
     fn parse(text: &str) -> Option<Self> {
         Some(match text {
+            "set-up" => ProofVerb::SetUp,
             "enable" => ProofVerb::Enable,
             "disable" => ProofVerb::Disable,
             "regenerate" => ProofVerb::Regenerate,

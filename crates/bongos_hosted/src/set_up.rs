@@ -333,7 +333,7 @@ fn pending(
     out
 }
 
-pub(crate) fn default_branch(
+pub fn default_branch(
     forge: &dyn Forge,
     call: &CallOptions,
     repo: &RepoRef,
@@ -346,7 +346,7 @@ pub(crate) fn default_branch(
 }
 
 /// The default branch the plan declares for the workflow host, if it does.
-pub(crate) fn declared_branch(plan: &HostedPlan) -> Option<&str> {
+pub fn declared_branch(plan: &HostedPlan) -> Option<&str> {
     match &plan.host {
         WorkflowHost::Repository(name) => plan
             .repositories
@@ -375,15 +375,7 @@ pub fn apply(
         .iter()
         .filter(|file| file.target == FileTarget::ProjectRepository)
         .collect();
-    let declared_branch = match &proposal.plan.host {
-        WorkflowHost::Repository(name) => proposal
-            .plan
-            .repositories
-            .iter()
-            .find(|repository| &repository.name == name)
-            .and_then(|repository| repository.default_branch.as_deref()),
-        WorkflowHost::ProjectRepository => None,
-    };
+    let declared_branch = declared_branch(&proposal.plan);
 
     match default_branch(forge, call, &proposal.host, declared_branch) {
         Err(error) => report.failed("read the default branch of the host", error),
@@ -767,15 +759,7 @@ pub fn plan_regenerate(
         FileTarget::WorkflowHost => &proposal.host,
         FileTarget::ProjectRepository => project,
     };
-    let declared_branch = match &proposal.plan.host {
-        WorkflowHost::Repository(name) => proposal
-            .plan
-            .repositories
-            .iter()
-            .find(|repository| &repository.name == name)
-            .and_then(|repository| repository.default_branch.as_deref()),
-        WorkflowHost::ProjectRepository => None,
-    };
+    let declared_branch = declared_branch(&proposal.plan);
     let branch_of = |target: FileTarget| {
         let declared = (target == FileTarget::WorkflowHost)
             .then_some(declared_branch)
@@ -867,15 +851,7 @@ pub fn apply_regenerate(
                 &mut report,
             ),
             Via::PullRequest => {
-                let declared = match &proposal.plan.host {
-                    WorkflowHost::Repository(name) => proposal
-                        .plan
-                        .repositories
-                        .iter()
-                        .find(|repository| &repository.name == name)
-                        .and_then(|repository| repository.default_branch.as_deref()),
-                    WorkflowHost::ProjectRepository => None,
-                };
+                let declared = declared_branch(&proposal.plan);
                 match default_branch(forge, call, &proposal.host, declared) {
                     Err(error) => report.failed("read the default branch of the host", error),
                     Ok(base) => {
