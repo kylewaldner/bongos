@@ -10,6 +10,11 @@
 //! on the next try and adopts it, so a pull request is never opened twice. A task whose result is
 //! already a pull request of the same repository gets that one back and opens nothing.
 //!
+//! A task in a branch-owning group (a `task.group_branch.name` input) lands by the group's mode:
+//! `direct` pushes and opens nothing (output `pr` empty, `target` `direct`); `pull-request` opens
+//! the pull request against the group branch (`target` `group`). Outside a group the output is
+//! `pr` alone.
+//!
 //! `with` keys, all optional text and all expanded (`{{inputs.x}}`, `{{nodes.n.f}}`) first:
 //! `repo` (`owner/name`, default read from a GitHub `origin`), `base` (default the task's base),
 //! `text` (the delivered pull request text: its first line is the title and the rest the body;
@@ -52,8 +57,40 @@ struct Publish {
     goal: String,
     text: String,
     draft: bool,
+    /// Set when the pull request is opened against a group branch: the output says so, and the
+    /// definition skips the rebase onto a parent pull request.
+    grouped: bool,
     target: SyncTarget,
     options: CallOptions,
+}
+
+/// How a task in a branch-owning group lands, read from the `task.group_branch.*` inputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GroupLanding {
+    /// The task lands by a merge into the group branch ([`crate::builtin_land_group`]); publish
+    /// pushes nothing and opens nothing.
+    Direct,
+    /// The task's pull request is opened against the group branch, named here.
+    PullRequest(String),
+}
+
+/// The landing of the task in a group: `None` for a task outside one (no `task.group_branch.name`
+/// input with a value). A group that declares no landing lands directly.
+pub(crate) fn group_landing(binding: &RunBinding) -> Option<GroupLanding> {
+    let input = |source: &str| {
+        binding
+            .inputs
+            .iter()
+            .find(|input| input.source == source)
+            .and_then(|input| input.value.as_ref())
+            .map(|value| value.to_text().trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
+    let name = input("task.group_branch.name")?;
+    Some(match input("task.group_branch.landing").as_deref() {
+        Some("pull-request") => GroupLanding::PullRequest(name),
+        _ => GroupLanding::Direct,
+    })
 }
 
 /// The `publish` built-in.
@@ -185,6 +222,10 @@ impl PublishNode {
                 .or_else(|| value.as_str().map(|text| text == "true"))
                 .ok_or_else(|| invalid(key, "`with.draft` must be true or false"))?,
         };
+        let group_base = match group_landing(binding) {
+            Some(GroupLanding::PullRequest(name)) => Some(name),
+            _ => None,
+        };
         let (target, options) = match &access {
             // Under GitHub authority: the repository's token reaches git's credential helper and
             // the forge call, nothing else.
@@ -219,7 +260,9 @@ impl PublishNode {
         Ok(Publish {
             branch,
             repo,
+            grouped: group_base.is_some(),
             base: option("base")?
+                .or(group_base)
                 .or_else(|| input("task.base"))
                 .or_else(|| task_text(task.as_ref().and_then(|task| task.base.as_deref()))),
             result_pr,
@@ -292,7 +335,7 @@ fn run(forge: &dyn Forge, plan: &Publish, key: &NodeKey) -> Result<serde_json::V
         .as_deref()
         .filter(|url| is_pr_of(url, &plan.repo))
     {
-        return Ok(json!({ "pr": url }));
+        return Ok(pr_output(plan, url));
     }
     // Then the branch's own pull request, before any is opened.
     let found = forge
@@ -327,11 +370,29 @@ fn run(forge: &dyn Forge, plan: &Publish, key: &NodeKey) -> Result<serde_json::V
                 .map_err(|error| forge_failure(key, "opening the pull request", &error))?
         }
     };
-    Ok(json!({ "pr": info.url }))
+    Ok(pr_output(plan, &info.url))
+}
+
+/// The node's output for the pull request `url`: with `target = "group"` when it is against a
+/// group branch.
+fn pr_output(plan: &Publish, url: &str) -> serde_json::Value {
+    if plan.grouped {
+        json!({ "pr": url, "target": "group" })
+    } else {
+        json!({ "pr": url })
+    }
 }
 
 impl BuiltinNode for PublishNode {
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
+        // A task that lands directly on its group branch has no pull request: nothing is pushed
+        // or opened, and the definition routes on `target` to its landing node.
+        if group_landing(binding(&start)?) == Some(GroupLanding::Direct) {
+            let id = (start.run.to_string(), start.key.clone(), start.try_number);
+            return self
+                .tries
+                .spawn(id, |_, _| Ok(json!({ "pr": "", "target": "direct" })));
+        }
         let plan = self.plan(&start)?;
         let forge = self.forge.clone();
         let key = start.key.clone();

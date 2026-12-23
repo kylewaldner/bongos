@@ -818,3 +818,56 @@ fn the_branch_is_pushed_and_its_pull_request_looked_for_before_one_is_opened() {
     );
     assert_eq!(case.opened(), 1);
 }
+
+fn group_inputs(landing: &str) -> Vec<Input> {
+    vec![
+        goal("Goal title"),
+        input("group", "task.group_branch.name", "group/feature"),
+        input("landing", "task.group_branch.landing", landing),
+    ]
+}
+
+#[test]
+fn a_pull_request_leaf_opens_its_pull_request_against_the_group_branch() {
+    let case = case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    let mut inputs = group_inputs("pull-request");
+    // The leaf's own base is the group branch's base: the group branch wins.
+    inputs.push(input("base", "task.base", "main"));
+
+    let output = case.try_publish(WITH, inputs).unwrap();
+
+    assert_eq!(output, json!({ "pr": PR_URL, "target": "group" }));
+    let calls = case.forge.calls();
+    let open = calls.iter().find(|call| call.method == "pr_open").unwrap();
+    assert_eq!(open.args[..3], [REPO, "task", "group/feature"]);
+    assert!(case.world.pushed(), "the branch was pushed");
+}
+
+#[test]
+fn a_direct_leaf_pushes_nothing_and_opens_nothing() {
+    let case = case();
+
+    let output = case.try_publish(WITH, group_inputs("direct")).unwrap();
+
+    assert_eq!(output, json!({ "pr": "", "target": "direct" }));
+    assert!(case.methods().is_empty(), "no forge call");
+    assert!(!case.world.pushed(), "nothing was pushed");
+}
+
+#[test]
+fn a_group_with_no_landing_lands_directly_and_a_task_outside_a_group_is_unchanged() {
+    let case = case();
+    let inputs = vec![input("group", "task.group_branch.name", "group/feature")];
+    assert_eq!(
+        case.try_publish(WITH, inputs).unwrap(),
+        json!({ "pr": "", "target": "direct" })
+    );
+
+    let case = crate::builtin_publish_tests::case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    let output = case.try_publish(WITH, vec![goal("Goal title")]).unwrap();
+    assert_eq!(output, json!({ "pr": PR_URL }), "no target outside a group");
+}

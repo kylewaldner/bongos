@@ -166,6 +166,7 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("ship-pr", "push.py"),
     shipped_file!("ship-pr", "rebase_if_parent_merged.py"),
     shipped_file!("ship-pr", "resolve.md"),
+    shipped_file!("ship-pr", "resolve_group.md"),
     shipped_file!("babysit-pr", "workflow.toml"),
     shipped_file!("babysit-pr", "check_ci.py"),
     shipped_file!("babysit-pr", "fix.md"),
