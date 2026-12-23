@@ -84,6 +84,9 @@ fn proof_rows_round_trip_under_their_change_kind() {
         change: "add".to_string(),
         record_ids: vec!["r1".to_string(), "r2".to_string()],
         at: "2026-03-01T10:00:00Z".to_string(),
+        check: "tests".to_string(),
+        key: "suite::case".to_string(),
+        item: Some("fixes#1".to_string()),
     };
     store
         .transact(|tx| {

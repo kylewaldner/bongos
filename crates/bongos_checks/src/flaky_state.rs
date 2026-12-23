@@ -54,6 +54,14 @@ pub struct ProofRow {
     pub record_ids: Vec<String>,
     /// An RFC 3339 timestamp.
     pub at: String,
+    /// The check and key of the entry the change is to, byte for byte.
+    #[serde(default)]
+    pub check: String,
+    #[serde(default)]
+    pub key: String,
+    /// The fix queue item the entry names after the change (an add or a relink).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
 }
 
 /// A sighting or a registry change that has not reached the fix queue yet.

@@ -195,7 +195,7 @@ fn init_registers_the_folder_and_the_landing_check(cx: &mut TestAppContext) {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
     cx.update(|cx| {
-        crate::definitions::register(cx);
+        crate::definitions::register_with(false, cx);
         repo.use_registered_checks(cx);
     });
     let author = person();
