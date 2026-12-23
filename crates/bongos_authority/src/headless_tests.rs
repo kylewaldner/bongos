@@ -1378,6 +1378,17 @@ async fn word(
     words: &str,
     cx: &TestAppContext,
 ) -> bongos_engine_cli::lanes_cli::Outcome {
+    word_with(world, person, words, Default::default(), cx).await
+}
+
+/// [`word`] in a process whose environment is `vars`.
+async fn word_with(
+    world: &World,
+    person: &Person,
+    words: &str,
+    vars: std::collections::HashMap<String, String>,
+    cx: &TestAppContext,
+) -> bongos_engine_cli::lanes_cli::Outcome {
     let (requests, mut incoming) = futures::channel::mpsc::unbounded();
     let machine = Machine {
         requests,
@@ -1386,7 +1397,7 @@ async fn word(
         trusted: Arc::new(person.keys.trusted.clone()),
         root_id: person.keys.root_id.clone(),
         approval: person.approval.clone(),
-        vars: Default::default(),
+        vars,
     };
     let args: Vec<String> = words.split_whitespace().map(str::to_string).collect();
     let thread = std::thread::spawn(move || execute(&args, &machine));
@@ -1435,6 +1446,21 @@ async fn the_hand_over_word_hands_a_project_over_both_ways_with_a_paired_proof(
     assert_eq!(outcome.code, 0, "{outcome:?}");
     assert!(outcome.stdout.contains("(handoff 0 to 1)"), "{outcome:?}");
     world.assert_local_unchanged(main);
+
+    // A job's attempt (a run marker in the environment) is refused before the host is asked
+    // anything, with and without `--yes`, and nothing changes.
+    for words in ["project hand-over", "project hand-over --yes"] {
+        let vars = [("BONGOS_RUN_ID".to_string(), "run-7".to_string())].into();
+        let outcome = word_with(&world, &person, words, vars, cx).await;
+        assert_eq!(outcome.code, 1, "{words}: {outcome:?}");
+        assert!(
+            outcome
+                .stderr
+                .contains("this command runs inside a bongos job (run run-7)"),
+            "{outcome:?}"
+        );
+        world.assert_local_unchanged(world.remote.main());
+    }
 
     // Without `--to` the word asks for to-github first, which the local project allows.
     let outcome = word(&world, &person, "project hand-over --yes", cx).await;
