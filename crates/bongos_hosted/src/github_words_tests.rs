@@ -117,10 +117,7 @@ fn cache_key_is_a_verb_and_says_where_it_runs_without_a_host() {
     assert_eq!(refusal.code, 1);
     assert_eq!(
         refusal.message,
-        format!(
-            "github cache-key {}",
-            crate::cache_words::CACHE_KEY_PROCESS
-        )
+        format!("github cache-key {}", crate::cache_words::CACHE_KEY_PROCESS)
     );
 }
 

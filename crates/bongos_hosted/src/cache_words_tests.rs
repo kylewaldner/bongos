@@ -233,8 +233,7 @@ fn cache_key_an_unset_token_writes_empty_keys_and_names_the_variable() {
             )
         );
         assert!(
-            lines.iter().any(|line| line
-                .contains("cache `cargo`")
+            lines.iter().any(|line| line.contains("cache `cargo`")
                 && line.contains("repository token `APP_TOKEN` of `app` is not set")),
             "{lines:?}"
         );
@@ -337,7 +336,10 @@ fn cache_key_outputs_are_appended_after_what_the_file_holds() {
     std::fs::write(&job.output, "earlier=1\n").unwrap();
     job.run(&full_forge(), &plan());
     let output = job.output();
-    assert!(output.starts_with("earlier=1\nkey-0=bongos.ci.cargo."), "{output}");
+    assert!(
+        output.starts_with("earlier=1\nkey-0=bongos.ci.cargo."),
+        "{output}"
+    );
 }
 
 #[test]
@@ -376,10 +378,7 @@ fn cache_key_render_lengthens_a_delimiter_a_value_holds() {
             folder: "crates".into(),
         }),
     };
-    assert_eq!(
-        render_outputs(&[failed], "D"),
-        "key-3=\nrestore-3<<D\nD\n"
-    );
+    assert_eq!(render_outputs(&[failed], "D"), "key-3=\nrestore-3<<D\nD\n");
 }
 
 #[test]
