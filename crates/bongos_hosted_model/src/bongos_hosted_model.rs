@@ -15,6 +15,7 @@ use std::ops::Range;
 use toml_edit::{ImDocument, Item, TableLike};
 
 pub mod actions;
+pub mod budget;
 pub mod cache_key;
 pub mod dispatch;
 pub mod fan;
@@ -22,15 +23,20 @@ pub mod generate;
 pub mod healing;
 pub mod note;
 pub mod plan;
+pub mod prune;
 pub mod requirements;
 pub mod setup;
 
+#[cfg(test)]
+mod budget_tests;
 #[cfg(test)]
 mod cache_key_tests;
 #[cfg(test)]
 mod fan_tests;
 #[cfg(test)]
 mod healing_tests;
+#[cfg(test)]
+mod prune_tests;
 #[cfg(test)]
 mod requirements_tests;
 #[cfg(test)]
