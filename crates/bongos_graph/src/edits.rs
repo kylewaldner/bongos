@@ -524,7 +524,7 @@ pub(crate) fn copy_base(run_id: &str, step: &str) -> String {
 
 /// Whether `name` is a working copy name [`working_copy`] gives for `base`: `base` itself, or
 /// `base` with a `-<n>` it was made free with.
-fn named_after(name: &str, base: &str) -> bool {
+pub(crate) fn named_after(name: &str, base: &str) -> bool {
     match name.strip_prefix(base) {
         Some("") => true,
         Some(rest) => rest
@@ -542,12 +542,22 @@ pub(crate) async fn working_copy(
     author: &Author,
     now: DateTime<Utc>,
 ) -> Result<WorkingCopy> {
-    let base = copy_base(run_id, step);
+    working_copy_named(repo, &copy_base(run_id, step), author, now).await
+}
+
+/// A working copy named `base`, made free with `-2`, `-3` and on when an earlier copy kept the
+/// name.
+pub(crate) async fn working_copy_named(
+    repo: &ProjectRepo,
+    base: &str,
+    author: &Author,
+    now: DateTime<Utc>,
+) -> Result<WorkingCopy> {
     let prefix = repo.land_options().branch_prefix;
     let mut last = None;
     for attempt in 1..=20 {
         let name = if attempt == 1 {
-            base.clone()
+            base.to_string()
         } else {
             format!("{base}-{attempt}")
         };
@@ -618,7 +628,7 @@ impl<'a> SubmittedRow<'a> {
 
 /// The `graph/submitted` row of `change_id` in `run_repo`, `None` when it has none. A state that
 /// cannot be read is an error, never "no row".
-fn submitted_row(
+pub(crate) fn submitted_row(
     run_repo: &ProjectRepo,
     change_id: &str,
 ) -> std::result::Result<Option<toml::Value>, String> {
@@ -701,7 +711,7 @@ pub(crate) fn landing_cause(result: &Result<LandingResult>) -> String {
 
 /// The next end of a landing of `change_id` heard on `events`, as a landing result: an end with
 /// no verdict (or a failed landing) is `NoVerdict`, an abandoned change `Abandoned`.
-async fn next_end(
+pub(crate) async fn next_end(
     events: &mut futures::channel::mpsc::UnboundedReceiver<(String, LandingEvent)>,
     change_id: &str,
 ) -> Result<LandingResult> {
@@ -770,7 +780,7 @@ async fn master(
 /// Lands the change `change_id` of `repo` with `meta` and awaits its end: a landing with no
 /// verdict (or one already running) is waited through until a later landing of it ends. While it
 /// lands, every landing event of the change refreshes the views that show it.
-async fn land_change(
+pub(crate) async fn land_change(
     repo: &ProjectRepo,
     change_id: &str,
     meta: ChangeMeta,
