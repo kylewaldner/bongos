@@ -171,7 +171,6 @@ fn enabling_registers_the_folders_and_the_lane_table_keys(cx: &mut TestAppContex
 // claim on a free lane.
 #[gpui::test]
 fn the_queue_pull_is_asked_before_the_group_jobs_whenever_it_registers(cx: &mut TestAppContext) {
-    use bongos_lanes::PickExtension as _;
     use bongos_lanes_model::{JobRecord, LaneId, LaneRecord, LaneState, LanesState, RunSubject};
 
     use_disabled_settings(cx);
