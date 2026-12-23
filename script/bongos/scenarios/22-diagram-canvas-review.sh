@@ -1016,7 +1016,6 @@ review_tab_up
 SHARED_CONTEXT=$(new_chat_context)
 [ -n "$SHARED_CONTEXT" ] || fail "no context.md for the first review chat"
 grep -q 'pr-structure' "$SHARED_CONTEXT" || fail "the context.md of a chat before C-c d h does not name the diagram: $(cat "$SHARED_CONTEXT")"
-palette "workspace: close all docks"
 act keys ctrl+c d l
 act type_text "Invoice rounding"
 act keys Return

@@ -615,8 +615,7 @@ assert_file "$CONTEXT" 'pr\.md'
 if grep -q 'notes\.md' "$CONTEXT"; then fail "context.md names the hidden notes.md: $(cat "$CONTEXT")"; fi
 shot review-chat
 say "smoke: the review chat's context.md lists pr.md and not notes.md"
-# The chat sits in the right dock: close the dock and go back to the Review tab (the second tab).
-palette "workspace: close all docks"
+# Go back to the Review tab (the second tab).
 click_at 215 1280 47 800
 wait_dump back '^pr: '
 
