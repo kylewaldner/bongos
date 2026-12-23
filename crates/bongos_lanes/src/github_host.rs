@@ -4112,37 +4112,23 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
     })
 }
 
-/// `github cache-key`: the keys of a profile's keyed caches, read from the warm repository with
-/// its own token and written to the step's output file ([`bongos_hosted::cache_words`]). A key
-/// that cannot be computed is written empty with a line saying why; the answer is never an error
-/// once the plan is loaded, so the workflow step goes on without the cache.
+/// `github cache-key`: what the keys of a profile's keyed caches are read from
+/// ([`bongos_hosted::cache_words::KeyRequest`]), taken from the plan. The calling process reads
+/// the tree with the warm repository's token and writes the step's output file from its own
+/// environment: this host may serve several steps and holds neither. A plan that does not load
+/// is an answer too ([`bongos_hosted::cache_words::answer_of`]), so the step goes on without the
+/// cache; only a project repository in a transaction is refused.
 fn cache_key(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Value>> {
     cx.spawn(async move |_cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
-        let loaded = load(&repo, true).await?;
-        let plan = loaded.plan.clone();
-        let (tx, rx) = futures::channel::oneshot::channel();
-        std::thread::spawn(move || {
-            let forge = GhForge::new();
-            let env = |name: &str| std::env::var(name).ok();
-            let delimiter = bongos_hosted::cache_words::output_delimiter();
-            let mut lines = Vec::new();
-            bongos_hosted::cache_words::run_cache_key(
-                &forge,
-                &plan,
-                &profile,
-                &env,
-                &delimiter,
-                &mut |line| lines.push(line.to_string()),
-            );
-            tx.send(lines).ok();
-        });
-        let lines = rx
+        let plan = load(&repo, true)
             .await
-            .map_err(|_| anyhow!("the cache key ended without an answer"))?;
-        Ok(json!({ "message": lines.join("\n") }))
+            .map(|loaded| loaded.plan.clone())
+            .map_err(|error| format!("{error:#}"));
+        let answer = bongos_hosted::cache_words::answer_of(plan.as_ref(), &profile);
+        Ok(json!({ "message": answer.to_string() }))
     })
 }
 

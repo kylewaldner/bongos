@@ -15,7 +15,8 @@ use serde::Deserialize;
 use crate::{
     ActionsPermissions, BranchRule, CacheEntry, CacheUsage, CallOptions, EnvironmentInfo,
     FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo, RepoRef,
-    RunInfo, SecretScope, SelectedActions, WorkflowInfo, WorkflowState, classify,
+    RunInfo, SecretScope, SelectedActions, TreeBlob, WorkflowInfo, WorkflowState, classify,
+    truncated_tree_error,
 };
 
 const PR_FIELDS: &str = "number,url,state,headRefName,baseRefName,mergeCommit";
@@ -214,6 +215,14 @@ pub fn file_view_args(repo: &RepoRef, path: &str, git_ref: &str) -> Vec<String> 
             encode(path),
             encode(git_ref)
         ),
+    ]
+}
+
+/// The whole tree at `git_ref` in one call (`recursive=1`).
+pub fn tree_args(repo: &RepoRef, git_ref: &str) -> Vec<String> {
+    vec![
+        s("api"),
+        format!("repos/{repo}/git/trees/{}?recursive=1", encode(git_ref)),
     ]
 }
 
@@ -557,6 +566,45 @@ struct RawFile {
     #[serde(default)]
     content: String,
     sha: String,
+}
+
+#[derive(Deserialize)]
+struct RawTree {
+    #[serde(default)]
+    tree: Vec<RawTreeEntry>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+struct RawTreeEntry {
+    path: String,
+    #[serde(rename = "type")]
+    kind: String,
+    sha: String,
+}
+
+/// The blobs of `gh api repos/{repo}/git/trees/{ref}?recursive=1`; folders and submodules are
+/// left out, and a truncated answer is an error.
+pub(crate) fn tree_from_json(
+    out: &str,
+    repo: &RepoRef,
+    git_ref: &str,
+) -> Result<Vec<TreeBlob>, ForgeError> {
+    let raw: RawTree = serde_json::from_str(out)
+        .map_err(|error| ForgeError::Other(format!("unexpected gh output: {error}")))?;
+    if raw.truncated {
+        return Err(truncated_tree_error(repo, git_ref));
+    }
+    Ok(raw
+        .tree
+        .into_iter()
+        .filter(|entry| entry.kind == "blob")
+        .map(|entry| TreeBlob {
+            path: entry.path,
+            sha: entry.sha,
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -1025,5 +1073,15 @@ impl Forge for GhForge {
 
     fn cache_usage(&self, opts: &CallOptions, repo: &RepoRef) -> Result<CacheUsage, ForgeError> {
         self.json(opts, &cache_usage_args(repo))
+    }
+
+    fn tree(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        git_ref: &str,
+    ) -> Result<Vec<TreeBlob>, ForgeError> {
+        let out = self.run(opts, &tree_args(repo, git_ref), None)?;
+        tree_from_json(&out, repo, git_ref)
     }
 }

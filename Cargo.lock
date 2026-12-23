@@ -2659,6 +2659,7 @@ version = "0.1.0"
 dependencies = [
  "bongos_approvals",
  "bongos_approvals_model",
+ "bongos_forge",
  "bongos_hosted",
  "bongos_hosted_model",
  "bongos_project_profile_model",

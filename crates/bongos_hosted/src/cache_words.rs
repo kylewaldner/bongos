@@ -1,26 +1,32 @@
 //! `github cache-key --profile <profile>`: the keys of a profile's keyed caches, written as the
 //! outputs of the workflow step that runs it.
 //!
-//! The keys come from the warm repository's tree on its default branch: one `repo_view` for the
-//! branch, then one `file_view` per key file for its blob sha, each with the warm repository's
-//! own token (never the Actions token). The outputs are `key-<n>` and `restore-<n>`, `n` the
-//! index of the keyed cache among the profile's keyed caches, written to the step's output file
-//! in one append at the end, so a run that dies early leaves no `key-<n>`.
+//! The word runs in two places. The engine host loads the plan and answers with a
+//! [`KeyRequest`] ([`answer_of`]): the warm repository and each keyed cache's key folders. The
+//! calling process then reads the warm repository's tree on its default branch, one `repo_view`
+//! for the branch and one `tree` for every blob sha, with the repository's own token (never the
+//! Actions token) from its own environment, and writes the step's output file named by its own
+//! [`OUTPUT_ENV`] ([`run_answer`]). The host may serve several steps, so it holds neither.
 //!
-//! The word always exits 0. A key that cannot be computed (a token not set, a failed call, a
-//! missing key file) is written empty, with an empty restore list, and a log line names the cache
-//! and why; a missing file is never hashed as an empty input. A profile with no keyed cache
-//! writes nothing. No token value reaches the output file or the log.
+//! The outputs are `key-<n>` and `restore-<n>`, `n` the index of the keyed cache among the
+//! profile's keyed caches, written in one append at the end, so a run that dies early leaves no
+//! `key-<n>`. A key that cannot be computed (a token not set, a failed or truncated tree, a key
+//! folder with no file) is written empty, with an empty restore list, and a log line names the
+//! cache and why; a missing file is never hashed as an empty input. A profile with no keyed cache
+//! writes nothing, and so does a plan that does not load (the number of keyed caches is not
+//! known); both exit 0. No token value reaches the output file or the log.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
 use std::path::Path;
 
-use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, Token};
+use bongos_forge::{CallOptions, Forge, RepoRef, Token};
 use bongos_hosted_model::cache_key::{self, KeyError};
-use bongos_hosted_model::plan::{HostedPlan, PlanCache, PlanRepository};
+use bongos_hosted_model::plan::{HostedPlan, PlanCache};
 use bongos_project_profile_model::format::Cache;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// What `cache-key` says when it reaches the read mode: it is a process mode of its own.
 pub const CACHE_KEY_PROCESS: &str =
@@ -32,13 +38,34 @@ pub const OUTPUT_ENV: &str = "GITHUB_OUTPUT";
 /// The prefix of every log line of the word.
 const LOG_PREFIX: &str = "github cache-key";
 
-/// Why the key of one keyed cache could not be computed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum KeyFailure {
+/// Why the profile has no warm repository to read the key files from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RepositoryFailure {
     /// The profile has no warm repository and the project does not declare exactly one.
     NoWarmRepository { profile: String },
     /// The warm repository names no declared repository.
     UnknownRepository { repository: String },
+}
+
+impl fmt::Display for RepositoryFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            RepositoryFailure::NoWarmRepository { profile } => write!(
+                f,
+                "profile `{profile}` has no warm repository and the project does not declare exactly one"
+            ),
+            RepositoryFailure::UnknownRepository { repository } => {
+                write!(f, "warm repository `{repository}` is not declared")
+            }
+        }
+    }
+}
+
+/// Why the key of one keyed cache could not be computed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyFailure {
+    /// No warm repository to read from.
+    Repository(RepositoryFailure),
     /// The warm repository's URL is not a GitHub repository.
     NotOnGithub { repository: String },
     /// The warm repository's token variable is unset or empty.
@@ -48,28 +75,16 @@ pub enum KeyFailure {
     },
     /// `repo_view` of the warm repository failed.
     DefaultBranch { repository: String, error: String },
-    /// `file_view` of a key file failed with something other than not found.
-    FileRead {
-        cache: String,
-        file: String,
-        error: String,
-    },
-    /// A key folder: the contents API does not list a folder's files with their blob shas.
-    KeyFolder { cache: String, folder: String },
-    /// A key file is missing from the tree.
+    /// `tree` of the warm repository's default branch failed or was truncated.
+    Tree { repository: String, error: String },
+    /// A key file is missing from the tree, or a key folder holds no file.
     Missing(KeyError),
 }
 
 impl fmt::Display for KeyFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            KeyFailure::NoWarmRepository { profile } => write!(
-                f,
-                "profile `{profile}` has no warm repository and the project does not declare exactly one"
-            ),
-            KeyFailure::UnknownRepository { repository } => {
-                write!(f, "warm repository `{repository}` is not declared")
-            }
+            KeyFailure::Repository(failure) => failure.fmt(f),
             KeyFailure::NotOnGithub { repository } => {
                 write!(f, "warm repository `{repository}` is not on github.com")
             }
@@ -84,17 +99,39 @@ impl fmt::Display for KeyFailure {
                 f,
                 "the default branch of `{repository}` could not be read: {error}"
             ),
-            KeyFailure::FileRead { cache, file, error } => write!(
-                f,
-                "cache `{cache}`: key file `{file}` could not be read: {error}"
-            ),
-            KeyFailure::KeyFolder { cache, folder } => write!(
-                f,
-                "cache `{cache}`: key folder `{folder}` cannot be listed through the contents API"
-            ),
+            KeyFailure::Tree { repository, error } => {
+                write!(f, "the tree of `{repository}` could not be read: {error}")
+            }
             KeyFailure::Missing(error) => error.fmt(f),
         }
     }
+}
+
+/// The declared repository whose tree gives the key files, by its name, clone URL and the
+/// variable that holds its token (never the token).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WarmRepository {
+    pub name: String,
+    pub url: String,
+    pub token: String,
+}
+
+/// One keyed cache: what enters its key and the prefixes its restore tries.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyedCacheRequest {
+    pub name: String,
+    pub key_files: Vec<String>,
+    pub key_files_in: Vec<String>,
+    pub restore: Vec<String>,
+}
+
+/// What the keys of a profile are computed from, taken from the plan by the engine host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KeyRequest {
+    pub profile: String,
+    pub warm: Result<WarmRepository, RepositoryFailure>,
+    /// The profile's keyed caches, in plan order.
+    pub caches: Vec<KeyedCacheRequest>,
 }
 
 /// The key and restore list of one keyed cache.
@@ -123,30 +160,69 @@ pub fn keyed_caches<'a>(plan: &'a HostedPlan, profile: &str) -> Vec<&'a PlanCach
 
 /// The declared repository whose tree gives `profile`'s key files: its warm run's repository,
 /// else the only declared repository.
-pub fn warm_repository<'a>(
-    plan: &'a HostedPlan,
+pub fn warm_repository(
+    plan: &HostedPlan,
     profile: &str,
-) -> Result<&'a PlanRepository, KeyFailure> {
-    match plan.warm.iter().find(|warm| warm.profile == profile) {
+) -> Result<WarmRepository, RepositoryFailure> {
+    let found = match plan.warm.iter().find(|warm| warm.profile == profile) {
         Some(warm) => plan
             .repositories
             .iter()
             .find(|repository| repository.name == warm.repository)
-            .ok_or_else(|| KeyFailure::UnknownRepository {
+            .ok_or_else(|| RepositoryFailure::UnknownRepository {
                 repository: warm.repository.clone(),
-            }),
+            })?,
         None => match plan.repositories.as_slice() {
-            [only] => Ok(only),
-            _ => Err(KeyFailure::NoWarmRepository {
-                profile: profile.to_string(),
-            }),
+            [only] => only,
+            _ => {
+                return Err(RepositoryFailure::NoWarmRepository {
+                    profile: profile.to_string(),
+                });
+            }
         },
+    };
+    Ok(WarmRepository {
+        name: found.name.clone(),
+        url: found.url.clone(),
+        token: found.token.clone(),
+    })
+}
+
+/// What the keys of `profile` in `plan` are computed from.
+pub fn key_request(plan: &HostedPlan, profile: &str) -> KeyRequest {
+    KeyRequest {
+        profile: profile.to_string(),
+        warm: warm_repository(plan, profile),
+        caches: keyed_caches(plan, profile)
+            .into_iter()
+            .filter_map(|cache| {
+                let keyed = cache.keyed.as_ref()?;
+                Some(KeyedCacheRequest {
+                    name: cache.name.clone(),
+                    key_files: keyed.key_files.clone(),
+                    key_files_in: keyed.key_files_in.clone(),
+                    restore: keyed.restore.clone(),
+                })
+            })
+            .collect(),
+    }
+}
+
+/// The engine host's answer to `cache-key`: `{"request": <KeyRequest>}` for a loaded plan, or
+/// `{"plan_error": <why>}` when the plan did not load.
+pub fn answer_of(plan: Result<&HostedPlan, &String>, profile: &str) -> Value {
+    match plan {
+        Ok(plan) => match serde_json::to_value(key_request(plan, profile)) {
+            Ok(request) => json!({ "request": request }),
+            Err(error) => json!({ "plan_error": error.to_string() }),
+        },
+        Err(error) => json!({ "plan_error": error }),
     }
 }
 
 /// The warm repository's slug and the call options with its token.
 fn repository_call(
-    repository: &PlanRepository,
+    repository: &WarmRepository,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Result<(RepoRef, CallOptions), KeyFailure> {
     let slug = cache_key::github_repo(&repository.url).ok_or_else(|| KeyFailure::NotOnGithub {
@@ -161,16 +237,16 @@ fn repository_call(
     Ok((slug, CallOptions::with_token(Token::new(token))))
 }
 
-/// The keys of every keyed cache of `profile`, read through `forge` from the warm repository's
-/// default branch with its token, which `env` looks up by its variable. A failure of one step is
-/// the failure of every key it touches; no key is computed from a partial tree.
+/// The keys of every keyed cache of `request`, read through `forge` from the warm repository's
+/// default branch with its token, which `env` looks up by its variable: one `repo_view`, then
+/// one `tree` for every cache. A failed call is the failure of every key; no key is computed
+/// from a partial tree.
 pub fn keys_from_forge(
     forge: &dyn Forge,
-    plan: &HostedPlan,
-    profile: &str,
+    request: &KeyRequest,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<KeyedOutcome> {
-    let caches = keyed_caches(plan, profile);
+    let caches = &request.caches;
     if caches.is_empty() {
         return Vec::new();
     }
@@ -185,9 +261,9 @@ pub fn keys_from_forge(
             })
             .collect()
     };
-    let repository = match warm_repository(plan, profile) {
+    let repository = match &request.warm {
         Ok(repository) => repository,
-        Err(failure) => return all_fail(failure),
+        Err(failure) => return all_fail(KeyFailure::Repository(failure.clone())),
     };
     let (slug, call) = match repository_call(repository, env) {
         Ok(found) => found,
@@ -202,56 +278,31 @@ pub fn keys_from_forge(
             });
         }
     };
-
-    // Each path is read once, whichever caches name it.
-    let mut read: BTreeMap<String, Result<Option<String>, String>> = BTreeMap::new();
+    let blobs: BTreeMap<String, String> = match forge.tree(&call, &slug, &branch) {
+        Ok(tree) => tree.into_iter().map(|blob| (blob.path, blob.sha)).collect(),
+        Err(error) => {
+            return all_fail(KeyFailure::Tree {
+                repository: repository.name.clone(),
+                error: error.to_string(),
+            });
+        }
+    };
     caches
         .iter()
         .enumerate()
         .map(|(index, cache)| {
-            let keyed = cache.keyed.as_ref().expect("keyed caches only");
-            let keys = (|| {
-                if let Some(folder) = keyed.key_files_in.first() {
-                    return Err(KeyFailure::KeyFolder {
-                        cache: cache.name.clone(),
-                        folder: folder.clone(),
-                    });
-                }
-                let mut blobs = BTreeMap::new();
-                for file in &keyed.key_files {
-                    let found = read.entry(file.clone()).or_insert_with(|| {
-                        match forge.file_view(&call, &slug, file, &branch) {
-                            Ok(content) => Ok(Some(content.sha)),
-                            Err(ForgeError::NotFound) => Ok(None),
-                            Err(error) => Err(error.to_string()),
-                        }
-                    });
-                    match found {
-                        Ok(Some(sha)) => {
-                            blobs.insert(file.clone(), sha.clone());
-                        }
-                        Ok(None) => {}
-                        Err(error) => {
-                            return Err(KeyFailure::FileRead {
-                                cache: cache.name.clone(),
-                                file: file.clone(),
-                                error: error.clone(),
-                            });
-                        }
-                    }
-                }
-                let model = Cache {
-                    name: cache.name.clone(),
-                    key_files: keyed.key_files.clone(),
-                    ..Cache::default()
-                };
-                let key =
-                    cache_key::cache_key(profile, &model, &blobs).map_err(KeyFailure::Missing)?;
-                Ok(CacheKeys {
+            let model = Cache {
+                name: cache.name.clone(),
+                key_files: cache.key_files.clone(),
+                key_files_in: cache.key_files_in.clone(),
+                ..Cache::default()
+            };
+            let keys = cache_key::cache_key(&request.profile, &model, &blobs)
+                .map(|key| CacheKeys {
                     key,
-                    restore: keyed.restore.clone(),
+                    restore: cache.restore.clone(),
                 })
-            })();
+                .map_err(KeyFailure::Missing);
             KeyedOutcome {
                 index,
                 cache: cache.name.clone(),
@@ -310,18 +361,19 @@ pub fn append_output(path: &Path, text: &str) -> std::io::Result<()> {
     file.write_all(text.as_bytes())
 }
 
-/// The word: the keys of `profile`, then one append of the outputs to the file `env` names as
+/// The keys of `request`, then one append of the outputs to the file `env` names as
 /// [`OUTPUT_ENV`]. Returns the exit code, always 0; `log` receives the job's lines, with the
 /// warm repository's token value replaced wherever it would appear.
 pub fn run_cache_key(
     forge: &dyn Forge,
-    plan: &HostedPlan,
-    profile: &str,
+    request: &KeyRequest,
     env: &dyn Fn(&str) -> Option<String>,
     delimiter: &str,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
-    let secret = warm_repository(plan, profile)
+    let secret = request
+        .warm
+        .as_ref()
         .ok()
         .and_then(|repository| env(&repository.token))
         .filter(|value| !value.is_empty());
@@ -332,7 +384,8 @@ pub fn run_cache_key(
         };
         log(&line);
     };
-    let outcomes = keys_from_forge(forge, plan, profile, env);
+    let profile = &request.profile;
+    let outcomes = keys_from_forge(forge, request, env);
     if outcomes.is_empty() {
         say(format!(
             "{LOG_PREFIX}: profile `{profile}` has no keyed cache; nothing written"
@@ -365,6 +418,47 @@ pub fn run_cache_key(
         )),
     }
     0
+}
+
+/// The calling process's half: the engine host's `answer` ([`answer_of`]), then
+/// [`run_cache_key`] with this process's `env`. A plan that did not load, or an answer this
+/// version cannot read, logs a line, writes nothing and exits 0, so the step goes on without
+/// the cache.
+pub fn run_answer(
+    forge: &dyn Forge,
+    answer: &Value,
+    env: &dyn Fn(&str) -> Option<String>,
+    delimiter: &str,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    if let Some(error) = answer.get("plan_error") {
+        let error = error
+            .as_str()
+            .map_or_else(|| error.to_string(), str::to_string);
+        log(&format!(
+            "{LOG_PREFIX}: the plan could not be loaded, so no key is known and nothing was written: {error}"
+        ));
+        return 0;
+    }
+    match answer
+        .get("request")
+        .cloned()
+        .map(serde_json::from_value::<KeyRequest>)
+    {
+        Some(Ok(request)) => run_cache_key(forge, &request, env, delimiter, log),
+        Some(Err(error)) => {
+            log(&format!(
+                "{LOG_PREFIX}: the engine host's answer cannot be read ({error}); nothing written; use the same bongos version as the host"
+            ));
+            0
+        }
+        None => {
+            log(&format!(
+                "{LOG_PREFIX}: the engine host sent no key request; nothing written; use the same bongos version as the host"
+            ));
+            0
+        }
+    }
 }
 
 /// The profile of `--profile <profile>` in the arguments after `cache-key`.

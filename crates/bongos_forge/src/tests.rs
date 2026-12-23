@@ -1231,4 +1231,116 @@ fn cache_methods_default_to_unsupported() {
         Bare.cache_usage(&opts, &repo()).unwrap_err(),
         ForgeError::Unsupported
     );
+    assert_eq!(
+        Bare.tree(&opts, &repo(), "main").unwrap_err(),
+        ForgeError::Unsupported
+    );
+}
+
+#[test]
+fn tree_args_read_the_whole_tree_of_a_ref_in_one_call() {
+    assert_eq!(
+        tree_args(&repo(), "release/1 x"),
+        strs(&[
+            "api",
+            "repos/acme/widgets/git/trees/release/1%20x?recursive=1"
+        ])
+    );
+}
+
+/// A recursive tree as the provider answers it: folders, a submodule and files.
+const TREE_JSON: &str = r#"{"sha":"t0","url":"u","tree":[
+    {"path":"crates","mode":"040000","type":"tree","sha":"t1"},
+    {"path":"crates/a.rs","mode":"100644","type":"blob","sha":"b1","size":3},
+    {"path":"crates/deep/b.rs","mode":"100755","type":"blob","sha":"b2","size":4},
+    {"path":"vendor/lib","mode":"160000","type":"commit","sha":"c1"},
+    {"path":"README.md","mode":"100644","type":"blob","sha":"b3","size":5}
+],"truncated":false}"#;
+
+#[test]
+fn gh_tree_keeps_the_blobs_with_their_shas() {
+    let blobs = gh::tree_from_json(TREE_JSON, &repo(), "main").unwrap();
+    let pairs: Vec<(&str, &str)> = blobs
+        .iter()
+        .map(|blob| (blob.path.as_str(), blob.sha.as_str()))
+        .collect();
+    assert_eq!(
+        pairs,
+        [
+            ("crates/a.rs", "b1"),
+            ("crates/deep/b.rs", "b2"),
+            ("README.md", "b3")
+        ]
+    );
+    // Through the program: the request names the tree of the ref, recursively.
+    let dir = tempfile::tempdir().unwrap();
+    let body = format!(
+        "case \"$2\" in\n'repos/acme/widgets/git/trees/main?recursive=1') cat <<'EOF'\n{TREE_JSON}\nEOF\n;;\n*) echo \"unexpected $2\" >&2; exit 1 ;;\nesac\n"
+    );
+    let forge = script_forge(&dir, &body, Duration::from_secs(20));
+    assert_eq!(
+        forge
+            .tree(&CallOptions::default(), &repo(), "main")
+            .unwrap(),
+        blobs
+    );
+}
+
+#[test]
+fn gh_tree_refuses_a_truncated_tree_and_names_it() {
+    let json = r#"{"sha":"t0","tree":[{"path":"a","type":"blob","sha":"b1"}],"truncated":true}"#;
+    let error = gh::tree_from_json(json, &repo(), "main").unwrap_err();
+    assert_eq!(error, truncated_tree_error(&repo(), "main"));
+    assert!(error.to_string().contains("truncated"), "{error}");
+    assert!(
+        gh::tree_from_json("not json", &repo(), "main")
+            .unwrap_err()
+            .to_string()
+            .contains("unexpected gh output")
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let forge = script_forge(
+        &dir,
+        "echo 'gh: Not Found (HTTP 404)' >&2\nexit 1\n",
+        Duration::from_secs(20),
+    );
+    assert_eq!(
+        forge.tree(&CallOptions::default(), &repo(), "main"),
+        Err(ForgeError::NotFound)
+    );
+}
+
+#[test]
+fn fake_tree_records_the_call_and_fails_once_or_as_truncated() {
+    let fake = FakeForge::new();
+    let blobs = vec![TreeBlob {
+        path: "a/b".into(),
+        sha: "s1".into(),
+    }];
+    fake.set_tree(blobs.clone());
+    let with_token = CallOptions::with_token(Token::new("t0ken-value".to_string()));
+    assert_eq!(fake.tree(&with_token, &repo(), "trunk").unwrap(), blobs);
+    fake.fail_once("tree", ForgeError::Offline);
+    assert_eq!(
+        fake.tree(&CallOptions::default(), &repo(), "trunk"),
+        Err(ForgeError::Offline)
+    );
+    assert_eq!(fake.tree(&with_token, &repo(), "trunk").unwrap(), blobs);
+    fake.set_tree_truncated(true);
+    assert_eq!(
+        fake.tree(&with_token, &repo(), "trunk"),
+        Err(truncated_tree_error(&repo(), "trunk"))
+    );
+    let calls = fake.calls();
+    assert_eq!(calls.len(), 4);
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.method == "tree" && call.args == ["acme/widgets", "trunk"])
+    );
+    assert_eq!(
+        calls.iter().map(|call| call.had_token).collect::<Vec<_>>(),
+        [true, false, true, true]
+    );
+    assert!(!format!("{calls:?}").contains("t0ken-value"));
 }

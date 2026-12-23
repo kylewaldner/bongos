@@ -157,6 +157,21 @@ pub struct FileContent {
     pub sha: String,
 }
 
+/// One file of a repository tree: its path from the root and its git blob sha.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeBlob {
+    pub path: String,
+    pub sha: String,
+}
+
+/// The error of a tree the provider answered only in part: a key computed from it would miss
+/// files, so it is a failure, never a shorter tree.
+pub fn truncated_tree_error(repo: &RepoRef, git_ref: &str) -> crate::ForgeError {
+    crate::ForgeError::Other(format!(
+        "the tree of {repo} at {git_ref} is truncated: the provider listed only part of it"
+    ))
+}
+
 /// Where a secret lives.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SecretScope {

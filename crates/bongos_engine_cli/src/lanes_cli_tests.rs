@@ -45,6 +45,10 @@ struct Fake {
     replies: Replies,
     log: RefCell<Vec<String>>,
     sent: Rc<RefCell<Vec<Value>>>,
+    /// The process environment the command reads, when set; the real one otherwise.
+    vars: Option<std::collections::BTreeMap<String, String>>,
+    /// The provider the command calls itself, when set.
+    forge: Option<std::sync::Arc<bongos_forge::FakeForge>>,
 }
 
 fn project(id: &str, folder: &str) -> ProjectRef {
@@ -99,6 +103,8 @@ impl Fake {
             replies: Rc::new(|command| Ok(json!({ "message": format!("ok {command}") }))),
             log: RefCell::new(Vec::new()),
             sent: Rc::default(),
+            vars: None,
+            forge: None,
         }
     }
 
@@ -222,6 +228,20 @@ impl Env for Fake {
     fn record_miss(&self, line: &str) -> Result<(), String> {
         self.misses.borrow_mut().push(line.to_string());
         Ok(())
+    }
+
+    fn var(&self, name: &str) -> Option<String> {
+        match &self.vars {
+            Some(vars) => vars.get(name).cloned(),
+            None => std::env::var(name).ok(),
+        }
+    }
+
+    fn forge(&self) -> std::sync::Arc<dyn bongos_forge::Forge> {
+        match &self.forge {
+            Some(forge) => forge.clone(),
+            None => std::sync::Arc::new(bongos_forge::FakeForge::default()),
+        }
     }
 }
 
@@ -2414,16 +2434,126 @@ fn github_cache_key_needs_a_profile_and_starts_nothing_without_one() {
     assert!(fake.log().is_empty(), "{:?}", fake.log());
 }
 
+const CACHE_TOKEN: &str = "s3cr3t-app-token";
+
+/// The engine host's answer to `cache-key` for one keyed cache over `crates` in `owner/app`.
+fn cache_key_answer() -> Value {
+    use bongos_hosted::cache_words::{KeyRequest, KeyedCacheRequest, WarmRepository};
+    let request = KeyRequest {
+        profile: "ci".into(),
+        warm: Ok(WarmRepository {
+            name: "app".into(),
+            url: "https://github.com/owner/app.git".into(),
+            token: "APP_TOKEN".into(),
+        }),
+        caches: vec![KeyedCacheRequest {
+            name: "cargo".into(),
+            key_files: Vec::new(),
+            key_files_in: vec!["crates".into()],
+            restore: vec!["bongos.ci.cargo.".into()],
+        }],
+    };
+    json!({ "request": serde_json::to_value(request).unwrap() })
+}
+
+/// A machine whose writer answers `cache-key` with `answer`, whose environment holds the app
+/// token and an output file in `dir`, and whose provider has the `crates` tree.
+fn cache_key_fake(dir: &Path, answer: Result<Value, RequestError>) -> Fake {
+    let forge = bongos_forge::FakeForge::new();
+    forge.default_repo_view(Ok(bongos_forge::RepoInfo {
+        default_branch: "trunk".into(),
+        visibility: "private".into(),
+        private: true,
+        allow_merge_commit: false,
+        allow_squash_merge: true,
+        allow_rebase_merge: false,
+    }));
+    forge.set_tree(vec![bongos_forge::TreeBlob {
+        path: "crates/a.rs".into(),
+        sha: "sha-a".into(),
+    }]);
+    let mut fake = Fake::new().with_writer(host_writer()).replying(move |_| {
+        answer
+            .clone()
+            .map(|answer| json!({ "message": answer.to_string() }))
+    });
+    fake.vars = Some(std::collections::BTreeMap::from([
+        ("APP_TOKEN".to_string(), CACHE_TOKEN.to_string()),
+        (
+            "GITHUB_OUTPUT".to_string(),
+            dir.join("output").display().to_string(),
+        ),
+    ]));
+    fake.forge = Some(forge);
+    fake
+}
+
 #[test]
-fn github_cache_key_sends_its_profile_to_a_live_writer() {
-    let fake = Fake::new().with_writer(host_writer());
-    assert_eq!(fake.run("github cache-key --profile ci").code, EXIT_DONE);
+fn github_cache_key_reads_the_tree_and_writes_outputs_with_its_own_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = cache_key_fake(dir.path(), Ok(cache_key_answer()));
+    let outcome = fake.run("github cache-key --profile ci");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    // The host is asked for the profile only: no token and no output path go to it.
     let sent = fake.sent();
     assert_eq!(sent.len(), 1, "{sent:?}");
     let (namespace, payload) = extension_of(&sent[0]);
     assert_eq!(namespace, "github");
     assert_eq!(payload["verb"], "cache-key");
     assert_eq!(payload["profile"], "ci");
+    let sent_text = format!("{sent:?}");
+    assert!(!sent_text.contains(CACHE_TOKEN), "{sent_text}");
+    assert!(!sent_text.contains("output"), "{sent_text}");
+    // This process read the tree with the token of its own environment and wrote its own file.
+    let forge = fake.forge.as_ref().unwrap();
+    let calls = forge.calls();
+    let methods: Vec<&str> = calls.iter().map(|call| call.method).collect();
+    assert_eq!(methods, ["repo_view", "tree"]);
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.had_token && call.args[0] == "owner/app"),
+        "{calls:?}"
+    );
+    let written = std::fs::read_to_string(dir.path().join("output")).unwrap();
+    let key = bongos_hosted_model::cache_key::key("ci", "cargo", [("crates/a.rs", "sha-a")]);
+    assert!(written.starts_with(&format!("key-0={key}\n")), "{written}");
+    assert!(outcome.stdout.contains(&key), "{outcome:?}");
+    for text in [&written, &outcome.stdout, &outcome.stderr] {
+        assert!(!text.contains(CACHE_TOKEN), "{text}");
+    }
+}
+
+#[test]
+fn github_cache_key_a_plan_that_does_not_load_writes_nothing_and_exits_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = cache_key_fake(dir.path(), Ok(json!({ "plan_error": "profile.toml: bad" })));
+    let outcome = fake.run("github cache-key --profile ci");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert!(
+        outcome.stdout.contains("plan could not be loaded"),
+        "{outcome:?}"
+    );
+    assert!(!dir.path().join("output").exists());
+    assert!(fake.forge.as_ref().unwrap().calls().is_empty());
+}
+
+#[test]
+fn github_cache_key_a_refusal_or_an_unreadable_answer_exits_non_zero_with_nothing_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = cache_key_fake(
+        dir.path(),
+        Err(RequestError::Refused("refused: in a transaction".into())),
+    );
+    let outcome = refused.run("github cache-key --profile ci");
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert!(refused.forge.as_ref().unwrap().calls().is_empty());
+    assert!(!dir.path().join("output").exists());
+
+    let other = Fake::new().with_writer(host_writer());
+    let outcome = other.run("github cache-key --profile ci");
+    assert_eq!(outcome.code, EXIT_PROTOCOL, "{outcome:?}");
+    assert!(outcome.stderr.contains("not JSON"), "{outcome:?}");
 }
 
 #[test]

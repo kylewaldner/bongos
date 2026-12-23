@@ -817,6 +817,10 @@ pub trait Env {
     fn var(&self, name: &str) -> Option<String> {
         std::env::var(name).ok()
     }
+    /// The provider this process calls itself (`github cache-key` reads a tree with it).
+    fn forge(&self) -> std::sync::Arc<dyn bongos_forge::Forge> {
+        std::sync::Arc::new(bongos_forge::GhForge::new())
+    }
 }
 
 /// What a command printed and how it ended.
@@ -1042,13 +1046,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     } = &parsed.word
     {
         return match bongos_hosted::cache_words::parse_profile(args) {
-            Ok(profile) => github_dispatch::in_host(
-                &project,
-                env,
-                "bongos github cache-key",
-                "cache-key",
-                json!({ "profile": profile }),
-            ),
+            Ok(profile) => github_dispatch::cache_key(&project, &profile, env),
             Err(text) => Outcome::fail(EXIT_USAGE, text),
         };
     }

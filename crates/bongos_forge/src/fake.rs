@@ -8,7 +8,7 @@ use std::{
 use crate::{
     ActionsPermissions, BranchRule, CacheEntry, CacheUsage, CallOptions, EnvironmentInfo,
     FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, RepoInfo, RepoRef, RunInfo,
-    SecretScope, SelectedActions, WorkflowInfo,
+    SecretScope, SelectedActions, TreeBlob, WorkflowInfo, truncated_tree_error,
 };
 
 /// One recorded call. Tokens and secret values are never recorded: only `had_token` and the
@@ -72,6 +72,9 @@ struct Inner {
     actions_permissions: Script<ActionsPermissions>,
     selected_actions: Script<SelectedActions>,
     caches: Vec<CacheEntry>,
+    tree: Script<Vec<TreeBlob>>,
+    /// Whether `tree` answers as the provider does for a tree too large to list.
+    tree_truncated: bool,
     /// Entries per page of `caches_list`; `None` means 100, like the provider.
     cache_page_size: Option<usize>,
     /// Calls (by method name) that fail once with the given error, then succeed.
@@ -196,6 +199,7 @@ scripting!(
         default_selected_actions,
         SelectedActions
     ),
+    (tree, push_tree, default_tree, Vec<TreeBlob>),
 );
 
 /// `set_*` answers every later call of the method with the given value (the method's default
@@ -244,6 +248,7 @@ setters!(
         default_selected_actions,
         SelectedActions
     ),
+    (set_tree, default_tree, Vec<TreeBlob>),
 );
 
 impl FakeForge {
@@ -271,8 +276,13 @@ impl FakeForge {
         self.lock().cache_page_size = Some(size.max(1));
     }
 
-    /// The next call of `method` (`caches_list`, `cache_delete` or `cache_usage`) fails with
-    /// `error`; later calls succeed again.
+    /// Makes every later `tree` call fail as a truncated tree does ([`truncated_tree_error`]).
+    pub fn set_tree_truncated(&self, truncated: bool) {
+        self.lock().tree_truncated = truncated;
+    }
+
+    /// The next call of `method` (`caches_list`, `cache_delete`, `cache_usage` or `tree`) fails
+    /// with `error`; later calls succeed again.
     pub fn fail_once(&self, method: &'static str, error: ForgeError) {
         self.lock().fail_once.insert(method, error);
     }
@@ -726,5 +736,27 @@ impl Forge for FakeForge {
             active_caches_count: inner.caches.len() as u64,
             active_caches_size_in_bytes: inner.caches.iter().map(|e| e.size_in_bytes).sum(),
         })
+    }
+
+    fn tree(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        git_ref: &str,
+    ) -> Result<Vec<TreeBlob>, ForgeError> {
+        let mut inner = self.lock();
+        Self::record(
+            &mut inner,
+            "tree",
+            opts,
+            v([repo.to_string(), git_ref.into()]),
+        );
+        if let Some(error) = inner.fail_once.remove("tree") {
+            return Err(error);
+        }
+        if inner.tree_truncated {
+            return Err(truncated_tree_error(repo, git_ref));
+        }
+        inner.tree.next("tree")
     }
 }
