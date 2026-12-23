@@ -9,7 +9,7 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError};
 use std::time::Duration;
 
@@ -20,6 +20,7 @@ use futures::channel::mpsc;
 use gpui::{App, AppContext as _, Task};
 use parking_lot::Mutex;
 
+use crate::commands::ConnectionId;
 use crate::host_file::HostInfo;
 use crate::protocol::{
     ClientMessage, HostCommand, HostEvent, HostResult, HostTopic, MAX_LINE_BYTES, PROTOCOL_VERSION,
@@ -34,7 +35,7 @@ pub(crate) const OUTBOX_LINES: usize = 256;
 
 /// One accepted connection after its `Hello`.
 struct Connection {
-    id: u64,
+    id: ConnectionId,
     peer: PeerIdentity,
     /// Shut down to end the connection's threads.
     stream: UnixStream,
@@ -103,7 +104,6 @@ impl Connection {
 struct Shared {
     socket: PathBuf,
     stopping: AtomicBool,
-    next_connection: AtomicU64,
     connections: Mutex<Vec<Arc<Connection>>>,
     /// Told each time a client connects or goes.
     watchers: Mutex<Vec<mpsc::UnboundedSender<()>>>,
@@ -126,7 +126,7 @@ impl Shared {
         }
     }
 
-    fn forget(&self, id: u64) {
+    fn forget(&self, id: ConnectionId) {
         // The watchers are told before the lock goes, so whoever sees the connection gone also
         // finds the poke already sent. Nothing takes the connections while holding the watchers.
         let mut connections = self.connections.lock();
@@ -142,7 +142,12 @@ impl Shared {
     }
 }
 
-type Incoming = (Arc<Connection>, u64, HostCommand);
+/// What the connections' threads hand the app: a request, or the end of a connection, which
+/// comes after every request it sent.
+enum Incoming {
+    Request(Arc<Connection>, u64, HostCommand),
+    Closed(ConnectionId),
+}
 
 /// A project's socket being served. Dropping it stops the server, ends every connection and
 /// removes the socket file.
@@ -172,7 +177,6 @@ impl EngineServer {
         let shared = Arc::new(Shared {
             socket,
             stopping: AtomicBool::new(false),
-            next_connection: AtomicU64::new(0),
             connections: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
         });
@@ -180,7 +184,17 @@ impl EngineServer {
 
         let status = serde_json::to_value(&info)?;
         let requests_task = cx.spawn(async move |cx| {
-            while let Some((connection, id, command)) = requests.next().await {
+            while let Some(incoming) = requests.next().await {
+                let (connection, id, command) = match incoming {
+                    Incoming::Request(connection, id, command) => (connection, id, command),
+                    Incoming::Closed(connection) => {
+                        let project = repo.location().id.clone();
+                        cx.update(|cx| {
+                            crate::commands::connection_closed(&project, connection, cx)
+                        });
+                        continue;
+                    }
+                };
                 let stop = match &command {
                     HostCommand::Host(crate::protocol::HostCtl::Stop { at_job_boundary }) => cx
                         .update(|cx| crate::host_process::stop_request(cx))
@@ -188,7 +202,14 @@ impl EngineServer {
                     _ => None,
                 };
                 let reply = cx.update(|cx| {
-                    crate::commands::dispatch(&repo, command, &connection.peer, status.clone(), cx)
+                    crate::commands::dispatch(
+                        &repo,
+                        command,
+                        &connection.peer,
+                        connection.id,
+                        status.clone(),
+                        cx,
+                    )
                 });
                 cx.background_executor()
                     .spawn(async move {
@@ -391,7 +412,7 @@ fn serve_connection(
     stream.set_read_timeout(None)?;
     let (outbox, lines) = std::sync::mpsc::sync_channel::<OutLine>(OUTBOX_LINES);
     let connection = Arc::new(Connection {
-        id: shared.next_connection.fetch_add(1, Ordering::SeqCst),
+        id: ConnectionId::next(),
         peer,
         stream: stream.try_clone()?,
         outbox,
@@ -418,6 +439,9 @@ fn serve_connection(
         Ok(())
     };
     shared.forget(connection.id);
+    incoming
+        .unbounded_send(Incoming::Closed(connection.id))
+        .ok();
     outcome
 }
 
@@ -448,7 +472,7 @@ fn read_requests(
         match serde_json::from_str::<ClientMessage>(&line) {
             Ok(ClientMessage::Request { id, command }) => {
                 if incoming
-                    .unbounded_send((connection.clone(), id, command))
+                    .unbounded_send(Incoming::Request(connection.clone(), id, command))
                     .is_err()
                 {
                     return Ok(());

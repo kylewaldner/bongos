@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Result, anyhow};
 use bongos_project_repo::{ClientKind, HostBoundary, PeerIdentity, ProjectRepo, peer_identity};
@@ -17,6 +18,44 @@ use crate::protocol::{HostCommand, HostCtl, LanesVerb, WorkflowVerb};
 /// the app of the process that holds the writer.
 pub type HostHandler =
     Rc<dyn Fn(serde_json::Value, &PeerIdentity, &mut App) -> Task<Result<serde_json::Value>>>;
+
+/// One connection to a project's socket. Ids are never reused in a process, so whatever a handler
+/// keeps for a connection that went is never reached by another one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ConnectionId(pub u64);
+
+impl ConnectionId {
+    /// The process that holds the writer, reaching its own handlers without a socket
+    /// ([`crate::EngineAccess::Local`]). It never closes.
+    pub const LOCAL: ConnectionId = ConnectionId(0);
+
+    /// A new id, unique in this process.
+    pub(crate) fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        ConnectionId(NEXT.fetch_add(1, Ordering::SeqCst))
+    }
+}
+
+/// Serves one namespace of [`HostCommand::Extension`] like a [`HostHandler`], also told the
+/// connection the command came on.
+pub type ConnectionHandler = Rc<
+    dyn Fn(
+        serde_json::Value,
+        &PeerIdentity,
+        ConnectionId,
+        &mut App,
+    ) -> Task<Result<serde_json::Value>>,
+>;
+
+/// Told that a connection to the socket of the project with the given id closed. Every request
+/// the connection sent was dispatched before.
+pub type ConnectionClosed = Rc<dyn Fn(&str, ConnectionId, &mut App)>;
+
+/// A namespace served with [`HostCommands::register_with_connection`].
+struct Connected {
+    handler: ConnectionHandler,
+    closed: ConnectionClosed,
+}
 
 /// Serves the verbs of [`HostCommand::Workflow`] or [`HostCommand::Lanes`].
 pub type VerbHandler<V> =
@@ -31,6 +70,7 @@ impl Global for DispatchProject {}
 #[derive(Default)]
 pub struct HostCommands {
     extensions: HashMap<String, HostHandler>,
+    connected: HashMap<String, Connected>,
     workflow: Option<VerbHandler<WorkflowVerb>>,
     lanes: Option<VerbHandler<LanesVerb>>,
 }
@@ -40,9 +80,27 @@ impl Global for HostCommands {}
 impl HostCommands {
     /// Serves the extension commands of `namespace` with `handler`, replacing an earlier one.
     pub fn register(namespace: impl Into<String>, handler: HostHandler, cx: &mut App) {
-        cx.default_global::<Self>()
-            .extensions
-            .insert(namespace.into(), handler);
+        let namespace = namespace.into();
+        let commands = cx.default_global::<Self>();
+        commands.connected.remove(&namespace);
+        commands.extensions.insert(namespace, handler);
+    }
+
+    /// Serves the extension commands of `namespace` with `handler`, which is told the connection
+    /// each command came on, and tells `closed` when a connection to a project's socket closes;
+    /// replaces an earlier handler of `namespace`.
+    pub fn register_with_connection(
+        namespace: impl Into<String>,
+        handler: ConnectionHandler,
+        closed: ConnectionClosed,
+        cx: &mut App,
+    ) {
+        let namespace = namespace.into();
+        let commands = cx.default_global::<Self>();
+        commands.extensions.remove(&namespace);
+        commands
+            .connected
+            .insert(namespace, Connected { handler, closed });
     }
 
     /// Serves the workflow engine's commands with `handler`.
@@ -63,9 +121,23 @@ impl HostCommands {
             .map(|project| project.0.clone())
     }
 
+    /// The handler of `namespace`; one registered with [`Self::register_with_connection`] is
+    /// called as [`ConnectionId::LOCAL`].
     pub fn handler(namespace: &str, cx: &App) -> Option<HostHandler> {
+        let commands = cx.try_global::<Self>()?;
+        if let Some(handler) = commands.extensions.get(namespace) {
+            return Some(handler.clone());
+        }
+        let handler = commands.connected.get(namespace)?.handler.clone();
+        Some(Rc::new(move |payload, peer, cx| {
+            handler(payload, peer, ConnectionId::LOCAL, cx)
+        }))
+    }
+
+    fn connected_handler(namespace: &str, cx: &App) -> Option<ConnectionHandler> {
         cx.try_global::<Self>()
-            .and_then(|commands| commands.extensions.get(namespace).cloned())
+            .and_then(|commands| commands.connected.get(namespace))
+            .map(|connected| connected.handler.clone())
     }
 
     fn workflow(cx: &App) -> Option<VerbHandler<WorkflowVerb>> {
@@ -105,12 +177,31 @@ pub(crate) fn call_extension(
     handler(payload, peer, cx)
 }
 
-/// Runs `command` from `peer` in the process that holds `repo`'s writer. `status` answers
-/// `Host(Status)`.
+/// Tells every namespace registered with [`HostCommands::register_with_connection`] that
+/// `connection` to `project`'s socket closed.
+pub(crate) fn connection_closed(project: &str, connection: ConnectionId, cx: &mut App) {
+    let closed: Vec<ConnectionClosed> = cx
+        .try_global::<HostCommands>()
+        .map(|commands| {
+            commands
+                .connected
+                .values()
+                .map(|connected| connected.closed.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    for closed in closed {
+        closed(project, connection, cx);
+    }
+}
+
+/// Runs `command` from `peer`, sent on `connection`, in the process that holds `repo`'s writer.
+/// `status` answers `Host(Status)`.
 pub(crate) fn dispatch(
     repo: &ProjectRepo,
     command: HostCommand,
     peer: &PeerIdentity,
+    connection: ConnectionId,
     status: serde_json::Value,
     cx: &mut App,
 ) -> Task<Result<serde_json::Value>> {
@@ -135,6 +226,10 @@ pub(crate) fn dispatch(
             cx.background_spawn(async move { Ok(serde_json::to_value(reply.await?)?) })
         }
         HostCommand::Extension { namespace, payload } => {
+            if let Some(handler) = HostCommands::connected_handler(&namespace, cx) {
+                cx.set_global(DispatchProject(repo.location().id.clone()));
+                return handler(payload, peer, connection, cx);
+            }
             match HostCommands::handler(&namespace, cx) {
                 Some(handler) => call_extension(&handler, repo, payload, peer, cx),
                 None => Task::ready(Err(anyhow!(

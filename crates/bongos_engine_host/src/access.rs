@@ -11,7 +11,7 @@ use bongos_project_repo::{ProjectRepo, StateSink};
 use gpui::{App, AppContext as _, Task};
 
 use crate::client::HostClient;
-use crate::commands::{HostCommands, dispatch, local_identity};
+use crate::commands::{ConnectionId, HostCommands, dispatch, local_identity};
 use crate::protocol::HostCommand;
 
 #[derive(Clone)]
@@ -61,7 +61,14 @@ impl EngineAccess {
                     Ok(peer) => peer,
                     Err(error) => return Task::ready(Err(error)),
                 };
-                dispatch(repo, command, &peer, serde_json::Value::Null, cx)
+                dispatch(
+                    repo,
+                    command,
+                    &peer,
+                    ConnectionId::LOCAL,
+                    serde_json::Value::Null,
+                    cx,
+                )
             }
         }
     }
