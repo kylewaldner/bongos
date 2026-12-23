@@ -23,12 +23,34 @@
 //! again (its parts are kept) and classifies it then, before it is reported.
 //!
 //! Registered tests are judged here (known, not rerun, or a regression). Tests not in the
-//! registry also get their tip reruns (a failure is a regression), but the reruns at the base
-//! commit that could make them first-time flakes are not run: [`base_phase`] answers each one
-//! [`BASE_NOT_AVAILABLE`], so they stay unclassified and the check fails.
+//! registry also get their tip reruns (a failure is a regression); when more of them failed than
+//! the policy's `first_time_cap`, none is rerun at the base commit and each is not accepted.
+//! Otherwise each one whose tip reruns all passed runs again alone on the base tree
+//! ([`base_phase`]): `Params { items: [key], repeat_index, tree: Base, at }`, where `at` is
+//! `None` for the first base rerun (the engine checks out the merge base) and then the first base
+//! record's `base`, so every base rerun of the phase runs on the same commit. A base rerun counts
+//! only when its record is a base record of the same check with those params on the phase's one
+//! base tree key; anything else is inconclusive, never a pass. When no base record is written at
+//! all (the task has no base branch, or the base tree could not be built) every test still
+//! waiting is unclassified. A first-time flake past the cap, in the order of the failing list, is
+//! not accepted.
+//!
+//! The base reruns get their trees from the engine as any base run does: the second tree a lane
+//! lends, held in the run's leases only while that rerun runs (they are cleared after each
+//! rerun, so none outlives the phase, also on a stop), or at once a temporary tree when the lane's
+//! is busy; a temporary tree left by a crash is swept at the next load.
+//!
+//! On the hosted runner ([`crate::flaky_seams::HostedRunner`]) the whole base phase is bounded by
+//! the policy's `hosted_base_budget_minutes` on the engine's clock, from the start of its first
+//! rerun (its tree checkout included). When the budget ends the base rerun that runs is stopped
+//! and every test still waiting on base reruns is unclassified, "base reruns stopped at the N
+//! minute budget". Off the hosted runner no budget applies.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
+use std::pin::pin;
+use std::time::{Duration, Instant};
 
 use bongos_checks_model::decl::{CheckDecl, FlakyPolicy, Severity};
 use bongos_checks_model::evidence::{EvidenceRecord, Params, StartedBy, TreeKind};
@@ -38,15 +60,22 @@ use bongos_checks_model::flaky::{
 };
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::StateWriter;
+use futures::future::{Either, select};
 
 use crate::evidence_store::{record_key, scan_records_in, store_record};
 use crate::pin::{Pin, PinPathError};
+use crate::pools::CheckClock;
 use crate::process::StopHandle;
 
 /// Why a test is unclassified when a rerun ran on another tree than the failed record's.
 pub const TREE_CHANGED: &str = "the tree changed while rerunning";
-/// Why a test not in the registry is unclassified while reruns at the base commit do not run.
-pub const BASE_NOT_AVAILABLE: &str = "base reruns not available yet";
+/// Why the tests waiting on base reruns are unclassified when no base record was written.
+pub const BASE_UNAVAILABLE: &str = "the base tree could not be built";
+
+/// Why the tests still waiting on base reruns are unclassified when the hosted budget ended.
+pub fn budget_reached(minutes: u32) -> String {
+    format!("base reruns stopped at the {minutes} minute budget")
+}
 
 /// The failed row handed to [`classify_failed`].
 pub(crate) struct FailedRow<'a> {
@@ -59,6 +88,10 @@ pub(crate) struct FailedRow<'a> {
     /// The record the row just ended with.
     pub record: &'a EvidenceRecord,
     pub stop: &'a StopHandle,
+    /// The engine's clock; the hosted base budget is measured on it.
+    pub clock: &'a dyn CheckClock,
+    /// Whether this process is the hosted runner, whose base phase has a budget.
+    pub hosted: bool,
 }
 
 /// How a classification ended.
@@ -75,11 +108,12 @@ pub(crate) enum Classified {
 }
 
 /// Classifies the failing tests of `failed.record`, running each rerun through `rerun` (which
-/// runs the check with the params and `StartedBy` it is given and returns the record it wrote,
-/// or `None` when no record was written), and writes the outcome onto the record.
+/// runs the check with the params and `StartedBy` it is given, stopped through the stop handle it
+/// is given, and returns the record it wrote, or `None` when no record was written), and writes
+/// the outcome onto the record.
 pub(crate) async fn classify_failed<F, Fut>(failed: FailedRow<'_>, mut rerun: F) -> Classified
 where
-    F: FnMut(Params, StartedBy) -> Fut,
+    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
     Fut: Future<Output = Option<EvidenceRecord>>,
 {
     let record = failed.record;
@@ -94,19 +128,27 @@ where
     let Some(registry) = registry_at(failed.pin) else {
         return Classified::NotApplicable;
     };
-    // The first-time cap bounds the reruns at the base commit; while those do not run no
-    // first-time flake is accepted, so the cap has nothing to bound yet.
-    let policy = FlakyPolicy {
-        first_time_cap: u32::MAX,
-        ..policy
-    };
     // The flake history that feeds the rate threshold is not kept yet.
     let history = FlakeHistory::new();
     let tips = match tip_phase(&failed, &registry, &policy, &history, &mut rerun).await {
         Some(tips) => tips,
         None => return Classified::Stopped,
     };
-    let base = base_phase(&plan(record, &registry, &policy, &history, &tips.reruns));
+    // Past the first-time cap the plan sends no test to the base commit, and `classify` does
+    // not accept them (a tip failure is still a regression).
+    let base = match base_phase(
+        &failed,
+        &registry,
+        &policy,
+        &history,
+        &tips.reruns,
+        &mut rerun,
+    )
+    .await
+    {
+        Some(base) => base,
+        None => return Classified::Stopped,
+    };
     let mut outcome = flaky::classify(ClassifyInput {
         check: &record.check,
         pin_commit: &record.pin_commit,
@@ -117,6 +159,13 @@ where
         tip: &tips.reruns,
         base: &base,
     });
+    cap_first_time(
+        &mut outcome,
+        &record.check,
+        &record.failing,
+        &registry,
+        &policy,
+    );
     for test in &mut outcome.tests {
         if tips.changed.contains(&test.key) {
             test.verdict = TestVerdict::Unclassified {
@@ -189,13 +238,14 @@ struct Tips {
     changed: BTreeSet<String>,
 }
 
-/// What [`flaky::plan_reruns`] says is still to run, with no base rerun done.
+/// What [`flaky::plan_reruns`] says is still to run after the `tip` and `base` reruns done.
 fn plan(
     record: &EvidenceRecord,
     registry: &Registry,
     policy: &FlakyPolicy,
     history: &FlakeHistory,
     tip: &BTreeMap<String, Vec<Rerun>>,
+    base: &BTreeMap<String, Vec<Rerun>>,
 ) -> BTreeMap<String, RerunPlan> {
     flaky::plan_reruns(&PlanInput {
         check: &record.check,
@@ -204,7 +254,7 @@ fn plan(
         policy,
         history,
         tip,
-        base: &BTreeMap::new(),
+        base,
     })
 }
 
@@ -218,7 +268,7 @@ async fn tip_phase<F, Fut>(
     rerun: &mut F,
 ) -> Option<Tips>
 where
-    F: FnMut(Params, StartedBy) -> Fut,
+    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
     Fut: Future<Output = Option<EvidenceRecord>>,
 {
     let record = failed.record;
@@ -230,7 +280,14 @@ where
         if failed.stop.is_stopped() {
             return None;
         }
-        let plans = plan(record, registry, policy, history, &tips.reruns);
+        let plans = plan(
+            record,
+            registry,
+            policy,
+            history,
+            &tips.reruns,
+            &BTreeMap::new(),
+        );
         if !tips.changed.is_empty() {
             // The tree moved on: no rerun can speak for the failed record's tree any more.
             for (key, plan) in &plans {
@@ -254,7 +311,12 @@ where
             tree: Some(TreeKind::Tip),
             at: None,
         };
-        let ran = rerun(params.clone(), record.started_by.clone()).await;
+        let ran = rerun(
+            params.clone(),
+            record.started_by.clone(),
+            failed.stop.clone(),
+        )
+        .await;
         if failed.stop.is_stopped() {
             return None;
         }
@@ -284,14 +346,186 @@ where
     }
 }
 
-/// The reruns at the base commit of each test the plan sends there (not registered, every tip
-/// rerun passed). They do not run yet: each such test is answered [`BASE_NOT_AVAILABLE`].
-fn base_phase(plans: &BTreeMap<String, RerunPlan>) -> BTreeMap<String, Result<Vec<Rerun>, String>> {
-    plans
+/// Runs the reruns at the base commit, one at a time, the failing keys in order, for each test
+/// the plan sends there (not registered, every tip rerun passed, the first-time cap not passed),
+/// until the plan needs none. Each key's base reruns, or why they did not all run. `None` when
+/// the run was stopped.
+async fn base_phase<F, Fut>(
+    failed: &FailedRow<'_>,
+    registry: &Registry,
+    policy: &FlakyPolicy,
+    history: &FlakeHistory,
+    tip: &BTreeMap<String, Vec<Rerun>>,
+    rerun: &mut F,
+) -> Option<BTreeMap<String, Result<Vec<Rerun>, String>>>
+where
+    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    Fut: Future<Output = Option<EvidenceRecord>>,
+{
+    let record = failed.record;
+    let budget = failed
+        .hosted
+        .then(|| Duration::from_secs(u64::from(policy.hosted_base_budget_minutes) * 60));
+    let mut done: BTreeMap<String, Vec<Rerun>> = BTreeMap::new();
+    // The end of the budget, set when the first base rerun starts.
+    let mut deadline: Option<Instant> = None;
+    // The commit text and tree key of the phase's first base record; every later base rerun
+    // runs `at` that commit and must be on that tree.
+    let mut at: Option<String> = None;
+    let mut base_key: Option<String> = None;
+    // Why the phase ended before the plan was done.
+    let mut ended: Option<String> = None;
+    loop {
+        if failed.stop.is_stopped() {
+            return None;
+        }
+        let plans = plan(record, registry, policy, history, tip, &done);
+        let Some(key) = record
+            .failing
+            .iter()
+            .find(|key| plans.get(*key).is_some_and(|plan| plan.base > 0))
+        else {
+            break;
+        };
+        let deadline =
+            budget.map(|budget| *deadline.get_or_insert_with(|| failed.clock.now() + budget));
+        if deadline.is_some_and(|end| failed.clock.now() >= end) {
+            ended = Some(budget_reached(policy.hosted_base_budget_minutes));
+            break;
+        }
+        let count = done.get(key).map_or(0, Vec::len);
+        let params = Params {
+            items: vec![key.clone()],
+            repeat_index: Some(u32::try_from(count).unwrap_or(u32::MAX).saturating_add(1)),
+            tree: Some(TreeKind::Base),
+            at: at.clone(),
+        };
+        let part = StopHandle::default();
+        let out_of_time = Cell::new(false);
+        let running = rerun(params.clone(), record.started_by.clone(), part.clone());
+        let ran = run_part(running, &part, failed, deadline, &out_of_time).await;
+        if failed.stop.is_stopped() {
+            return None;
+        }
+        if out_of_time.get() {
+            // What the stopped rerun wrote speaks for nothing.
+            ended = Some(budget_reached(policy.hosted_base_budget_minutes));
+            break;
+        }
+        let Some(ran) = ran else {
+            // No base record at all: no base branch, or no base tree. It would be the same for
+            // every other test, so none runs.
+            ended = Some(BASE_UNAVAILABLE.to_string());
+            break;
+        };
+        let on_phase_tree = base_key.as_ref().is_none_or(|key| *key == ran.tree_key);
+        let counts = ran.check == record.check
+            && ran.tree == TreeKind::Base
+            && ran.variant.params.as_ref() == Some(&params)
+            && ran.base.is_some()
+            && (at.is_none() || ran.base == at)
+            && on_phase_tree;
+        if counts && at.is_none() {
+            at = ran.base.clone();
+            base_key = Some(ran.tree_key.clone());
+        }
+        let result = if counts {
+            RerunResult::of(&ran, key)
+        } else {
+            RerunResult::Inconclusive
+        };
+        done.entry(key.clone()).or_default().push(Rerun {
+            id: ran.id.clone(),
+            result,
+        });
+    }
+    let plans = plan(record, registry, policy, history, tip, &done);
+    let mut base = BTreeMap::new();
+    for (key, plan) in plans {
+        match &ended {
+            Some(why) if plan.base > 0 => {
+                base.insert(key, Err(why.clone()));
+            }
+            _ => {
+                if let Some(reruns) = done.remove(&key) {
+                    base.insert(key, Ok(reruns));
+                }
+            }
+        }
+    }
+    Some(base)
+}
+
+/// Awaits `running`, one base rerun, stopping it through `part` when the run is stopped or
+/// `deadline` passes on the engine's clock (then `out_of_time` is set). A stopped rerun is still
+/// awaited to its end, so its trees and leases go as for any check.
+async fn run_part<Fut>(
+    running: Fut,
+    part: &StopHandle,
+    failed: &FailedRow<'_>,
+    deadline: Option<Instant>,
+    out_of_time: &Cell<bool>,
+) -> Option<EvidenceRecord>
+where
+    Fut: Future<Output = Option<EvidenceRecord>>,
+{
+    let clock = failed.clock;
+    let timer = async move {
+        match deadline {
+            Some(end) => {
+                let left = end.saturating_duration_since(clock.now());
+                if !left.is_zero() {
+                    clock.sleep(left).await;
+                }
+                out_of_time.set(true);
+            }
+            None => std::future::pending::<()>().await,
+        }
+    };
+    let stopper = async {
+        select(pin!(failed.stop.stopped()), pin!(timer)).await;
+        part.stop();
+    };
+    let mut running = pin!(running);
+    match select(running.as_mut(), pin!(stopper)).await {
+        Either::Left((ran, _)) => ran,
+        Either::Right(((), _)) => running.await,
+    }
+}
+
+/// Makes every first-time flake past the policy's cap, in the order of `failing`, not accepted.
+/// The plan sends no test to the base commit when more than the cap failed, so this only guards
+/// the cap's count per run of the check.
+pub(crate) fn cap_first_time(
+    outcome: &mut FlakyOutcome,
+    check: &str,
+    failing: &[String],
+    registry: &Registry,
+    policy: &FlakyPolicy,
+) {
+    let mut accepted = 0u32;
+    let unregistered = failing
         .iter()
-        .filter(|(_, plan)| plan.base > 0)
-        .map(|(key, _)| (key.clone(), Err(BASE_NOT_AVAILABLE.to_string())))
-        .collect()
+        .filter(|key| registry.lookup(check, key).is_none())
+        .count();
+    for key in failing {
+        let Some(test) = outcome.tests.iter_mut().find(|test| test.key == *key) else {
+            continue;
+        };
+        if !matches!(test.verdict, TestVerdict::FirstTime { .. }) {
+            continue;
+        }
+        if accepted < policy.first_time_cap {
+            accepted += 1;
+        } else {
+            test.verdict = TestVerdict::NotAccepted {
+                why: format!(
+                    "{unregistered} tests not in the registry failed; at most {} first-time flakes are accepted per run",
+                    policy.first_time_cap
+                ),
+            };
+        }
+    }
 }
 
 /// Writes `outcome` onto the stored `record` in one transaction. False when the stored record is
