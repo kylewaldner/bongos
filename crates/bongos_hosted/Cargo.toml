@@ -24,6 +24,7 @@ bongos_project_repo_model.workspace = true
 bongos_supervision_model.workspace = true
 bongos_workflow_model.workspace = true
 chrono.workspace = true
+rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 toml.workspace = true
