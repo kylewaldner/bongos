@@ -2439,7 +2439,9 @@ fn github_cache_key_with_no_writer_starts_a_host() {
 
 #[test]
 fn github_cache_key_parses_with_the_project_and_profile() {
-    let parsed = parse("github cache-key --project /p --profile ci").unwrap();
+    let args = std::iter::once("bongos")
+        .chain("github cache-key --project /p --profile ci".split_whitespace());
+    let parsed = LanesCli::try_parse_from(args).unwrap();
     assert_eq!(parsed.project.as_deref(), Some("/p"));
     let Word::Github {
         verb: GithubWord::CacheKey { args },
