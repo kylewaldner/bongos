@@ -247,6 +247,7 @@ fn checks_flaky_rows_round_trip_and_pending_rows_stay_local() {
         queue: None,
         error: None,
         item: None,
+        sent: None,
     };
     source
         .transact(|tx| {
@@ -337,6 +338,7 @@ fn checks_a_state_without_flaky_rows_exports_no_flaky_file() {
                     queue: None,
                     error: None,
                     item: None,
+                    sent: None,
                 },
             )
         })

@@ -157,6 +157,8 @@ mod flaky_guard_tests;
 #[cfg(test)]
 mod flaky_history_tests;
 #[cfg(test)]
+mod flaky_repo_tests;
+#[cfg(test)]
 mod flaky_run_tests;
 #[cfg(test)]
 mod flaky_seams_tests;

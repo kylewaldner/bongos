@@ -1799,6 +1799,18 @@ impl ProjectRepo {
         }
     }
 
+    /// Whether `change_id` waits for the pull request it was sent as: it is still `Requested`
+    /// and its request is recorded. Kept in the state store, so a later process knows it too.
+    pub fn waits_for_request(&self, change_id: &str) -> Result<bool> {
+        let key = pull_request_key(change_id);
+        self.read_state(|read| {
+            let requested = read
+                .change(change_id)?
+                .is_some_and(|row| row.state == ChangeState::Requested);
+            Ok(requested && read.meta(&key)?.is_some())
+        })
+    }
+
     /// Forgets that `change_id` was sent as a pull request, as a crash between the push of its
     /// branch and the record of it would.
     #[cfg(feature = "test-support")]

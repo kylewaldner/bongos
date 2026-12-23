@@ -1557,3 +1557,160 @@ async fn engine_a_cancel_mid_rerun_leaves_the_fail_and_the_next_run_classifies_i
     assert!(suite_row(&world, cx).text.contains("flaky"));
     assert_reruns_left_nothing(&world, cx, &pool);
 }
+
+/// A fix queue that records each sighting filed and each watcher, and refuses every call, so no
+/// registry change follows a filing.
+#[derive(Clone, Default)]
+struct RecordingQueue {
+    filed: Rc<RefCell<Vec<String>>>,
+    watchers: Rc<Cell<u32>>,
+}
+
+impl RecordingQueue {
+    fn filed(&self) -> Vec<String> {
+        self.filed.borrow().clone()
+    }
+}
+
+impl crate::flaky_seams::FlakyQueue for RecordingQueue {
+    fn file(
+        &self,
+        _queue: &str,
+        sighting: &crate::flaky_seams::Sighting,
+    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
+        self.filed.borrow_mut().push(sighting.key.clone());
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn item(&self, _queue: &str, _id: &str) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn reopen_counted(
+        &self,
+        _queue: &str,
+        _id: &str,
+        _why: &str,
+    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn close(
+        &self,
+        _queue: &str,
+        _id: &str,
+        _why: &str,
+    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn done_items(
+        &self,
+        _queue: &str,
+    ) -> Task<Result<Vec<(crate::flaky_seams::ItemRef, String)>, String>> {
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn changed(&self, _callback: Box<dyn Fn(&mut gpui::App)>) {
+        self.watchers.set(self.watchers.get() + 1);
+    }
+}
+
+const OTHER: &str = "billing::other";
+
+/// Installs a [`RecordingQueue`] and writes a pending sighting of `billing::other`, which an
+/// earlier filing left.
+fn owed_world(cx: &mut TestAppContext, world: &World) -> RecordingQueue {
+    let queue = RecordingQueue::default();
+    cx.update(|cx| crate::flaky_seams::FlakyQueueRegistry::set(Rc::new(queue.clone()), cx));
+    let row = crate::flaky_state::PendingRow {
+        kind: crate::flaky_file::SIGHTING.to_string(),
+        check: "suite".to_string(),
+        key: OTHER.to_string(),
+        group: None,
+        task: TASK.to_string(),
+        run: None,
+        evidence: "earlier".to_string(),
+        first_time: false,
+        note: None,
+        queue: Some("fixes".to_string()),
+        error: None,
+        item: None,
+        sent: None,
+    };
+    let signature = bongos_checks_model::flaky::signature("suite", OTHER);
+    world
+        .writer()
+        .transact(|tx| crate::flaky_state::put_pending(tx, &signature, &row))
+        .unwrap();
+    queue
+}
+
+/// The keys of the pending filings, in order.
+fn pending_keys(world: &World) -> Vec<String> {
+    world
+        .writer()
+        .read(crate::flaky_state::scan_pending)
+        .unwrap()
+        .into_iter()
+        .map(|(_, row)| row.key)
+        .collect()
+}
+
+#[gpui::test]
+async fn engine_flaky_filing_on_files_each_flake_and_retries_what_is_owed(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (world, pool) = flaky_world(cx);
+    let queue = owed_world(cx, &world);
+
+    world.run(cx, world.only(&["suite"])).await;
+    cx.run_until_parked();
+
+    // The run's flake is filed, and the earlier filing is retried after the run.
+    let filed = queue.filed();
+    assert!(filed.iter().any(|key| key == "billing::retry"), "{filed:?}");
+    assert!(filed.iter().any(|key| key == OTHER), "{filed:?}");
+    // The queue refused both: both stay owed.
+    let mut keys = pending_keys(&world);
+    keys.sort();
+    assert_eq!(keys, [OTHER, "billing::retry"]);
+    assert_eq!(queue.watchers.get(), 0);
+
+    // Taking the project's writer retries what is owed and watches the queue from then on.
+    let before = queue.filed().len();
+    world
+        .engine
+        .update(cx, |engine, cx| engine.follow_project(&world.repo, cx));
+    cx.run_until_parked();
+    assert_eq!(queue.watchers.get(), 1);
+    assert_eq!(queue.filed().len(), before + 2, "{:?}", queue.filed());
+    assert_reruns_left_nothing(&world, cx, &pool);
+}
+
+#[gpui::test]
+async fn engine_flaky_filing_off_files_and_retries_nothing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (world, _pool) = flaky_world(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.task_checks.get_or_insert_default().flaky_registry = Some(false);
+            });
+        });
+    });
+    let queue = owed_world(cx, &world);
+
+    let report = world.run(cx, world.only(&["suite"])).await;
+    world
+        .engine
+        .update(cx, |engine, cx| engine.follow_project(&world.repo, cx));
+    cx.run_until_parked();
+
+    assert_eq!(report.results()[0].verdict, Verdict::Fail);
+    assert_eq!(whole_run(&world).flaky, None);
+    assert!(queue.filed().is_empty(), "{:?}", queue.filed());
+    assert_eq!(queue.watchers.get(), 0);
+    assert_eq!(pending_keys(&world), [OTHER]);
+}

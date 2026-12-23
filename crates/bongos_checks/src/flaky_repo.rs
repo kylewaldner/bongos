@@ -3,11 +3,13 @@
 //!
 //! Master's registry is read at the commit a working copy is made from (the shown commit), so
 //! the writer's edit is always made on the text it read. The open copies are the writer's `Open`
-//! and `Requested` changes that no landing of this process holds, other than those sent as a
-//! pull request (which wait for the request). A landing sent as a pull request is not a failure.
+//! and `Requested` changes that no landing of this process holds, other than those that wait for
+//! the pull request they were sent as. Which changes wait is read from the project's own record
+//! of its sent requests ([`ProjectRepo::waits_for_request`]), not kept here, so a later process
+//! leaves them alone too. A landing sent as a pull request is not a failure.
 
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -16,26 +18,27 @@ use bongos_checks_model::flaky::REGISTRY_PATH;
 use bongos_project_repo::{ChangeFilter, LandMode, LandRequest, ProjectRepo};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_project_repo_model::{Author, ChangeMeta};
+use chrono::{DateTime, Utc};
 use gpui::{App, AppContext as _, Task};
 
 use crate::flaky_writer::{LandOutcome, RegistryRepo, land_outcome};
+use crate::run::Now;
 use crate::task_source::TaskSource;
 
 /// The projects of a [`TaskSource`] as the registry writer reaches them.
 pub(crate) struct ProjectRegistryRepo {
     source: Rc<dyn TaskSource>,
+    now: Now,
     /// The folder of each working copy this process made, by change id.
     copies: Rc<RefCell<BTreeMap<String, PathBuf>>>,
-    /// The changes sent as a pull request; they are not discarded as leftovers.
-    sent: Rc<RefCell<BTreeSet<String>>>,
 }
 
 impl ProjectRegistryRepo {
-    pub(crate) fn new(source: Rc<dyn TaskSource>) -> Self {
+    pub(crate) fn new(source: Rc<dyn TaskSource>, now: Now) -> Self {
         Self {
             source,
+            now,
             copies: Rc::default(),
-            sent: Rc::default(),
         }
     }
 
@@ -44,6 +47,34 @@ impl ProjectRegistryRepo {
             .project(project, cx)
             .ok_or_else(|| format!("the project {project} is not open here"))
     }
+}
+
+/// The leftovers among `changes` (the writer's open and requested change ids): those no landing
+/// of this process holds and that do not wait for a pull request. A change whose wait cannot be
+/// read is kept, as discarding a sent change would abandon its request.
+pub(crate) fn leftovers(
+    changes: Vec<String>,
+    landing_here: impl Fn(&str) -> bool,
+    waits_for_request: impl Fn(&str) -> Result<bool, String>,
+) -> Vec<String> {
+    changes
+        .into_iter()
+        .filter(|id| !landing_here(id))
+        .filter(|id| match waits_for_request(id) {
+            Ok(waits) => !waits,
+            Err(error) => {
+                log::warn!("checks: reading whether {id} waits for its pull request: {error}");
+                false
+            }
+        })
+        .collect()
+}
+
+/// The time a working copy is made at: the injected clock's RFC 3339 text.
+pub(crate) fn copy_time(now: &str) -> Result<DateTime<Utc>, String> {
+    DateTime::parse_from_rfc3339(now)
+        .map(|time| time.with_timezone(&Utc))
+        .map_err(|error| format!("the clock's time {now:?} is not RFC 3339: {error}"))
 }
 
 /// The registry's path in the repository.
@@ -100,15 +131,20 @@ impl RegistryRepo for ProjectRegistryRepo {
             author_name: Some(author.name.clone()),
             ..ChangeFilter::default()
         };
-        let sent = self.sent.borrow();
-        Ok(repo
+        let changes = repo
             .changes(&filter)
             .map_err(|error| format!("listing the changes: {error:#}"))?
             .into_iter()
-            .filter(|row| !repo.landing_in_process(&row.change_id))
-            .filter(|row| !sent.contains(&row.change_id))
             .map(|row| row.change_id)
-            .collect())
+            .collect();
+        Ok(leftovers(
+            changes,
+            |id| repo.landing_in_process(id),
+            |id| {
+                repo.waits_for_request(id)
+                    .map_err(|error| format!("{error:#}"))
+            },
+        ))
     }
 
     fn create_copy(
@@ -121,11 +157,15 @@ impl RegistryRepo for ProjectRegistryRepo {
             Ok(repo) => repo,
             Err(error) => return Task::ready(Err(error)),
         };
+        let at = match copy_time(&(self.now)()) {
+            Ok(at) => at,
+            Err(error) => return Task::ready(Err(error)),
+        };
         let author = author.clone();
         let name = format!("checks-flaky-{}", uuid::Uuid::now_v7().simple());
         let made = cx.background_spawn(async move {
             let prefix = repo.land_options().branch_prefix;
-            repo.create_working_copy(&name, &prefix, &author, chrono::Utc::now())
+            repo.create_working_copy(&name, &prefix, &author, at)
                 .await
                 .map_err(|error| format!("making the working copy: {error:#}"))
         });
@@ -173,18 +213,11 @@ impl RegistryRepo for ProjectRegistryRepo {
             },
             cx,
         );
-        let sent = self.sent.clone();
         let change_id = change_id.to_string();
         cx.spawn(async move |_| {
-            let outcome = land_outcome(
-                landing
-                    .await
-                    .map_err(|error| format!("landing the change {change_id}: {error:#}"))?,
-            );
-            if matches!(outcome, LandOutcome::Sent { .. }) {
-                sent.borrow_mut().insert(change_id);
-            }
-            Ok(outcome)
+            Ok(land_outcome(landing.await.map_err(|error| {
+                format!("landing the change {change_id}: {error:#}")
+            })?))
         })
     }
 
@@ -200,5 +233,16 @@ impl RegistryRepo for ProjectRegistryRepo {
                 .await
                 .map_err(|error| format!("abandoning the change: {error}"))
         })
+    }
+
+    fn waits_for_request(
+        &self,
+        project: &str,
+        change_id: &str,
+        cx: &mut App,
+    ) -> Result<bool, String> {
+        self.repo(project, cx)?
+            .waits_for_request(change_id)
+            .map_err(|error| format!("reading the pull request of {change_id}: {error:#}"))
     }
 }

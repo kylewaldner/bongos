@@ -255,6 +255,15 @@ impl RegistryRepo for FakeRepo {
         state.copies.remove(change_id);
         Task::ready(Ok(()))
     }
+
+    fn waits_for_request(
+        &self,
+        _project: &str,
+        _change_id: &str,
+        _cx: &mut App,
+    ) -> Result<bool, String> {
+        unreachable!("the writer never asks about a sent request")
+    }
 }
 
 /// Records each change it is given.
