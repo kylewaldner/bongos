@@ -30,7 +30,9 @@ type Choice = Result<Arc<dyn LandingChecksRun>, String>;
 
 /// The declarations of the enabled `run = { check = { ... } }` entries of `[[landing.checks]]` in
 /// the text of a `project.toml`. An entry that does not parse is reported and skipped, as an
-/// ordinary landing skips one already in master; a file that does not parse is an error.
+/// ordinary landing skips one already in master; a file that does not parse is an error. An
+/// entry of another kind (a script, a schema) is not run on a group leaf and is named in a
+/// warning.
 pub fn landing_check_decls(project_toml: &str) -> Result<Vec<CheckDecl>, String> {
     let table: toml::Table =
         toml::from_str(project_toml).map_err(|error| format!("{PROJECT_FILE}: {error}"))?;
@@ -42,6 +44,7 @@ pub fn landing_check_decls(project_toml: &str) -> Result<Vec<CheckDecl>, String>
         return Ok(Vec::new());
     };
     let mut decls = Vec::new();
+    let mut skipped = std::collections::BTreeSet::new();
     for entry in entries {
         let Some(entry) = entry.as_table() else {
             continue;
@@ -49,11 +52,16 @@ pub fn landing_check_decls(project_toml: &str) -> Result<Vec<CheckDecl>, String>
         if entry.get("enabled").and_then(toml::Value::as_bool) == Some(false) {
             continue;
         }
-        let Some(check) = entry
-            .get("run")
-            .and_then(toml::Value::as_table)
-            .and_then(|run| run.get(LANDING_KIND))
-        else {
+        let run = entry.get("run").and_then(toml::Value::as_table);
+        let Some(check) = run.and_then(|run| run.get(LANDING_KIND)) else {
+            // A group leaf's landing runs only the `check` entries; another kind (a script, a
+            // schema) is not run there.
+            match run {
+                Some(run) => skipped.extend(run.keys().cloned()),
+                None => {
+                    skipped.insert("an entry with no run table".to_string());
+                }
+            }
             continue;
         };
         match parse_landing_decl(check) {
@@ -66,6 +74,13 @@ pub fn landing_check_decls(project_toml: &str) -> Result<Vec<CheckDecl>, String>
                 log::error!("landing check {name}: {error}");
             }
         }
+    }
+    if !skipped.is_empty() {
+        log::warn!(
+            "a group leaf's landing runs only the {LANDING_KIND} entries of [[landing.checks]]; \
+             skipped: {}",
+            skipped.into_iter().collect::<Vec<_>>().join(", ")
+        );
     }
     Ok(decls)
 }

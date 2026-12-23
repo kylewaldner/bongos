@@ -11,8 +11,9 @@
 # shipped `merge`, `land-group`, `group-give-back` and `group-finish-guard` nodes. A fake `gh` on
 # PATH keeps pull requests in files. `task_groups.branches` is not set: it is on by default. The
 # window writes the group records, so every stage that asks a group command runs with no lanes
-# host (a window beside a host is a client and cannot write them); the host stages drive the
-# `bongos` command line with no display.
+# host: a window beside a host is its client, does not hold the local project's state and cannot
+# yet forward a group record write to the host (a known limitation, in the README); the host
+# stages drive the `bongos` command line with no display.
 #   1. own branch: `C-c w g B o` on "Own demo" writes its `[group_branch]` table (the name the
 #      template gives, landing direct) to master; on "Taken name" it refuses "branch name
 #      taken-name is taken" (the real `git ls-remote` of origin) and writes nothing; `C-c w g B p`
@@ -95,6 +96,10 @@ focus_center() {
   xdo mousemove --window "$WIN" $((WIDTH * 3 / 4)) $((HEIGHT / 3)) click 1
   wait_for_settled
 }
+
+# Every work toast is logged at debug by bongos_work::commands; the window's log keeps them, so a
+# stage can read what a command said. Unset again at the end of the scenario.
+export RUST_LOG="info,bongos_work::commands=debug"
 
 launch_drawn() {
   launch "$@"
@@ -747,7 +752,17 @@ poll 180 "the design job's eight steps in master" eight_steps || {
   cli lanes dry-run
   fail "the design created no eight steps: $(steps_in_master) in master; dry run: $(cat "$CLI_OUT" "$CLI_ERR"); $(cliq lanes status --json && cat "$CLI_OUT")"
 }
-git -C "$REPO" grep -q 'kind = "after"\|after' main -- "$(step_dir "${STEPS[4]}")" 2>/dev/null || say "smoke: note: no after edge text found in Step five's file: $(step_toml "${STEPS[4]}" | tr '\n' ' ')"
+# The design's four edges are in master: each later step's `after` names the earlier sibling.
+step_after() {
+  step_toml "$1" | python3 -I -c 'import sys, tomllib
+print(" ".join(sorted(edge.get("task", "") for edge in tomllib.loads(sys.stdin.read()).get("after", []))))'
+}
+for pair in "Step five:step-one" "Step six:step-two" "Step seven:step-five" "Step eight:step-three"; do
+  later=${pair%%:*}
+  earlier=${pair#*:}
+  [ "$(step_after "$later")" = "$earlier" ] || fail "$later does not come after $earlier in master: after = [$(step_after "$later")]: $(step_toml "$later" | tr '\n' ' ')"
+done
+say "smoke: the design's edges are in master: Step five after Step one, Step six after Step two, Step seven after Step five, Step eight after Step three"
 poll 60 "the group branch on the code remote" branch_is_on_remote || fail "$GROUP_BRANCH is not on the code remote"
 design_given_back() { branch_has design/search-steps.md; }
 poll 90 "the design's document on the group branch" design_given_back || fail "the design's document did not reach $GROUP_BRANCH: $(git -C "$CODE_BARE" ls-tree -r --name-only "$GROUP_BRANCH" | tr '\n' ' ')"
@@ -893,7 +908,6 @@ for goal in "Step two" "Step six"; do
   focus_center
   palette "task: drop"
   choose "Search steps / $goal"
-  sleep 2
   wait_for_settled
   cancelled() { step_state "$goal" | grep -q '^status = "cancelled"'; }
   poll 60 "$goal to be cancelled in master" cancelled || fail "$goal was not cancelled: $(step_state "$goal")"
@@ -939,5 +953,6 @@ done <"$RUN/generated-102.list"
 LEAKS=$(grep -liF -e "$GROUP_BRANCH" -e "Step one" -e "Search steps" "${LEAK_FILES[@]:1}" 2>/dev/null || true)
 [ -z "$LEAKS" ] || fail "the group branch or a step's goal is in a generated workflow file: $LEAKS"
 say "smoke: none of the $GENERATED_COUNT generated workflow files names $GROUP_BRANCH, Search steps or a step"
+unset RUST_LOG
 
 cp "$RUN/config-backup/settings-102.json" "$CONFIG_DIR/settings.json"

@@ -50,6 +50,18 @@ impl Git {
         self
     }
 
+    /// The project repository's git runner on the same binary, for the calls that go through it
+    /// (the group branch's [`ensure_group_branch`]). It carries no environment of its own, so an
+    /// isolated configuration (`GIT_CONFIG_GLOBAL` or `GIT_CONFIG_NOSYSTEM`, as tests set) is
+    /// carried as its isolation; other variables are not needed by those calls.
+    pub fn project_git(&self) -> bongos_project_repo::Git {
+        let git = bongos_project_repo::Git::at(self.binary.clone());
+        let isolated = self.envs.iter().any(|(key, _)| {
+            key == "GIT_CONFIG_GLOBAL" || key == "GIT_CONFIG_NOSYSTEM" || key == "GIT_CONFIG_SYSTEM"
+        });
+        if isolated { git.isolated() } else { git }
+    }
+
     /// Runs git with `args` in `directory` and returns its whole output, whatever the exit status.
     /// Replace refs are ignored (`GIT_NO_REPLACE_OBJECTS`): a program node may write `refs/`.
     pub async fn output(&self, directory: &Path, args: &[&str]) -> Result<Output, GitError> {
@@ -366,13 +378,7 @@ pub async fn create_group_run(
     // The group branch is made on the remote, from the default branch, when no job or leaf has
     // needed it before; a branch the remote has is adopted as it is.
     let default_branch = remote_default_branch(git, repo).await;
-    let group_repo = bongos_project_repo::Git::locate()
-        .map_err(|error| {
-            WorktreeError::Remote(GroupBranchError::Failed(format!(
-                "no git to make the group branch with: {error:#}"
-            )))
-        })
-        .map(|located| GroupRepo::new(located, repo, GROUP_REMOTE))?;
+    let group_repo = GroupRepo::new(git.project_git(), repo, GROUP_REMOTE);
     ensure_group_branch(&group_repo, group_branch, &default_branch)
         .await
         .map_err(WorktreeError::Remote)?;

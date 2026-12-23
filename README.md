@@ -1097,8 +1097,17 @@ branch.
   conflict goes to the update workflow's agent.
 - **Finishing.** `task: ship group` (`C-c w g B s`) runs the group's finish once every step has landed
   or been cancelled: it updates the group branch, checks that each step is in it and opens the one
-  pull request into the default branch. It names a step that is still open. With no lanes running,
-  it starts the finish itself.
+  pull request into the default branch. It names a step that is still open. When no lanes run in
+  this window and the group's records are local, it starts the finish itself; otherwise it leaves
+  the request and the next free lane takes it.
+- **Landing checks.** A step's landing into the group branch runs the `run = { check = ... }`
+  entries of the project's `[[landing.checks]]` only. Other kinds (a script, a schema) are skipped,
+  and the log names them.
+- **Limitation: a window beside a lanes host.** While a lanes host runs the project, a window is its
+  client and does not hold the project's state, so `task: update group branch`, `task: ship group`
+  and `task: open group pull request` cannot read or write the group's records there when the
+  project's authority is local. Stop the host before running them. A project on a remote authority
+  is not affected.
 - **The pull request.** `task: open group pull request` (`C-c w g B p`) opens the group's pull
   request, or says why there is none yet.
 - **Setting.** `task_groups.branches` is on by default; `false` turns every one of these commands

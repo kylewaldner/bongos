@@ -266,8 +266,9 @@ pub fn register(workspace: &mut Workspace) {
 pub fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
     #[cfg(test)]
     cx.set_global(LastWorkToast(message.clone()));
-    // The toast is also logged, so a script that drives the window can read what it said.
-    log::info!("work toast: {message}");
+    // The toast is also logged at debug, so a script that drives the window can read what it said
+    // (with `RUST_LOG=info,bongos_work::commands=debug`).
+    log::debug!("work toast: {message}");
     workspace.show_toast(
         Toast::new(NotificationId::unique::<WorkToast>(), message),
         cx,
