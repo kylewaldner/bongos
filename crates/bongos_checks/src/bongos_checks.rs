@@ -24,6 +24,7 @@ pub mod edit;
 pub mod engine;
 mod evidence_store;
 mod exporter;
+pub mod flaky_guard;
 mod flaky_history;
 mod flaky_run;
 pub mod flaky_seams;
@@ -103,7 +104,9 @@ pub use workflow_node::{ChecksNode, ChecksNodeStatus, NodeJob, node_result};
 /// `checks` state exporter, the `checks` definition folder, the `checks-valid` landing check, the
 /// global [`ChecksEngine`], its workflow completion hook, the built-in behind `use = "checks"`
 /// workflow nodes with its run view status, the `check` landing kind whose jobs the engine
-/// receives, and the approval hook over loosened checks (inert while the setting is off).
+/// receives, and the approval hook over loosened checks (inert while the setting is off), and,
+/// while `task_checks.flaky_registry` is on, the `flaky-registry` landing check and the parsing of
+/// `checks/flaky.toml` in the folder validator.
 /// Runs before any project opens: the first state writer seals the registry of state hooks.
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
@@ -111,11 +114,12 @@ pub fn init(cx: &mut gpui::App) {
     owed::register_hook(cx);
     holds::init(cx);
     exporter::ChecksExporter::register();
-    definitions::register(cx);
+    definitions::register_with(TaskChecksSettings::get_global(cx).flaky_registry, cx);
     let engine = ChecksEngine::install(ChecksEngine::for_app(cx), cx);
     decider::init(engine.clone(), cx);
     completion::register(cx);
     landing::register(&engine, cx);
+    flaky_guard::register(&engine, cx);
     workflow_node::ChecksNode::register(&engine, cx);
     // What a crash left in the scratch folder goes at load. The parts it left running go as the
     // decider (started above) follows each project's store: `ChecksEngine::follow_project`.
@@ -143,6 +147,8 @@ mod engine_tests;
 mod evidence_store_tests;
 #[cfg(test)]
 mod exporter_tests;
+#[cfg(test)]
+mod flaky_guard_tests;
 #[cfg(test)]
 mod flaky_history_tests;
 #[cfg(test)]

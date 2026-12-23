@@ -265,6 +265,9 @@ fn checks_flaky_rows_round_trip_and_pending_rows_stay_local() {
                     change: "add".to_string(),
                     record_ids: vec!["r1".to_string()],
                     at: "2026-03-01T10:00:00Z".to_string(),
+                    check: "tests".to_string(),
+                    key: "suite::case".to_string(),
+                    item: None,
                 },
             )?;
             put_closing(
