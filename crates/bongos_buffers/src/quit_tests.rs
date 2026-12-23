@@ -210,7 +210,8 @@ mod hidden_buffers {
     use bongos_buffers_core::live::{self, BufferRow};
     use editor::Editor;
     use gpui::{
-        BorrowAppContext as _, Entity, Task, TestAppContext, VisualTestContext, WindowHandle,
+        AppContext as _, BorrowAppContext as _, Entity, Task, TestAppContext, VisualTestContext,
+        WindowHandle,
     };
     use project::Project;
     use serde_json::json;
@@ -546,6 +547,132 @@ mod hidden_buffers {
         assert_eq!(first.prompt().as_deref(), Some(HIDDEN_A));
         first.cx.simulate_prompt_answer("Cancel");
         assert!(!quit.await.expect("the quit runs"));
+    }
+
+    const B_PROMPT: &str = "b.kt contains unsaved edits. Do you want to save it?";
+
+    #[gpui::test]
+    async fn a_cancelled_second_quit_keeps_the_answers_of_the_quit_still_asking(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = setup(cx).await;
+        let mut first = open_window(&app_state, cx).await;
+        let mut second = open_window(&app_state, cx).await;
+        let hidden = first.open_edited("a.kt").await;
+        first.hide(&hidden).await;
+        second.open_unlisted_edited("b.kt").await;
+
+        // The first quit discards a.kt in the first window, then waits on b.kt in the second.
+        let quit = first.close(CloseIntent::Quit);
+        assert_eq!(first.prompt().as_deref(), Some(HIDDEN_A));
+        first.cx.simulate_prompt_answer("Don't Save");
+        assert!(quit.await.expect("the quit runs"));
+        let asking = second.close(CloseIntent::Quit);
+        assert_eq!(second.prompt().as_deref(), Some(B_PROMPT));
+
+        // A second quit starts meanwhile. The first window asks nothing, and the second
+        // window's close, whose item is already being asked about, is cancelled.
+        let quit = first.close(CloseIntent::Quit);
+        assert!(quit.await.expect("the quit runs"));
+        let cancelled = second.close(CloseIntent::Quit);
+        assert!(!cancelled.await.expect("the quit runs"));
+
+        second.cx.simulate_prompt_answer("Don't Save");
+        assert!(asking.await.expect("the quit runs"));
+        first.cx.run_until_parked();
+
+        // The quit still asking kept its answer about a.kt.
+        let quit = first.close(CloseIntent::Quit);
+        assert!(
+            !first.cx.has_pending_prompt(),
+            "a.kt was answered for this quit"
+        );
+        assert!(quit.await.expect("the quit runs"));
+        assert!(is_dirty(&hidden, &mut first.cx));
+    }
+
+    #[gpui::test]
+    async fn the_second_pass_of_a_window_close_asks_only_about_the_kept_buffers(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = setup(cx).await;
+        let mut first = open_window(&app_state, cx).await;
+        let mut second = open_window(&app_state, cx).await;
+        let kept = first.open_edited("a.kt").await;
+        // An unlisted untitled buffer, which a Don't Save leaves dirty.
+        let untitled = first
+            .workspace
+            .update_in(&mut first.cx, |workspace, window, cx| {
+                let project = workspace.project().clone();
+                let buffer = project.update(cx, |project, cx| {
+                    project.create_local_buffer("", None, false, cx)
+                });
+                let untitled = cx.new(|cx| {
+                    let mut editor = Editor::for_buffer(buffer, Some(project), window, cx);
+                    editor.insert("unsaved", window, cx);
+                    editor
+                });
+                workspace.add_item_to_active_pane(
+                    Box::new(untitled.clone()),
+                    None,
+                    true,
+                    window,
+                    cx,
+                );
+                untitled
+            });
+        first.cx.run_until_parked();
+        first.cx.update(|_, cx| {
+            if let Some(id) = live::id_for_item(&untitled, cx) {
+                assert!(live::remove(id, cx));
+            }
+        });
+        // A second workspace in the first window, with an unsaved file.
+        let project = Project::test(app_state.fs.clone(), ["/root".as_ref()], cx).await;
+        let other = first
+            .handle
+            .update(&mut first.cx, |multi_workspace, window, cx| {
+                multi_workspace.test_add_workspace(project, window, cx)
+            })
+            .expect("the window is open");
+        first.cx.run_until_parked();
+        let original = std::mem::replace(&mut first.workspace, other);
+        first.open_unlisted_edited("b.kt").await;
+        first.workspace = original;
+
+        // The first workspace keeps a.kt for the second window and asks about the untitled
+        // buffer; the second workspace then asks about b.kt.
+        first.close_window();
+        assert_eq!(
+            first.prompt().as_deref(),
+            Some("This buffer contains unsaved edits. Do you want to save it?")
+        );
+        first.cx.simulate_prompt_answer("Don't Save");
+        first.cx.run_until_parked();
+        assert_eq!(first.prompt().as_deref(), Some(B_PROMPT));
+
+        // Meanwhile the second window closes and goes.
+        let second_close = second.close(CloseIntent::CloseWindow);
+        assert!(second_close.await.expect("the close runs"));
+        second.cx.update(|window, _| window.remove_window());
+        first.cx.run_until_parked();
+        first.cx.simulate_prompt_answer("Don't Save");
+        first.cx.run_until_parked();
+
+        // No window is left to keep a.kt: the close asks about it, and only about it.
+        assert_eq!(
+            first.prompt().as_deref(),
+            Some("a.kt contains unsaved edits. Do you want to save it?")
+        );
+        first.cx.simulate_prompt_answer("Save");
+        first.cx.run_until_parked();
+        assert!(
+            !first.cx.has_pending_prompt(),
+            "the untitled buffer is not asked about again"
+        );
+        assert_eq!(on_disk(&app_state, "a.kt").await, format!("// x\n{A}"));
+        assert!(!is_dirty(&kept, &mut first.cx));
+        assert!(first.handle.read_with(&first.cx, |_, _| ()).is_err());
     }
 
     #[gpui::test]

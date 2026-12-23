@@ -549,8 +549,13 @@ struct HiddenBufferNotSaved;
 struct PendingHiddenDiscards {
     notes: Vec<PendingHiddenDiscard>,
     /// Whether a quit is under way: a window that closes meanwhile cannot count on any other to
-    /// keep its buffers.
+    /// keep its buffers. Set by the quit's first workspace close; a workspace close of the quit
+    /// that goes through leaves it set for the next one.
     quitting: bool,
+    /// The quit's workspace closes still going on. Two quits may overlap (a second one started
+    /// while the first waits on a prompt): one that is cancelled ends the quit only once no
+    /// other is going on, so it does not clear the notes of one still asking.
+    quit_closes: usize,
 }
 
 struct PendingHiddenDiscard {
@@ -585,24 +590,34 @@ impl PendingHiddenDiscards {
             });
     }
 
-    /// Forgets the notes of `owner`, whose close or quit is over: the next one asks again. Ending
-    /// a quit also ends its `quitting`.
+    /// Forgets the notes of window close `owner`, which is over: the next one asks again.
     pub(crate) fn forget(owner: CloseOwner, cx: &mut App) {
         if cx.has_global::<Self>() {
-            let pending = cx.global_mut::<Self>();
-            pending.notes.retain(|note| note.owner != owner);
-            if owner == CloseOwner::Quit {
-                pending.quitting = false;
-            }
+            cx.global_mut::<Self>()
+                .notes
+                .retain(|note| note.owner != owner);
         }
     }
 
-    /// Marks a quit under way. A new quit starts with no notes of an earlier one.
+    /// Marks a workspace close of a quit as going on. A new quit starts with no notes of an
+    /// earlier one.
     fn start_quit(cx: &mut App) {
         let pending = cx.default_global::<Self>();
         if !pending.quitting {
             pending.notes.retain(|note| note.owner != CloseOwner::Quit);
             pending.quitting = true;
+        }
+        pending.quit_closes += 1;
+    }
+
+    /// Ends a workspace close `start_quit` began. One that did not go through ends the quit, its
+    /// notes and its `quitting`, once no other workspace close of a quit is going on.
+    fn end_quit_close(went_through: bool, cx: &mut App) {
+        let pending = cx.default_global::<Self>();
+        pending.quit_closes = pending.quit_closes.saturating_sub(1);
+        if !went_through && pending.quit_closes == 0 {
+            pending.notes.retain(|note| note.owner != CloseOwner::Quit);
+            pending.quitting = false;
         }
     }
 
@@ -3186,30 +3201,30 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Task<Result<bool>> {
-        let owner = match close_intent {
-            CloseIntent::Quit => Some(CloseOwner::Quit),
-            CloseIntent::CloseWindow => {
-                Some(CloseOwner::Window(window.window_handle().window_id()))
-            }
-            CloseIntent::ReplaceWindow => None,
-        };
-        let is_window_close = close_intent == CloseIntent::CloseWindow;
+        let window_owner = (close_intent == CloseIntent::CloseWindow)
+            .then(|| CloseOwner::Window(window.window_handle().window_id()));
+        // The quit already asked about every unsaved buffer at once: such a close asks nothing,
+        // so it is not counted as one of the quit's.
+        let quit_close = close_intent == CloseIntent::Quit && !quit_answered(cx);
+        if quit_close {
+            PendingHiddenDiscards::start_quit(cx);
+        }
         cx.spawn_in(window, async move |this, cx| {
             let result = Self::close_steps(this.clone(), close_intent, cx).await;
+            let went_through = matches!(result, Ok(true));
             // A close or quit that does not go on, cancelled or failed, leaves the workspace
             // open and forgets what it noted, so the next one asks again. Only a window close
             // marks the workspace as being removed.
-            if !matches!(result, Ok(true)) {
-                let app: &AsyncApp = cx;
-                app.update(|cx| {
-                    if is_window_close {
-                        this.update(cx, |this, _| this.cancel_removal()).ok();
-                    }
-                    if let Some(owner) = owner {
-                        PendingHiddenDiscards::forget(owner, cx);
-                    }
-                });
-            }
+            let app: &AsyncApp = cx;
+            app.update(|cx| {
+                if quit_close {
+                    PendingHiddenDiscards::end_quit_close(went_through, cx);
+                }
+                if !went_through && let Some(owner) = window_owner {
+                    this.update(cx, |this, _| this.cancel_removal()).ok();
+                    PendingHiddenDiscards::forget(owner, cx);
+                }
+            });
             result
         })
     }
@@ -3231,9 +3246,6 @@ impl Workspace {
             // kept in recovery files): no prompt per workspace.
             if close_intent == CloseIntent::Quit && cx.update(|_window, cx| quit_answered(cx))? {
                 return Ok(true);
-            }
-            if close_intent == CloseIntent::Quit {
-                cx.update(|_, cx| PendingHiddenDiscards::start_quit(cx))?;
             }
 
             // On Linux and Windows, closing the last window should restore the last workspace.
@@ -3397,6 +3409,52 @@ impl Workspace {
     /// another window staying open to keep them.
     pub(crate) fn kept_hidden_buffers(&self) -> bool {
         self.kept_hidden_buffers
+    }
+
+    /// The second pass of a window close whose workspace kept the buffer layer's items for
+    /// another window that no longer stays open: asks about those items now, each on its own.
+    /// The pane items the first pass asked about (or wrote to the hot exit store) are not asked
+    /// again, even one answered Don't Save that stays dirty, and the workspace is not removed
+    /// from the session a second time. Answers false when the close should stop.
+    pub(crate) fn ask_kept_hidden_buffers(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<bool>> {
+        if !self.kept_hidden_buffers {
+            return Task::ready(Ok(true));
+        }
+        self.kept_hidden_buffers = false;
+        let owner = CloseOwner::Window(window.window_handle().window_id());
+        let asked = self
+            .panes
+            .iter()
+            .flat_map(|pane| pane.read(cx).items().map(|item| item.boxed_clone()))
+            .collect::<Vec<_>>();
+        let asked = asked
+            .into_iter()
+            .filter(|item| !crate::buffers::should_hide(item.as_ref(), cx))
+            .collect::<Vec<_>>();
+        let items = self.dirty_items_to_save(HiddenBuffers::AskBeforeClose(owner), &asked, cx);
+        let project = self.project.clone();
+        cx.spawn_in(window, async move |workspace, cx| {
+            for (pane, item) in items {
+                let saved = Self::save_dirty_item(
+                    &project,
+                    &workspace,
+                    pane.as_ref(),
+                    &*item,
+                    SaveIntent::Close,
+                    Some(owner),
+                    cx,
+                )
+                .await?;
+                if !saved {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        })
     }
 
     /// Ends a close of this workspace's window that did not go through: the workspace is no
