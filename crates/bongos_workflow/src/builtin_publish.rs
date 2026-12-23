@@ -15,6 +15,11 @@
 //! the pull request against the group branch (`target` `group`). Outside a group the output is
 //! `pr` alone.
 //!
+//! A run on the branch-owning group itself (its finish, `ship group`) pushes nothing: the group
+//! branch lives on the remote. It adopts the open pull request from the group branch, else opens
+//! one into the default branch (`task.group_branch.default_branch`, else the repository's), and
+//! outputs `pr` alone; with `outcome = "pr"` the group's result becomes that pull request.
+//!
 //! `with` keys, all optional text and all expanded (`{{inputs.x}}`, `{{nodes.n.f}}`) first:
 //! `repo` (`owner/name`, default read from a GitHub `origin`), `base` (default the task's base),
 //! `text` (the delivered pull request text: its first line is the title and the rest the body;
@@ -61,6 +66,10 @@ struct Publish {
     /// Set when the pull request is opened against a group branch: the output says so, and the
     /// definition skips the rebase onto a parent pull request.
     grouped: bool,
+    /// Whether the branch is pushed first. The finish of a branch-owning group pushes nothing: its
+    /// branch is the group branch, which only lives on the remote (landings, updates and
+    /// give-backs put every commit there).
+    push: bool,
     target: SyncTarget,
     options: CallOptions,
 }
@@ -98,6 +107,17 @@ pub(crate) fn group_landing(binding: &RunBinding, user_pull_request: bool) -> Op
     } else {
         GroupLanding::Direct
     })
+}
+
+/// The group branch the run's own task declares: set when the run is on a branch-owning group
+/// (its finish), whose pull request is from the group branch into the default branch. A leaf of
+/// a group declares none of its own (its `task.group_branch.*` inputs are its group's).
+pub(crate) fn finished_group_branch(binding: &RunBinding) -> Option<String> {
+    task_file(binding)?
+        .group_branch
+        .as_deref()
+        .map(|group| group.name.trim().to_string())
+        .filter(|name| !name.is_empty())
 }
 
 /// The `publish` built-in.
@@ -220,9 +240,10 @@ impl PublishNode {
                 )
             })
             .and_then(|result| task_text(result.url.as_deref()));
+        let finished = finished_group_branch(binding);
         let (Some(worktree), Some(branch)) = (
             binding.checkout.worktree.clone(),
-            binding.checkout.branch.clone(),
+            finished.clone().or_else(|| binding.checkout.branch.clone()),
         ) else {
             return Err(failure(
                 FailureReason::WorktreeUnavailable,
@@ -260,10 +281,14 @@ impl PublishNode {
                 .or_else(|| value.as_str().map(|text| text == "true"))
                 .ok_or_else(|| invalid(key, "`with.draft` must be true or false"))?,
         };
-        let group_base = match group_landing(binding, self.user_pull_request.load(Ordering::SeqCst))
-        {
-            Some(GroupLanding::PullRequest(name)) => Some(name),
-            _ => None,
+        // A group's finish opens its pull request into the default branch; a leaf that lands by
+        // pull request opens its own against the group branch.
+        let group_base = match &finished {
+            Some(_) => input("task.group_branch.default_branch"),
+            None => match group_landing(binding, self.user_pull_request.load(Ordering::SeqCst)) {
+                Some(GroupLanding::PullRequest(name)) => Some(name),
+                _ => None,
+            },
         };
         let (target, options) = match &access {
             // Under GitHub authority: the repository's token reaches git's credential helper and
@@ -299,7 +324,8 @@ impl PublishNode {
         Ok(Publish {
             branch,
             repo,
-            grouped: group_base.is_some(),
+            grouped: finished.is_none() && group_base.is_some(),
+            push: finished.is_none(),
             base: option("base")?
                 .or(group_base)
                 .or_else(|| input("task.base"))
@@ -358,16 +384,18 @@ fn forge_failure(key: &NodeKey, step: &str, error: &ForgeError) -> Failure {
 
 fn run(forge: &dyn Forge, plan: &Publish, key: &NodeKey) -> Result<serde_json::Value, Failure> {
     // The branch first, so a later try finds it on the remote.
-    match futures::executor::block_on(branch_sync::push(&plan.target, &plan.branch)) {
-        Ok(Pushed::Pushed) => {}
-        Ok(Pushed::NoBranch) => {
-            return Err(failure(
-                FailureReason::WorktreeUnavailable,
-                key,
-                format!("there is no branch {} to push", plan.branch),
-            ));
+    if plan.push {
+        match futures::executor::block_on(branch_sync::push(&plan.target, &plan.branch)) {
+            Ok(Pushed::Pushed) => {}
+            Ok(Pushed::NoBranch) => {
+                return Err(failure(
+                    FailureReason::WorktreeUnavailable,
+                    key,
+                    format!("there is no branch {} to push", plan.branch),
+                ));
+            }
+            Err(error) => return Err(failure(error.reason, key, error.message)),
         }
-        Err(error) => return Err(failure(error.reason, key, error.message)),
     }
     if let Some(url) = plan
         .result_pr
@@ -426,8 +454,12 @@ impl BuiltinNode for PublishNode {
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
         // A task that lands directly on its group branch has no pull request: nothing is pushed
         // or opened, and the definition routes on `target` to its landing node.
+        // A group's own finish always opens its pull request into the default branch.
         let user_pull_request = self.user_pull_request.load(Ordering::SeqCst);
-        if group_landing(binding(&start)?, user_pull_request) == Some(GroupLanding::Direct) {
+        let bound = binding(&start)?;
+        if finished_group_branch(bound).is_none()
+            && group_landing(bound, user_pull_request) == Some(GroupLanding::Direct)
+        {
             let id = (start.run.to_string(), start.key.clone(), start.try_number);
             return self
                 .tries

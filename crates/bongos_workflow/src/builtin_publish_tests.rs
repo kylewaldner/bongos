@@ -914,3 +914,120 @@ fn test_mode_publish_reports_the_target_of_a_group_leaf() {
         "an unbound run is outside a group"
     );
 }
+
+/// The branch-owning group's own file, as its finish run reads it.
+fn group_file() -> TaskFile {
+    let mut file = TaskFile::new("Ship the feature", Kind::Other);
+    file.group_branch = Some(Box::new(bongos_work_model::GroupBranch {
+        name: "group/feature".to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Default::default(),
+    }));
+    file
+}
+
+/// The inputs of a group's finish: its own `task.group_branch.*` facts, landing directly.
+fn finish_inputs() -> Vec<Input> {
+    let mut inputs = group_inputs("direct");
+    inputs.push(input("default", "task.group_branch.default_branch", "main"));
+    inputs
+}
+
+#[test]
+fn a_group_finish_opens_one_pull_request_from_the_group_branch_into_the_default_branch() {
+    let case = case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+
+    let output = case
+        .try_publish_task(WITH, finish_inputs(), Some(group_file()))
+        .unwrap();
+
+    // `pr` alone: a group's landing mode is its leaves', never its own finish's.
+    assert_eq!(output, json!({ "pr": PR_URL }));
+    let calls = case.forge.calls();
+    let find = calls.iter().find(|call| call.method == "pr_find").unwrap();
+    assert_eq!(find.args, [REPO, "group/feature"]);
+    let opened: Vec<_> = calls
+        .iter()
+        .filter(|call| call.method == "pr_open")
+        .collect();
+    assert_eq!(opened.len(), 1, "exactly one pull request");
+    assert_eq!(opened[0].args[..3], [REPO, "group/feature", "main"]);
+    // The group branch lives on the remote: nothing is pushed from the checkout.
+    assert!(!case.world.pushed());
+    assert!(
+        futures::executor::block_on(
+            test_git(&case.world.home)
+                .run(&case.world.remote, &["for-each-ref", "--format=%(refname)"],)
+        )
+        .unwrap()
+        .trim()
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_group_finish_that_opened_its_pull_request_before_a_crash_adopts_it() {
+    let case = case();
+    case.forge.push_pr_find(Ok(Some(info(7, PrState::Open))));
+
+    let output = case
+        .try_publish_task(WITH, finish_inputs(), Some(group_file()))
+        .unwrap();
+
+    assert_eq!(output, json!({ "pr": PR_URL }));
+    assert_eq!(case.opened(), 0);
+}
+
+#[test]
+fn a_group_finish_whose_result_is_its_open_pull_request_opens_nothing() {
+    let case = case();
+    let mut file = group_file();
+    file.result = task_with_result(PR_URL, ResultState::Open).result;
+
+    let output = case
+        .try_publish_task(WITH, finish_inputs(), Some(file))
+        .unwrap();
+
+    assert_eq!(output, json!({ "pr": PR_URL }));
+    assert!(case.methods().is_empty(), "{:?}", case.methods());
+}
+
+#[test]
+fn test_mode_publish_of_a_group_finish_names_no_target() {
+    use crate::runtime::test_mode::publish_result;
+    let case = case();
+    let binding = binding(&case.world.dir, finish_inputs(), Some(group_file()));
+    let result = publish_result(Some(&binding));
+    assert_eq!(result.get("target"), None);
+    assert_ne!(result["pr"], json!(""));
+}
+
+#[test]
+fn of_a_groups_leaves_and_its_finish_only_the_finish_opens_into_the_default_branch() {
+    let mut bases = Vec::new();
+    for (inputs, task) in [
+        (group_inputs("direct"), None),
+        (group_inputs("pull-request"), None),
+        (finish_inputs(), Some(group_file())),
+    ] {
+        let case = case();
+        case.forge.push_pr_find(Ok(None));
+        case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+        case.try_publish_task(WITH, inputs, task).unwrap();
+        bases.extend(
+            case.forge
+                .calls()
+                .iter()
+                .filter(|call| call.method == "pr_open")
+                .map(|call| call.args[2].clone()),
+        );
+    }
+    assert_eq!(bases, ["group/feature", "main"]);
+}
