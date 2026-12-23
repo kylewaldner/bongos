@@ -2164,7 +2164,7 @@ fn a_start_word_for_a_checkout_starts_a_host() {
     );
 }
 
-const GITHUB_VERBS: [&str; 8] = [
+const GITHUB_VERBS: [&str; 9] = [
     "requirements",
     "status",
     "dispatch",
@@ -2173,6 +2173,7 @@ const GITHUB_VERBS: [&str; 8] = [
     "prepare",
     "verify-job",
     "branch",
+    "cache-key",
 ];
 
 #[test]
@@ -2298,7 +2299,7 @@ fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
         .filter(|verb| {
             !matches!(
                 *verb,
-                "job" | "dispatch" | "verify-job" | "finish" | "branch"
+                "job" | "dispatch" | "verify-job" | "finish" | "branch" | "cache-key"
             )
         })
         .collect();
@@ -2402,6 +2403,51 @@ fn github_verify_job_with_no_writer_starts_a_host_for_the_job() {
         "{:?}",
         fake.log()
     );
+}
+
+#[test]
+fn github_cache_key_needs_a_profile_and_starts_nothing_without_one() {
+    let fake = Fake::new();
+    let outcome = fake.run("github cache-key");
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(outcome.stderr.contains("--profile"), "{}", outcome.stderr);
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+#[test]
+fn github_cache_key_sends_its_profile_to_a_live_writer() {
+    let fake = Fake::new().with_writer(host_writer());
+    assert_eq!(fake.run("github cache-key --profile ci").code, EXIT_DONE);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "cache-key");
+    assert_eq!(payload["profile"], "ci");
+}
+
+#[test]
+fn github_cache_key_with_no_writer_starts_a_host() {
+    let fake = Fake::new();
+    fake.run("github cache-key --profile ci");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github cache-key hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_cache_key_parses_with_the_project_and_profile() {
+    let parsed = parse("github cache-key --project /p --profile ci").unwrap();
+    assert_eq!(parsed.project.as_deref(), Some("/p"));
+    let Word::Github {
+        verb: GithubWord::CacheKey { args },
+    } = parsed.word
+    else {
+        panic!("not a cache key");
+    };
+    assert_eq!(args, ["--profile", "ci"]);
 }
 
 #[test]
@@ -2606,6 +2652,7 @@ fn a_hosted_process_on_a_checkout_under_local_authority_is_refused_before_any_ho
         "github job --kind build",
         "github dispatch",
         "github verify-job --nonce n",
+        "github cache-key --profile ci",
         "github finish",
         "github branch --request f0123456789abcdef0123 --round 1 --index 0",
     ] {

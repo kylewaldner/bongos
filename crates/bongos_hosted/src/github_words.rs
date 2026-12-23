@@ -52,7 +52,7 @@ pub const ENVIRONMENT_NOTE: &str =
     "not checked: bongos does not read the protection rules of an environment";
 
 /// The verbs of the word.
-pub const VERBS: [&str; 8] = [
+pub const VERBS: [&str; 9] = [
     "requirements",
     "status",
     "dispatch",
@@ -61,6 +61,7 @@ pub const VERBS: [&str; 8] = [
     "prepare",
     "verify-job",
     "branch",
+    "cache-key",
 ];
 
 /// A verb that did not answer: the text for standard error and the exit code.
@@ -248,6 +249,10 @@ pub fn answer(
         ))),
         "finish" => Err(Refusal::refused(format!("github finish {FINISH_PROCESS}"))),
         "branch" => Err(Refusal::refused(format!("github branch {BRANCH_PROCESS}"))),
+        "cache-key" => Err(Refusal::refused(format!(
+            "github cache-key {}",
+            crate::cache_words::CACHE_KEY_PROCESS
+        ))),
         other => Err(Refusal::usage(format!(
             "github {other} is not a verb; try {}",
             VERBS.join(", ")

@@ -1,6 +1,7 @@
 //! What a hosted run does on the machine it runs on before its workflow starts. UI-free, so the
 //! headless binary can carry it.
 //!
+//! - [`cache_words`]: the keys of a profile's keyed caches, for `github cache-key`.
 //! - [`checkouts`]: clones (or fetches) the code repositories a project declares, with a git
 //!   credential helper that reads each repository's token from the environment, never from a
 //!   file.
@@ -24,6 +25,7 @@
 //! - [`verify_job`]: the verify job of `github verify-job` and the window's wait for its record.
 //! - [`verify_wait`]: the wait after set up for the files to land and for the verify record.
 
+pub mod cache_words;
 pub mod checkouts;
 pub mod dispatch;
 pub mod evidence;
@@ -47,6 +49,8 @@ pub mod verify_job;
 pub mod verify_wait;
 pub mod watch;
 
+#[cfg(test)]
+mod cache_words_tests;
 #[cfg(test)]
 mod checkouts_tests;
 #[cfg(test)]

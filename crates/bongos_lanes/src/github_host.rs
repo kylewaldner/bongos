@@ -4112,6 +4112,40 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
     })
 }
 
+/// `github cache-key`: the keys of a profile's keyed caches, read from the warm repository with
+/// its own token and written to the step's output file ([`bongos_hosted::cache_words`]). A key
+/// that cannot be computed is written empty with a line saying why; the answer is never an error
+/// once the plan is loaded, so the workflow step goes on without the cache.
+fn cache_key(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Value>> {
+    cx.spawn(async move |_cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let loaded = load(&repo, true).await?;
+        let plan = loaded.plan.clone();
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            let forge = GhForge::new();
+            let env = |name: &str| std::env::var(name).ok();
+            let delimiter = bongos_hosted::cache_words::output_delimiter();
+            let mut lines = Vec::new();
+            bongos_hosted::cache_words::run_cache_key(
+                &forge,
+                &plan,
+                &profile,
+                &env,
+                &delimiter,
+                &mut |line| lines.push(line.to_string()),
+            );
+            tx.send(lines).ok();
+        });
+        let lines = rx
+            .await
+            .map_err(|_| anyhow!("the cache key ended without an answer"))?;
+        Ok(json!({ "message": lines.join("\n") }))
+    })
+}
+
 fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Value>> {
     let started = (|| {
         if !is_enabled(cx) {
@@ -4151,6 +4185,12 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             };
             return verify_job(repo, nonce, cx);
         }
+        "cache-key" => {
+            let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
+                return Task::ready(Err(anyhow!("github cache-key names no profile")));
+            };
+            return cache_key(repo, profile, cx);
+        }
         "give-back" => return give_back(repo, payload, cx),
         "progress" => return progress(repo, payload, cx),
         "evidence-write" => return evidence_write(repo, payload, cx),
@@ -4183,7 +4223,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job or branch",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch or cache-key",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;
