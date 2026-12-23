@@ -1,11 +1,11 @@
 use bongos_emacs::prefix_arg::{Meaning, meaning};
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use project::Project;
-use workspace::{AppState, Pane, Workspace, dock::DockPosition};
+use workspace::{AppState, Pane, SplitDirection, Workspace};
 
 use crate::actions::{IGNORED, READS};
-use crate::targets::{letters, recent_other_item, targets};
-use crate::test_support::{add_editor, add_panel, add_terminal, new_dock_pane, split_center};
+use crate::targets::{is_side_window, letters, recent_other_item, targets};
+use crate::test_support::{add_editor, add_side_window, add_terminal, split_center};
 
 async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let params = cx.update(AppState::test);
@@ -15,6 +15,18 @@ async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestCo
     });
     let project = Project::test(params.fs.clone(), [], cx).await;
     cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx))
+}
+
+/// A new pane along the `direction` edge of the center.
+fn edge_pane(
+    workspace: &Entity<Workspace>,
+    direction: SplitDirection,
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> Entity<Pane> {
+    workspace.update(cx, |workspace, cx| {
+        workspace.split_pane_at_edge(direction, 0.25, window, cx)
+    })
 }
 
 fn current_targets(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Entity<Pane>> {
@@ -74,17 +86,8 @@ async fn controller_test_and_terminal_are_targets_in_that_order(cx: &mut TestApp
         let panes = split_center(&workspace, 2, window, cx);
         add_editor(&workspace, &panes[0], window, cx);
         add_editor(&workspace, &panes[1], window, cx);
-        let terminal_pane = new_dock_pane(&workspace, window, cx);
+        let terminal_pane = edge_pane(&workspace, SplitDirection::Down, window, cx);
         add_terminal(&workspace, &terminal_pane, window, cx);
-        add_panel(
-            &workspace,
-            DockPosition::Bottom,
-            10,
-            Some(terminal_pane.clone()),
-            true,
-            window,
-            cx,
-        );
         (panes[0].clone(), panes[1].clone(), terminal_pane)
     });
     assert_eq!(
@@ -94,33 +97,25 @@ async fn controller_test_and_terminal_are_targets_in_that_order(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn the_left_dock_comes_first_and_the_bottom_dock_last(cx: &mut TestAppContext) {
+async fn the_left_edge_comes_first_and_the_bottom_edge_last(cx: &mut TestAppContext) {
     let (workspace, cx) = setup(cx).await;
     let (left, center, right, bottom) = cx.update(|window, cx| {
         let center = workspace.read(cx).active_pane().clone();
         add_editor(&workspace, &center, window, cx);
-        let mut docks = Vec::new();
-        for (position, priority) in [
-            (DockPosition::Bottom, 10),
-            (DockPosition::Right, 11),
-            (DockPosition::Left, 12),
+        let mut edges = Vec::new();
+        // The bottom edge comes last, so it spans the others.
+        for direction in [
+            SplitDirection::Right,
+            SplitDirection::Left,
+            SplitDirection::Down,
         ] {
-            let pane = new_dock_pane(&workspace, window, cx);
+            let pane = edge_pane(&workspace, direction, window, cx);
             add_editor(&workspace, &pane, window, cx);
-            add_panel(
-                &workspace,
-                position,
-                priority,
-                Some(pane.clone()),
-                true,
-                window,
-                cx,
-            );
-            docks.push(pane);
+            edges.push(pane);
         }
-        let left = docks.pop().unwrap();
-        let right = docks.pop().unwrap();
-        let bottom = docks.pop().unwrap();
+        let bottom = edges.pop().unwrap();
+        let left = edges.pop().unwrap();
+        let right = edges.pop().unwrap();
         (left, center, right, bottom)
     });
     assert_eq!(
@@ -130,70 +125,44 @@ async fn the_left_dock_comes_first_and_the_bottom_dock_last(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-async fn a_work_panel_and_a_closed_dock_are_skipped(cx: &mut TestAppContext) {
+async fn side_windows_are_skipped(cx: &mut TestAppContext) {
     let (workspace, cx) = setup(cx).await;
-    let center = cx.update(|window, cx| {
+    cx.update(|_, cx| bongos_buffers_core::init(cx));
+    let (center, sides) = cx.update(|window, cx| {
         let center = workspace.read(cx).active_pane().clone();
         add_editor(&workspace, &center, window, cx);
-        // A panel whose pane shows no editor or terminal, like the Work panel.
-        let work_pane = new_dock_pane(&workspace, window, cx);
-        add_panel(
-            &workspace,
-            DockPosition::Left,
-            10,
-            Some(work_pane),
-            true,
-            window,
-            cx,
-        );
-        // A panel with no pane at all, like the project panel.
-        add_panel(&workspace, DockPosition::Bottom, 11, None, true, window, cx);
-        // A closed dock whose pane does show an editor.
-        let hidden = new_dock_pane(&workspace, window, cx);
-        add_editor(&workspace, &hidden, window, cx);
-        add_panel(
-            &workspace,
-            DockPosition::Right,
-            12,
-            Some(hidden),
-            false,
-            window,
-            cx,
-        );
-        center
+        // Surfaces shown on their sides, like the project tree and the git panel.
+        let sides = [SplitDirection::Left, SplitDirection::Down]
+            .map(|direction| add_side_window(&workspace, direction, window, cx).0);
+        (center, sides)
     });
+    let center_panes = cx.update(|_, cx| workspace.read(cx).center_panes());
+    assert_eq!(center_panes.len(), 3);
+    for side in &sides {
+        assert!(center_panes.contains(side));
+        assert!(cx.update(|_, cx| is_side_window(side, cx)));
+    }
+    assert!(!cx.update(|_, cx| is_side_window(&center, cx)));
     assert_eq!(current_targets(&workspace, cx), vec![center]);
 }
 
-/// The real terminal panel and the Chats list are too heavy to build in this crate's tests, so
-/// test panels stand in: one whose pane shows a display-only terminal, one whose pane shows an
-/// editor, as a Chats session's prompts pane does.
+/// The real terminal and a Chats session are too heavy to build in this crate's tests, so a
+/// display-only terminal and an editor (as a Chats session's prompts pane shows) stand in, each
+/// in a dedicated pane along an edge of the center.
 #[gpui::test]
-async fn a_terminal_panel_and_a_chats_session_with_prompts_are_targets(cx: &mut TestAppContext) {
+async fn a_terminal_and_a_chats_session_with_prompts_along_the_edges_are_targets(
+    cx: &mut TestAppContext,
+) {
     let (workspace, cx) = setup(cx).await;
+    cx.update(|_, cx| bongos_buffers_core::init(cx));
     let (terminal, prompts) = cx.update(|window, cx| {
-        let terminal = new_dock_pane(&workspace, window, cx);
+        let terminal = edge_pane(&workspace, SplitDirection::Down, window, cx);
         add_terminal(&workspace, &terminal, window, cx);
-        add_panel(
-            &workspace,
-            DockPosition::Bottom,
-            10,
-            Some(terminal.clone()),
-            true,
-            window,
-            cx,
-        );
-        let prompts = new_dock_pane(&workspace, window, cx);
+        let prompts = edge_pane(&workspace, SplitDirection::Right, window, cx);
         add_editor(&workspace, &prompts, window, cx);
-        add_panel(
-            &workspace,
-            DockPosition::Right,
-            11,
-            Some(prompts.clone()),
-            true,
-            window,
-            cx,
-        );
+        for pane in [&terminal, &prompts] {
+            pane.update(cx, |pane, cx| pane.set_dedicated(true, cx));
+        }
         (terminal, prompts)
     });
     let found = current_targets(&workspace, cx);

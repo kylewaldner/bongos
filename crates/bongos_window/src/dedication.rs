@@ -7,8 +7,8 @@ use workspace::Workspace;
 
 use crate::actions::ToggleWindowDedication;
 
-/// Dedicates the focused window, docks included, or ends its dedication, and says which in the
-/// echo area.
+/// Dedicates the focused window, panes along the edges included, or ends its dedication, and
+/// says which in the echo area.
 pub(crate) fn toggle_dedication(
     workspace: &mut Workspace,
     _: &ToggleWindowDedication,
