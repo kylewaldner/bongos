@@ -546,6 +546,7 @@ fn a_fan_over_the_limit_inside_is_kept_naming_the_setting() {
     let _limit = LimitGuard::set(SpreadLimit {
         max_branches: 2,
         setting: "fan.max_branches".to_string(),
+        work_minutes: None,
     });
     let temp = TempDir::new().unwrap();
     let text = SPREAD.replace("spread = true", "spread = true, over_limit = \"inside\"");
@@ -571,6 +572,7 @@ fn no_limit_means_no_size_check() {
     let limit = SpreadLimit {
         max_branches: 3,
         setting: "caps.fan_out".to_string(),
+        work_minutes: None,
     };
     assert_eq!(fan_placement::size_check(3, Some(&limit)), Ok(()));
     assert!(fan_placement::size_check(4, Some(&limit)).is_err());

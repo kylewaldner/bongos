@@ -202,6 +202,7 @@ impl Settings for WorkflowsSettings {
                 program_max_minutes: ceilings
                     .program_max_minutes
                     .unwrap_or(ceiling_defaults.program_max_minutes),
+                spread_max_minutes: ceiling_defaults.spread_max_minutes,
                 allow_bypass_permissions: ceilings
                     .allow_bypass_permissions
                     .unwrap_or(ceiling_defaults.allow_bypass_permissions),

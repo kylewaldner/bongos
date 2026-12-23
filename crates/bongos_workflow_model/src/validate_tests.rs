@@ -1582,6 +1582,7 @@ fn spread_context(max_branches: u32) -> ValidationContext {
         spread_limit: Some(SpreadLimit {
             max_branches,
             setting: "workflows.spread_max_branches".to_string(),
+            work_minutes: None,
         }),
         ..context()
     }
@@ -1704,4 +1705,172 @@ fn a_fan_out_without_spread_keys_validates_as_before() {
     assert_no_errors(VALID);
     let found = diagnostics_with(VALID, &spread_context(1));
     assert!(!has_errors(&found), "{}", render(&found));
+}
+
+const PLAN_FAN_OUT: &str =
+    "routes = [{ fan_out = { over = \"items\", to = \"implement_item\", width = 8 } }]";
+const LIST_PROGRAM: &str = "\n[nodes.lint]\nkind = \"program\"\nscript = \"run_tests.py\"\nlanguage = \"python\"\npermissions = { commands = [\"cargo\"], network = [], mcp = [] }\noutput = { status = { type = \"choice\", values = [\"pass\", \"fail\"] } }\nroutes = [{ to = \"test\" }]\n";
+const LIST_CHECKS: &str =
+    "\n[nodes.unit]\nkind = \"program\"\nuse = \"checks\"\nroutes = [{ to = \"test\" }]\n";
+const LIST_MERGE: &str = "\n[nodes.sync]\nkind = \"program\"\nuse = \"merge\"\nwith = { style = \"ff-or-merge\" }\noutput = { result = { type = \"choice\", values = [\"merged\", \"conflict\"] } }\nroutes = [{ to = \"test\" }]\n";
+
+/// The valid fixture with the `plan` route replaced by `route` and `extra` nodes appended.
+fn list_text(route: &str, extra: &[&str]) -> String {
+    let mut text = mutate(PLAN_FAN_OUT, &format!("routes = [{route}]"));
+    for node in extra {
+        text.push_str(node);
+    }
+    text
+}
+
+fn kinds_context(work_minutes: Option<(u32, &str)>) -> ValidationContext {
+    ValidationContext {
+        spread_kinds: true,
+        spread_limit: Some(SpreadLimit {
+            max_branches: 64,
+            setting: "workflows.spread_max_branches".to_string(),
+            work_minutes: work_minutes.map(|(minutes, setting)| (minutes, setting.to_string())),
+        }),
+        ..context()
+    }
+}
+
+#[test]
+fn spread_kinds_validate_when_on() {
+    let rows = [
+        // A checks branch.
+        ("[\"unit\"]", LIST_CHECKS),
+        // A mixed list: agent, program and checks.
+        (
+            "[\"implement_item\", \"lint\", \"unit\"]",
+            "\n[nodes.unit]\nkind = \"program\"\nuse = \"checks\"\nroutes = [{ to = \"test\" }]\n\n[nodes.lint]\nkind = \"program\"\nscript = \"run_tests.py\"\nlanguage = \"python\"\npermissions = { commands = [\"cargo\"], network = [], mcp = [] }\noutput = { status = { type = \"choice\", values = [\"pass\", \"fail\"] } }\nroutes = [{ to = \"test\" }]\n",
+        ),
+    ];
+    for (targets, nodes) in rows {
+        let text = list_text(&format!("{{ to = {targets}, spread = true }}"), &[nodes]);
+        let found = diagnostics_with(&text, &kinds_context(None));
+        assert!(!has_errors(&found), "{targets}:\n{}", render(&found));
+    }
+    // A per-item fan-out spread takes a checks branch too.
+    let text = spread_text(
+        "spread = true",
+        "kind = \"program\"\nuse = \"checks\"\nroutes = [{ to = \"test\" }]",
+    );
+    let found = diagnostics_with(&text, &kinds_context(None));
+    assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn spread_kinds_off_refuses_as_before() {
+    let text = list_text("{ to = [\"unit\"], spread = true }", &[LIST_CHECKS]);
+    assert_error(
+        &text,
+        Some("plan"),
+        "to = [\"unit\"]",
+        "cannot spread; spread kinds are off",
+    );
+    let text = spread_text(
+        "spread = true",
+        "kind = \"program\"\nuse = \"checks\"\nroutes = [{ to = \"test\" }]",
+    );
+    assert_error(
+        &text,
+        Some("plan"),
+        "fan_out = { over = \"items\"",
+        "spread: branch 'implement_item' is a checks node",
+    );
+}
+
+#[test]
+fn spread_branch_builtin_other_than_checks_is_refused() {
+    let text = list_text("{ to = [\"sync\"], spread = true }", &[LIST_MERGE]);
+    assert_error_with(
+        &text,
+        &kinds_context(None),
+        Some("plan"),
+        "to = [\"sync\"]",
+        "spread: branch 'sync' is a builtin that writes to the project or reads the engine; spreading it needs workflow project writes",
+    );
+}
+
+#[test]
+fn spread_route_shape_refusals() {
+    let rows = [
+        (
+            "{ to = \"unit\", spread = true }",
+            "`spread` on a route needs a `to` list",
+        ),
+        (
+            "{ to = [\"unit\"], spread = true, fan_out = { over = \"items\", to = \"unit\" } }",
+            "not with `fan_out`",
+        ),
+        (
+            "{ fan_out = { over = \"items\", to = \"unit\" }, spread = true }",
+            "not with `fan_out`",
+        ),
+    ];
+    for (route, message) in rows {
+        let text = list_text(route, &[LIST_CHECKS]);
+        let found = diagnostics_with(&text, &kinds_context(None));
+        assert!(
+            found
+                .iter()
+                .any(|d| d.severity == Severity::Error && d.message.contains(message)),
+            "expected `{message}` for {route}, got:\n{}",
+            render(&found)
+        );
+    }
+}
+
+#[test]
+fn spread_branch_max_minutes_ceilings() {
+    let program = |minutes: u32| {
+        format!(
+            "\n[nodes.lint]\nkind = \"program\"\nscript = \"run_tests.py\"\nlanguage = \"python\"\nmax_minutes = {minutes}\npermissions = {{ commands = [\"cargo\"], network = [], mcp = [] }}\noutput = {{ status = {{ type = \"choice\", values = [\"pass\", \"fail\"] }} }}\nroutes = [{{ to = \"test\" }}]\n"
+        )
+    };
+    let route = "{ to = [\"lint\"], spread = true }";
+    // (minutes, work limit, expected error naming the ceiling; None validates)
+    let rows: [(u32, Option<(u32, &str)>, Option<&str>); 4] = [
+        (150, None, None),
+        (150, Some((180, "fan.job_minutes")), None),
+        (
+            400,
+            Some((180, "fan.job_minutes")),
+            Some("max_minutes 400 is above the ceiling 180 (fan.job_minutes)"),
+        ),
+        (
+            400,
+            None,
+            Some("is above the ceiling 360 (workflows.ceilings.spread_max_minutes)"),
+        ),
+    ];
+    for (minutes, work, expected) in rows {
+        let text = list_text(route, &[&program(minutes)]);
+        let found = diagnostics_with(&text, &kinds_context(work));
+        match expected {
+            None => assert!(!has_errors(&found), "{minutes}:\n{}", render(&found)),
+            Some(message) => assert_found(
+                &found,
+                &text,
+                Severity::Error,
+                Some("lint"),
+                &format!("max_minutes = {minutes}"),
+                message,
+            ),
+        }
+    }
+    // A plain program node keeps program_max_minutes.
+    let text = list_text(
+        "{ to = [\"lint\", \"unit\"] }",
+        &[&program(121), LIST_CHECKS],
+    );
+    assert_found(
+        &diagnostics_with(&text, &kinds_context(None)),
+        &text,
+        Severity::Error,
+        Some("lint"),
+        "max_minutes = 121",
+        "(workflows.ceilings.program_max_minutes)",
+    );
 }
