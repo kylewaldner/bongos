@@ -88,7 +88,12 @@ impl World {
         let first = git(&seed, &["rev-parse", "main"]);
         git(
             &seed,
-            &["push", "-q", "origin", &format!("{first}:refs/heads/{GROUP}")],
+            &[
+                "push",
+                "-q",
+                "origin",
+                &format!("{first}:refs/heads/{GROUP}"),
+            ],
         );
         git(&base, &["clone", "-q", &url, "checkout"]);
         let store = Arc::new(GroupStore::local(writer(&base)));
@@ -109,7 +114,10 @@ impl World {
     }
 
     fn remote_tip(&self, branch: &str) -> String {
-        git(&self.remote, &["rev-parse", &format!("refs/heads/{branch}")])
+        git(
+            &self.remote,
+            &["rev-parse", &format!("refs/heads/{branch}")],
+        )
     }
 
     /// Moves the remote's `branch` on from `parent` by a commit writing `file`; the new head.
@@ -117,11 +125,20 @@ impl World {
         git(&self.seed, &["checkout", "-q", "--detach", parent]);
         std::fs::write(self.seed.join(file), content).unwrap();
         git(&self.seed, &["add", file]);
-        git(&self.seed, &["commit", "-q", "-m", &format!("{branch} {file}")]);
+        git(
+            &self.seed,
+            &["commit", "-q", "-m", &format!("{branch} {file}")],
+        );
         let head = git(&self.seed, &["rev-parse", "HEAD"]);
         git(
             &self.seed,
-            &["push", "-q", "-f", "origin", &format!("{head}:refs/heads/{branch}")],
+            &[
+                "push",
+                "-q",
+                "-f",
+                "origin",
+                &format!("{head}:refs/heads/{branch}"),
+            ],
         );
         head
     }
@@ -332,7 +349,10 @@ fn a_task_with_no_group_branch_is_refused_and_keeps_its_request() {
 fn every_outcome_is_an_output_or_a_failure() {
     let key = NodeKey::new("update", 1);
     assert_eq!(
-        finish_value(&key, &UpdateOutcome::Halted(format!("updating {GROUP} lost 2 races"))),
+        finish_value(
+            &key,
+            &UpdateOutcome::Halted(format!("updating {GROUP} lost 2 races"))
+        ),
         Ok(json!({ "result": "halted", "message": "updating group/feature lost 2 races" }))
     );
     assert_eq!(

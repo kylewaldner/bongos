@@ -277,7 +277,10 @@ fn a_behind_branch_gains_exactly_one_merge_commit() {
 
     let head = fixture.remote_tip(GROUP).unwrap();
     assert_eq!(outcome, UpdateOutcome::Merged { oid: head.clone() });
-    assert_eq!(parents(&fixture.remote, &head), [landed.clone(), main.clone()]);
+    assert_eq!(
+        parents(&fixture.remote, &head),
+        [landed.clone(), main.clone()]
+    );
     let range = format!("{landed}..{head}");
     assert_eq!(
         git(&fixture.remote, &["rev-list", "--merges", &range]),
@@ -291,7 +294,10 @@ fn a_behind_branch_gains_exactly_one_merge_commit() {
     );
     assert_eq!(fixture.remote_tip(MAIN), Some(main));
     let files = git(&fixture.remote, &["ls-tree", "--name-only", &head]);
-    assert_eq!(files.lines().collect::<Vec<_>>(), ["a.txt", "base.txt", "m.txt"]);
+    assert_eq!(
+        files.lines().collect::<Vec<_>>(),
+        ["a.txt", "base.txt", "m.txt"]
+    );
 }
 
 #[test]
@@ -301,13 +307,18 @@ fn an_update_never_moves_a_leaf_branch_or_main() {
     fixture.advance_main("m.txt", "m\n");
     let before = fixture.other_refs();
     assert!(
-        before.iter().any(|line| line.starts_with(&format!("refs/heads/{LEAF} "))),
+        before
+            .iter()
+            .any(|line| line.starts_with(&format!("refs/heads/{LEAF} "))),
         "{before:?}"
     );
 
     let outcome = fixture.update(0);
 
-    assert!(matches!(outcome, UpdateOutcome::Merged { .. }), "{outcome:?}");
+    assert!(
+        matches!(outcome, UpdateOutcome::Merged { .. }),
+        "{outcome:?}"
+    );
     assert_eq!(fixture.other_refs(), before);
 }
 

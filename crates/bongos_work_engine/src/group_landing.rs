@@ -29,10 +29,10 @@ use std::path::{Path, PathBuf};
 use bongos_project_repo::{
     DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, PushFailure, is_valid_branch_name,
 };
-use bongos_workflow_model::FailureReason;
 use bongos_work_model::commands::{Context, Outcome, set_result};
 use bongos_work_model::store::WorkTree;
 use bongos_work_model::{Extra, Landed, ResultKind, ResultState, TaskResult, Timestamp};
+use bongos_workflow_model::FailureReason;
 use futures::future::BoxFuture;
 
 use crate::group_branch::{GroupBranchError, GroupRepo};
