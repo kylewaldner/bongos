@@ -2955,6 +2955,7 @@ name = "bongos_hosted_setup"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals",
  "bongos_approvals_model",
  "bongos_engine_host",
  "bongos_forge",
@@ -2964,7 +2965,9 @@ dependencies = [
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_work_model",
+ "chrono",
  "gpui",
+ "paths",
  "serde_json",
  "smol",
  "tempfile",

@@ -10,7 +10,22 @@
 //! as kept), and a file edited by hand is kept (listed as edited by hand).
 //!
 //! [`compute_plan`] is the whole computation, with no app in it; the read mode only gathers its
-//! inputs. Applying a plan recomputes it with the same function and compares the statement.
+//! inputs. Applying a plan recomputes it with the same function and compares the statement (see
+//! [`crate::apply`]).
+//!
+//! What the statement's digests cover:
+//!
+//! - Set up: `plan_digest` covers every file the generator writes, the unchanged and edited ones
+//!   included, because set up's apply is handed the whole generated set and decides per file from
+//!   what the repository holds; `before_digest` covers what the repositories hold now for each of
+//!   those files. Together they fix exactly which files apply writes: the new and changed ones (an
+//!   unchanged file is skipped, an edited one is left alone and reported). Each file is read once,
+//!   and the listing and the before digest come from that one read, so the listing a person sees
+//!   is the state the statement binds.
+//! - Regenerate: `plan_digest` covers only the files it writes (created and stale ones), because
+//!   no question is asked and nothing else is ever written; `before_digest` covers every file the
+//!   plan looks at, the edited and no longer generated ones included, so editing any of them
+//!   changes the statement.
 
 use std::fmt::Write as _;
 
@@ -26,16 +41,19 @@ use bongos_hosted::requirements_api::{ApiLimits, checked_list};
 use bongos_hosted::retry::{Clock, SystemClock};
 use bongos_hosted::scrub::{Scrub, for_plan};
 use bongos_hosted::set_up::{
-    FileChange, Proposal, Refusal, RegeneratePlan, SetUpInput, declared_branch, default_branch,
+    FileChange, Proposal, RegeneratePlan, SetUpInput, declared_branch, default_branch,
     plan_regenerate, propose,
 };
-use bongos_hosted::setup_listing::{listing, regenerate_listing};
+use bongos_hosted::setup_listing::regenerate_listing;
 use bongos_hosted::verify_wait::new_nonce;
 use bongos_hosted_model::generate::{
-    DISPATCH_FILE, FileTarget, GenerateOptions, TIMER_FILE, WORKFLOWS_DIR,
+    ACTIONS_API_ENV, DISPATCH_FILE, FileTarget, GITHUB_TOKEN_ENV, GenerateOptions, TIMER_FILE,
+    WORKFLOWS_DIR, is_edited,
 };
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement, TIMER_ENVIRONMENT};
-use bongos_hosted_model::setup::{FileChange as ListedChange, SetupListing};
+use bongos_hosted_model::setup::{
+    FileChange as ListedChange, PlannedWrite, SetupListing, Target,
+};
 use bongos_lanes::github_host::{PlanBuildError, actions_call, in_transaction, load};
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::ProjectRepo;
@@ -46,7 +64,7 @@ use serde_json::{Value, json};
 pub const MODE: &str = "hosted-setup";
 
 /// What the read mode says about its arguments.
-pub const USAGE: &str = "hosted-setup <set-up|regenerate> plan";
+pub const USAGE: &str = "hosted-setup <set-up|regenerate> <plan|apply>";
 
 /// Which change is planned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,7 +74,7 @@ pub enum PlanVerb {
 }
 
 impl PlanVerb {
-    fn proof_verb(self) -> ProofVerb {
+    pub fn proof_verb(self) -> ProofVerb {
         match self {
             PlanVerb::SetUp => ProofVerb::SetUp,
             PlanVerb::Regenerate => ProofVerb::Regenerate,
@@ -90,9 +108,27 @@ impl std::fmt::Display for PlanRefusal {
 
 impl std::error::Error for PlanRefusal {}
 
-impl From<Refusal> for PlanRefusal {
-    fn from(refusal: Refusal) -> Self {
-        PlanRefusal::SetUp(refusal.to_string())
+/// The token variables scrubbed when no plan names the secrets (the plan cannot be built, or the
+/// project could not be read).
+const FALLBACK_SECRETS: [&str; 3] = [GITHUB_TOKEN_ENV, ACTIONS_API_ENV, "GH_TOKEN"];
+
+/// The scrub of text printed before there is a plan to build one from: the values of the usual
+/// token variables.
+pub fn fallback_scrub(env: &dyn Fn(&str) -> Option<String>) -> Scrub {
+    let secrets: Vec<String> = FALLBACK_SECRETS
+        .iter()
+        .filter_map(|name| env(name))
+        .filter(|value| !value.is_empty())
+        .collect();
+    Scrub::new(secrets, Vec::<String>::new(), None)
+}
+
+/// The scrub of what is printed about `input`: the plan's own when it can be built, otherwise
+/// [`fallback_scrub`].
+pub fn input_scrub(input: &SetUpInput, env: &dyn Fn(&str) -> Option<String>) -> Scrub {
+    match &input.plan {
+        Ok(plan) => for_plan(plan, input.project_repository.as_ref(), env),
+        Err(_) => fallback_scrub(env),
     }
 }
 
@@ -128,6 +164,12 @@ pub struct PlanOutput {
     pub failing: Vec<Requirement>,
     /// The writes and calls still to do.
     pub pending: Vec<String>,
+    /// The proposal the statement is about; apply writes exactly it.
+    pub proposal: Proposal,
+    /// For a regeneration, the plan the statement is about.
+    pub regenerate: Option<RegeneratePlan>,
+    /// The scrub of everything printed about this plan.
+    pub scrub: Scrub,
 }
 
 impl PlanOutput {
@@ -149,28 +191,6 @@ fn hex(bytes: &[u8]) -> String {
         let _ = write!(out, "{byte:02x}");
         out
     })
-}
-
-/// Reads the text `path` has on the default branch of the repository `target` names.
-fn read_current(
-    proposal: &Proposal,
-    forge: &dyn Forge,
-    call: &CallOptions,
-    target: FileTarget,
-    path: &str,
-) -> Result<Option<String>, String> {
-    let project = proposal.project.as_ref().unwrap_or(&proposal.host);
-    let (repo, declared) = match target {
-        FileTarget::WorkflowHost => (&proposal.host, declared_branch(&proposal.plan)),
-        FileTarget::ProjectRepository => (project, None),
-    };
-    let branch = default_branch(forge, call, repo, declared)
-        .map_err(|error| format!("reading the default branch of {repo}: {error}"))?;
-    match forge.file_view(call, repo, path, &branch) {
-        Ok(content) => Ok(Some(content.text)),
-        Err(ForgeError::NotFound) => Ok(None),
-        Err(error) => Err(format!("reading {path} of {repo}: {error}")),
-    }
 }
 
 fn is_failing(requirement: &Requirement) -> bool {
@@ -226,18 +246,61 @@ fn key_of(target: FileTarget, path: &str) -> String {
     format!("{}:{path}", target_word(target))
 }
 
-fn set_up_digests(
+fn listed_target(target: FileTarget) -> Target {
+    match target {
+        FileTarget::WorkflowHost => Target::WorkflowHost,
+        FileTarget::ProjectRepository => Target::ProjectRepository,
+    }
+}
+
+/// Reads each file of a set up once, on the default branch of its repository, and makes both the
+/// listing (with the comparison set up's apply makes: as generated, missing, edited by hand or
+/// changed) and the digests from that one read. A failed read refuses the plan: a statement
+/// cannot bind a state that is not known.
+fn set_up_reads(
     proposal: &Proposal,
     input: &SetUpInput,
     forge: &dyn Forge,
-) -> Result<Digests, PlanRefusal> {
+) -> Result<(SetupListing, Digests), String> {
+    let call = &input.call;
+    let project = proposal.project.as_ref().unwrap_or(&proposal.host);
+    let repo_of = |target: FileTarget| match target {
+        FileTarget::WorkflowHost => (&proposal.host, declared_branch(&proposal.plan)),
+        FileTarget::ProjectRepository => (project, None),
+    };
+    let mut branches: Vec<(FileTarget, String)> = Vec::new();
+    let mut listing = SetupListing::default();
     let mut digests = Digests {
         written: Vec::new(),
         before: Vec::new(),
     };
     for file in &proposal.files {
-        let current = read_current(proposal, forge, &input.call, file.target, &file.path)
-            .map_err(PlanRefusal::Read)?;
+        let (repo, declared) = repo_of(file.target);
+        let branch = match branches.iter().find(|(target, _)| *target == file.target) {
+            Some((_, branch)) => branch.clone(),
+            None => {
+                let branch = default_branch(forge, call, repo, declared)
+                    .map_err(|error| format!("reading the default branch of {repo}: {error}"))?;
+                branches.push((file.target, branch.clone()));
+                branch
+            }
+        };
+        let current = match forge.file_view(call, repo, &file.path, &branch) {
+            Ok(content) => Some(content.text),
+            Err(ForgeError::NotFound) => None,
+            Err(error) => return Err(format!("reading {} of {repo}: {error}", file.path)),
+        };
+        let change = match &current {
+            None => ListedChange::New,
+            Some(text) if *text == file.content => ListedChange::Unchanged,
+            Some(text) if is_edited(text) => ListedChange::EditedByHand,
+            Some(_) => ListedChange::Changed,
+        };
+        listing.writes.push(PlannedWrite {
+            target: listed_target(file.target),
+            path: file.path.clone(),
+            change,
+        });
         digests.written.push((
             target_word(file.target).to_string(),
             file.path.clone(),
@@ -247,7 +310,31 @@ fn set_up_digests(
             .before
             .push((key_of(file.target, &file.path), current));
     }
-    Ok(digests)
+    Ok((listing, digests))
+}
+
+/// The requirements of `proposal` that are missing or could not be told, read now.
+pub fn failing_requirements(
+    proposal: &Proposal,
+    input: &SetUpInput,
+    forge: &dyn Forge,
+    limits: ApiLimits,
+    clock: &dyn Clock,
+) -> Vec<Requirement> {
+    checked_list(
+        &proposal.plan,
+        forge,
+        &PresenceOptions {
+            call: input.call.clone(),
+            project_repository: input.project_repository.clone(),
+            user_owners: Default::default(),
+        },
+        limits,
+        clock,
+    )
+    .into_iter()
+    .filter(is_failing)
+    .collect()
 }
 
 fn regenerate_digests(plan: &RegeneratePlan) -> Digests {
@@ -279,17 +366,18 @@ fn file_name(path: &str) -> &str {
 /// Makes the plan. Writes nothing.
 pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal> {
     let input = request.input;
-    let proposal = propose(input)?;
+    let proposal = propose(input).map_err(|refusal| {
+        PlanRefusal::SetUp(input_scrub(input, request.env).text(&refusal.to_string()))
+    })?;
     let scrub = for_plan(&proposal.plan, proposal.project.as_ref(), |name| {
         (request.env)(name)
     });
     let refuse_read = |text: String| PlanRefusal::Read(scrub.text(&text));
 
-    let (listing, digests, pending) = match request.verb {
+    let (listing, digests, pending, regenerate) = match request.verb {
         PlanVerb::SetUp => {
-            let listing = listing(&proposal, request.forge, &input.call);
-            let digests = set_up_digests(&proposal, input, request.forge)
-                .map_err(|refusal| refuse_read(refusal.to_string()))?;
+            let (listing, digests) =
+                set_up_reads(&proposal, input, request.forge).map_err(&refuse_read)?;
             let mut pending: Vec<String> = proposal
                 .files
                 .iter()
@@ -303,7 +391,7 @@ pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal
             for file in [DISPATCH_FILE, TIMER_FILE] {
                 pending.push(format!("disable {}", file_name(file)));
             }
-            (listing, digests, pending)
+            (listing, digests, pending, None)
         }
         PlanVerb::Regenerate => {
             let mut existing: Vec<(FileTarget, String)> = Vec::new();
@@ -335,6 +423,7 @@ pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal
                 regenerate_listing(&plan),
                 regenerate_digests(&plan),
                 pending,
+                Some(plan),
             )
         }
     };
@@ -360,18 +449,13 @@ pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal
         method: request.method,
     };
 
-    let requirements = checked_list(
-        &proposal.plan,
+    let failing = failing_requirements(
+        &proposal,
+        input,
         request.forge,
-        &PresenceOptions {
-            call: input.call.clone(),
-            project_repository: input.project_repository.clone(),
-            user_owners: Default::default(),
-        },
         request.limits,
         request.clock,
     );
-    let failing: Vec<Requirement> = requirements.into_iter().filter(is_failing).collect();
 
     let signing_bytes = statement.signing_bytes();
     let mut document = json!({
@@ -400,6 +484,9 @@ pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal
         listing,
         failing,
         pending,
+        proposal,
+        regenerate,
+        scrub,
     })
 }
 
@@ -447,30 +534,88 @@ pub async fn read_input(repo: &ProjectRepo) -> Result<SetUpInput, String> {
     })
 }
 
-/// The bongos workflow files `repo` holds now (paths), by `gh api`. A repository with no
-/// workflows folder holds none.
-pub fn gh_list_workflows(repo: &RepoRef) -> Result<Vec<String>, String> {
-    let route = format!("repos/{repo}/contents/{WORKFLOWS_DIR}");
-    let output = smol::block_on(
-        smol::process::Command::new("gh")
-            .args(["api", &route, "--jq", ".[].path"])
-            .output(),
-    )
-    .map_err(|error| format!("listing {WORKFLOWS_DIR} of {repo}: {error}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        if stderr.contains("404") {
-            return Ok(Vec::new());
-        }
-        return Err(format!(
-            "listing {WORKFLOWS_DIR} of {repo}: {}",
-            stderr.trim()
-        ));
+/// What `gh api repos/<repo>/contents/<workflows folder>` answered.
+pub struct GhListing<'a> {
+    pub success: bool,
+    pub stdout: &'a str,
+    pub stderr: &'a str,
+}
+
+/// The paths a `gh api` listing of the workflows folder gives. Only a 404 for the folder of a
+/// repository that can be read means the repository holds no workflow files; `repo_readable`
+/// tells (a 404 also answers a repository that is missing or that the token cannot see, and
+/// reading that as "no files" would drop the files the generator no longer writes from a
+/// regeneration's listing).
+pub fn workflows_of_listing(
+    repo: &RepoRef,
+    answer: &GhListing<'_>,
+    repo_readable: &dyn Fn() -> Result<(), String>,
+) -> Result<Vec<String>, String> {
+    let failed = |reason: &str| format!("listing {WORKFLOWS_DIR} of {repo}: {reason}");
+    if answer.success {
+        return Ok(answer
+            .stdout
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect());
     }
-    Ok(String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .map(str::to_string)
-        .collect())
+    let stderr = answer.stderr.trim();
+    if !stderr.contains("(HTTP 404)") {
+        return Err(failed(stderr));
+    }
+    match repo_readable() {
+        Ok(()) => Ok(Vec::new()),
+        Err(error) => Err(failed(&format!("{stderr}; and the repository: {error}"))),
+    }
+}
+
+/// The bongos workflow files `repo` holds now (paths), by `gh api` with the token of `call` (and
+/// no token of this process's environment, as `GhForge` calls `gh`). A repository with no
+/// workflows folder holds none; a 404 is taken for that only when `forge` can read the
+/// repository itself.
+pub fn gh_list_workflows(
+    call: &CallOptions,
+    forge: &dyn Forge,
+    repo: &RepoRef,
+) -> Result<Vec<String>, String> {
+    let route = format!("repos/{repo}/contents/{WORKFLOWS_DIR}");
+    let mut command = smol::process::Command::new("gh");
+    command
+        .args(["api", &route, "--jq", ".[].path"])
+        .env_remove("GH_TOKEN")
+        .env_remove("GITHUB_TOKEN")
+        .env_remove("GH_ENTERPRISE_TOKEN")
+        .env_remove("GITHUB_ENTERPRISE_TOKEN")
+        .env("GH_PROMPT_DISABLED", "1")
+        .env("NO_COLOR", "1")
+        .env("GH_NO_UPDATE_NOTIFIER", "1");
+    if let Some(token) = &call.token {
+        command.env("GH_TOKEN", token.expose());
+    }
+    let redact = |text: &str| match &call.token {
+        Some(token) if !token.expose().is_empty() => text.replace(token.expose(), "<redacted>"),
+        _ => text.to_string(),
+    };
+    let output = smol::block_on(command.output())
+        .map_err(|error| format!("listing {WORKFLOWS_DIR} of {repo}: {error}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = redact(&String::from_utf8_lossy(&output.stderr));
+    workflows_of_listing(
+        repo,
+        &GhListing {
+            success: output.status.success(),
+            stdout: &stdout,
+            stderr: &stderr,
+        },
+        &|| {
+            forge
+                .repo_view(call, repo)
+                .map(|_| ())
+                .map_err(|error| redact(&error.to_string()))
+        },
+    )
 }
 
 /// Serves the read mode `hosted-setup`.
@@ -478,15 +623,30 @@ pub fn init(cx: &mut App) {
     ReadModes::register_async(MODE, hosted_setup_mode, cx);
 }
 
-fn parse_args(args: &[String]) -> Result<PlanVerb, ReadExit> {
-    match args {
-        [verb, plan] if plan == "plan" => match verb.as_str() {
-            "set-up" => Ok(PlanVerb::SetUp),
-            "regenerate" => Ok(PlanVerb::Regenerate),
-            _ => Err(ReadExit::message(2, format!("usage: {USAGE}"))),
-        },
-        _ => Err(ReadExit::message(2, format!("usage: {USAGE}"))),
-    }
+/// What the read mode is asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Call {
+    Plan,
+    Apply,
+}
+
+/// Parses `<set-up|regenerate> <plan|apply>`.
+pub fn parse_args(args: &[String]) -> Result<(PlanVerb, Call), ReadExit> {
+    let usage = || ReadExit::message(2, format!("usage: {USAGE}"));
+    let [verb, call] = args else {
+        return Err(usage());
+    };
+    let verb = match verb.as_str() {
+        "set-up" => PlanVerb::SetUp,
+        "regenerate" => PlanVerb::Regenerate,
+        _ => return Err(usage()),
+    };
+    let call = match call.as_str() {
+        "plan" => Call::Plan,
+        "apply" => Call::Apply,
+        _ => return Err(usage()),
+    };
+    Ok((verb, call))
 }
 
 fn hosted_setup_mode(
@@ -494,20 +654,27 @@ fn hosted_setup_mode(
     _reader: &bongos_project_repo::StateReader,
     cx: &mut App,
 ) -> Task<anyhow::Result<String>> {
+    let (verb, call) = match parse_args(args) {
+        Ok(parsed) => parsed,
+        Err(exit) => return Task::ready(Err(anyhow::Error::new(exit))),
+    };
+    if call == Call::Apply {
+        return crate::apply::apply_mode(verb, cx);
+    }
     let started = (|| {
-        let verb = parse_args(args).map_err(anyhow::Error::new)?;
         let location = location(cx)?;
         let id = location.id.clone();
-        Ok((verb, id, read_only_repo(&location)?))
+        anyhow::Ok((id, read_only_repo(&location)?))
     })();
-    let (verb, id, repo) = match started {
+    let (id, repo) = match started {
         Ok(started) => started,
         Err(error) => return Task::ready(Err(error)),
     };
     cx.background_spawn(async move {
-        let input = read_input(&repo)
-            .await
-            .map_err(|error| anyhow::Error::new(ReadExit::message(1, error)))?;
+        let env = |name: &str| std::env::var(name).ok();
+        let input = read_input(&repo).await.map_err(|error| {
+            anyhow::Error::new(ReadExit::message(1, fallback_scrub(&env).text(&error)))
+        })?;
         let nonce = new_nonce();
         let forge = GhForge::new();
         let output = compute_plan(&PlanRequest {
@@ -519,8 +686,8 @@ fn hosted_setup_mode(
             forge: &forge,
             clock: &SystemClock::new(),
             limits: ApiLimits::default(),
-            list_workflows: &gh_list_workflows,
-            env: &|name| std::env::var(name).ok(),
+            list_workflows: &|repo| gh_list_workflows(&input.call, &forge, repo),
+            env: &env,
         })
         .map_err(|refusal| anyhow::Error::new(ReadExit::message(1, refusal.to_string())))?;
         Ok(output.render())
