@@ -892,7 +892,10 @@ fn a_move_that_nests_branch_groups_is_refused() {
 /// [`branch_fixture`] with a `[group_branch]` on the task at `folder` too.
 fn branch_fixture_with(folder: &str) -> bongos_project_repo_model::DefinitionTree {
     let mut files = fixture_files();
-    for path in ["tasks/run/task.toml".to_string(), format!("{folder}/task.toml")] {
+    for path in [
+        "tasks/run/task.toml".to_string(),
+        format!("{folder}/task.toml"),
+    ] {
         let text = files[&path].clone();
         files.insert(path, format!("{text}[group_branch]\nname = \"feature\"\n"));
     }

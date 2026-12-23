@@ -415,7 +415,10 @@ fn a_child_added_after_the_group_finish_started_is_refused_with_the_prefetched_f
     // The facts were read for the new tree's branch groups, before the checks ran.
     let seen = finishes.seen.lock().clone();
     assert!(!seen.is_empty());
-    assert!(seen.iter().all(|groups| groups == &vec!["f1".to_string()]), "{seen:?}");
+    assert!(
+        seen.iter().all(|groups| groups == &vec!["f1".to_string()]),
+        "{seen:?}"
+    );
 }
 
 #[test]

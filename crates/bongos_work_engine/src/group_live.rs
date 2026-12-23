@@ -35,7 +35,8 @@ impl GroupFinishes {
             records
                 .iter()
                 .map(|(id, record)| {
-                    let started = matches!(record.finish, Phase::Running { .. } | Phase::Done { .. });
+                    let started =
+                        matches!(record.finish, Phase::Running { .. } | Phase::Done { .. });
                     (id.clone(), started)
                 })
                 .collect(),
