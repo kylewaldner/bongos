@@ -6,12 +6,13 @@
 //! its placeholder, and an invalid or taken name is refused while the session stays open.
 //! Canceling any session ends the chain with nothing written.
 //!
-//! `Make a new project` first asks the project's name (hint `project-<n>`, refused when a
-//! project's title or slug uses it), then the note's name. The project is made only on the last
+//! `Make a new project` first asks the project's name (hint `project-<n>`, refused when any
+//! project's title or slug uses it, or has the slug it makes), then the note's name. The project is made only on the last
 //! RET, before the note is written, so canceling on the way makes nothing. A failed create writes
 //! no note; a note that fails after the project was made leaves the project, empty. Typing a
 //! prefix of `Full setup` at the project name shows that row: it runs the whole `project: new`
-//! flow, whose project the note name step then saves to; canceling it reopens the first session.
+//! flow, whose project the note name step then saves to; canceling it reopens the first session,
+//! unless another session or modal took its place.
 //!
 //! The save never runs on the input path. On the last RET the session closes, the buffer's
 //! snapshot (a cheap clone) is taken and every editor of the buffer made read-only, so nothing
@@ -32,10 +33,11 @@ use bongos_buffers::ScratchBuffers;
 use bongos_minibuffer::{Candidate, DynamicSource, Outcome, Session, Source};
 use bongos_notes::{Scope, ScopeKind};
 use bongos_save_flow_model::{
-    Advance, Destination, Flow, FlowResult, ProjectEntry, ProjectRef, Purpose, Row, Setup, Step,
-    Target,
+    Advance, Destination, Flow, FlowResult, ProjectEntry, ProjectRef, Purpose, Refusal, Row, Setup,
+    Step, Target,
 };
 use bongos_scratch::{NoteId, ScratchNotes};
+use bongos_work::model::slug::slugify;
 use bongos_work::{Then, WorkStore};
 use editor::{Editor, MultiBufferOffset, SelectionEffects};
 use futures::channel::{mpsc, oneshot};
@@ -191,44 +193,100 @@ pub fn open_save(
         );
         return;
     }
+    let workspace = cx.entity().downgrade();
+    start(workspace, editor, buffer, buffer_name, window, cx);
+}
+
+/// Reads the projects and the names already taken (in the background), then opens the first
+/// session.
+fn start(
+    workspace: WeakEntity<Workspace>,
+    editor: Entity<Editor>,
+    buffer: Entity<Buffer>,
+    buffer_name: String,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let projects = project_scopes(cx);
+    let (used_project_names, project_slugs) = project_names(cx);
     let listing =
         ScratchNotes::global(cx).map(|notes| notes.update(cx, |notes, cx| notes.notes(cx)));
-    cx.spawn_in(window, async move |workspace, cx| {
-        let scratch_notes = match listing {
-            Some(listing) => listing
-                .await
-                .map(|list| list.notes.into_iter().map(|note| note.name).collect())
-                .unwrap_or_default(),
-            None => Vec::new(),
-        };
-        let scopes = projects.clone();
-        let entries = cx
-            .background_spawn(async move { scopes.iter().map(project_entry).collect() })
-            .await;
-        let used_project_names = projects
-            .iter()
-            .flat_map(|scope| [scope.title.clone(), scope.id.clone()])
-            .collect();
-        let setup = Setup {
-            purpose: Purpose::Save,
-            projects: entries,
-            scratch_notes,
-            used_project_names,
-            source_project: None,
-            source_name: None,
-            buffer_name: Some(buffer_name),
-        };
-        let chain = Chain {
-            flow: Flow::new(setup),
-            workspace,
-            editor,
-            buffer,
-            projects: Arc::new(projects),
-        };
-        cx.update(|window, cx| ask_where(chain, window, cx)).ok();
-    })
-    .detach();
+    window
+        .spawn(cx, async move |cx| {
+            let scratch_notes = match listing {
+                Some(listing) => listing
+                    .await
+                    .map(|list| list.notes.into_iter().map(|note| note.name).collect())
+                    .unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let scopes = projects.clone();
+            let entries = cx
+                .background_spawn(async move { scopes.iter().map(project_entry).collect() })
+                .await;
+            let setup = Setup {
+                purpose: Purpose::Save,
+                projects: entries,
+                scratch_notes,
+                used_project_names,
+                source_project: None,
+                source_name: None,
+                buffer_name: Some(buffer_name.clone()),
+            };
+            let chain = Chain {
+                flow: Flow::new(setup),
+                workspace,
+                editor,
+                buffer,
+                buffer_name,
+                projects: Arc::new(projects),
+                project_slugs: Arc::new(project_slugs),
+            };
+            cx.update(|window, cx| ask_where(chain, window, cx)).ok();
+        })
+        .detach();
+}
+
+/// The names a new project cannot take, from every project of the Work tree (archived and
+/// read-only ones too): each title and slug, then the slugs alone, which a new name's slug is
+/// checked against.
+fn project_names(cx: &App) -> (Vec<String>, Vec<String>) {
+    let Some(tree) = WorkStore::global(cx).and_then(|store| store.read(cx).snapshot()) else {
+        return (Vec::new(), Vec::new());
+    };
+    let slugs: Vec<String> = tree
+        .projects
+        .iter()
+        .map(|project| project.slug.clone())
+        .collect();
+    let used = tree
+        .projects
+        .iter()
+        .flat_map(|project| {
+            let title = project.file.as_ref().map(|file| file.title.clone());
+            title.into_iter().chain([project.slug.clone()])
+        })
+        .collect();
+    (used, slugs)
+}
+
+/// Submits the quick project name: the flow refuses a title or slug used as typed, and a name
+/// whose slug a project has is refused too, as the create would refuse it.
+fn submit_project_name(flow: &Flow, slugs: &[String], input: &str) -> Result<Advance, Refusal> {
+    let advance = flow.submit(input)?;
+    if let Advance::Next(next) = &advance
+        && let Step::NoteName {
+            target: Target::NewProject { title },
+        } = next.step()
+    {
+        let slug = slugify(title.trim());
+        if slugs.iter().any(|used| used.eq_ignore_ascii_case(&slug)) {
+            return Err(Refusal::ProjectTaken {
+                name: title.clone(),
+            });
+        }
+    }
+    Ok(advance)
 }
 
 /// The writable projects of the Work tree, as note scopes.
@@ -262,7 +320,10 @@ struct Chain {
     workspace: WeakEntity<Workspace>,
     editor: Entity<Editor>,
     buffer: Entity<Buffer>,
+    buffer_name: String,
     projects: Arc<Vec<Scope>>,
+    /// The slug of every project of the Work tree.
+    project_slugs: Arc<Vec<String>>,
 }
 
 impl Chain {
@@ -405,6 +466,7 @@ fn ask_project_name(chain: Chain, window: &mut Window, cx: &mut App) {
         receiver
     });
     let check_flow = chain.flow.clone();
+    let check_slugs = chain.project_slugs.clone();
     let next = chain.clone();
     let session = Session::completing_read(PROJECT_HOST, PROJECT_PROMPT)
         .source(Source::Dynamic(source))
@@ -413,8 +475,7 @@ fn ask_project_name(chain: Chain, window: &mut Window, cx: &mut App) {
         .default_as_placeholder()
         .no_history()
         .check(move |input| {
-            check_flow
-                .submit(input)
+            submit_project_name(&check_flow, &check_slugs, input)
                 .map(|_| ())
                 .map_err(|refusal| SharedString::from(refusal.message()))
         })
@@ -425,21 +486,30 @@ fn ask_project_name(chain: Chain, window: &mut Window, cx: &mut App) {
                 }
             }
             Outcome::Candidate(_) => {}
-            Outcome::Input(input) => match next.flow.submit(&input) {
-                Ok(Advance::Next(flow)) if matches!(flow.step(), Step::NoteName { .. }) => {
-                    ask_name(next.at(flow), window, cx)
+            Outcome::Input(input) => {
+                match submit_project_name(&next.flow, &next.project_slugs, &input) {
+                    Ok(Advance::Next(flow)) if matches!(flow.step(), Step::NoteName { .. }) => {
+                        ask_name(next.at(flow), window, cx)
+                    }
+                    Ok(_) => {}
+                    Err(refusal) => {
+                        echo(window, cx, &refusal.message(), MinibufferMessageKind::Error)
+                    }
                 }
-                Ok(_) => {}
-                Err(refusal) => echo(window, cx, &refusal.message(), MinibufferMessageKind::Error),
-            },
+            }
         });
     chain.open(session, window, cx);
 }
 
 /// Hands the chain to the whole `project: new` flow. The project it makes is saved to from the
 /// note name step; when it ends without one (canceled, or failed with its own message), the
-/// first session opens again. The flow calls nothing on a cancel, so its end is seen as the drop
-/// of the continuation it was given.
+/// first session opens again, over the projects and names read again (a create that failed late
+/// may have made its project).
+///
+/// The flow calls nothing when it ends without a project, so its end is seen as the drop of the
+/// continuation it was given. That drop also comes when something else replaced its question (a
+/// new minibuffer session or modal cancels the open one), so the first session reopens only when
+/// no modal is open by then: one the user opened is never replaced.
 fn full_setup(chain: Chain, window: &mut Window, cx: &mut App) {
     let (sender, receiver) = oneshot::channel::<bongos_work::ProjectRef>();
     let on_done: Then<bongos_work::ProjectRef> = Box::new(move |project, _, _, _| {
@@ -460,8 +530,20 @@ fn full_setup(chain: Chain, window: &mut Window, cx: &mut App) {
                     ask_name(chain, window, cx)
                 }
                 Err(_) => {
-                    let flow = chain.flow.full_setup_canceled();
-                    ask_where(chain.at(flow), window, cx)
+                    let busy = chain
+                        .workspace
+                        .update(cx, |workspace, cx| workspace.has_active_modal(window, cx))
+                        .unwrap_or(true);
+                    if !busy {
+                        start(
+                            chain.workspace,
+                            chain.editor,
+                            chain.buffer,
+                            chain.buffer_name,
+                            window,
+                            cx,
+                        );
+                    }
                 }
             })
             .ok();
@@ -625,6 +707,7 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
     // Typing after the answer would not reach the note, so the buffer takes none until the
     // write is done.
     let locked = lock_editors(&buffer, &chain.editor, &workspace, cx);
+    let locked = EditorLock::new(locked, cx);
     echo(window, cx, SAVING_MESSAGE, MinibufferMessageKind::Message);
     let hooks = take_hooks(cx);
     let notes = ScratchNotes::global(cx);
@@ -658,7 +741,7 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
                         ),
                         Err(error) => {
                             cx.update(|window, cx| {
-                                unlock_editors(&locked, cx);
+                                locked.unlock(cx);
                                 let message =
                                     project_not_created_message(&title, &format!("{error:#}"));
                                 echo(window, cx, &message, MinibufferMessageKind::Error);
@@ -683,7 +766,7 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
                 Ok(written) => written,
                 Err(error) => {
                     cx.update(|window, cx| {
-                        unlock_editors(&locked, cx);
+                        locked.unlock(cx);
                         let reason = format!("{error:#}");
                         // The quick project is real and stays, empty; the message names it.
                         let message = match &made_project {
@@ -700,10 +783,11 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
             cx.update(|window, cx| match opened {
                 Ok(item) => {
                     if buffer.read(cx).version() == saved_version {
+                        locked.keep();
                         replace_scratch(item, &place, &buffer, &name, window, cx)
                     } else {
                         // Text reached the buffer after the snapshot, so it is not in the note.
-                        unlock_editors(&locked, cx);
+                        locked.unlock(cx);
                         echo(
                             window,
                             cx,
@@ -713,7 +797,7 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
                     }
                 }
                 Err(error) => {
-                    unlock_editors(&locked, cx);
+                    locked.unlock(cx);
                     let message = not_opened_message(&name, &format!("{error:#}"));
                     echo(window, cx, &message, MinibufferMessageKind::Error);
                 }
@@ -782,6 +866,47 @@ fn unlock_editors(editors: &[Entity<Editor>], cx: &mut App) {
             editor.set_read_only(false);
             cx.notify();
         });
+    }
+}
+
+/// The editors a save locked. They are made writable again by [`EditorLock::unlock`], or, when
+/// the save is dropped before it ends (its task dropped), on the next turn of the app, since a
+/// drop may come while the app is being updated. A saved note keeps them, through
+/// [`EditorLock::keep`].
+struct EditorLock {
+    editors: Vec<Entity<Editor>>,
+    cx: gpui::AsyncApp,
+}
+
+impl EditorLock {
+    fn new(editors: Vec<Entity<Editor>>, cx: &mut App) -> Self {
+        Self {
+            editors,
+            cx: cx.to_async(),
+        }
+    }
+
+    fn unlock(mut self, cx: &mut App) {
+        unlock_editors(&std::mem::take(&mut self.editors), cx);
+    }
+
+    /// Leaves the editors read-only: the buffer they show was replaced by its note.
+    fn keep(mut self) {
+        self.editors.clear();
+    }
+}
+
+impl Drop for EditorLock {
+    fn drop(&mut self) {
+        let editors = std::mem::take(&mut self.editors);
+        if editors.is_empty() {
+            return;
+        }
+        let cx = self.cx.clone();
+        self.cx
+            .foreground_executor()
+            .spawn(async move { cx.update(|cx| unlock_editors(&editors, cx)) })
+            .detach();
     }
 }
 

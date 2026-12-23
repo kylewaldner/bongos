@@ -1280,3 +1280,103 @@ async fn canceling_full_setup_reopens_the_first_step(cx: &mut TestAppContext) {
     assert!(!env.read_only(&editor));
     assert_eq!(env.scratch_names(), ["*scratch*"]);
 }
+
+#[gpui::test]
+async fn a_session_opened_over_full_setup_is_not_replaced_by_the_first_step(
+    cx: &mut TestAppContext,
+) {
+    let mut env = setup(cx, Options::default()).await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    env.open_save(&editor);
+    env.pick("new project");
+    env.cx.simulate_input("full");
+    env.cx.run_until_parked();
+    env.cx.dispatch_action(minibuffer::Confirm);
+    env.cx.run_until_parked();
+    assert_eq!(env.prompt().as_deref(), Some(FULL_SETUP_PROMPT));
+
+    let other = env
+        .workspace
+        .update_in(&mut env.cx, |workspace, window, cx| {
+            let session = bongos_minibuffer::Session::string("other", "Other: ");
+            bongos_minibuffer::open(workspace, session, window, cx)
+        });
+    env.cx.run_until_parked();
+    assert_eq!(
+        env.prompt().as_deref(),
+        Some("Other: "),
+        "the user's session stays"
+    );
+
+    env.cx.update(|window, cx| other.close(window, cx));
+    env.cx.run_until_parked();
+    assert_eq!(env.prompt(), None, "nothing reopens after it");
+    assert_eq!(env.project_folders(), Vec::<String>::new());
+    assert!(!env.read_only(&editor));
+}
+
+#[gpui::test]
+async fn a_project_name_whose_slug_a_project_has_is_refused(cx: &mut TestAppContext) {
+    let flow = bongos_save_flow_model::Flow::new(bongos_save_flow_model::Setup {
+        purpose: bongos_save_flow_model::Purpose::Save,
+        projects: Vec::new(),
+        scratch_notes: Vec::new(),
+        used_project_names: vec!["My Proj".to_string(), "my-proj".to_string()],
+        source_project: None,
+        source_name: None,
+        buffer_name: None,
+    });
+    let bongos_save_flow_model::Advance::Next(flow) = flow.choose(&Row::MakeNewProject) else {
+        panic!("the project name step follows");
+    };
+    assert!(flow.submit("My Proj!").is_ok(), "only the slug collides");
+    assert_eq!(
+        crate::submit_project_name(&flow, &["my-proj".to_string()], "My Proj!"),
+        Err(bongos_save_flow_model::Refusal::ProjectTaken {
+            name: "My Proj!".to_string()
+        })
+    );
+
+    let mut env = setup(
+        cx,
+        Options {
+            project: true,
+            ..Options::default()
+        },
+    )
+    .await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    env.open_save(&editor);
+    env.pick("new project");
+    env.answer_project("Invoicing!");
+    assert_eq!(
+        env.prompt().as_deref(),
+        Some(PROJECT_PROMPT),
+        "a name with a project's slug keeps the session open"
+    );
+    env.cancel();
+    assert_eq!(env.project_folders(), [PROJECT_SLUG]);
+}
+
+#[gpui::test]
+async fn a_dropped_save_makes_its_editors_writable_again(cx: &mut TestAppContext) {
+    let mut env = setup(cx, Options::default()).await;
+    let editor = env.scratch_tab("*scratch*", "milk\n");
+    env.cx.update(|_, cx| {
+        editor.update(cx, |editor, _| editor.set_read_only(true));
+        let lock = crate::EditorLock::new(vec![editor.clone()], cx);
+        drop(lock);
+    });
+    env.cx.run_until_parked();
+    assert!(!env.read_only(&editor));
+
+    env.cx.update(|_, cx| {
+        editor.update(cx, |editor, _| editor.set_read_only(true));
+        crate::EditorLock::new(vec![editor.clone()], cx).keep();
+    });
+    env.cx.run_until_parked();
+    assert!(
+        env.read_only(&editor),
+        "a kept lock leaves the editor read-only"
+    );
+}
