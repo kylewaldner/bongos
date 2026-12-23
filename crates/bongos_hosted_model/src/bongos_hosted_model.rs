@@ -26,6 +26,7 @@ pub mod plan;
 pub mod prune;
 pub mod requirements;
 pub mod setup;
+pub mod warm;
 
 #[cfg(test)]
 mod budget_tests;
@@ -41,6 +42,8 @@ mod prune_tests;
 mod requirements_tests;
 #[cfg(test)]
 mod setup_tests;
+#[cfg(test)]
+mod warm_tests;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
