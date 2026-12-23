@@ -677,10 +677,6 @@ pub struct DebuggerSettingsContent {
     ///
     /// Default: true
     pub save_breakpoints: Option<bool>,
-    /// Whether to show the debug button in the status bar.
-    ///
-    /// Default: true
-    pub button: Option<bool>,
     /// Time in milliseconds until timeout error when connecting to a TCP debug adapter
     ///
     /// Default: 2000ms
@@ -3300,7 +3296,7 @@ mod removed_dock_keys_tests {
             "confirm_quit": true,
             "agent": { "dock": "left", "button": false, "sidebar_side": "right" },
             "collaboration_panel": { "dock": "right", "button": false, "default_width": 250 },
-            "debugger": { "dock": "bottom", "timeout": 1234 },
+            "debugger": { "dock": "bottom", "button": false, "timeout": 1234 },
             "terminal": { "dock": "bottom", "copy_on_select": true },
             "project_panel": { "dock": "left", "default_width": 311 }
         }"#;

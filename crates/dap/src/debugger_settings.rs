@@ -11,10 +11,6 @@ pub struct DebuggerSettings {
     ///
     /// Default: true
     pub save_breakpoints: bool,
-    /// Whether to show the debug button in the status bar.
-    ///
-    /// Default: true
-    pub button: bool,
     /// Time in milliseconds until timeout error when connecting to a TCP debug adapter
     ///
     /// Default: 2000ms
@@ -37,7 +33,6 @@ impl Settings for DebuggerSettings {
                 content.stepping_granularity.unwrap(),
             ),
             save_breakpoints: content.save_breakpoints.unwrap(),
-            button: content.button.unwrap(),
             timeout: content.timeout.unwrap(),
             log_dap_communications: content.log_dap_communications.unwrap(),
             format_dap_log_messages: content.format_dap_log_messages.unwrap(),
