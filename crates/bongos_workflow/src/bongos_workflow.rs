@@ -206,6 +206,8 @@ mod graph_edits_tests;
 #[cfg(test)]
 mod handover_tests;
 #[cfg(test)]
+mod hosted_documents_source_tests;
+#[cfg(test)]
 mod instances_tests;
 #[cfg(test)]
 mod lifecycle_tests;

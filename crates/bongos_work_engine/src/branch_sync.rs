@@ -30,7 +30,9 @@
 //! - At the job's end, [`give_back`] takes one last snapshot, then pushes the task branch. A push
 //!   refused with [`FailureReason::PushRejected`] leaves the work in that snapshot. A job that
 //!   succeeded and whose branch was pushed deletes the snapshot ref; a failed or dead job keeps it
-//!   on purpose.
+//!   on purpose. The last snapshot is refused ([`SnapshotGuard`], with
+//!   [`FailureReason::ProtectedPath`]) when its tree holds the run's documents view or a document
+//!   the run wrote under `definitions/tasks/`; the give-back then fails and pushes nothing.
 //! - A lane job's start ([`run_start`]) syncs the task branch as [`prepare_start`] does, then
 //!   starts the run branch at the task's snapshot when `origin` has one that descends from the
 //!   task branch's tip; a snapshot that does not is ignored, and with none the run branch starts
@@ -435,6 +437,104 @@ pub async fn snapshot(
     worktree: &Path,
     run_branch: &str,
 ) -> Result<String, SyncError> {
+    snapshot_guarded(target, worktree, run_branch, &SnapshotGuard::default()).await
+}
+
+/// Paths a give-back snapshot must never hold: the run's documents view and the project
+/// documents the run wrote. Those belong to the project repository and never reach a code
+/// repository's remote. The empty guard (the default) refuses nothing.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SnapshotGuard {
+    /// The run's documents view directory.
+    pub view_dir: Option<PathBuf>,
+    /// The repository paths of the documents the run wrote; those under `definitions/tasks/`
+    /// are refused in a snapshot's tree.
+    pub written: Vec<String>,
+}
+
+/// The prefix of the repository paths of task documents.
+const TASK_DOCUMENTS_PREFIX: &str = "definitions/tasks/";
+
+/// `path` as a tree path: no `.` or empty segment (so no leading `./`, no `//`).
+fn tree_path(path: &str) -> String {
+    path.split('/')
+        .filter(|segment| !segment.is_empty() && *segment != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+impl SnapshotGuard {
+    /// The guard of a run's view directory and the repository paths it wrote, each a tree path.
+    pub fn new(view_dir: Option<PathBuf>, written: impl IntoIterator<Item = String>) -> Self {
+        let mut written: Vec<String> = written.into_iter().map(|path| tree_path(&path)).collect();
+        written.sort();
+        written.dedup();
+        Self { view_dir, written }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.view_dir.is_none() && self.written.is_empty()
+    }
+
+    /// The view directory's path in `worktree`'s tree, when it is inside `worktree`. A relative
+    /// view directory is taken relative to `worktree`.
+    fn view_in_tree(&self, worktree: &Path) -> Option<String> {
+        let view = self.view_dir.as_ref()?;
+        let view = if view.is_relative() {
+            worktree.join(view)
+        } else {
+            view.clone()
+        };
+        let canonical = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        let inside = |view: &Path, tree: &Path| {
+            let rel = view.strip_prefix(tree).ok()?;
+            rel.components()
+                .all(|part| part != std::path::Component::ParentDir)
+                .then(|| tree_path(&rel.to_string_lossy().replace('\\', "/")))
+        };
+        // A path with a `..` in it is only compared once resolved.
+        inside(&view, worktree).or_else(|| inside(&canonical(&view), &canonical(worktree)))
+    }
+
+    /// The first path of `paths` (a snapshot tree's paths in `worktree`) it refuses, and why.
+    pub fn refusal<'a>(
+        &self,
+        worktree: &Path,
+        paths: impl IntoIterator<Item = &'a str>,
+    ) -> Option<String> {
+        let view = self.view_in_tree(worktree);
+        let written: Vec<String> = self
+            .written
+            .iter()
+            .map(|path| tree_path(path))
+            .filter(|path| path.starts_with(TASK_DOCUMENTS_PREFIX))
+            .collect();
+        for path in paths {
+            if let Some(view) = &view
+                && (view.is_empty()
+                    || path == view
+                    || path
+                        .strip_prefix(view.as_str())
+                        .is_some_and(|rest| rest.starts_with('/')))
+            {
+                return Some(format!("{path} is inside the run's documents view"));
+            }
+            if written.iter().any(|written| written == path) {
+                return Some(format!("{path} is a document the run wrote"));
+            }
+        }
+        None
+    }
+}
+
+/// [`snapshot`] that refuses, with [`FailureReason::ProtectedPath`], a tree `guard` refuses; no
+/// commit is made then.
+async fn snapshot_guarded(
+    target: &SyncTarget,
+    worktree: &Path,
+    run_branch: &str,
+    guard: &SnapshotGuard,
+) -> Result<String, SyncError> {
     let git = target.git()?;
     let parent = resolve(&git, &head_ref(run_branch)).await?.ok_or_else(|| {
         SyncError::new(
@@ -467,6 +567,24 @@ pub async fn snapshot(
     local(&tree_git, &["read-tree", &parent]).await?;
     local(&tree_git, &["add", "-A"]).await?;
     let tree = local(&tree_git, &["write-tree"]).await?;
+    if !guard.is_empty() {
+        let listed = local(
+            &tree_git,
+            &["ls-tree", "-r", "-t", "-z", "--name-only", &tree],
+        )
+        .await?;
+        if let Some(why) =
+            guard.refusal(worktree, listed.split('\0').filter(|path| !path.is_empty()))
+        {
+            return Err(SyncError::new(
+                FailureReason::ProtectedPath,
+                format!(
+                    "the snapshot of {run_branch} in {} was refused: {why}",
+                    target.repository
+                ),
+            ));
+        }
+    }
     let message = format!("work in progress on {run_branch}");
     local(
         &tree_git,
@@ -494,14 +612,16 @@ pub async fn push_snapshot(
     .map(drop)
 }
 
-/// [`snapshot`] of `worktree`, then [`push_snapshot`] of it for `task_id`. The pushed commit.
+/// [`snapshot`] of `worktree`, then [`push_snapshot`] of it for `task_id`. The pushed commit. A
+/// tree `guard` refuses is neither committed nor pushed ([`FailureReason::ProtectedPath`]).
 pub async fn snapshot_and_push(
     target: &SyncTarget,
     task_id: &str,
     worktree: &Path,
     run_branch: &str,
+    guard: &SnapshotGuard,
 ) -> Result<String, SyncError> {
-    let commit = snapshot(target, worktree, run_branch).await?;
+    let commit = snapshot_guarded(target, worktree, run_branch, guard).await?;
     push_snapshot(target, task_id, &commit).await?;
     Ok(commit)
 }
@@ -552,12 +672,15 @@ impl SnapshotGate {
 /// `push_interval_minutes` in the app) it takes a [`snapshot_and_push`] of `work` for `task_id`
 /// and hands what came of it to `report`. A failure is dropped there (logged), and the next tick
 /// pushes a newer snapshot. Returns when `ticks` ends or at the first tick after `gate` closed.
+/// Each snapshot is guarded by what `guard` returns at its tick (the run's writes grow as it
+/// runs); one it refuses is not pushed.
 pub async fn snapshot_every(
     ticks: impl Stream<Item = ()>,
     gate: &SnapshotGate,
     target: &SyncTarget,
     task_id: &str,
     work: &RunWork,
+    guard: impl Fn() -> SnapshotGuard,
     mut report: impl FnMut(&Result<String, SyncError>),
 ) {
     let mut ticks = std::pin::pin!(ticks);
@@ -566,7 +689,8 @@ pub async fn snapshot_every(
         if *closed {
             return;
         }
-        let pushed = snapshot_and_push(target, task_id, &work.worktree, &work.run_branch).await;
+        let pushed =
+            snapshot_and_push(target, task_id, &work.worktree, &work.run_branch, &guard()).await;
         drop(closed);
         if let Err(error) = &pushed {
             log::warn!("branch sync: a snapshot of {task_id} was dropped: {error}");
@@ -584,17 +708,34 @@ pub struct GiveBack {
     pub work: Option<RunWork>,
     /// Whether the job succeeded; only then is the snapshot ref deleted.
     pub succeeded: bool,
+    /// What the last snapshot must not hold; a snapshot it refuses fails the give-back.
+    pub guard: SnapshotGuard,
+}
+
+/// The last snapshot of a give-back, guarded by its [`SnapshotGuard`], then pushed.
+async fn last_snapshot(
+    target: &SyncTarget,
+    give_back: &GiveBack,
+    work: &RunWork,
+) -> Result<String, SyncError> {
+    let commit =
+        snapshot_guarded(target, &work.worktree, &work.run_branch, &give_back.guard).await?;
+    push_snapshot(target, &give_back.task_id, &commit).await?;
+    Ok(commit)
 }
 
 /// Ends a job's sync: the last snapshot of its work (a failure is logged and dropped), then the
 /// plain [`push`] of the task branch. When the job succeeded and the branch was pushed, the
 /// task's snapshot ref is deleted; otherwise (a failed or dead job, a refused push) it is kept,
-/// with the work in it. What the push came to.
+/// with the work in it. What the push came to. A snapshot the guard refuses is not dropped: the
+/// give-back fails with it ([`FailureReason::ProtectedPath`]) and pushes nothing.
 pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Pushed, SyncError> {
     if let Some(work) = &give_back.work
-        && let Err(error) =
-            snapshot_and_push(target, &give_back.task_id, &work.worktree, &work.run_branch).await
+        && let Err(error) = last_snapshot(target, give_back, work).await
     {
+        if error.reason == FailureReason::ProtectedPath {
+            return Err(error);
+        }
         log::warn!(
             "branch sync: the last snapshot of {} was dropped: {error}",
             give_back.task_id
@@ -604,14 +745,14 @@ pub async fn give_back(target: &SyncTarget, give_back: &GiveBack) -> Result<Push
 }
 
 /// [`give_back`] for an end that releases the task's claim afterwards: a last snapshot that
-/// fails is the give-back's error and nothing is pushed after it, so the claim is kept rather
-/// than released with work that never reached `origin`.
+/// fails (or that the guard refuses) is the give-back's error and nothing is pushed after it, so
+/// the claim is kept rather than released with work that never reached `origin`.
 pub async fn give_back_strict(
     target: &SyncTarget,
     give_back: &GiveBack,
 ) -> Result<Pushed, SyncError> {
     if let Some(work) = &give_back.work {
-        snapshot_and_push(target, &give_back.task_id, &work.worktree, &work.run_branch).await?;
+        last_snapshot(target, give_back, work).await?;
     }
     push_given_back(target, give_back).await
 }
