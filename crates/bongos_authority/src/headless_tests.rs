@@ -5,27 +5,27 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bongos_approvals_model::{
-    ApproverState, FixedApprovers, FixedKey, LandingState, ProofPolicy, ProtectedChangeStatement,
-    RowState, UnverifiedReason, WeakerReason, WeakerRule, generate_pkcs8, key_id,
-    plan_handoff_digest, public_key, sign_protected_change_with, verify_person_proof,
-};
 use bongos_approvals::PairingTerminal;
 use bongos_approvals::change_pairing::{
     AnyPairingRequest, PlanEntries, TerminalPairing, confirm_change_request, read_any_request,
 };
 use bongos_approvals::keys::{ApprovalKeyStore as _, FakeKeyStore};
 use bongos_approvals::person_command::{AcquireSettings, acquire, proof_policy};
+use bongos_approvals_model::{
+    ApproverState, FixedApprovers, FixedKey, LandingState, ProofPolicy, ProtectedChangeStatement,
+    RowState, UnverifiedReason, WeakerReason, WeakerRule, generate_pkcs8, key_id,
+    plan_handoff_digest, public_key, sign_protected_change_with, verify_person_proof,
+};
 use bongos_engine_cli::lanes_cli::{
     Env, PersonProof, ProjectRef, ProofFailure, ReadOutput, RequestError, Session, StartFailure,
     WriterInfo, execute,
 };
-use futures::StreamExt as _;
 use bongos_project_repo::{
     ApprovalBasis, ChangeFilter, ChangeRow, ChangeState, Identity, PushFailure,
 };
 use bongos_project_repo_model::authority::{GITHUB, LOCAL, RecordKey};
 use bongos_work_model::commands::Context as WorkContext;
+use futures::StreamExt as _;
 use gpui::TestAppContext;
 use serde_json::Value;
 
@@ -1308,12 +1308,8 @@ impl Env for Machine {
             next_handoff: statement.handoff.unwrap(),
             remote: plan["remote"].as_str().unwrap().to_string(),
         };
-        let pairing = TerminalPairing::new(
-            self.other.clone(),
-            entries,
-            self.trusted.clone(),
-            now(),
-        );
+        let pairing =
+            TerminalPairing::new(self.other.clone(), entries, self.trusted.clone(), now());
         let policy = proof_policy(&self.approval, false);
         let mut mode = String::new();
         // This machine's own key store holds no key and is never asked: agents are unconfined.
@@ -1507,7 +1503,9 @@ async fn the_hand_over_word_hands_a_project_over_both_ways_with_a_paired_proof(
     let outcome = word(&world, &person, "project hand-over --to github --yes", cx).await;
     assert_eq!(outcome.code, 2, "{outcome:?}");
     assert!(
-        outcome.stderr.contains("under the github authority already"),
+        outcome
+            .stderr
+            .contains("under the github authority already"),
         "{outcome:?}"
     );
 

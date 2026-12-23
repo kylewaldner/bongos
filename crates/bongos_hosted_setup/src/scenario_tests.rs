@@ -46,9 +46,7 @@ use crate::set_up_tests::{
     ALL_SECRETS, StepClock, dispatched, green, host_files, ready, real_writes, record, times,
 };
 use crate::switch::SETTINGS_PATH;
-use crate::switch_mode::{
-    SwitchApplyRequest, SwitchPlanRequest, apply_switch, plan_switch,
-};
+use crate::switch_mode::{SwitchApplyRequest, SwitchPlanRequest, apply_switch, plan_switch};
 
 const PERSON: &str = "alice";
 const DECLARED_SECRET: &str = "DEPLOY_TOKEN";
@@ -277,8 +275,7 @@ impl Machine<'_> {
                 now: now(),
             }));
         }
-        let (verb, _, no_wait) =
-            parse_call(&args[1..]).map_err(|_| "a usage error".to_string())?;
+        let (verb, _, no_wait) = parse_call(&args[1..]).map_err(|_| "a usage error".to_string())?;
         let writes = real_writes(world);
         let request = ApplyRequest {
             verb,
@@ -324,7 +321,10 @@ impl Machine<'_> {
             Ok(Loaded {
                 enabled: true,
                 hosted: self.fixture.hosted.clone(),
-                plan: self.fixture.build().map_err(|errors| format!("{errors:?}"))?,
+                plan: self
+                    .fixture
+                    .build()
+                    .map_err(|errors| format!("{errors:?}"))?,
                 options: PresenceOptions {
                     call: CallOptions::default(),
                     project_repository: RepoRef::parse(PROJECT),
@@ -336,24 +336,20 @@ impl Machine<'_> {
                 limits: ApiLimits::default(),
             })
         };
-        Ok(match answer(
-            "requirements",
-            &args[2..],
-            false,
-            loaded,
-            &*self.world.hub,
-        ) {
-            Ok(text) => ReadOutput {
-                code: 0,
-                stdout: text,
-                stderr: String::new(),
+        Ok(
+            match answer("requirements", &args[2..], false, loaded, &*self.world.hub) {
+                Ok(text) => ReadOutput {
+                    code: 0,
+                    stdout: text,
+                    stderr: String::new(),
+                },
+                Err(refusal) => ReadOutput {
+                    code: refusal.code,
+                    stdout: refusal.message,
+                    stderr: String::new(),
+                },
             },
-            Err(refusal) => ReadOutput {
-                code: refusal.code,
-                stdout: refusal.message,
-                stderr: String::new(),
-            },
-        })
+        )
     }
 }
 
@@ -629,12 +625,16 @@ fn the_headless_setup_from_first_use_to_a_refused_job() {
     let first = scenario.word("github set-up --yes");
     assert_eq!(first.code, pending, "{first:?}");
     assert!(
-        first.stdout.contains("proof: weaker (paired from another machine)"),
+        first
+            .stdout
+            .contains("proof: weaker (paired from another machine)"),
         "{first:?}"
     );
     assert!(first.stdout.contains("pull request #1: "), "{first:?}");
     assert!(
-        first.stdout.contains("disable bongos-dispatch.yml: PENDING"),
+        first
+            .stdout
+            .contains("disable bongos-dispatch.yml: PENDING"),
         "{first:?}"
     );
     assert!(first.stdout.contains("verify: NOT STARTED"), "{first:?}");
@@ -647,7 +647,9 @@ fn the_headless_setup_from_first_use_to_a_refused_job() {
     let second = scenario.word("github set-up");
     assert_eq!(second.code, 0, "{second:?}");
     assert!(
-        second.stdout.contains("disable bongos-dispatch.yml: disabled"),
+        second
+            .stdout
+            .contains("disable bongos-dispatch.yml: disabled"),
         "{second:?}"
     );
     assert!(second.stdout.contains("verify: passed"), "{second:?}");
@@ -681,7 +683,10 @@ fn the_headless_setup_from_first_use_to_a_refused_job() {
     let before = scenario.snapshot();
     let unchanged = scenario.word("github regenerate --yes");
     assert!(
-        unchanged.stdout.lines().any(|line| line == "Nothing to change."),
+        unchanged
+            .stdout
+            .lines()
+            .any(|line| line == "Nothing to change."),
         "{unchanged:?}"
     );
     assert_eq!(scenario.snapshot(), before);
@@ -762,8 +767,9 @@ fn the_headless_setup_from_first_use_to_a_refused_job() {
             .unwrap()
     };
     assert!(
-        stderr_of("github set-up (run marker)")
-            .contains("this command runs inside a bongos job (run run-7); a job is never the person"),
+        stderr_of("github set-up (run marker)").contains(
+            "this command runs inside a bongos job (run run-7); a job is never the person"
+        ),
     );
     assert!(
         stderr_of("github set-up --yes (this machine's key)")
@@ -822,14 +828,16 @@ fn the_headless_setup_from_first_use_to_a_refused_job() {
         assert!(output.stdout.is_empty(), "{output:?}");
         assert!(output.stderr.starts_with("Refused: "), "{output:?}");
     }
-    assert!(
-        direct
-            .iter()
-            .any(|output| output.stderr.contains("no signed proof line on standard input"))
-    );
-    assert!(direct.iter().any(|output| output
-        .stderr
-        .contains("paired keys ([approval] paired_key_ids)")));
+    assert!(direct.iter().any(|output| {
+        output
+            .stderr
+            .contains("no signed proof line on standard input")
+    }));
+    assert!(direct.iter().any(|output| {
+        output
+            .stderr
+            .contains("paired keys ([approval] paired_key_ids)")
+    }));
     drop(machine);
     for output in direct {
         scenario.printed.push(output.stdout);
