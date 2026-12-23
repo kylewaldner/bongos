@@ -532,7 +532,7 @@
       "cmd-shift-e": "project_tree::Show",
       "cmd-shift-b": "outline::ShowOutline",
       "ctrl-shift-g": "git::ShowPanel",
-      "cmd-shift-d": "debug_panel::ToggleFocus",
+      "cmd-shift-d": "debugger::Show",
       "cmd-alt-s": "workspace::SaveAll",
       "cmd-k n": "encoding_selector::Toggle",
       "cmd-k m": "language_selector::Toggle",

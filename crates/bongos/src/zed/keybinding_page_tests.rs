@@ -507,11 +507,15 @@ async fn the_checked_in_page_matches_the_keymaps(cx: &mut TestAppContext) {
     );
 }
 
-/// The actions the project tree, outline and git panels had as docked panels: they are gone.
-const REMOVED_PANEL_ACTIONS: [&str; 3] = [
+/// The actions the project tree, outline, git and debugger panels had as docked panels: they are
+/// gone.
+const REMOVED_PANEL_ACTIONS: [&str; 6] = [
     "project_panel::ToggleFocus",
     "outline_panel::ToggleFocus",
     "git_panel::ToggleFocus",
+    "debugger::ToggleFocus",
+    "debug_panel::ToggleFocus",
+    "debug_panel::Toggle",
 ];
 
 /// No keymap a profile loads binds an action of the removed panel docks.
@@ -563,6 +567,7 @@ fn the_show_commands_are_bound_in_every_default_keymap() {
             "project_tree::Show",
             "outline::ShowOutline",
             "git::ShowPanel",
+            "debugger::Show",
         ] {
             assert!(
                 text.contains(&format!(": \"{action}\"")),
