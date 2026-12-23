@@ -334,7 +334,7 @@ pub fn item_ref(item: &Item) -> ItemRef {
 
 /// The queues of the one open project this process is the writer of that declares `queue`, with
 /// the attempt and failure limits of the user's `queues` settings.
-fn app_queues(queue: &str, cx: &App) -> Result<Queues, String> {
+pub(crate) fn app_queues(queue: &str, cx: &App) -> Result<Queues, String> {
     let queues = declaring_queues(queue, cx)?;
     Ok(match QueuesSettings::try_get(cx) {
         Some(settings) => queues.with_limits(QueueLimits {
@@ -354,10 +354,10 @@ fn declaring_queues(queue: &str, cx: &App) -> Result<Queues, String> {
         .filter_map(|project| crate::host_commands::queues_of(&project, cx));
     let queues = declaring
         .next()
-        .ok_or_else(|| format!("no open project declares the fix queue `{queue}`"))?;
+        .ok_or_else(|| format!("no open project declares the queue `{queue}`"))?;
     if declaring.next().is_some() {
         return Err(format!(
-            "more than one open project declares the fix queue `{queue}`"
+            "more than one open project declares the queue `{queue}`"
         ));
     }
     Ok(queues)
