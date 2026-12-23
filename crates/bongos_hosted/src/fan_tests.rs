@@ -298,6 +298,7 @@ fn finished(id: &str, index: u32) -> FanResult {
         cost_usd: 0.25,
         elapsed_ms: 1200 + u64::from(index),
         failure: None,
+        evidence: None,
     }
 }
 

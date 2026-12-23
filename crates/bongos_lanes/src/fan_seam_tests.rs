@@ -146,6 +146,7 @@ impl World {
             cost_usd: 0.25,
             elapsed_ms: 1200,
             failure: None,
+            evidence: None,
         };
         self.refs
             .lock()
