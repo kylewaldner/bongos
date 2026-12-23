@@ -453,6 +453,36 @@ fn an_add_whose_records_are_not_a_first_time_flake_is_refused() {
 }
 
 #[test]
+fn an_add_resting_only_on_a_not_accepted_record_is_refused() {
+    // A first-time flake past the cap is not accepted: its record proves no add.
+    let root = TempDir::new().unwrap();
+    let store = writer(&root);
+    store_outcome(
+        &store,
+        "r1",
+        "suite::new",
+        TestVerdict::NotAccepted {
+            why: "past the first-time cap".to_string(),
+        },
+    );
+    prove(
+        &store,
+        &RegistryChange::Add(entry("suite::new", "fixes#2")),
+        &["r1"],
+    );
+    let refused = judge(
+        Some(MASTER),
+        Some(&with_new()),
+        AuthorKind::Workflow,
+        &Fixed::of(&store),
+    );
+    assert_eq!(
+        message(&refused),
+        "flaky.toml: line 11: a job may add an entry only with the engine's rerun evidence for that test"
+    );
+}
+
+#[test]
 fn an_engine_add_whose_proof_is_only_in_another_engines_state_is_refused() {
     let other_root = TempDir::new().unwrap();
     let _other = proven_add(&other_root);

@@ -7,7 +7,8 @@
 //! fix queue item (a relink), or a removed entry, each with a matching proof row in the state of
 //! the engine the landing runs in: the row of the test's signature and the change's kind, naming
 //! the same check and key byte for byte and the same item, whose record ids are this engine's
-//! evidence records with a first-time flake of that test (an add), a sighting of it (a relink),
+//! evidence records with a first-time flake of that test (an add), a sighting of it (a relink:
+//! a known flake, a first-time one, or a registered test not accepted past the rate threshold),
 //! or the repeat runs of its closing record (a remove). A change of `version` or `[registry]`, of
 //! any other field of an entry, and a change with no such proof are refused with the line.
 //!
@@ -423,10 +424,18 @@ fn first_time(verdict: &TestVerdict) -> bool {
     matches!(verdict, TestVerdict::FirstTime { .. })
 }
 
+/// A verdict that may prove a relink. `NotAccepted` stands for two cases: a registered test past
+/// the rate threshold, which files a sighting, and an unregistered test past the first-time cap,
+/// which files nothing. The guard cannot tell them apart from the record, so it accepts both; that
+/// is safe because a relink is only of an entry master has, and an add is proven by
+/// [`first_time`] alone, so a `NotAccepted` record never proves an add.
 fn sighted(verdict: &TestVerdict) -> bool {
     matches!(
         verdict,
-        TestVerdict::Known { .. } | TestVerdict::KnownNotRerun | TestVerdict::FirstTime { .. }
+        TestVerdict::Known { .. }
+            | TestVerdict::KnownNotRerun
+            | TestVerdict::FirstTime { .. }
+            | TestVerdict::NotAccepted { .. }
     )
 }
 

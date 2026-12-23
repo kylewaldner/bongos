@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use bongos_checks_model::decl::Severity;
 use bongos_checks_model::flaky::{self, Entry};
-use bongos_project_repo::LandingResult;
+use bongos_project_repo::{LandingResult, SENT_AS_PULL_REQUEST};
 use bongos_project_repo_model::{Author, ChangeMeta};
 use futures::lock::Mutex;
 use gpui::{App, Task};
@@ -87,6 +87,8 @@ pub enum Applied {
     Unchanged,
     /// The change landed as `commit`, through the change `change_id`.
     Landed { change_id: String, commit: String },
+    /// The change `change_id` was sent to the remote main as a request, which lands it later.
+    Sent { change_id: String, reason: String },
 }
 
 /// How a landing of the writer's working copy ended.
@@ -103,11 +105,17 @@ pub enum LandOutcome {
     Refused {
         reason: String,
     },
+    /// Sent to the remote main as a request (a pull request); not a failure, and its working
+    /// copy stays until the request ends.
+    Sent {
+        reason: String,
+    },
 }
 
 /// The outcome of a landing's result. A refusal is a moved master when one of its reasons is the
 /// landing's "master moved to ..." refusal; a conflict counts as a moved master too, as the
-/// working copy was made from master and only a change landed since can conflict with it.
+/// working copy was made from master and only a change landed since can conflict with it. A
+/// landing sent to the remote main as a pull request is [`LandOutcome::Sent`].
 pub fn land_outcome(result: LandingResult) -> LandOutcome {
     match result {
         LandingResult::Landed { commit } => LandOutcome::Landed { commit },
@@ -125,6 +133,9 @@ pub fn land_outcome(result: LandingResult) -> LandOutcome {
         LandingResult::Conflict { files } => LandOutcome::MasterMoved {
             reason: format!("conflict in {}", files.join(", ")),
         },
+        LandingResult::NoVerdict { reason } if reason.starts_with(SENT_AS_PULL_REQUEST) => {
+            LandOutcome::Sent { reason }
+        }
         LandingResult::NoVerdict { reason } => LandOutcome::Refused { reason },
         LandingResult::Abandoned => LandOutcome::Refused {
             reason: "the change was abandoned".to_string(),
@@ -168,6 +179,14 @@ pub trait RegistryRepo: 'static {
     ) -> Task<Result<LandOutcome, String>>;
     /// Abandons the change `change_id` and removes its working copy.
     fn discard(&self, project: &str, change_id: &str, cx: &mut App) -> Task<Result<(), String>>;
+    /// Whether the change `change_id`, sent as a pull request, still waits for it (neither
+    /// landed nor abandoned). Answered from what the project keeps, so it holds across restarts.
+    fn waits_for_request(
+        &self,
+        project: &str,
+        change_id: &str,
+        cx: &mut App,
+    ) -> Result<bool, String>;
 }
 
 /// Writes the proof rows of a registry change; called before each landing of it.
@@ -261,6 +280,9 @@ impl RegistryWriter {
                 let reason = match landed {
                     Ok(LandOutcome::Landed { commit }) => {
                         return Ok(Applied::Landed { change_id, commit });
+                    }
+                    Ok(LandOutcome::Sent { reason }) => {
+                        return Ok(Applied::Sent { change_id, reason });
                     }
                     Ok(LandOutcome::MasterMoved { reason }) => reason,
                     Ok(LandOutcome::Refused { reason }) | Err(reason) => {

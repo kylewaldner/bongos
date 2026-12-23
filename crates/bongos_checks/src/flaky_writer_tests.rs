@@ -255,6 +255,15 @@ impl RegistryRepo for FakeRepo {
         state.copies.remove(change_id);
         Task::ready(Ok(()))
     }
+
+    fn waits_for_request(
+        &self,
+        _project: &str,
+        _change_id: &str,
+        _cx: &mut App,
+    ) -> Result<bool, String> {
+        unreachable!("the writer never asks about a sent request")
+    }
 }
 
 /// Records each change it is given.
@@ -646,6 +655,22 @@ fn a_moved_master_is_told_apart_from_other_refusals() {
         }),
         LandOutcome::Landed {
             commit: "abc".to_string(),
+        }
+    );
+    assert_eq!(
+        land_outcome(LandingResult::NoVerdict {
+            reason: "sent as pull request #7".to_string(),
+        }),
+        LandOutcome::Sent {
+            reason: "sent as pull request #7".to_string(),
+        }
+    );
+    assert_eq!(
+        land_outcome(LandingResult::NoVerdict {
+            reason: "the landing engine is busy".to_string(),
+        }),
+        LandOutcome::Refused {
+            reason: "the landing engine is busy".to_string(),
         }
     );
 }

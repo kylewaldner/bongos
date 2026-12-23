@@ -17,9 +17,11 @@ use std::rc::Rc;
 use bongos_checks::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
 use bongos_pools_model::{Item, ItemState};
 use gpui::{App, AsyncApp, Task};
+use settings::Settings as _;
 
+use crate::QueuesSettings;
 use crate::queue_links::Links;
-use crate::queues::{NotDone, Queues};
+use crate::queues::{NotDone, QueueLimits, Queues};
 use crate::self_healing::DEDUPE_REQUIRED;
 
 /// Who the fix queue's flaky items are pushed and closed by.
@@ -290,8 +292,20 @@ pub fn item_ref(item: &Item) -> ItemRef {
     }
 }
 
-/// The queues of the one open project this process is the writer of that declares `queue`.
+/// The queues of the one open project this process is the writer of that declares `queue`, with
+/// the attempt and failure limits of the user's `queues` settings.
 fn app_queues(queue: &str, cx: &App) -> Result<Queues, String> {
+    let queues = declaring_queues(queue, cx)?;
+    Ok(match QueuesSettings::try_get(cx) {
+        Some(settings) => queues.with_limits(QueueLimits {
+            max_attempts: settings.max_attempts,
+            failures_kept: settings.failures_kept,
+        }),
+        None => queues,
+    })
+}
+
+fn declaring_queues(queue: &str, cx: &App) -> Result<Queues, String> {
     let book = crate::queue_book(cx).ok_or_else(|| "the queues are off".to_string())?;
     let mut declaring = book
         .projects()

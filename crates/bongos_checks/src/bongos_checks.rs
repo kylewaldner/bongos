@@ -24,8 +24,10 @@ pub mod edit;
 pub mod engine;
 mod evidence_store;
 mod exporter;
+mod flaky_file;
 pub mod flaky_guard;
 mod flaky_history;
+mod flaky_repo;
 mod flaky_run;
 pub mod flaky_seams;
 pub mod flaky_state;
@@ -106,7 +108,8 @@ pub use workflow_node::{ChecksNode, ChecksNodeStatus, NodeJob, node_result};
 /// workflow nodes with its run view status, the `check` landing kind whose jobs the engine
 /// receives, and the approval hook over loosened checks (inert while the setting is off), and,
 /// while `task_checks.flaky_registry` is on, the `flaky-registry` landing check and the parsing of
-/// `checks/flaky.toml` in the folder validator.
+/// `checks/flaky.toml` in the folder validator (the engine then also files flaky tests in the fix
+/// queue and their entries in the registry, `flaky_file`).
 /// Runs before any project opens: the first state writer seals the registry of state hooks.
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
@@ -148,9 +151,13 @@ mod evidence_store_tests;
 #[cfg(test)]
 mod exporter_tests;
 #[cfg(test)]
+mod flaky_file_tests;
+#[cfg(test)]
 mod flaky_guard_tests;
 #[cfg(test)]
 mod flaky_history_tests;
+#[cfg(test)]
+mod flaky_repo_tests;
 #[cfg(test)]
 mod flaky_run_tests;
 #[cfg(test)]

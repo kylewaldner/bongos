@@ -177,6 +177,7 @@ async fn a_sent_change_is_landed_once_a_refresh_finds_its_commit_on_the_main(
         .expect("the branch is pushed");
     assert_eq!(remote.main().as_deref(), Some(remote.initial.as_str()));
     assert_eq!(engine.state_of(&copy), ChangeState::Requested);
+    assert!(engine.repo.waits_for_request(&copy.change_id).unwrap());
 
     // A refresh before the merge changes nothing.
     engine.system.refresh().await.unwrap();
@@ -191,6 +192,7 @@ async fn a_sent_change_is_landed_once_a_refresh_finds_its_commit_on_the_main(
     engine.system.adoption_settled().await;
 
     assert_eq!(engine.state_of(&copy), ChangeState::Landed);
+    assert!(!engine.repo.waits_for_request(&copy.change_id).unwrap());
     let row = engine.repo.change(&copy.change_id).unwrap().unwrap();
     assert_eq!(row.commit.as_deref(), Some(sent.as_str()));
     assert_eq!(engine.main().await, sent);
@@ -389,6 +391,7 @@ async fn a_landing_whose_record_was_lost_after_the_push_lands_again(cx: &mut Tes
     let reference = format!("refs/heads/{}", copy.branch);
     let pushed = remote.value(&reference).expect("the branch is pushed");
     engine.repo.forget_sent_request(&copy.change_id).unwrap();
+    assert!(!engine.repo.waits_for_request(&copy.change_id).unwrap());
 
     let second = sent_number(engine.land(&copy).await);
     assert_eq!(first, second);
