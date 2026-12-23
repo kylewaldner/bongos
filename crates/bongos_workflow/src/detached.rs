@@ -357,6 +357,7 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
         resume: None,
         reply: None,
         routed: None,
+        frozen: None,
     });
     if let Err(failure) = &started {
         // Nothing started (no interpreter or sandbox): the caller runs the node some other way.

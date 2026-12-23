@@ -80,6 +80,12 @@ pub struct FakeRunner {
     pub routes: BTreeMap<String, bongos_workflow_model::RoutedTry>,
     /// The route every start was handed (`None` for none), in order.
     pub routed_starts: Vec<(NodeKey, Option<bongos_workflow_model::RoutedTry>)>,
+    /// What every start was handed to read in place of the run's state (`None` for none), in
+    /// order ([`NodeStart::frozen`]).
+    pub frozen_starts: Vec<(
+        NodeKey,
+        Option<bongos_workflow_model::state_doc::FrozenBranch>,
+    )>,
     /// The reset time a node's scripted `UsageLimit` failures report.
     resets: BTreeMap<String, Option<String>>,
     /// Resumed tries of each node still to find their session lost.
@@ -306,6 +312,8 @@ impl Runner for FakeRunner {
         self.routed_starts
             .push((node.key.clone(), node.routed.clone()));
         self.resumes.push((node.key.clone(), node.resume.clone()));
+        self.frozen_starts
+            .push((node.key.clone(), node.frozen.cloned()));
         self.replies.push((node.key.clone(), node.reply.clone()));
         let record = self.start(node.run, node.definition, node.key, node.try_number)?;
         if let Some(last) = self.running.last_mut() {

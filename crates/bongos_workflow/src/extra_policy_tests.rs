@@ -129,6 +129,7 @@ fn start<'a>(
         resume: None,
         reply: None,
         routed: None,
+        frozen: None,
     }
 }
 

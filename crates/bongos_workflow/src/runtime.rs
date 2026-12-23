@@ -69,6 +69,7 @@ use bongos_workflow_model::record::{
     JudgeVerdict, RoutedTry, RunningNode, StartedBy, VerifyOutcome, VerifyPhase,
 };
 use bongos_workflow_model::scheduler::Branch;
+use bongos_workflow_model::state_doc::FrozenBranch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
     CannotArrive, ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure,
@@ -386,6 +387,9 @@ pub struct NodeStart<'a> {
     pub reply: Option<Reply>,
     /// Where model routing sent this try ([`Runner::route`]); `None` when it is not routed.
     pub routed: Option<RoutedTry>,
+    /// What a branch of a spread program fan-out reads in place of the run's state
+    /// ([`fan_placement::frozen_branch`]); `None` for every other try.
+    pub frozen: Option<&'a FrozenBranch>,
 }
 
 /// A process a check of a run's success end asks the runtime to run
@@ -988,6 +992,9 @@ pub struct Runtime<R: Runner> {
     placement_released: BTreeSet<String>,
     /// The runs loaded from disk whose placed fans the placement has not been offered yet.
     to_adopt: Vec<String>,
+    /// `github_lanes.fan_out_checks` ([`Runtime::set_fan_out_checks`]): a spread program node may
+    /// be placed, and a branch of it run here reads a frozen document.
+    fan_out_checks: bool,
 }
 
 /// Why a spread is kept when no placement is set.
@@ -1027,7 +1034,15 @@ impl<R: Runner> Runtime<R> {
             fan_placement: None,
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
+            fan_out_checks: false,
         }
+    }
+
+    /// Sets `github_lanes.fan_out_checks`: while on, a spread program node is offered for
+    /// placement, and each branch of it starts with what [`fan_placement::frozen_branch`] froze
+    /// for it ([`NodeStart::frozen`]).
+    pub fn set_fan_out_checks(&mut self, on: bool) {
+        self.fan_out_checks = on;
     }
 
     /// Reads the project's `[[gates]]` rules from `source` each time a node's gate opens, from now
@@ -2960,6 +2975,7 @@ impl<R: Runner> Runtime<R> {
             &run.state(),
             fan,
             keys,
+            self.fan_out_checks,
         )
     }
 
@@ -3243,6 +3259,23 @@ impl<R: Runner> Runtime<R> {
                         (session, why, n)
                     });
                 routed = self.runner.route(&run.id, &run.definition, &key, &state);
+                // A branch of a spread program fan-out reads what was frozen for it.
+                let program = run.definition.node(&key.node).is_some_and(|node| {
+                    node.kind.value == bongos_workflow_model::definition::NodeKind::Program
+                });
+                let fan = (self.fan_out_checks && program)
+                    .then(|| fan_placement::spread_fan_of(&state, &key))
+                    .flatten();
+                let frozen = fan.map(|fan| {
+                    fan_placement::frozen_branch(
+                        &run.id,
+                        &run.definition.name,
+                        run.binding.as_ref(),
+                        &state,
+                        &fan,
+                        &key,
+                    )
+                });
                 self.runner.start_node(NodeStart {
                     run: &run.id,
                     definition: &run.definition,
@@ -3255,6 +3288,7 @@ impl<R: Runner> Runtime<R> {
                     resume: resumed.as_ref().map(|(session, _, _)| session.clone()),
                     reply: state.replies.get(&key).cloned(),
                     routed: routed.clone(),
+                    frozen: frozen.as_ref(),
                 })
             }
         };

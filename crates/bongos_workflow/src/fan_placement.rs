@@ -16,7 +16,10 @@
 //! - a checks node with `with.items_from`, which a detached job cannot resolve from the run's
 //!   state;
 //! - a program node (`script` or a `use` program), which is handed the whole state document of
-//!   the run, none of which is frozen;
+//!   the run, unless `github_lanes.fan_out_checks` is on: then every resolved input is frozen
+//!   into [`FanSpec::inputs`] and the results of the keys whose branch encloses the fan into
+//!   [`FanSpec::results`], and its branch reads a document built from them
+//!   ([`frozen_branch`], [`state_doc::build_branch`]);
 //! - an environment wait (the node polls, is the `wait` program, or one of its keys waits), a
 //!   pool (`needs`), a person's question (a gate, or the engine-owned question field), or a
 //!   session resumed from an earlier try.
@@ -32,6 +35,7 @@ use std::sync::RwLock;
 
 use bongos_workflow_model::definition::{Definition, Node, NodeKind};
 use bongos_workflow_model::inputs::Input;
+use bongos_workflow_model::state_doc::{self, FrozenBranch};
 use bongos_workflow_model::template::references;
 use bongos_workflow_model::{Failure, NodeKey, RunState, RunToml};
 use serde_json::Value;
@@ -90,8 +94,15 @@ pub struct FanSpec {
     pub inputs: BTreeMap<String, Value>,
     /// The results of the keys upstream of the fan the node reads, by key.
     pub upstream: BTreeMap<String, Value>,
+    /// The results of the keys whose branch encloses the fan, by node, as the state document
+    /// holds them ([`frozen_results`]); empty unless a program node of the fan reads them.
+    pub results: BTreeMap<String, Value>,
     /// The run branch; empty for a run with no binding.
     pub branch: String,
+    /// The task's id; empty for a run with no binding.
+    pub task_id: String,
+    /// The task's branch (the branch its checkout is on); empty for a run with no binding.
+    pub task_branch: String,
     /// The task's primary repository (the first of its repositories), else its checkout's slug;
     /// empty for a run with no binding.
     pub repository: String,
@@ -231,10 +242,85 @@ fn repository_of(binding: &RunBinding) -> String {
         .unwrap_or_else(|| binding.checkout.slug.clone())
 }
 
+impl FanSpec {
+    /// What the branch `key` of this fan reads in place of the run's state, built from the
+    /// values frozen into the spec, as the runtime builds it for a branch it runs itself.
+    pub fn frozen_branch(&self, key: &NodeKey) -> FrozenBranch {
+        FrozenBranch {
+            run: self.run.clone(),
+            workflow: self.workflow.clone(),
+            task_id: self.task_id.clone(),
+            branch: self.task_branch.clone(),
+            run_branch: self.branch.clone(),
+            label: branch_words(&self.fan, key),
+            results: self.results.clone(),
+        }
+    }
+}
+
+/// The results of the keys whose branch encloses the spread `fan`, by node, each as the JSON the
+/// state document holds ([`state_doc::results_of`]).
+pub fn frozen_results(state: &RunState, fan: &NodeKey) -> BTreeMap<String, Value> {
+    state_doc::results_of(state, |key| fan.branch.starts_with(&key.branch))
+        .into_iter()
+        .map(|(node, results)| {
+            let value = serde_json::to_value(results).expect("node results always serialize");
+            (node, value)
+        })
+        .collect()
+}
+
+/// The branch `key` of the spread `fan` in words: `branch 3 of 'shard'`, by the index in its key.
+fn branch_words(fan: &NodeKey, key: &NodeKey) -> String {
+    let index = key.branch.last().map_or(0, |(_, index)| *index);
+    format!("branch {index} of '{}'", fan.node)
+}
+
+/// What the branch `key` of the spread `fan` of run `run` reads in place of the run's state: the
+/// run's identity from `binding` (empty without one) and [`frozen_results`] of `state`. The
+/// spec's [`FanSpec::frozen_branch`] holds the same values.
+pub fn frozen_branch(
+    run: &str,
+    workflow: &str,
+    binding: Option<&RunBinding>,
+    state: &RunState,
+    fan: &NodeKey,
+    key: &NodeKey,
+) -> FrozenBranch {
+    FrozenBranch {
+        run: run.to_string(),
+        workflow: binding.map_or_else(|| workflow.to_string(), |binding| binding.workflow.clone()),
+        task_id: binding
+            .map(|binding| binding.task_id.clone())
+            .unwrap_or_default(),
+        branch: binding
+            .and_then(|binding| binding.checkout.branch.clone())
+            .unwrap_or_default(),
+        run_branch: binding
+            .map(|binding| binding.worktree.branch.clone())
+            .unwrap_or_default(),
+        label: branch_words(fan, key),
+        results: frozen_results(state, fan),
+    }
+}
+
+/// The spreading fan-out instance `key` is a branch of: a fan the log placed or kept whose node
+/// and branch the last level of `key`'s branch names. `None` for any other key.
+pub fn spread_fan_of(state: &RunState, key: &NodeKey) -> Option<NodeKey> {
+    let ((fan_node, _), outer) = key.branch.split_last()?;
+    state
+        .fans_handled
+        .iter()
+        .rev()
+        .find(|fan| fan.node == *fan_node && fan.branch == outer)
+        .cloned()
+}
+
 /// What a placement is handed for the spread `fan` (branch keys `keys`) of run `run`, or why it
 /// stays here ([`static_check`]). The node's prompt file is read from the attempt's copy of the
 /// definition; the layer and the definition commit from the run's record. A run with no binding
-/// has no inputs, branch or repository, and a node of it with a prompt file stays here.
+/// has no inputs, branch or repository, and a node of it with a prompt file stays here. With
+/// `fan_out_checks` (`github_lanes.fan_out_checks`) a program node is not kept for being one.
 pub(crate) fn spec_for(
     run: &str,
     definition: &Definition,
@@ -242,6 +328,7 @@ pub(crate) fn spec_for(
     state: &RunState,
     fan: &NodeKey,
     keys: &[NodeKey],
+    fan_out_checks: bool,
 ) -> Result<FanSpec, String> {
     let name = keys
         .first()
@@ -259,6 +346,7 @@ pub(crate) fn spec_for(
     // Each distinct node is checked on its own; one kept node keeps the whole fan.
     let mut frozen = Frozen::default();
     let mut checked: Vec<&str> = Vec::new();
+    let mut reads_results = false;
     for listed in &nodes {
         if checked.contains(&listed.as_str()) {
             continue;
@@ -282,10 +370,27 @@ pub(crate) fn spec_for(
                 Some(text)
             }
         };
-        let one = static_check(node, state, fan, keys, inputs, prompt.as_deref())?;
+        let one = check(
+            node,
+            state,
+            fan,
+            keys,
+            inputs,
+            prompt.as_deref(),
+            fan_out_checks,
+        )?;
         frozen.inputs.extend(one.inputs);
         frozen.upstream.extend(one.upstream);
+        reads_results |= node.kind.value == NodeKind::Program;
     }
+    let branch = frozen_branch(
+        run,
+        &definition.name,
+        binding,
+        state,
+        fan,
+        keys.first().ok_or("the spread has no branch")?,
+    );
     let record = binding
         .and_then(|binding| std::fs::read_to_string(binding.run_dir.join(RUN_FILE)).ok())
         .and_then(|text| RunToml::parse(&text).ok());
@@ -293,10 +398,7 @@ pub(crate) fn spec_for(
     Ok(FanSpec {
         run: run.to_string(),
         attempt,
-        workflow: binding.map_or_else(
-            || definition.name.clone(),
-            |binding| binding.workflow.clone(),
-        ),
+        workflow: branch.workflow,
         layer: record
             .as_ref()
             .map(|record| record.layer.clone())
@@ -312,9 +414,14 @@ pub(crate) fn spec_for(
         keys: keys.to_vec(),
         inputs: frozen.inputs,
         upstream: frozen.upstream,
-        branch: binding
-            .map(|binding| binding.worktree.branch.clone())
-            .unwrap_or_default(),
+        results: if reads_results {
+            branch.results
+        } else {
+            BTreeMap::new()
+        },
+        branch: branch.run_branch,
+        task_id: branch.task_id,
+        task_branch: branch.branch,
         repository: binding.map(repository_of).unwrap_or_default(),
         started_by: binding
             .and_then(|binding| binding.setup.facts.started_by)
@@ -331,7 +438,7 @@ pub struct Frozen {
 
 /// Why the spread `fan` with branch `keys` (of the one node `node`) stays here, else what its
 /// node reads, frozen: `inputs` are the run's resolved inputs and `prompt` the text of the
-/// node's prompt file, when it has one.
+/// node's prompt file, when it has one. A program node always stays here.
 pub fn static_check(
     node: &Node,
     state: &RunState,
@@ -339,6 +446,20 @@ pub fn static_check(
     keys: &[NodeKey],
     inputs: &[Input],
     prompt: Option<&str>,
+) -> Result<Frozen, String> {
+    check(node, state, fan, keys, inputs, prompt, false)
+}
+
+/// [`static_check`], where with `programs` a program node is not kept for being one: it reads
+/// every resolved input (frozen, `null` when valueless) and the results [`frozen_results`] gives.
+fn check(
+    node: &Node,
+    state: &RunState,
+    fan: &NodeKey,
+    keys: &[NodeKey],
+    inputs: &[Input],
+    prompt: Option<&str>,
+    programs: bool,
 ) -> Result<Frozen, String> {
     let name = &node.name;
     if node.polls.is_some() || node.program() == Some("wait") {
@@ -355,7 +476,8 @@ pub fn static_check(
             "node '{name}' reads its items from an earlier node's result"
         ));
     }
-    if node.kind.value == NodeKind::Program {
+    let program = node.kind.value == NodeKind::Program;
+    if program && !programs {
         return Err(format!(
             "node '{name}' is a program node and reads the engine state"
         ));
@@ -390,6 +512,9 @@ pub fn static_check(
     for read in names {
         freeze(&read, state, fan, inputs, &mut frozen)
             .map_err(|why| format!("node '{name}' reads {read}, {why}"))?;
+    }
+    if program {
+        frozen.inputs.extend(state_doc::input_values(inputs));
     }
     Ok(frozen)
 }
