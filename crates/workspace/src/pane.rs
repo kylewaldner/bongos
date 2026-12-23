@@ -2046,13 +2046,17 @@ impl Pane {
             for item_to_close in items_to_close {
                 let mut should_close = true;
                 let mut should_save = saves;
-                if save_intent == SaveIntent::Close
-                    && !hidden_item_ids.contains(&item_to_close.item_id())
-                {
+                let hidden = hidden_item_ids.contains(&item_to_close.item_id());
+                if save_intent == SaveIntent::Close && !hidden {
                     workspace.update(cx, |workspace, cx| {
                         should_save =
                             !Self::skip_save_on_close(item_to_close.as_ref(), workspace, cx);
                     })?;
+                }
+                // A discarding close of a dirty item no one keeps alive reloads it from disk, so
+                // its edits are dropped, not left in a buffer another view may share.
+                if save_intent == SaveIntent::Skip && !hidden {
+                    should_save = cx.update(|_, cx| item_to_close.is_dirty(cx))?;
                 }
                 if should_save {
                     match Self::save_item(project.clone(), &pane, &*item_to_close, save_intent, cx)
@@ -8479,6 +8483,33 @@ mod tests {
         cx.simulate_prompt_answer("Don't Save");
         close.await.unwrap();
         assert_item_labels(&pane, [], cx);
+    }
+
+    #[gpui::test]
+    async fn test_discarding_a_dirty_item_the_hook_does_not_cover_reloads_it(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+        cx.update(|cx| crate::buffers::clear_hide_hook(cx));
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        let item = add_dirty_item(&pane, "A", 1, cx);
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(item.item_id(), SaveIntent::Skip, window, cx)
+        });
+        cx.executor().run_until_parked();
+        assert!(!cx.has_pending_prompt(), "a discarding close asks nothing");
+        close.await.unwrap();
+        assert_item_labels(&pane, [], cx);
+        item.read_with(cx, |item, _| {
+            assert_eq!(item.reload_count, 1, "the edits are dropped");
+            assert!(!item.is_dirty);
+            assert_eq!(item.save_count, 0);
+        });
     }
 
     #[gpui::test]
