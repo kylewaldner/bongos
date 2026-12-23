@@ -149,6 +149,7 @@ fn enable(on: bool, cx: &mut TestAppContext) {
                 pr_poll_seconds: 120,
                 status_refresh_seconds: 60,
                 fan_out: false,
+                fan_out_checks: false,
                 setup: Default::default(),
             },
             cx,

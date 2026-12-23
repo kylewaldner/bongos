@@ -202,7 +202,9 @@ impl Settings for WorkflowsSettings {
                 program_max_minutes: ceilings
                     .program_max_minutes
                     .unwrap_or(ceiling_defaults.program_max_minutes),
-                spread_max_minutes: ceiling_defaults.spread_max_minutes,
+                spread_max_minutes: ceilings
+                    .spread_max_minutes
+                    .unwrap_or(ceiling_defaults.spread_max_minutes),
                 allow_bypass_permissions: ceilings
                     .allow_bypass_permissions
                     .unwrap_or(ceiling_defaults.allow_bypass_permissions),
@@ -300,5 +302,38 @@ pub fn unsandboxed_mode(setting: WorkflowUnsandboxed) -> Mode {
         WorkflowUnsandboxed::Ask => Mode::Ask,
         WorkflowUnsandboxed::Refuse => Mode::Refuse,
         WorkflowUnsandboxed::Allow => Mode::Allow,
+    }
+}
+
+#[cfg(test)]
+mod spread_ceiling_tests {
+    use super::*;
+    use settings::RootUserSettings as _;
+
+    fn from_default_json(spread: Option<u32>) -> WorkflowsSettings {
+        let mut content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let ceilings = content
+            .workflows
+            .as_mut()
+            .unwrap()
+            .ceilings
+            .get_or_insert_with(Default::default);
+        ceilings.spread_max_minutes = spread;
+        WorkflowsSettings::from_settings(&content)
+    }
+
+    #[test]
+    fn spread_max_minutes_defaults_to_360() {
+        assert_eq!(from_default_json(None).ceilings.spread_max_minutes, 360);
+        let content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let declared = content.workflows.unwrap().ceilings.unwrap();
+        assert_eq!(declared.spread_max_minutes, Some(360));
+    }
+
+    #[test]
+    fn spread_max_minutes_override_applies() {
+        assert_eq!(from_default_json(Some(45)).ceilings.spread_max_minutes, 45);
     }
 }
