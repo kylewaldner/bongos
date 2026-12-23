@@ -241,6 +241,15 @@ fn without_consumed_vars(mut start: StartEnv) -> StartEnv {
 
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
+/// `task: ship group` starts the finish run of a group through the lanes' direct start.
+struct DirectGroupFinish(bongos_lanes::group_finish::DirectFinish);
+
+impl bongos_work::FinishStarter for DirectGroupFinish {
+    fn start(&self, group: String) -> futures::future::BoxFuture<'static, anyhow::Result<bool>> {
+        self.0.start(group)
+    }
+}
+
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
     // Taken before anything below sets a variable, so the shell environment service can tell
@@ -759,6 +768,12 @@ fn main() {
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
         bongos_lanes::group_jobs::init(cx);
+        bongos_work::install_production_seams(
+            Some(Arc::new(DirectGroupFinish(
+                bongos_lanes::group_finish::DirectFinish::spawn(cx),
+            ))),
+            cx,
+        );
         bongos_lanes::group_jobs::set_records_sink(
             |records, cx| {
                 bongos_work::GroupRecordCache::set(records, cx);

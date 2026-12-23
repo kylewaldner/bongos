@@ -1505,6 +1505,41 @@ fn recheck(decls: &[GroupDecl], group: &TaskId, job: GroupJob) -> Result<(), Str
     }
 }
 
+/// The request that starts the finish run of group `group` directly (see [`group_job_request`]),
+/// read from `tree`; `None` when the group declares no finish workflow. An error says why the
+/// finish cannot start: the group is gone, a child is open, or its repository is not checked out.
+pub(crate) fn finish_request(
+    tree: &WorkTree,
+    group: &str,
+    cx: &App,
+) -> Result<Option<StartRequest>> {
+    for project in &tree.projects {
+        let key = project
+            .task
+            .id()
+            .map(str::to_string)
+            .unwrap_or_else(|| project.slug.clone());
+        let decls = group_decls(tree, &key);
+        let Some(decl) = decls.iter().find(|decl| decl.id.0 == group) else {
+            continue;
+        };
+        recheck(&decls, &decl.id, GroupJob::Finish).map_err(|reason| anyhow!(reason))?;
+        let Some(workflow) = decl.branch.finish_workflow.clone() else {
+            return Ok(None);
+        };
+        let repository = AppGroupHost
+            .branch_repository(&key, decl.branch.repository.as_deref(), cx)
+            .ok_or_else(|| anyhow!("the code repository of {group} is not checked out"))?;
+        return Ok(Some(group_job_request(
+            &decl.id,
+            &workflow,
+            repository.path,
+            decl.branch.name.trim(),
+        )));
+    }
+    Err(anyhow!("{group} is gone"))
+}
+
 /// The units in flight on the lanes, which the area rule weighs a group against.
 fn busy_units(state: &LanesState, graph: &PickGraph) -> Vec<BusyUnit> {
     state
