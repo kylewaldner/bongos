@@ -30,4 +30,6 @@ toml.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# Turns on `person-proof` for this crate's own tests.
+bongos_work_model = { path = ".", features = ["person-proof"] }
 serde_json.workspace = true
