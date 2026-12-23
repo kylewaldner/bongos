@@ -2046,6 +2046,53 @@ impl Queues {
         Ok(closed)
     }
 
+    /// Closes item `seq` of `queue` when it is `Done` (its fix job succeeded), by `by` with
+    /// `reason`: the flaky test registry's closer, once the test passed its repeat runs. Any other
+    /// state is refused and nothing is written. Locally one transaction; under a remote authority
+    /// one swap of the queue's record, checked against that record as read, then this store's
+    /// copy when it has one.
+    pub async fn close_done_shared(
+        &self,
+        queue: &str,
+        seq: u64,
+        by: &str,
+        reason: &str,
+    ) -> Result<Item> {
+        let at = (self.parts.now)();
+        let Some(remote) = &self.remote else {
+            let item = self.change_item(queue, seq, |item| close_done_in(item, by, &at, reason))?;
+            log::info!("queues: {by} closed done item {seq} of {queue}: {reason}");
+            return Ok(item);
+        };
+        let closed = remote
+            .change_items(queue, "closing a done item of", |items| {
+                let item = items
+                    .iter_mut()
+                    .find(|item| item.seq == seq)
+                    .with_context(|| format!("queue {queue} has no item {seq}"))?;
+                close_done_in(item, by, &at, reason)?;
+                Ok(Some(item.clone()))
+            })
+            .await?
+            .context("a close always writes")?;
+        let has_copy = self.items(queue).is_ok_and(|items| {
+            items
+                .iter()
+                .any(|item| item.seq == seq && item.state == ItemState::Done)
+        });
+        if has_copy
+            && let Err(error) =
+                self.change_item(queue, seq, |item| close_done_in(item, by, &at, reason))
+        {
+            log::warn!("queues: closing this store's copy of item {seq} of {queue}: {error:#}");
+        }
+        log::info!(
+            "queues: {by} closed done item {seq} of {queue} of {} on the remote: {reason}",
+            self.parts.project
+        );
+        Ok(closed)
+    }
+
     /// Puts `text` in the `note` field of item `seq` of `queue`, whatever its state, replacing an
     /// earlier note. Locally one transaction; under a remote authority one swap of the queue's
     /// record, checked against that record as read, then this store's copy when it has one. A
@@ -2468,6 +2515,26 @@ fn close_in(item: &mut Item, by: &str, at: &str, reason: &str) -> Result<()> {
             state_name(state)
         ),
     }
+}
+
+/// Closes `item` when it is `Done`, by `by` at `at` with `reason`; any other state is refused.
+fn close_done_in(item: &mut Item, by: &str, at: &str, reason: &str) -> Result<()> {
+    if item.state != ItemState::Done {
+        anyhow::bail!(
+            "item {} of {} is {}; only a done item is closed after its repeat runs",
+            item.seq,
+            item.queue,
+            state_name(item.state)
+        );
+    }
+    item.state = ItemState::Closed;
+    item.claim = None;
+    item.ended = Some(Ended {
+        by: by.to_string(),
+        at: at.to_string(),
+        why: reason.to_string(),
+    });
+    Ok(())
 }
 
 /// Whether `item` is claimed by run `run`.

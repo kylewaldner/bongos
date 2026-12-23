@@ -8,6 +8,11 @@
 //! nothing and answers why, so the caller keeps the sighting pending. A sighting whose signature's
 //! item is done (its fix landed) reopens that item with an attempt counted
 //! ([`Queues::reopen_counted`]), then folds into it, so it never opens a second item.
+//!
+//! The `changed` callbacks run after every write this fix queue makes and, for the app's fix
+//! queue ([`install`]), after every write of the `queues` namespace of an open project's store
+//! ([`queues_written`]): a fix job's run that ends makes its item `Done` there, which is what the
+//! closer of the registry waits for.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -16,7 +21,7 @@ use std::rc::Rc;
 
 use bongos_checks::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
 use bongos_pools_model::{Item, ItemState};
-use gpui::{App, AsyncApp, Task};
+use gpui::{App, AsyncApp, Global, Task};
 use settings::Settings as _;
 
 use crate::QueuesSettings;
@@ -35,6 +40,28 @@ pub const FLAKY_KIND: &str = "flaky-test";
 pub type FlakyQueuesFor = Rc<dyn Fn(&str, &App) -> Result<Queues, String>>;
 
 type Callbacks = Rc<RefCell<Vec<Rc<dyn Fn(&mut App)>>>>;
+
+/// The `changed` callbacks of the app's fix queue.
+struct AppFlakyQueue(Callbacks);
+
+impl Global for AppFlakyQueue {}
+
+/// Makes `queue` the app's fix queue: its `changed` callbacks also run on [`queues_written`].
+pub fn install(queue: &PoolsFlakyQueue, cx: &mut App) {
+    cx.set_global(AppFlakyQueue(queue.callbacks.clone()));
+}
+
+/// A write of the `queues` namespace of an open project's store: runs the `changed` callbacks
+/// of the app's fix queue, if one is installed.
+pub fn queues_written(cx: &mut App) {
+    let Some(callbacks) = cx.try_global::<AppFlakyQueue>().map(|app| app.0.clone()) else {
+        return;
+    };
+    let callbacks = callbacks.borrow().clone();
+    for callback in &callbacks {
+        callback(cx);
+    }
+}
 
 /// Files flaky test sightings as items of the fix queue.
 pub struct PoolsFlakyQueue {
@@ -137,7 +164,7 @@ impl FlakyQueue for PoolsFlakyQueue {
         self.spawn(queue, true, move |queues, queue| async move {
             let seq = seq_of(&queue, &id)?;
             let closed = queues
-                .close_shared(&queue, seq, FILED_BY, &why)
+                .close_done_shared(&queue, seq, FILED_BY, &why)
                 .await
                 .map_err(|error| format!("{error:#}"))?;
             Ok(item_ref(&closed))

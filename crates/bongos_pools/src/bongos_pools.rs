@@ -263,7 +263,9 @@ fn sync_registration(cx: &mut App) {
     let check_goals = goals.clone();
     checks.set_task_goals(move |task| check_goals.goal(task));
     CheckPoolsRegistry::set(checks.clone(), cx);
-    FlakyQueueRegistry::set(Rc::new(flaky_queue::PoolsFlakyQueue::for_app(cx)), cx);
+    let flaky = flaky_queue::PoolsFlakyQueue::for_app(cx);
+    flaky_queue::install(&flaky, cx);
+    FlakyQueueRegistry::set(Rc::new(flaky), cx);
     let hooks = Hooks::new(hooks::HooksParts {
         host: Rc::new(hooks_system::SystemHookHost),
         runner: Rc::new(hooks_system::ProgramHookRunner::default()),
