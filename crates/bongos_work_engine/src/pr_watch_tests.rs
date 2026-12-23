@@ -44,6 +44,7 @@ fn info(number: u64, state: PrState) -> PrInfo {
         url: format!("https://github.com/acme/widgets/pull/{number}"),
         state,
         head_branch: "a".to_string(),
+        base_branch: String::new(),
         merge_commit: None,
     }
 }

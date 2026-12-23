@@ -1,6 +1,6 @@
 //! The shipped `group-finish-guard` program node: the last check of a branch-owning group's finish
-//! before its pull request opens. It reads the group's steps fresh (master's verified commit as the
-//! project's store has it now, never the work view's snapshot) and fetches the group branch, and
+//! before its pull request opens. It reads the group fresh (its run record and its steps at master's
+//! head, never the work view's snapshot) and fetches the group branch, and
 //! passes only when every step is cancelled or has its `landed.commit` reachable from the fetched
 //! group head. Leaves land into the group branch by a merge (`land-group`) or by their own pull
 //! request into it, which the pull request watch records as landed at its merge commit; the guard
@@ -13,7 +13,12 @@
 //! - "no landed steps" when the group has no step or every step is cancelled: such a group ships
 //!   nothing;
 //! - a fresh read of the steps that fails, or a fetch of the group branch that fails, as an
-//!   unreachable service or remote.
+//!   unreachable service or remote;
+//! - a group whose run record does not have its finish running as this run.
+//!
+//! Under a remote authority "fresh" means the group's run record read from the remote itself
+//! ([`bongos_project_repo::ProjectRepo::read_fresh`]) and the definitions at the remote main as a
+//! fresh fetch finds it, never this machine's copy; see [`read_group`].
 //!
 //! Its output is `result = "passed"` with the fetched group head as `head`.
 //!
@@ -22,9 +27,13 @@
 
 use std::sync::Arc;
 
-use bongos_project_repo::Git;
+use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_project_repo::{CommitId, Git, LandingRoute, ProjectRepo, SharedWrites, TreeRef};
+use bongos_project_repo_model::authority::LOCAL;
 use bongos_work::group_branch::{GroupBranchError, GroupRepo};
+use bongos_work::group_store::{GroupStore, group_record_key, parse_record};
 use bongos_work_model::derive::{self, State};
+use bongos_work_model::groups::{GroupRecord, GroupRunId, Phase};
 use bongos_work_model::store::WorkTree;
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 use serde_json::{Value, json};
@@ -55,28 +64,31 @@ pub struct GuardStep {
     pub landed: Option<String>,
 }
 
-/// The steps of the group a run's binding names, read fresh, or why they cannot be read. Called
-/// from the try's own thread, so it may block.
-pub type GroupSteps = Arc<dyn Fn(&RunBinding) -> Result<Vec<GuardStep>, String> + Send + Sync>;
+/// What the guard reads of a group, fresh: its finish as the group's run record has it, and its
+/// steps in master's definitions at master's head.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupRead {
+    pub finish: Phase,
+    pub steps: Vec<GuardStep>,
+}
 
-/// Registers the `group-finish-guard` built-in in the global registry. The steps are read from the
-/// open project repository whose files folder holds the run's task, at its verified commit.
+/// The group a run's binding names, read fresh, or why it cannot be read. Called from the try's
+/// own thread, so it may block.
+pub type GroupSteps = Arc<dyn Fn(&RunBinding) -> Result<GroupRead, String> + Send + Sync>;
+
+/// Finds the open project repository of a run's task.
+pub type FindRepo = Arc<dyn Fn(&RunBinding) -> Result<ProjectRepo, String> + Send + Sync>;
+
+/// Registers the `group-finish-guard` built-in in the global registry. The group is read from the
+/// open project repository whose files folder holds the run's task ([`read_group`]).
 pub fn register(cx: &mut gpui::App) {
     let open = bongos_work::OpenProjectRepos::global(cx);
-    let steps: GroupSteps = Arc::new(move |binding: &RunBinding| {
-        let repo = open
-            .list()
+    let find: FindRepo = Arc::new(move |binding: &RunBinding| {
+        open.list()
             .into_iter()
             .map(|loaded| loaded.repo().clone())
             .find(|repo| binding.task_dir.starts_with(&repo.location().files))
-            .ok_or_else(|| "the run's task is in no open project repository".to_string())?;
-        let tree = futures::executor::block_on(async {
-            let commit = repo.shown_commit().await?;
-            repo.load_work_tree_at(&bongos_project_repo::TreeRef::Commit(commit))
-                .await
-        })
-        .map_err(|error| format!("{error:#}"))?;
-        group_steps(&tree, &binding.task_id)
+            .ok_or_else(|| "the run's task is in no open project repository".to_string())
     });
     let git = match Git::locate() {
         Ok(git) => git,
@@ -87,9 +99,76 @@ pub fn register(cx: &mut gpui::App) {
     };
     BuiltinNodes::register(
         GROUP_FINISH_GUARD_USE,
-        Arc::new(GroupGuardNode::new(git, steps)),
+        Arc::new(GroupGuardNode::new(git, project_steps(find))),
         cx,
     );
+}
+
+/// The production read: the project `find` gives, read by [`read_group`].
+pub fn project_steps(find: FindRepo) -> GroupSteps {
+    Arc::new(move |binding: &RunBinding| {
+        let repo = find(binding)?;
+        futures::executor::block_on(read_group(&repo, &binding.task_id))
+            .map_err(|error| format!("{error:#}"))
+    })
+}
+
+/// Reads the group `group` of `repo` by its authority. Under a remote authority (shared state on
+/// a remote) the group's run record is read through [`ProjectRepo::read_fresh`], which never falls
+/// back to a cache, and master's head is the remote main as a fresh fetch finds it (the verified
+/// commit when changes land through this engine's queue); either failing fails the read. Under the
+/// local authority both are the project's own: the record in its state store, master's head its
+/// verified commit. A project whose remote authority is not open is refused.
+pub async fn read_group(repo: &ProjectRepo, group: &str) -> Result<GroupRead> {
+    let system = repo.opened_authority();
+    let remote = match system.as_ref().map(|system| system.shared()) {
+        Some(SharedWrites::Remote(_)) => true,
+        Some(SharedWrites::InTransaction) => false,
+        None => {
+            let record = repo.authority_record()?;
+            if record.system != LOCAL {
+                bail!(
+                    "this project's authority system `{}` is not open, so the group cannot be \
+                     read fresh",
+                    record.system
+                );
+            }
+            false
+        }
+    };
+    let (record, head) = if remote {
+        let key = group_record_key(group)?;
+        let fresh = repo.read_fresh(std::slice::from_ref(&key)).await?;
+        let record = match fresh.get(&key) {
+            Some(found) => parse_record(&found.body)?,
+            None => GroupRecord::default(),
+        };
+        let route = system.as_ref().map(|system| system.landing());
+        let head = match route.as_ref().map(|route| (route, route.remote_main())) {
+            Some((LandingRoute::Remote(landing), Some(token))) => {
+                let fetched = landing
+                    .fetch(&token)
+                    .await
+                    .context("fetching the remote main")?;
+                CommitId(fetched.main.context("the remote has no main")?)
+            }
+            _ => repo.shown_commit().await?,
+        };
+        (record, head)
+    } else {
+        let writer = repo
+            .state()
+            .and_then(|state| state.writer())
+            .cloned()
+            .context("this project is open in another bongos process")?;
+        let record = GroupStore::local(writer).read(group).await?;
+        (record, repo.shown_commit().await?)
+    };
+    let tree = repo.load_work_tree_at(&TreeRef::Commit(head)).await?;
+    Ok(GroupRead {
+        finish: record.finish,
+        steps: group_steps(&tree, group).map_err(|error| anyhow!(error))?,
+    })
 }
 
 /// The steps of group `group` (its id) in `tree`, in order.
@@ -128,9 +207,27 @@ pub fn refusal(
         .map(|step| not_in_branch(&step.name, group_branch))
 }
 
+/// Why run `run` may not ship the group whose finish is `finish`: `None` only while the group's
+/// run record has its finish running as this run, so a run the lanes did not start as the
+/// group's finish (or one whose finish was cleared or taken over) publishes nothing.
+pub fn finish_refusal(finish: &Phase, run: &str) -> Option<String> {
+    match finish {
+        Phase::Running { run: running } if running == &GroupRunId(run.to_string()) => None,
+        Phase::Running { run: running } => Some(format!(
+            "the group's finish is running as run {}, not this run",
+            running.0
+        )),
+        Phase::NotRun => Some("the group's finish is not running".to_string()),
+        Phase::Done { .. } => Some("the group's finish is already done".to_string()),
+        Phase::Failed { .. } => Some("the group's finish failed".to_string()),
+    }
+}
+
 /// What a try needs, read at its start.
 struct Plan {
     binding: RunBinding,
+    /// The run's id: the group's finish must be running as it.
+    run: String,
     repo: GroupRepo,
     group_branch: String,
 }
@@ -169,6 +266,7 @@ impl GroupGuardNode {
         })?;
         Ok(Plan {
             binding: binding.clone(),
+            run: start.run.to_string(),
             repo: GroupRepo::new(self.git.clone(), directory, target.remote),
             group_branch: target.group_branch,
         })
@@ -176,13 +274,17 @@ impl GroupGuardNode {
 }
 
 fn run(plan: &Plan, steps: &GroupSteps, key: &NodeKey) -> Result<Value, Failure> {
-    let steps = steps(&plan.binding).map_err(|error| {
+    let read = steps(&plan.binding).map_err(|error| {
         failure(
             FailureReason::ServiceUnavailable,
             key,
             format!("the group's steps cannot be read fresh: {error}"),
         )
     })?;
+    if let Some(text) = finish_refusal(&read.finish, &plan.run) {
+        return Err(failure(FailureReason::ClaimNotVerified, key, text));
+    }
+    let steps = read.steps;
     let head =
         futures::executor::block_on(plan.repo.fetch_head(&plan.group_branch)).map_err(|error| {
             let reason = match error {
