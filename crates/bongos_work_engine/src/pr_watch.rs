@@ -20,8 +20,9 @@ use bongos_forge::{CallOptions, Forge, ForgeError, GhForge, PrState, RepoRef, To
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
 use bongos_project_repo::GithubLanesSettings;
 use bongos_work_model::commands::{Context, Outcome, set_result};
+use bongos_work_model::groups::branch_group_of;
 use bongos_work_model::store::WorkTree;
-use bongos_work_model::{Extra, ResultKind, ResultState, TaskResult, now};
+use bongos_work_model::{Extra, Landed, ResultKind, ResultState, TaskResult, now};
 use gpui::{App, AppContext as _, Global, Task};
 use settings::Settings as _;
 
@@ -145,6 +146,9 @@ pub struct Verdict {
     pub url: String,
     /// `Merged` or `Closed`.
     pub state: ResultState,
+    /// The commit the provider says a merged pull request made; `None` for a closed one, or when
+    /// the provider did not name it.
+    pub merge_commit: Option<String>,
 }
 
 /// The pull requests to read: every task whose result is a `pr` in state `open` or `approved`.
@@ -196,10 +200,10 @@ pub fn poll(prs: &[WatchedPr], forge: &dyn Forge, call: &CallOptions) -> Vec<Ver
         let Some((repo, number)) = parse_pr_url(&pr.url) else {
             continue;
         };
-        let state = match forge.pr_view(call, &repo, number) {
+        let (state, merge_commit) = match forge.pr_view(call, &repo, number) {
             Ok(info) => match info.state {
-                PrState::Merged => ResultState::Merged,
-                PrState::Closed => ResultState::Closed,
+                PrState::Merged => (ResultState::Merged, info.merge_commit),
+                PrState::Closed => (ResultState::Closed, None),
                 PrState::Open => continue,
             },
             Err(ForgeError::RateLimited { .. }) => {
@@ -215,6 +219,7 @@ pub fn poll(prs: &[WatchedPr], forge: &dyn Forge, call: &CallOptions) -> Vec<Ver
             task: pr.task.clone(),
             url: pr.url.clone(),
             state,
+            merge_commit,
         });
     }
     verdicts
@@ -243,18 +248,30 @@ pub fn record(verdict: Verdict) -> impl Fn(&WorkTree, &Context) -> Outcome + Sen
                 verdict.task
             ));
         }
-        set_result(
-            tree,
-            ctx,
-            &verdict.task,
-            TaskResult {
-                kind: ResultKind::Pr,
-                url: Some(verdict.url.clone()),
-                state: Some(verdict.state),
-                urls: Vec::new(),
-                extra: Extra::new(),
-            },
-        )
+        let mut result = TaskResult {
+            kind: ResultKind::Pr,
+            url: Some(verdict.url.clone()),
+            state: Some(verdict.state),
+            urls: Vec::new(),
+            extra: Extra::new(),
+        };
+        // A leaf of a branch group whose pull request merged landed on the group's branch.
+        if verdict.state == ResultState::Merged
+            && let Some(commit) = &verdict.merge_commit
+            && let Some(task) = tree.task_by_id(&verdict.task)
+            && let Some(group) = branch_group_of(task, tree)
+            && let Some(branch) = group
+                .file
+                .as_ref()
+                .and_then(|file| file.group_branch.as_ref())
+        {
+            result.set_landed(Some(Landed {
+                into: branch.name.clone(),
+                commit: commit.clone(),
+                at: ctx.at,
+            }));
+        }
+        set_result(tree, ctx, &verdict.task, result)
     }
 }
 
