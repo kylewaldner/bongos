@@ -18,8 +18,8 @@
 //! used once whatever happens next: a second `run`, a `run` on another connection or one after
 //! the statement expired finds nothing and asks for a new statement. The line must name that
 //! statement's nonce. The plan is then made again now, through the same path as `statement`,
-//! with the same nonce and method, and the line is checked with [`verify_person_proof`] against
-//! the statement made now (a line for another plan is refused), the approvers chain of this
+//! with the same nonce and the method the line's statement carries, and the line is checked with
+//! [`verify_person_proof`] against the statement made now (a line for another plan is refused), the approvers chain of this
 //! machine's approvals directory ([`FileApprovers`], public key ids only: the key store is never
 //! opened), the project's pinned approvers root and the `[approval]` rule of the definitions at
 //! the statement's definitions commit. Agents count as unconfined here (chat agents are never
@@ -399,11 +399,13 @@ pub fn run(
             ));
         }
 
-        // The statement as it would be made now, for the same handoff, nonce and method.
+        // The statement as it would be made now, for the same handoff and nonce, and with the
+        // method the line's statement carries: the person's command signs it as `keyring` or,
+        // when it paired, as `paired`, whichever the statement asked for.
         let request = StatementRequest {
             direction: outstanding.direction,
             dry_run: false,
-            method: outstanding.statement.method,
+            method: signed.statement.method,
         };
         let nonce = Some(outstanding.statement.nonce.clone());
         let expected = match plan_statement(&config, &system, request, nonce, &slots, 0).await? {

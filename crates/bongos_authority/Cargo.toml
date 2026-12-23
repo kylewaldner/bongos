@@ -35,6 +35,7 @@ util.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+bongos_engine_cli.workspace = true
 bongos_lanes_model.workspace = true
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
