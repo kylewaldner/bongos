@@ -16,9 +16,16 @@
 //! own remote record, which no transaction of the lanes holds: the dispatcher claims the group's
 //! task first (the claim's swap admits one lane of all engines), and the job's
 //! [`PickExtension::before_start`] writes the started phase to the remote with a compare and swap
-//! before the run is asked for (a refusal or a failed write clears the job as not started). A
-//! process that dies between that write and the run's start leaves a `Running` phase no claim or
-//! run names, which [`GroupJobs::refresh`] clears.
+//! before the run is asked for (a refusal or a failed write clears the job as not started; a
+//! write that lands after the job was cleared is cleared again at once). A process that dies
+//! between that write and the run's start leaves a `Running` phase no claim, job or run names,
+//! which [`GroupJobs::refresh`] clears.
+//!
+//! Under a remote authority a job's end is owed to the remote: the end's transaction keeps it in
+//! the job's entry (`ends`), which outlives the lane's job, and the next refresh writes it to the
+//! group's remote record and then drops the entry. While an end is owed the engine keeps the
+//! group's claim ([`PickExtension::kept_claims`]), so no engine's refresh sees a `Running` phase
+//! no claim names and clears it, and a crash loses nothing: the entry is in the lanes' store.
 //!
 //! [`GroupJobs::job_changed`] writes the ending phase: a design's `Done` counts the tasks its
 //! landed graph edits created, a failed or halted design or finish is `Failed { fix: None }` and
@@ -64,7 +71,7 @@ use serde::{Deserialize, Serialize};
 use crate::pick_extension::{
     ExtensionPick, Holds, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
     instance_room, pick_context, pick_holds, run_at_node, run_created, run_failure,
-    task_active_run, transaction_project,
+    task_active_run,
 };
 use crate::remote_claims::TaskClaim;
 use crate::store::read_state_in;
@@ -198,6 +205,13 @@ struct JobEntry {
     /// The update request an update took at its pick, put back when it never starts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     request: Option<groups::UpdateRequest>,
+    /// The group's records live on a remote authority, as the pick saw it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    remote: bool,
+    /// Under a remote authority, the phase writes the job's run owes the group's remote record,
+    /// in order, until each lands.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    ends: Vec<PhaseWrite>,
 }
 
 impl JobEntry {
@@ -220,6 +234,11 @@ fn read_entry(read: &StateRead, run: &str) -> Result<Option<JobEntry>> {
         )),
         None => Ok(None),
     }
+}
+
+fn put_entry(tx: &mut StateTx, run: &str, entry: &JobEntry) -> Result<()> {
+    let value = toml::Value::try_from(entry).context("writing a group job")?;
+    tx.kv(JOBS_NAMESPACE).put(run, value)
 }
 
 fn entries(read: &StateRead) -> Result<Vec<(String, JobEntry)>> {
@@ -263,10 +282,13 @@ fn started(record: &GroupRecord, job: GroupJob, run: &str) -> Transition {
 }
 
 /// How a group job's run ended, for its phase.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "write", rename_all = "snake_case")]
 enum PhaseWrite {
-    /// The run ended so.
-    Ended(groups::PhaseEnd),
+    /// The run succeeded, its graph edits having created `created` tasks.
+    Done { created: u32 },
+    /// The run failed or halted so.
+    Failed { reason: String },
     /// The run never ran, or was cancelled before it failed: `Running` goes back to `NotRun`.
     Cleared,
 }
@@ -277,44 +299,26 @@ enum PhaseWrite {
 fn written(record: &GroupRecord, job: PhaseJob, run: &str, write: &PhaseWrite) -> Transition {
     let current = record.phase(job);
     let running = matches!(current, Phase::Running { run: running } if running.0 == run);
-    let mut next = record.clone();
-    match write {
-        PhaseWrite::Ended(end) => {
-            let retried = matches!(current, Phase::Failed { .. })
-                && matches!(end, groups::PhaseEnd::Done { .. });
-            if !running && !retried {
-                return Err(GroupRefusal::NotRunning { job });
-            }
-            set_phase(
-                &mut next,
-                job,
-                match end {
-                    groups::PhaseEnd::Done { created } => Phase::Done { created: *created },
-                    groups::PhaseEnd::Failed { reason } => Phase::Failed {
-                        reason: reason.clone(),
-                        fix: None,
-                    },
-                },
-            );
-        }
-        PhaseWrite::Cleared => {
-            if !running {
-                return Err(GroupRefusal::NotRunning { job });
-            }
-            set_phase(&mut next, job, Phase::NotRun);
-        }
+    let (phase, retried) = match write {
+        PhaseWrite::Done { created } => (
+            Phase::Done { created: *created },
+            matches!(current, Phase::Failed { .. }),
+        ),
+        PhaseWrite::Failed { reason } => (
+            Phase::Failed {
+                reason: reason.clone(),
+                fix: None,
+            },
+            false,
+        ),
+        PhaseWrite::Cleared => (Phase::NotRun, false),
+    };
+    if !running && !retried {
+        return Err(GroupRefusal::NotRunning { job });
     }
+    let mut next = record.clone();
+    set_phase(&mut next, job, phase);
     Ok(next)
-}
-
-/// A write of a remote group record owed by a job's end, kept until it lands.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct OwedWrite {
-    project: String,
-    group: TaskId,
-    job: PhaseJob,
-    run: String,
-    write: PhaseWrite,
 }
 
 /// What the group jobs know of one project, as the last refresh read it.
@@ -343,10 +347,12 @@ impl ProjectFacts {
 #[derive(Default)]
 struct JobsState {
     projects: BTreeMap<String, ProjectFacts>,
-    /// Remote writes owed by job ends, not landed yet.
-    owed: Vec<OwedWrite>,
-    /// Runs whose started phase this process wrote to a remote and that have not ended.
-    starting: BTreeSet<String>,
+    /// The last error of each group's `status = done` write that failed, by project and group,
+    /// so a write failing the same way at every refresh is logged once.
+    done_failed: BTreeMap<(String, TaskId), String>,
+    /// The tests make every local phase write of a pick fail.
+    #[cfg(test)]
+    fail_phase_writes: bool,
 }
 
 /// The pick extension of group jobs; see the module documentation.
@@ -385,6 +391,15 @@ impl GroupJobs {
         let mut state = self.lock();
         let facts = state.projects.entry(project.to_string()).or_default();
         facts.refused.insert(group.clone(), line);
+    }
+
+    /// Writes group `group`'s record locally in `tx`, for a pick.
+    fn put_phase(&self, tx: &mut StateTx, group: &str, record: &GroupRecord) -> Result<()> {
+        #[cfg(test)]
+        if self.lock().fail_phase_writes {
+            return Err(anyhow!("the tests fail the phase write"));
+        }
+        GroupStore::put_in(tx, group, record)
     }
 
     fn pick(&self, tx: &mut StateTx, lane: &LaneId, slot: GroupSlot) -> ExtensionPick {
@@ -493,18 +508,17 @@ impl GroupJobs {
                     GroupJob::Update => record.update,
                     GroupJob::Design | GroupJob::Finish => None,
                 },
+                remote,
+                ends: Vec::new(),
             };
-            let written = toml::Value::try_from(&entry)
-                .context("writing a group job")
-                .and_then(|value| tx.kv(JOBS_NAMESPACE).put(&run, value))
-                .and_then(|()| {
-                    // Under a remote authority the phase is written before the start.
-                    if remote {
-                        Ok(())
-                    } else {
-                        GroupStore::put_in(tx, &candidate.group.0, &next)
-                    }
-                });
+            let written = put_entry(tx, &run, &entry).and_then(|()| {
+                // Under a remote authority the phase is written before the start.
+                if remote {
+                    Ok(())
+                } else {
+                    self.put_phase(tx, &candidate.group.0, &next)
+                }
+            });
             if let Err(error) = written {
                 return Ok(ExtensionPick::Fail(format!(
                     "writing the {} of group {}: {error:#}",
@@ -628,9 +642,8 @@ impl GroupJobs {
             (None, RunSubject::Other(_)) => return Ok(LaneAfterJob::Idle),
         };
         let kind = entry.as_ref().and_then(JobEntry::job);
-        let project = transaction_project();
-        let facts = project.as_deref().and_then(|project| self.facts(project));
-        let remote = facts.as_ref().is_some_and(|facts| facts.remote().is_some());
+        // Where the records live as the pick saw it; with no entry no phase is written.
+        let remote = entry.as_ref().is_some_and(|entry| entry.remote);
         let short = short_run(run);
         let (write, after, done) = match change {
             JobChange::Lifecycle(Lifecycle::Ended(EndState::Succeeded)) => {
@@ -638,8 +651,7 @@ impl GroupJobs {
                     Some(GroupJob::Design) => run_created(run).unwrap_or(0),
                     _ => 0,
                 };
-                let end = groups::PhaseEnd::Done { created };
-                (Some(PhaseWrite::Ended(end)), LaneAfterJob::Idle, true)
+                (Some(PhaseWrite::Done { created }), LaneAfterJob::Idle, true)
             }
             JobChange::Lifecycle(Lifecycle::Ended(EndState::Failed) | Lifecycle::Halted) => {
                 let what = match change {
@@ -656,9 +668,9 @@ impl GroupJobs {
                         false,
                     ),
                     Some(job) => (
-                        Some(PhaseWrite::Ended(groups::PhaseEnd::Failed {
+                        Some(PhaseWrite::Failed {
                             reason: reason.clone(),
-                        })),
+                        }),
                         LaneAfterJob::Halt(format!(
                             "the {} of group {group} {what}: {reason}",
                             job.word()
@@ -684,31 +696,28 @@ impl GroupJobs {
                 (Some(PhaseWrite::Cleared), LaneAfterJob::Idle, true)
             }
         };
+        let mut owed = false;
         if let (Some(write), Some(job)) = (write, kind.and_then(phase_job)) {
-            if remote {
-                if let Some(project) = &project {
-                    let mut state = self.lock();
-                    state.owed.push(OwedWrite {
-                        project: project.clone(),
-                        group: group.clone(),
-                        job,
-                        run: run.to_string(),
-                        write,
-                    });
+            match entry {
+                // Owed to the remote: kept in the entry, past the lane's job, until it lands.
+                Some(mut entry) if remote => {
+                    entry.ends.push(write);
+                    put_entry(tx, run, &entry)?;
+                    owed = true;
                 }
-            } else {
-                let record = GroupStore::read_in(tx, &group.0)?;
-                match written(&record, job, run, &write) {
-                    Ok(next) => GroupStore::put_in(tx, &group.0, &next)?,
-                    Err(refusal) => {
-                        log::info!("group jobs: run {short} of group {group}: {refusal}");
+                _ => {
+                    let record = GroupStore::read_in(tx, &group.0)?;
+                    match written(&record, job, run, &write) {
+                        Ok(next) => GroupStore::put_in(tx, &group.0, &next)?,
+                        Err(refusal) => {
+                            log::info!("group jobs: run {short} of group {group}: {refusal}");
+                        }
                     }
                 }
             }
         }
-        if done {
+        if done && !owed {
             tx.kv(JOBS_NAMESPACE).delete(run)?;
-            self.lock().starting.remove(run);
         }
         Ok(after)
     }
@@ -760,8 +769,17 @@ impl GroupJobs {
                         .await;
                     match applied {
                         Ok(Ok(next)) => {
+                            // The job may have been cleared while the write was in flight: its
+                            // entry is gone, or names an end, and its clear may have come first.
+                            let live = writer.read(|read| read_entry(read, &run));
+                            if !matches!(&live, Ok(Some(entry)) if entry.ends.is_empty()) {
+                                jobs.clear_late_start(&store, &group, kind, &run).await;
+                                return Err(format!(
+                                    "the {} of group {group} was cleared before its start",
+                                    kind.word()
+                                ));
+                            }
                             let mut state = jobs.lock();
-                            state.starting.insert(run.clone());
                             if let Some(records) = state
                                 .projects
                                 .values_mut()
@@ -809,6 +827,51 @@ impl GroupJobs {
         }
     }
 
+    /// Clears the started phase of run `run` that landed on the remote after its job was
+    /// cleared, so no `Running` phase outlives the job in this process. A write that fails is
+    /// logged; the refresh clears the phase once no claim names it.
+    async fn clear_late_start(
+        &self,
+        store: &GroupStore,
+        group: &TaskId,
+        kind: GroupJob,
+        run: &str,
+    ) {
+        let Some(job) = phase_job(kind) else {
+            return;
+        };
+        let cleared = store
+            .apply(&group.0, |record| {
+                written(record, job, run, &PhaseWrite::Cleared)
+            })
+            .await;
+        match cleared {
+            Ok(Ok(next)) => {
+                log::info!(
+                    "group jobs: the {} of group {group} by run {} landed after its job was \
+                     cleared; it is not run",
+                    kind.word(),
+                    short_run(run)
+                );
+                let mut state = self.lock();
+                for records in state
+                    .projects
+                    .values_mut()
+                    .filter_map(|facts| facts.records.as_mut())
+                    .filter(|records| records.contains_key(group))
+                {
+                    records.insert(group.clone(), next.clone());
+                }
+            }
+            Ok(Err(_)) => {}
+            Err(error) => log::error!(
+                "group jobs: clearing the {} of group {group} by run {}: {error:#}",
+                kind.word(),
+                short_run(run)
+            ),
+        }
+    }
+
     /// The refresh of `project`; see the module documentation.
     fn refresh_project(&self, project: &str, cx: &App) -> Task<bool> {
         let groups = self.host.groups(project, cx);
@@ -847,15 +910,19 @@ impl GroupJobs {
             Some(GroupBacking::Remote { .. }) => None,
             None => return Task::ready(changed),
         };
+        let lanes = self.host.lanes_writer(&project, cx);
         cx.spawn(async move |cx| {
             let mut changed = changed;
-            let records = match (local, &backing) {
-                (Some((records, cleared)), _) => {
+            let records = match (local, &backing, lanes) {
+                (Some((records, cleared)), _, _) => {
                     changed |= cleared;
                     records
                 }
-                (None, Some(GroupBacking::Remote { store, state })) => {
-                    match jobs.refresh_remote(&project, &groups, store, state).await {
+                (None, Some(GroupBacking::Remote { store, state }), Some(lanes)) => {
+                    match jobs
+                        .refresh_remote(&project, &groups, store, state, &lanes)
+                        .await
+                    {
                         Ok((records, wrote)) => {
                             changed |= wrote;
                             records
@@ -866,7 +933,7 @@ impl GroupJobs {
                         }
                     }
                 }
-                (None, _) => return changed,
+                (None, _, _) => return changed,
             };
             // A design that created nothing makes its group done: written after the design's
             // end committed (the job's end starts a pass, and so this refresh), and again by any
@@ -880,61 +947,83 @@ impl GroupJobs {
                     continue;
                 }
                 let write = cx.update(|cx| host.mark_done(&project, &decl.id, cx));
-                match write.await {
-                    Ok(()) => changed = true,
-                    Err(error) => log::error!(
-                        "group jobs: writing that group {} of {project} is done: {error:#}",
-                        decl.id
-                    ),
+                let written = write.await;
+                jobs.note_done_write(&project, &decl.id, &written);
+                if written.is_ok() {
+                    changed = true;
                 }
             }
             changed
         })
     }
 
+    /// Logs the `status = done` write of group `group` of `project` that failed, once for each
+    /// new error: a refresh that tries again and fails the same way logs nothing more.
+    fn note_done_write(&self, project: &str, group: &TaskId, written: &Result<()>) {
+        let key = (project.to_string(), group.clone());
+        let mut state = self.lock();
+        match written {
+            Ok(()) => {
+                state.done_failed.remove(&key);
+            }
+            Err(error) => {
+                let text = format!("{error:#}");
+                if state.done_failed.get(&key) != Some(&text) {
+                    log::error!(
+                        "group jobs: writing that group {group} of {project} is done: {text}"
+                    );
+                    state.done_failed.insert(key, text);
+                }
+            }
+        }
+    }
+
     /// Under a remote authority: the owed end writes, then each group's record read fresh with its
     /// task record, the fix that holds a failed phase recorded or released, and a `Running` phase
-    /// no claim or run names cleared. Answers the records and whether a write landed.
+    /// no claim, job or run names cleared. Answers the records and whether a write landed.
     async fn refresh_remote(
         &self,
         project: &str,
         groups: &[GroupDecl],
         store: &GroupStore,
         state: &Arc<dyn SharedState>,
+        lanes: &StateWriter,
     ) -> Result<(BTreeMap<TaskId, GroupRecord>, bool)> {
         let mut wrote = false;
-        let owed: Vec<OwedWrite> = self
-            .lock()
-            .owed
-            .iter()
-            .filter(|owed| owed.project == project)
-            .cloned()
+        let owed: Vec<(String, JobEntry)> = lanes
+            .read(entries)?
+            .into_iter()
+            .filter(|(_, entry)| !entry.ends.is_empty())
             .collect();
-        for write in owed {
-            let applied = store
-                .apply(&write.group.0, |record| {
-                    written(record, write.job, &write.run, &write.write)
-                })
-                .await;
-            match applied {
-                Err(error) => {
-                    log::error!(
-                        "group jobs: writing the end of run {} of group {}: {error:#}",
-                        short_run(&write.run),
-                        write.group
-                    );
-                    continue;
+        for (run, entry) in owed {
+            let group = TaskId::new(entry.group.clone());
+            let Some(job) = entry.job().and_then(phase_job) else {
+                continue;
+            };
+            let mut landed = 0;
+            for write in &entry.ends {
+                let applied = store
+                    .apply(&group.0, |record| written(record, job, &run, write))
+                    .await;
+                match applied {
+                    Err(error) => {
+                        log::error!(
+                            "group jobs: writing the end of run {} of group {group}: {error:#}",
+                            short_run(&run)
+                        );
+                        break;
+                    }
+                    Ok(Ok(_)) => wrote = true,
+                    Ok(Err(refusal)) => log::info!(
+                        "group jobs: the end of run {} of group {group}: {refusal}",
+                        short_run(&run)
+                    ),
                 }
-                Ok(Ok(_)) => wrote = true,
-                Ok(Err(refusal)) => log::info!(
-                    "group jobs: the end of run {} of group {}: {refusal}",
-                    short_run(&write.run),
-                    write.group
-                ),
+                landed += 1;
             }
-            let mut jobs = self.lock();
-            jobs.owed.retain(|owed| *owed != write);
-            jobs.starting.remove(&write.run);
+            if landed > 0 {
+                lanes.transact(|tx| drop_landed(tx, &run, &entry.ends[..landed]))?;
+            }
         }
         let ids: Vec<String> = groups.iter().map(|decl| decl.id.0.clone()).collect();
         let mut records: BTreeMap<TaskId, GroupRecord> = store
@@ -948,6 +1037,8 @@ impl GroupJobs {
             .filter_map(|id| RecordKey::Task(id.clone()).validated().ok())
             .collect();
         let claims = state.read_fresh(&keys).await?;
+        // Read after the claims: a job picked since holds its claim already.
+        let live = drop_stale_entries(lanes)?;
         for (id, record) in records.clone() {
             let claim = RecordKey::Task(id.0.clone())
                 .validated()
@@ -959,13 +1050,6 @@ impl GroupJobs {
                 .and_then(|claim| claim.note.as_ref())
                 .and_then(|note| note.held_by.clone());
             let claimed = claim.as_ref().is_some_and(|claim| claim.lane.is_some());
-            let (starting, owes) = {
-                let jobs = self.lock();
-                (
-                    jobs.starting.clone(),
-                    jobs.owed.iter().any(|owed| owed.group == id),
-                )
-            };
             for job in [PhaseJob::Design, PhaseJob::Finish] {
                 let transition: Option<Box<dyn Fn(&GroupRecord) -> Transition>> = match record
                     .phase(job)
@@ -983,7 +1067,8 @@ impl GroupJobs {
                             groups::failed_released(record, job, &item)
                         }))
                     }
-                    Phase::Running { run } if !claimed && !owes && !starting.contains(&run.0) => {
+                    // A job of this engine names its run from its pick until its end landed.
+                    Phase::Running { run } if !claimed && !live.contains(&run.0) => {
                         let run = run.0.clone();
                         Some(Box::new(move |record: &GroupRecord| {
                             written(record, job, &run, &PhaseWrite::Cleared)
@@ -1018,15 +1103,16 @@ impl GroupJobs {
         Ok((records, wrote))
     }
 
-    /// Under the local authority: each group's record, a `Running` phase that no lane job and no
-    /// active run names cleared in one transaction. Answers the records and whether one was
-    /// cleared.
+    /// Under the local authority: each group's record, a `Running` phase that no lane job, group
+    /// job and active run names cleared in one transaction. Answers the records and whether one
+    /// was cleared.
     fn refresh_local(
         &self,
         groups: &[GroupDecl],
         writer: &StateWriter,
         active: impl Fn(&str) -> bool,
     ) -> Result<(BTreeMap<TaskId, GroupRecord>, bool)> {
+        drop_stale_entries(writer)?;
         let stale = |records: &BTreeMap<TaskId, GroupRecord>, live: &BTreeSet<String>| {
             let mut stale = Vec::new();
             for (id, record) in records {
@@ -1043,12 +1129,8 @@ impl GroupJobs {
         };
         let read_all =
             |read: &StateRead| -> Result<(BTreeMap<TaskId, GroupRecord>, BTreeSet<String>)> {
-                let state = crate::store::read_state(read)?;
-                let live = state
-                    .lanes
-                    .values()
-                    .filter_map(|lane| lane.job.as_ref().map(|job| job.run_id.clone()))
-                    .collect();
+                let mut live = lane_runs(read)?;
+                live.extend(entries(read)?.into_iter().map(|(run, _)| run));
                 let mut records = BTreeMap::new();
                 for decl in groups {
                     records.insert(decl.id.clone(), groups_record(read, &decl.id.0)?);
@@ -1081,6 +1163,67 @@ impl GroupJobs {
             Ok((records, !found.is_empty()))
         })
     }
+}
+
+/// The runs of the lanes' jobs in `read`.
+fn lane_runs(read: &StateRead) -> Result<BTreeSet<String>> {
+    let state = crate::store::read_state(read)?;
+    Ok(state
+        .lanes
+        .values()
+        .filter_map(|lane| lane.job.as_ref().map(|job| job.run_id.clone()))
+        .collect())
+}
+
+/// Drops from run `run`'s entry the end writes `landed` that reached the remote, and the entry
+/// itself once it owes nothing and no lane's job names the run (a halted job stays its lane's).
+fn drop_landed(tx: &mut StateTx, run: &str, landed: &[PhaseWrite]) -> Result<()> {
+    let Some(mut entry) = read_entry(&tx.as_read(), run)? else {
+        return Ok(());
+    };
+    if !entry.ends.starts_with(landed) {
+        return Ok(());
+    }
+    entry.ends.drain(..landed.len());
+    if entry.ends.is_empty() && !lane_runs(&tx.as_read())?.contains(run) {
+        tx.kv(JOBS_NAMESPACE).delete(run)
+    } else {
+        put_entry(tx, run, &entry)
+    }
+}
+
+/// Deletes, in one transaction, each group job entry that owes nothing and that no lane's job
+/// names (a job whose settle failed); a pick writes an entry with its lane's job, and an end
+/// deletes it with the job unless it owes the remote. Answers the runs the entries left name.
+fn drop_stale_entries(writer: &StateWriter) -> Result<BTreeSet<String>> {
+    let split = |read: &StateRead| -> Result<(BTreeSet<String>, Vec<String>)> {
+        let lanes = lane_runs(read)?;
+        let mut live = BTreeSet::new();
+        let mut stale = Vec::new();
+        for (run, entry) in entries(read)? {
+            if entry.ends.is_empty() && !lanes.contains(&run) {
+                stale.push(run);
+            } else {
+                live.insert(run);
+            }
+        }
+        Ok((live, stale))
+    };
+    let (live, stale) = writer.read(split)?;
+    if stale.is_empty() {
+        return Ok(live);
+    }
+    writer.transact(|tx| {
+        let (live, stale) = split(&tx.as_read())?;
+        for run in &stale {
+            log::info!(
+                "group jobs: run {} is no lane's job and owes nothing; its entry is dropped",
+                short_run(run)
+            );
+            tx.kv(JOBS_NAMESPACE).delete(run)?;
+        }
+        Ok(live)
+    })
 }
 
 fn phase_word(job: PhaseJob) -> &'static str {
@@ -1242,6 +1385,15 @@ impl PickExtension for GroupJobs {
         }
         self.start_check(project, job, cx)
     }
+
+    /// The groups whose job ended and whose end is still owed to the remote.
+    fn kept_claims(&self, read: &StateRead, _project: &str) -> Result<BTreeSet<TaskId>> {
+        Ok(entries(read)?
+            .into_iter()
+            .filter(|(_, entry)| entry.remote && !entry.ends.is_empty())
+            .map(|(_, entry)| TaskId::new(entry.group))
+            .collect())
+    }
 }
 
 /// The start request of group job `job` of group `group` (its workflow `workflow`) on group
@@ -1337,17 +1489,29 @@ impl GroupJobsHost for AppGroupHost {
         };
         let id = group.0.clone();
         let ctx = bongos_work_model::commands::Context::new(AUTHOR, bongos_work_model::now());
+        // Set when the tree the write ran on had the file done already, which is no error.
+        let already = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = already.clone();
         let write = store.update(cx, |store, cx| {
             store.write(
                 ctx,
-                move |tree, ctx| bongos_work_model::commands::close(tree, ctx, &id),
+                move |tree, ctx| {
+                    let done = tree
+                        .task_by_id(&id)
+                        .and_then(|task| task.file.as_ref())
+                        .is_some_and(|file| file.status == bongos_work_model::Status::Done);
+                    if done {
+                        seen.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    bongos_work_model::commands::close(tree, ctx, &id)
+                },
                 cx,
             )
         });
         cx.background_spawn(async move {
             match write.await {
                 Ok(_) => Ok(()),
-                Err(error) if error.to_string().contains("already done") => Ok(()),
+                Err(_) if already.load(std::sync::atomic::Ordering::SeqCst) => Ok(()),
                 Err(error) => Err(anyhow!("{error}")),
             }
         })

@@ -15,7 +15,7 @@
 //! from elsewhere does so in [`PickExtension::refresh`], which each pass starts and never awaits.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -149,6 +149,28 @@ pub trait PickExtension {
     ) -> Option<Task<Result<(), String>>> {
         None
     }
+
+    /// The tasks of project `project` whose remote claim this engine keeps though no lane holds
+    /// them any more, read from `read`: an extension job that ended and whose end the extension
+    /// still owes the remote. While a task is here no pass releases its claim, so no other
+    /// engine takes its work up before the end lands. Synchronous and never touches the network;
+    /// an error keeps every claim of this engine.
+    fn kept_claims(&self, _read: &StateRead, _project: &str) -> Result<BTreeSet<TaskId>> {
+        Ok(BTreeSet::new())
+    }
+}
+
+/// Every extension's [`PickExtension::kept_claims`] of project `project` in `read`.
+pub(crate) fn extension_kept_claims(
+    extensions: &[Arc<dyn PickExtension>],
+    read: &StateRead,
+    project: &str,
+) -> Result<BTreeSet<TaskId>> {
+    let mut kept = BTreeSet::new();
+    for extension in extensions {
+        kept.extend(extension.kept_claims(read, project)?);
+    }
+    Ok(kept)
 }
 
 /// What an extension holds from the lanes ([`PickExtension::holds`]).

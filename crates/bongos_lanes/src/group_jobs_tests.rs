@@ -13,7 +13,9 @@ use bongos_lanes_model::{
     AssignedWork, Assignment, GroupChild, LaneId, LaneState, OwnerState, PickGraph, PickTask,
     RankKey, RunSubject, TaskId, TaskState, WaitReason,
 };
-use bongos_project_repo::{StateTx, StateWriter};
+use bongos_project_repo::{
+    Fresh, LedgerAppend, RecordWrite, SharedState, StateError, StateTx, StateWriter, Swapped,
+};
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use bongos_work_engine::group_store::{GroupStore, group_record_key, parse_record, record_body};
 use bongos_work_model::GroupBranch;
@@ -712,4 +714,188 @@ async fn a_remote_running_phase_with_no_claim_is_cleared_by_refresh(cx: &mut Tes
     let run = harness.run_of(GROUP);
     assert_ne!(run, "0190gone");
     assert_eq!(remote_record(&shared).design, running(&run));
+}
+
+// A phase write that fails fails the pick's transaction: the job's entry written before it is
+// rolled back with it, and no run is asked for.
+#[gpui::test]
+async fn a_failed_phase_write_fails_the_pick_and_rolls_back_its_entry(cx: &mut TestAppContext) {
+    let groups = Arc::new(TestGroups::default());
+    groups.set_groups(PROJECT, vec![decl(Vec::new())]);
+    let harness = local(&groups, PROJECT, group_graph(&[]), 1);
+    let jobs = register(&groups, cx);
+    jobs.lock().fail_phase_writes = true;
+
+    let _started = start(&harness, start_request(), cx).await;
+
+    assert!(harness.engine.jobs.borrow().is_empty());
+    assert_eq!(job_entries(&harness), 0, "the entry is rolled back");
+    assert_eq!(record(&harness), GroupRecord::default());
+    assert!(harness.lane("build", 1).job.is_none());
+}
+
+/// The group's task record on `remote`, `None` when no lane holds it.
+fn claim_lane(remote: &FakeRemote) -> Option<LaneId> {
+    remote
+        .body(&RecordKey::Task(GROUP.to_string()))
+        .and_then(|body| toml::from_str::<TaskClaim>(&body).ok())
+        .and_then(|claim| claim.lane)
+}
+
+// Under a remote authority a design's end is owed to the remote: the refresh its end starts
+// writes it, then the entry is dropped and the group's claim released.
+#[gpui::test]
+async fn a_remote_design_end_lands_on_the_remote_and_then_the_claim_goes(cx: &mut TestAppContext) {
+    let groups = Arc::new(TestGroups::default());
+    let shared = Arc::new(FakeRemote::default());
+    groups.set_groups(PROJECT, vec![decl(Vec::new())]);
+    let harness = remote(&groups, &shared, PROJECT, group_graph(&[]), "laptop");
+    register(&groups, cx);
+
+    let _started = start(&harness, start_request(), cx).await;
+    let run = harness.run_of(GROUP);
+    assert_eq!(remote_record(&shared).design, running(&run));
+    assert!(claim_lane(&shared).is_some());
+
+    harness.engine.created.borrow_mut().insert(run, 2);
+    harness.set_run(GROUP, RunStatus::Succeeded, cx);
+
+    assert_eq!(remote_record(&shared).design, Phase::Done { created: 2 });
+    assert_eq!(
+        record(&harness),
+        GroupRecord::default(),
+        "nothing written locally"
+    );
+    assert_eq!(job_entries(&harness), 0);
+    assert_eq!(claim_lane(&shared), None);
+    assert_eq!(started_workflows(&harness), ["design"]);
+}
+
+// A failed remote finish lands as `Failed` with no fix, and the lane halts.
+#[gpui::test]
+async fn a_remote_finish_failure_lands_as_failed_with_no_fix(cx: &mut TestAppContext) {
+    let groups = Arc::new(TestGroups::default());
+    let shared = Arc::new(FakeRemote::default());
+    groups.set_groups(PROJECT, vec![due_finish()]);
+    let harness = remote(
+        &groups,
+        &shared,
+        PROJECT,
+        group_graph(&[("c1", true)]),
+        "laptop",
+    );
+    register(&groups, cx);
+
+    let _started = start(&harness, start_request(), cx).await;
+    let run = harness.run_of(GROUP);
+    harness.set_run(GROUP, RunStatus::Failed, cx);
+
+    let Phase::Failed { reason, fix } = remote_record(&shared).finish else {
+        panic!(
+            "expected a failed finish, got {:?}",
+            remote_record(&shared).finish
+        );
+    };
+    assert!(
+        reason.contains(&bongos_lanes_model::short_run(&run)),
+        "{reason}"
+    );
+    assert_eq!(fix, None);
+    assert_eq!(harness.lane("build", 1).state, LaneState::Halted);
+    assert_eq!(started_workflows(&harness), ["finish"]);
+}
+
+/// A shared state whose swaps fail while `down` is set, as a remote that cannot be reached.
+struct Flaky {
+    inner: Arc<FakeRemote>,
+    down: AtomicBool,
+}
+
+impl SharedState for Flaky {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
+        self.inner.read_fresh(keys)
+    }
+
+    fn swap(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
+        if self.down.load(Ordering::SeqCst) {
+            return Task::ready(Err(StateError::RemoteUnreachable(
+                "the remote did not answer".to_string(),
+            )));
+        }
+        self.inner.swap(writes)
+    }
+
+    fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>> {
+        self.inner.append(append)
+    }
+}
+
+// While a remote design's end is owed (its write did not land yet), the engine keeps the
+// group's claim, so another engine's refresh, with its own group jobs, does not take the
+// `Running` phase for one no claim names and clear it; once the write lands the claim goes.
+#[gpui::test]
+async fn an_owed_remote_end_keeps_the_claim_so_no_other_engine_clears_the_phase(
+    cx: &mut TestAppContext,
+) {
+    let shared = Arc::new(FakeRemote::default());
+    let laptop_groups = Arc::new(TestGroups::default());
+    let desk_groups = Arc::new(TestGroups::default());
+    laptop_groups.set_groups("project-1", vec![decl(Vec::new())]);
+    desk_groups.set_groups("project-2", vec![decl(Vec::new())]);
+    let laptop = remote(
+        &laptop_groups,
+        &shared,
+        "project-1",
+        group_graph(&[]),
+        "laptop",
+    );
+    // The laptop writes its group records through a remote that can go down.
+    let flaky = Arc::new(Flaky {
+        inner: shared.clone(),
+        down: AtomicBool::new(false),
+    });
+    laptop_groups.backings.lock().unwrap().insert(
+        "project-1".to_string(),
+        GroupBacking::Remote {
+            store: Arc::new(GroupStore::remote(
+                flaky.clone(),
+                policy(),
+                Arc::new(InstantWaiter::default()),
+            )),
+            state: shared.clone(),
+        },
+    );
+    let desk = remote(&desk_groups, &shared, "project-2", group_graph(&[]), "desk");
+    register(&laptop_groups, cx);
+    register(&desk_groups, cx);
+
+    let laptop_started = start(&laptop, start_request(), cx).await;
+    let run = laptop.run_of(GROUP);
+    assert_eq!(remote_record(&shared).design, running(&run));
+
+    flaky.down.store(true, Ordering::SeqCst);
+    laptop.engine.created.borrow_mut().insert(run.clone(), 2);
+    laptop.set_run(GROUP, RunStatus::Succeeded, cx);
+    pick_now(&laptop_started, cx);
+
+    // The end is kept in the lanes' store and the claim is kept with it.
+    assert!(laptop.lane("build", 1).job.is_none());
+    assert_eq!(job_entries(&laptop), 1);
+    assert_eq!(remote_record(&shared).design, running(&run));
+    assert_eq!(claim_lane(&shared), Some(LaneId::new("build", 1)));
+
+    let desk_started = start(&desk, start_request(), cx).await;
+    pick_now(&desk_started, cx);
+    assert_eq!(remote_record(&shared).design, running(&run), "not cleared");
+    assert!(desk.engine.jobs.borrow().is_empty());
+
+    flaky.down.store(false, Ordering::SeqCst);
+    pick_now(&laptop_started, cx);
+
+    assert_eq!(remote_record(&shared).design, Phase::Done { created: 2 });
+    assert_eq!(job_entries(&laptop), 0);
+    assert_eq!(claim_lane(&shared), None);
+    pick_now(&desk_started, cx);
+    assert!(desk.engine.jobs.borrow().is_empty(), "the design ran once");
+    assert_eq!(started_workflows(&laptop), ["design"]);
 }
