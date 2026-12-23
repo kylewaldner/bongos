@@ -743,6 +743,9 @@ pub struct Route {
     pub default: bool,
     pub to: Option<Target>,
     pub fan_out: Option<FanOut>,
+    /// Runs each target of a `to` list as a spread of one node, instead of a branch. Only a
+    /// list `to` takes it.
+    pub spread: bool,
     pub max_passes: Option<u32>,
     pub on_bound: Option<String>,
 }
@@ -1001,6 +1004,8 @@ struct RawRoute {
     default: bool,
     to: Option<Target>,
     fan_out: Option<FanOut>,
+    #[serde(default)]
+    spread: bool,
     max_passes: Option<u32>,
     on_bound: Option<String>,
 }
@@ -1363,6 +1368,7 @@ fn convert_node(
                 default: route.default,
                 to: route.to,
                 fan_out: route.fan_out,
+                spread: route.spread,
                 max_passes: route.max_passes,
                 on_bound: route.on_bound,
             }
