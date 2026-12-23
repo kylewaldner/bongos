@@ -754,6 +754,43 @@ async fn an_unreachable_export_keeps_local_and_a_new_statement_runs(cx: &mut Tes
     assert_eq!(world.local.authority().system, GITHUB);
 }
 
+// The process dies between two writes of the handoff (after the export, before the landing): the
+// statement is used and local is still in force, and a new statement with a run resumes the
+// handoff at the same number and leaves the remote state consistent.
+#[gpui::test]
+async fn a_crash_between_two_writes_is_resumed_by_a_new_statement_and_run(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    let mut config = world.config(cx);
+    config.faults.crash_after_export = true;
+
+    let crashed = world
+        .run_with(config, LOCAL, 1, &sign(&world.keys.person, &kept.statement))
+        .await;
+
+    assert!(crashed.is_err(), "{crashed:?}");
+    assert_eq!(world.slots.outstanding(PROJECT, 1), None);
+    let authority = world.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (LOCAL, 0));
+
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    assert_eq!(kept.statement.handoff, Some(1));
+    let answer = world
+        .run(LOCAL, 1, &sign(&world.keys.person, &kept.statement), cx)
+        .await
+        .unwrap();
+
+    assert_eq!(answer["handoff"], 1);
+    let landed = answer["landed"].as_str().unwrap();
+    assert_eq!(world.remote.main().as_deref(), Some(landed));
+    assert_eq!(world.remote.record(&RecordKey::Meta).unwrap().handoff, 1);
+    let authority = world.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (GITHUB, 1));
+    assert_eq!(world.remote.lock_holder(), None);
+    assert_eq!(world.slots.outstanding_count(), 0);
+}
+
 // Two connections run their own lines at once: the handoff lands once, the other is refused,
 // and neither nonce can be used again.
 #[gpui::test]

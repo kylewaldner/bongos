@@ -280,9 +280,17 @@ pub fn serve(
         Some(verb) => Err(anyhow!("unknown authority-handoff verb `{verb}`")),
         None => Err(anyhow!("the authority-handoff command names no verb")),
     };
+    // A run takes the connection's statement whatever it answers, so a refusal before the run
+    // proper still uses the nonce.
+    let is_run = payload["verb"].as_str() == Some("run");
     let verb = match verb {
         Ok(verb) => verb,
-        Err(error) => return Task::ready(Err(error)),
+        Err(error) => {
+            if is_run {
+                slots(cx).take(&repo.location().id, connection);
+            }
+            return Task::ready(Err(error));
+        }
     };
     let system = match repo.opened_authority() {
         Some(opened) => Ok(opened.record().clone()),
@@ -290,7 +298,12 @@ pub fn serve(
     };
     let record = match system {
         Ok(record) => record,
-        Err(error) => return Task::ready(Err(anyhow!("Hand over authority: {error:#}"))),
+        Err(error) => {
+            if is_run {
+                slots(cx).take(&repo.location().id, connection);
+            }
+            return Task::ready(Err(anyhow!("Hand over authority: {error:#}")));
+        }
     };
     let remote = record
         .remote
