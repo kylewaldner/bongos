@@ -60,7 +60,7 @@ use crate::landing::{ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns, se
 use crate::lifecycle::{
     ClearOutcome, ClearedRun, GateField, GitWorktrees, HaltWorktrees, Lifecycle, Refusal,
     RefusalKind, RunId, RunStatus, RunTree, StartChecks, StartContext, StartRequest, StartSubject,
-    WorkflowEvent, find_cleared,
+    WorkflowEvent, find_cleared, group_run_of,
 };
 use crate::mcp::{self, McpCache};
 use crate::outcomes::{self, Delivered, Reported, RunOutcome};
@@ -3058,14 +3058,23 @@ pub(crate) const COMPLETION_HOOKS_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(10 * 60);
 
 impl WorkflowEngine {
+    /// Whether `run` has what settling it needs, as a test of which records qualify.
+    #[cfg(test)]
+    pub(crate) fn can_settle(&self, run: &str, cx: &App) -> bool {
+        self.settle_context(run, cx).is_some()
+    }
+
     fn settle_context(&self, run: &str, cx: &App) -> Option<SettleContext> {
         let (workflow, task_id, todo, definition, state, checkout, worktree, attempt_dir) = {
             let lifecycle = self.lifecycle();
             let record = lifecycle.record(run)?;
+            // Only a group run may have no todo; any other run without one is not settled.
+            if record.todo.is_none() && group_run_of(record).is_none() {
+                return None;
+            }
             (
                 record.workflow.clone(),
                 record.task_id.clone(),
-                // A group run has no todo.
                 record.todo.clone(),
                 lifecycle.runtime().definition(run)?.clone(),
                 lifecycle.state(run)?,

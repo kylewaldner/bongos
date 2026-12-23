@@ -5087,6 +5087,13 @@ impl<R: Runner> Lifecycle<R> {
         Ok(state)
     }
 
+    /// Drops the todo of `run`'s record, as a test of a record that names none.
+    #[cfg(test)]
+    pub(crate) fn clear_todo_for_test(&mut self, run: &str) {
+        let index = self.index(run).unwrap();
+        self.runs[index].record.todo = None;
+    }
+
     fn index(&self, run: &str) -> Result<usize, Refusal> {
         self.runs
             .iter()
@@ -5194,7 +5201,7 @@ pub(crate) fn group_run_tree(request: &StartRequest, tree: &WorkTree) -> Option<
 
 /// The repository checkout and group branch of a group run's record ([`Lifecycle::start_group`]):
 /// a task run with no todo, on a repository tree with no branch to merge into.
-fn group_run_of(record: &RunToml) -> Option<(PathBuf, String)> {
+pub(crate) fn group_run_of(record: &RunToml) -> Option<(PathBuf, String)> {
     match (&record.subject, &record.tree, &record.todo) {
         (
             RunSubject::Task { .. },

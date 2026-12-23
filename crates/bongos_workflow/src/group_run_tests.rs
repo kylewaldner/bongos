@@ -423,3 +423,24 @@ fn a_group_run_ends_succeeded_with_no_run_end_gate_under_unattended_approvals(
 ) {
     group_run_ends_with_no_run_end_gate(true, cx);
 }
+
+#[gpui::test]
+fn only_a_group_run_may_settle_with_no_todo(cx: &mut TestAppContext) {
+    let mut world = World::new();
+    add_branch_group(&mut world);
+    let linked = linked(&world, auto_runner(), cx);
+    let repo = world.root.join("task-worktree");
+    let group_run = linked.start(on_base(BRANCH_GROUP, "give", &repo, GROUP_BRANCH), cx);
+    let todo_run = linked.start(StartRequest::new(LEAF), cx);
+
+    let settles = |run: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| linked.engine.can_settle(run, cx))
+    };
+    assert!(settles(&group_run, cx), "a group run has no todo and settles");
+    assert!(settles(&todo_run, cx), "a todo run settles");
+
+    // A record that is no group run's but names no todo is not settled, as before.
+    linked.engine.lifecycle().clear_todo_for_test(&todo_run);
+    assert!(!settles(&todo_run, cx), "a non-group run with no todo");
+    assert!(settles(&group_run, cx));
+}
