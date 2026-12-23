@@ -15,8 +15,8 @@ use gpui::{
 use picker::{Picker, PickerDelegate as _};
 use project::Project;
 use settings::{Settings as _, SettingsStore};
-use workspace::dock::{DockPosition, test::TestPanel};
-use workspace::{AppState, MultiWorkspace, Workspace};
+use workspace::item::test::TestItem;
+use workspace::{AppState, MultiWorkspace, SplitDirection, Workspace};
 use zed_actions::{command_palette::Toggle, minibuffer};
 
 actions!(palette_tests, [Zebrafy]);
@@ -178,14 +178,19 @@ async fn palette_typing_three_letters_and_ret_runs_the_command_and_returns_focus
 }
 
 #[gpui::test]
-async fn palette_cancel_refocuses_a_dock_origin(cx: &mut TestAppContext) {
+async fn palette_cancel_refocuses_a_terminal_origin(cx: &mut TestAppContext) {
     let (workspace, mut cx, ran) = window(cx, &["command_palette"]).await;
     let cx = &mut cx;
     add_editor(&workspace, cx);
+    // An item in a split pane stands in for the terminal.
     let panel = workspace.update_in(cx, |workspace, window, cx| {
-        let panel = cx.new(|cx| TestPanel::new(DockPosition::Bottom, 100, cx));
-        workspace.add_panel(panel.clone(), window, cx);
-        workspace.toggle_panel_focus::<TestPanel>(window, cx);
+        let pane = workspace.active_pane().clone();
+        let new_pane = workspace.split_pane(pane, SplitDirection::Right, window, cx);
+        let panel = cx.new(TestItem::new);
+        new_pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(panel.clone()), true, true, None, window, cx)
+        });
+        window.focus(&panel.focus_handle(cx), cx);
         panel
     });
     cx.run_until_parked();
@@ -199,7 +204,7 @@ async fn palette_cancel_refocuses_a_dock_origin(cx: &mut TestAppContext) {
     cx.dispatch_action(minibuffer::Cancel);
     cx.run_until_parked();
     assert!(!palette_open(&workspace, cx));
-    assert!(focused(&terminal, cx), "focus is back in the dock panel");
+    assert!(focused(&terminal, cx), "focus is back in the terminal");
     assert_eq!(*ran.borrow(), 0);
 }
 

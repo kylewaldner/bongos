@@ -19,7 +19,6 @@ use theme::ActiveTheme as _;
 use workspace::{
     AppState, DialogSize, ItemHandle, ModalPreview, ModalView, MultiWorkspace, Pane,
     SplitDirection, Workspace, WorkspaceHandle as _,
-    dock::{DockPosition, test::TestPanel},
     item::test::TestItem,
     pane,
 };
@@ -231,7 +230,7 @@ async fn an_inactive_item_previews_in_its_pane_and_confirm_or_cancel_clear_the_s
 }
 
 #[gpui::test]
-async fn an_item_in_a_closed_dock_previews_in_the_active_center_pane_and_the_dock_stays_closed(
+async fn an_item_in_a_pane_outside_the_center_previews_in_the_active_center_pane(
     cx: &mut TestAppContext,
 ) {
     let (workspace, mut cx) = setup(cx, &[("one.txt", lines("one", 40))]).await;
@@ -255,19 +254,9 @@ async fn an_item_in_a_closed_dock_previews_in_the_active_center_pane_and_the_doc
         dock_pane.update(cx, |pane, cx| {
             pane.add_item(Box::new(docked.clone()), false, false, None, window, cx);
         });
-        let panel = cx.new(|cx| {
-            let mut panel = TestPanel::new(DockPosition::Bottom, 100, cx);
-            panel.pane = Some(dock_pane.clone());
-            panel
-        });
-        workspace.add_panel(panel, window, cx);
         dock_pane
     });
     cx.run_until_parked();
-    let dock_is_open = |cx: &mut VisualTestContext| {
-        cx.read(|cx| workspace.read(cx).bottom_dock().read(cx).is_open())
-    };
-    assert!(!dock_is_open(cx));
     picker_takes_focus(&workspace, cx);
     let before = snapshot(&workspace, cx);
     let session = new_session(&workspace, cx);
@@ -283,12 +272,10 @@ async fn an_item_in_a_closed_dock_previews_in_the_active_center_pane_and_the_doc
     cx.run_until_parked();
     assert_eq!(slot_id(&center, cx), Some(docked.entity_id()));
     assert_eq!(slot_id(&dock_pane, cx), None);
-    assert!(!dock_is_open(cx), "no dock opens");
 
     send(&session, Preview::Cancelled, cx);
     cx.run_until_parked();
     assert_eq!(snapshot(&workspace, cx), before);
-    assert!(!dock_is_open(cx));
 }
 
 #[gpui::test]

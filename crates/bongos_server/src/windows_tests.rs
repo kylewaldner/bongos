@@ -15,8 +15,6 @@ use gpui::{
 };
 use language::Buffer;
 use util::path;
-use workspace::dock::DockPosition;
-use workspace::dock::test::TestPanel;
 use workspace::{MultiWorkspace, OpenResult, Workspace};
 use zed_actions::minibuffer;
 
@@ -24,20 +22,6 @@ use crate::session::editor_buffer;
 use crate::session_tests::{init_harness, open_editor, open_window, session, set_server_enabled};
 use crate::survival_tests::{window_count, wire};
 use crate::windows::{Close, CloseOthers, List, New, Other, rows};
-
-/// Gives every new workspace a panel in its left dock, as the app gives every window its panels.
-fn add_left_panels(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        cx.observe_new(|workspace: &mut Workspace, window, cx| {
-            let Some(window) = window else {
-                return;
-            };
-            let panel = cx.new(|cx| TestPanel::new(DockPosition::Left, 100, cx));
-            workspace.add_panel(panel, window, cx);
-        })
-        .detach();
-    });
-}
 
 fn windows(cx: &mut TestAppContext) -> Vec<WindowHandle<MultiWorkspace>> {
     cx.update(|cx| {
@@ -87,21 +71,6 @@ fn active_editor(
         .unwrap()
 }
 
-fn left_dock(
-    window: WindowHandle<MultiWorkspace>,
-    cx: &mut TestAppContext,
-) -> (bool, Option<String>) {
-    let workspace = active_workspace(window, cx);
-    workspace.read_with(cx, |workspace, cx| {
-        let dock = workspace.left_dock().read(cx);
-        (
-            dock.is_open(),
-            dock.active_panel()
-                .map(|panel| panel.persistent_name().to_string()),
-        )
-    })
-}
-
 fn edit(
     window: WindowHandle<MultiWorkspace>,
     editor: &Entity<Editor>,
@@ -126,17 +95,11 @@ async fn window_with_editor(
 }
 
 #[gpui::test]
-async fn test_new_shows_the_same_item_and_docks_and_edits_appear_in_both(cx: &mut TestAppContext) {
+async fn test_new_shows_the_same_item_and_edits_appear_in_both(cx: &mut TestAppContext) {
     let (app_state, _harness) = init_harness(cx).await;
     set_server_enabled(true, cx);
-    add_left_panels(cx);
     let (window, editor, buffer) = window_with_editor(&app_state, cx).await;
     let source = window.window;
-    window
-        .workspace
-        .update_in_window(source, cx, |workspace, window, cx| {
-            workspace.toggle_dock(DockPosition::Left, window, cx);
-        });
     window
         .window
         .update(cx, |_, window, cx| {
@@ -144,14 +107,12 @@ async fn test_new_shows_the_same_item_and_docks_and_edits_appear_in_both(cx: &mu
         })
         .unwrap();
     cx.run_until_parked();
-    assert_eq!(left_dock(source, cx), (true, Some("TestPanel".to_string())));
 
     let opened = new_window(source, cx);
 
     let (copy, shown) = active_editor(opened, cx).expect("the new window shows an editor");
     assert_eq!(shown, buffer, "the same buffer");
     assert_ne!(copy, editor, "an editor of its own");
-    assert_eq!(left_dock(opened, cx), (true, Some("TestPanel".to_string())));
     let project = |window, cx: &mut TestAppContext| {
         active_workspace(window, cx).read_with(cx, |workspace, _| workspace.project().clone())
     };
