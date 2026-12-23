@@ -924,6 +924,8 @@ pub fn exhausted_action(decl: &QueueDecl, rule: Option<&RepairRule>) -> Exhauste
 
 /// The field a fix queue must de-duplicate on for self-healing to file stops in it.
 const SIGNATURE_FIELD: &str = "signature";
+/// The field of an item that [`Queues::note_shared`] writes a note in.
+pub const NOTE_FIELD: &str = "note";
 
 /// The fields of the repair of `exhausted`: its own fields, naming the stopped work, with its
 /// `reason` naming the exhausted item too, and its `dedupe` field (the fix queue's) a value of its
@@ -1185,6 +1187,63 @@ fn count_failure(
     } else {
         item.state = ItemState::Open;
     }
+}
+
+/// Why [`Queues::reopen_counted`] refused an item: it is not done. Nothing was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotDone {
+    pub queue: String,
+    pub seq: u64,
+    pub state: ItemState,
+}
+
+impl fmt::Display for NotDone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "item {} of {} is {}; only a done item is reopened with an attempt counted",
+            self.seq,
+            self.queue,
+            state_name(self.state)
+        )
+    }
+}
+
+impl std::error::Error for NotDone {}
+
+/// Opens `item`, which must be done, again with one more attempt and a failure recorded (`why`,
+/// by `by`, at `now`), as a failed run's settle counts one ([`count_failure`]); exhausted instead
+/// once its attempts reach `max_attempts`. An item that is not done is refused with [`NotDone`]
+/// and left as it is.
+pub(crate) fn reopen_counted_in(
+    item: &mut Item,
+    why: &str,
+    by: &str,
+    limits: QueueLimits,
+    max_attempts: u32,
+    now: String,
+) -> Result<()> {
+    if item.state != ItemState::Done {
+        return Err(anyhow::Error::new(NotDone {
+            queue: item.queue.clone(),
+            seq: item.seq,
+            state: item.state,
+        }));
+    }
+    count_failure(
+        item,
+        by,
+        why.to_string(),
+        limits,
+        max_attempts,
+        by.to_string(),
+        now,
+    );
+    if item.state == ItemState::Open {
+        item.ended = None;
+    }
+    item.refused = None;
+    Ok(())
 }
 
 /// What a push came to: the item written, and whether the push was folded into a live item of a
@@ -1558,13 +1617,15 @@ impl RemoteQueues {
 /// The queues of one project this process is the writer of.
 pub struct Queues {
     parts: QueuesParts,
-    remote: Option<Arc<RemoteQueueStore>>,
+    pub(crate) remote: Option<Arc<RemoteQueueStore>>,
     /// The setting `queues.links`: while off, a push or link with links is refused.
     links_on: bool,
     /// The pick graph task links resolve against; with none only items can be linked.
     tasks: Option<TasksSource>,
     /// The stops an item folded into by a dedupe push keeps.
     stops_kept: usize,
+    /// The attempts at an item of a queue that sets no `max_attempts`, and the failures kept.
+    limits: QueueLimits,
 }
 
 impl Queues {
@@ -1575,7 +1636,24 @@ impl Queues {
             links_on: false,
             tasks: None,
             stops_kept: bongos_pools_model::STOPS_KEPT,
+            limits: QueueLimits::default(),
         }
+    }
+
+    /// Queues whose attempts and failures kept follow `limits` ([`QueueLimits::default`] by
+    /// default) where a queue sets no `max_attempts`.
+    pub fn with_limits(mut self, limits: QueueLimits) -> Queues {
+        self.limits = limits;
+        self
+    }
+
+    /// The attempts at an item of `queue`: its `max_attempts`, else the limits'.
+    fn max_attempts_of(&self, queue: &str) -> u32 {
+        self.parts
+            .book
+            .queue(&self.parts.project, queue)
+            .and_then(|decl| decl.max_attempts)
+            .unwrap_or(self.limits.max_attempts)
     }
 
     /// Queues whose dedupe pushes keep the newest `kept` stops on the item folded into
@@ -1968,6 +2046,86 @@ impl Queues {
         Ok(closed)
     }
 
+    /// Closes item `seq` of `queue` when it is `Done` (its fix job succeeded), by `by` with
+    /// `reason`: the flaky test registry's closer, once the test passed its repeat runs. Any other
+    /// state is refused and nothing is written. Locally one transaction; under a remote authority
+    /// one swap of the queue's record, checked against that record as read, then this store's
+    /// copy when it has one.
+    pub async fn close_done_shared(
+        &self,
+        queue: &str,
+        seq: u64,
+        by: &str,
+        reason: &str,
+    ) -> Result<Item> {
+        let at = (self.parts.now)();
+        let Some(remote) = &self.remote else {
+            let item = self.change_item(queue, seq, |item| close_done_in(item, by, &at, reason))?;
+            log::info!("queues: {by} closed done item {seq} of {queue}: {reason}");
+            return Ok(item);
+        };
+        let closed = remote
+            .change_items(queue, "closing a done item of", |items| {
+                let item = items
+                    .iter_mut()
+                    .find(|item| item.seq == seq)
+                    .with_context(|| format!("queue {queue} has no item {seq}"))?;
+                close_done_in(item, by, &at, reason)?;
+                Ok(Some(item.clone()))
+            })
+            .await?
+            .context("a close always writes")?;
+        let has_copy = self.items(queue).is_ok_and(|items| {
+            items
+                .iter()
+                .any(|item| item.seq == seq && item.state == ItemState::Done)
+        });
+        if has_copy
+            && let Err(error) =
+                self.change_item(queue, seq, |item| close_done_in(item, by, &at, reason))
+        {
+            log::warn!("queues: closing this store's copy of item {seq} of {queue}: {error:#}");
+        }
+        log::info!(
+            "queues: {by} closed done item {seq} of {queue} of {} on the remote: {reason}",
+            self.parts.project
+        );
+        Ok(closed)
+    }
+
+    /// Puts `text` in the `note` field of item `seq` of `queue`, whatever its state, replacing an
+    /// earlier note. Locally one transaction; under a remote authority one swap of the queue's
+    /// record, checked against that record as read, then this store's copy when it has one. A
+    /// missing item is refused and nothing is written.
+    pub async fn note_shared(&self, queue: &str, seq: u64, text: &str) -> Result<Item> {
+        let write = |item: &mut Item| {
+            item.fields.insert(NOTE_FIELD.to_string(), text.to_string());
+            Ok(())
+        };
+        let Some(remote) = &self.remote else {
+            return self.change_item(queue, seq, write);
+        };
+        let noted = remote
+            .change_items(queue, "noting an item of", |items| {
+                let item = items
+                    .iter_mut()
+                    .find(|item| item.seq == seq)
+                    .with_context(|| format!("queue {queue} has no item {seq}"))?;
+                write(item)?;
+                Ok(Some(item.clone()))
+            })
+            .await?
+            .context("a note always writes")?;
+        if self
+            .items(queue)
+            .is_ok_and(|items| items.iter().any(|item| item.seq == seq))
+            && let Err(error) = self.change_item(queue, seq, write)
+        {
+            log::warn!("queues: noting this store's copy of item {seq} of {queue}: {error:#}");
+        }
+        Ok(noted)
+    }
+
     /// Ends the heal claim a heal on `engine` made under run id `run` on item `seq` of `queue`,
     /// in one write: with `healed` the item is done, otherwise it is open again (no attempt
     /// counted) so the fix workflow takes it. The item as written; `None` when the item no longer
@@ -2004,6 +2162,64 @@ impl Queues {
             put_item(tx, &item)?;
             Ok(Some(item))
         })
+    }
+
+    /// Opens item `seq` of `queue`, which is done, again with one more attempt and a failure
+    /// recorded (`why`, by `by`), or exhausts it once its attempts reach the queue's
+    /// `max_attempts`, the exhaustion notice then owed. Locally this is one transaction; under a
+    /// remote authority one swap of the queue's record ([`RemoteQueueStore::reopen_counted`]),
+    /// decided again on a new read after a lost swap, after which this store owes the notice of
+    /// an exhausted item and keeps a copy of it, so the notice can be delivered. An item that is not done is
+    /// refused with [`NotDone`], a missing one with its number, and nothing is written.
+    pub async fn reopen_counted(&self, queue: &str, seq: u64, why: &str, by: &str) -> Result<Item> {
+        let now = (self.parts.now)();
+        let max_attempts = self.max_attempts_of(queue);
+        let limits = self.limits;
+        if let Some(remote) = &self.remote {
+            let item = remote
+                .reopen_counted(queue, seq, why, by, limits, max_attempts, &now)
+                .await?;
+            if item.state == ItemState::Exhausted
+                && let Err(error) = self.parts.writer.transact(|tx| {
+                    put_item(tx, &item)?;
+                    let holds = held_task_names(&item, self.task_graph().as_deref());
+                    exhaust_in(tx, &item, &holds, None, true, &now)?;
+                    Ok(())
+                })
+            {
+                log::warn!(
+                    "queues: the exhaustion notice of item {seq} of {queue} was not written: {error:#}"
+                );
+            }
+            log::info!(
+                "queues: {by} reopened item {seq} of {queue} of {} on the remote with attempt {}: {why}",
+                self.parts.project,
+                item.attempts
+            );
+            return Ok(item);
+        }
+        let graph = self.task_graph();
+        let item = self.parts.writer.transact(|tx| {
+            let key = bongos_pools_model::item_key(queue, seq);
+            let value = tx
+                .kv(QUEUES_NAMESPACE)
+                .get(&key)?
+                .with_context(|| format!("queue {queue} has no item {seq}"))?;
+            let mut item = parse_item(&key, value)
+                .with_context(|| format!("item {seq} of {queue} cannot be read"))?;
+            reopen_counted_in(&mut item, why, by, limits, max_attempts, now.clone())?;
+            if item.state == ItemState::Exhausted {
+                let holds = held_task_names(&item, graph.as_deref());
+                exhaust_in(tx, &item, &holds, None, false, &now)?;
+            }
+            put_item(tx, &item)?;
+            Ok(item)
+        })?;
+        log::info!(
+            "queues: {by} reopened item {seq} of {queue} with attempt {}: {why}",
+            item.attempts
+        );
+        Ok(item)
     }
 
     /// The items of `queue` a heal on `engine` claims now, oldest first (under a remote
@@ -2299,6 +2515,26 @@ fn close_in(item: &mut Item, by: &str, at: &str, reason: &str) -> Result<()> {
             state_name(state)
         ),
     }
+}
+
+/// Closes `item` when it is `Done`, by `by` at `at` with `reason`; any other state is refused.
+fn close_done_in(item: &mut Item, by: &str, at: &str, reason: &str) -> Result<()> {
+    if item.state != ItemState::Done {
+        anyhow::bail!(
+            "item {} of {} is {}; only a done item is closed after its repeat runs",
+            item.seq,
+            item.queue,
+            state_name(item.state)
+        );
+    }
+    item.state = ItemState::Closed;
+    item.claim = None;
+    item.ended = Some(Ended {
+        by: by.to_string(),
+        at: at.to_string(),
+        why: reason.to_string(),
+    });
+    Ok(())
 }
 
 /// Whether `item` is claimed by run `run`.

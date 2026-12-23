@@ -1656,6 +1656,41 @@ pub struct GithubLanesSettingsContent {
     ///
     /// Default: true
     pub fan_out: Option<bool>,
+    /// The headless setup of a hosted project.
+    pub setup: Option<GithubLanesSetupSettingsContent>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct GithubLanesSetupSettingsContent {
+    /// Whether the setup runs without a window.
+    ///
+    /// Default: true
+    pub headless: Option<bool>,
+    /// How many times a call to the forge is tried before the setup gives up.
+    ///
+    /// Default: 3
+    pub api_attempts: Option<u32>,
+    /// Seconds one call to the forge may take.
+    ///
+    /// Default: 30
+    pub api_timeout_seconds: Option<u32>,
+    /// Seconds the setup waits for the generated files to appear in the repository.
+    ///
+    /// Default: 600
+    pub files_wait_seconds: Option<u32>,
+    /// Seconds the setup waits for the verification run to finish.
+    ///
+    /// Default: 600
+    pub verify_wait_seconds: Option<u32>,
+    /// Seconds between two polls while the setup waits.
+    ///
+    /// Default: 10
+    pub poll_seconds: Option<u32>,
+    /// Seconds the setup waits for the handoff statement.
+    ///
+    /// Default: 900
+    pub handoff_statement_seconds: Option<u32>,
 }
 
 #[with_fallible_options]
@@ -3043,6 +3078,16 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: 1000
     pub live_write_ms: Option<u32>,
+    /// The flaky test registry (`definitions/checks/flaky.toml`). A project without the file
+    /// behaves as if this were off.
+    ///
+    /// Default: true
+    pub flaky_registry: Option<bool>,
+    /// How many times the registry file's landing is tried again after master moved under it,
+    /// before the registry writer gives up.
+    ///
+    /// Default: 3
+    pub flaky_land_retries: Option<u32>,
 }
 
 /// Where the review panes sit.

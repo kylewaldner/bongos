@@ -1,0 +1,128 @@
+use std::sync::Mutex;
+use std::time::Duration;
+
+use bongos_forge::{CallOptions, FakeForge, Forge, ForgeError, RepoInfo, RepoRef};
+
+use crate::retry::{BACKOFF, Clock, RetryingForge};
+
+/// A clock that advances only when something sleeps on it.
+pub(crate) struct FakeClock {
+    now: Mutex<Duration>,
+    sleeps: Mutex<Vec<Duration>>,
+}
+
+impl FakeClock {
+    pub(crate) fn new() -> Self {
+        Self {
+            now: Mutex::new(Duration::ZERO),
+            sleeps: Mutex::new(Vec::new()),
+        }
+    }
+
+    pub(crate) fn sleeps(&self) -> Vec<Duration> {
+        self.sleeps.lock().unwrap().clone()
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> Duration {
+        *self.now.lock().unwrap()
+    }
+
+    fn sleep(&self, duration: Duration) {
+        *self.now.lock().unwrap() += duration;
+        self.sleeps.lock().unwrap().push(duration);
+    }
+}
+
+fn info() -> RepoInfo {
+    RepoInfo {
+        default_branch: "main".into(),
+        visibility: "public".into(),
+        private: false,
+        allow_merge_commit: true,
+        allow_squash_merge: true,
+        allow_rebase_merge: true,
+    }
+}
+
+fn slug() -> RepoRef {
+    RepoRef::parse("owner/app").unwrap()
+}
+
+fn repo_view_calls(forge: &FakeForge) -> usize {
+    forge
+        .calls()
+        .iter()
+        .filter(|call| call.method == "repo_view")
+        .count()
+}
+
+#[test]
+fn a_transient_error_is_tried_attempts_times_then_returned() {
+    let forge = FakeForge::new();
+    forge.default_repo_view(Err(ForgeError::Offline));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 4, 0);
+    let result = retrying.repo_view(&CallOptions::default(), &slug());
+    assert_eq!(result, Err(ForgeError::Offline));
+    assert_eq!(repo_view_calls(&forge), 4);
+    assert_eq!(clock.sleeps(), [BACKOFF, BACKOFF * 2, BACKOFF * 3]);
+}
+
+#[test]
+fn a_transient_error_that_recovers_gives_the_answer() {
+    let forge = FakeForge::new();
+    forge.push_repo_view(Err(ForgeError::RateLimited { resets_at: None }));
+    forge.push_repo_view(Err(ForgeError::Offline));
+    forge.push_repo_view(Ok(info()));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 3, 0);
+    let result = retrying.repo_view(&CallOptions::default(), &slug());
+    assert_eq!(result, Ok(info()));
+    assert_eq!(repo_view_calls(&forge), 3);
+}
+
+#[test]
+fn a_final_error_is_not_retried() {
+    for error in [
+        ForgeError::Forbidden,
+        ForgeError::Denied,
+        ForgeError::NotFound,
+        ForgeError::Unsupported,
+        ForgeError::Other("boom".into()),
+    ] {
+        let forge = FakeForge::new();
+        forge.default_repo_view(Err(error.clone()));
+        let clock = FakeClock::new();
+        let retrying = RetryingForge::new(forge.as_ref(), &clock, 5, 30);
+        let result = retrying.repo_view(&CallOptions::default(), &slug());
+        assert_eq!(result, Err(error.clone()), "{error:?}");
+        assert_eq!(repo_view_calls(&forge), 1, "{error:?}");
+        assert!(clock.sleeps().is_empty());
+    }
+}
+
+#[test]
+fn the_timeout_bounds_the_pauses() {
+    let forge = FakeForge::new();
+    forge.default_repo_view(Err(ForgeError::Offline));
+    let clock = FakeClock::new();
+    // Pauses of 1 s and 2 s fit in 3 s; the next one of 3 s does not.
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 10, 3);
+    let result = retrying.repo_view(&CallOptions::default(), &slug());
+    assert_eq!(result, Err(ForgeError::Offline));
+    assert_eq!(repo_view_calls(&forge), 3);
+    assert_eq!(clock.sleeps(), [BACKOFF, BACKOFF * 2]);
+}
+
+#[test]
+fn a_write_is_never_repeated() {
+    let forge = FakeForge::new();
+    forge.default_workflow_enable(Err(ForgeError::Offline));
+    let clock = FakeClock::new();
+    let retrying = RetryingForge::new(forge.as_ref(), &clock, 5, 0);
+    let result = retrying.workflow_enable(&CallOptions::default(), &slug(), "lane.yml");
+    assert_eq!(result, Err(ForgeError::Offline));
+    assert_eq!(forge.calls().len(), 1);
+}

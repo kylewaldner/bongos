@@ -7,7 +7,8 @@
 //! ([`flip::FlipDetector`]) and the id of this machine's engine ([`engine_id`]), composed into
 //! the `github` authority system ([`github::GithubAuthority`]), which [`init`] registers while
 //! project authority is on, and the handoffs of a project from the local authority to it
-//! ([`handoff::hand_over_to_github`]) and back ([`handoff::hand_over_to_local`]).
+//! ([`handoff::hand_over_to_github`]) and back ([`handoff::hand_over_to_local`]), which the engine
+//! host also serves without a window ([`headless`]).
 
 pub mod cache;
 pub mod commands;
@@ -16,6 +17,7 @@ pub mod engine_id;
 pub mod flip;
 pub mod github;
 pub mod handoff;
+pub mod headless;
 pub mod landing;
 pub mod locks;
 pub mod pull_request;
@@ -61,6 +63,8 @@ mod github_tests;
 mod handoff_tests;
 #[cfg(test)]
 mod handoff_to_local_tests;
+#[cfg(test)]
+mod headless_tests;
 #[cfg(test)]
 mod landing_tests;
 #[cfg(test)]

@@ -147,6 +147,7 @@ fn params(tree: TreeKind, repeat: Option<u32>, items: &[&str]) -> Params {
         items: items.iter().map(|item| item.to_string()).collect(),
         repeat_index: repeat,
         tree: Some(tree),
+        at: None,
     }
 }
 
@@ -242,6 +243,41 @@ async fn base_run_checks_out_the_merge_base_in_a_temporary_tree_removed_afterwar
     assert_eq!(worktree_count(&world.tree), 1);
     // The task's tree, its files and HEAD, is as it was.
     assert_eq!(tree_snapshot(&world.tree), before);
+}
+
+#[gpui::test]
+async fn base_run_with_at_checks_out_that_commit_not_the_merge_base(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (world, base) = world(cx, FakeClock::automatic());
+    let tip_commit = git_in(&world.tree, &["rev-parse", "HEAD"]);
+    assert_ne!(tip_commit, base);
+    let mut at = params(TreeKind::Base, None, &[]);
+    at.at = Some(tip_commit.clone());
+
+    let report = world.run(cx, request(&world, "where", Some(at))).await;
+
+    assert_eq!(report.results()[0].verdict, Verdict::Pass, "{report:?}");
+    let record = &world.records("where")[0];
+    assert_eq!(record.tree, TreeKind::Base);
+    assert_eq!(record.base.as_deref(), Some(tip_commit.as_str()));
+    assert_eq!(logged(record, 1)["marker"], "tip of app");
+}
+
+#[test]
+fn at_names_one_commit_or_a_commit_per_repository() {
+    use crate::engine::at_commits;
+
+    assert_eq!(at_commits(&["app"], "abc"), Ok(vec!["abc".to_string()]));
+    assert_eq!(
+        at_commits(&["a", "b"], "b=2 a=1"),
+        Ok(vec!["1".to_string(), "2".to_string()])
+    );
+    assert!(at_commits(&["a", "b"], "abc").is_err());
+    assert!(at_commits(&["a", "b"], "a=1").is_err());
+    assert!(at_commits(&["a", "b"], "a=1 b=2 c=3").is_err());
+    assert!(at_commits(&["a"], "a=1 a=2").is_err());
+    assert!(at_commits(&["a"], "a=").is_err());
+    assert!(at_commits(&["a"], "  ").is_err());
 }
 
 #[gpui::test]

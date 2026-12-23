@@ -1,6 +1,9 @@
 use chrono::{DateTime, Utc};
 
-use crate::{LandedApproval, LandedEvidence, SignedApproval, SignedGrant, WeakerReason};
+use crate::{
+    LandedApproval, LandedEvidence, SignedApproval, SignedGrant, SignedProtectedChange,
+    WeakerReason,
+};
 
 /// The already-computed facts about one landed commit that [`classify`] judges.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -62,7 +65,11 @@ pub fn claimed(evidence: Option<&LandedEvidence>) -> String {
             .iter()
             .map(|row| match SignedApproval::from_line(row) {
                 Ok(signed) => signed.statement.approver,
-                Err(_) => "unknown".to_string(),
+                // A hand-over proof names its key, not its approver.
+                Err(_) => match SignedProtectedChange::from_line(row) {
+                    Ok(signed) => format!("the holder of key {}", signed.key_id),
+                    Err(_) => "unknown".to_string(),
+                },
             })
             .collect::<Vec<_>>()
             .join(", "),

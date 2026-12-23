@@ -2891,6 +2891,23 @@
     "status_refresh_seconds": 60,
     // Whether a hosted lane may fan its work out over several hosted jobs.
     "fan_out": true,
+    // The headless setup of a hosted project. It names no repository or owner.
+    "setup": {
+      // Whether the setup runs without a window.
+      "headless": true,
+      // How many times a call to the forge is tried before the setup gives up.
+      "api_attempts": 3,
+      // Seconds one call to the forge may take.
+      "api_timeout_seconds": 30,
+      // Seconds the setup waits for the generated files to appear in the repository.
+      "files_wait_seconds": 600,
+      // Seconds the setup waits for the verification run to finish.
+      "verify_wait_seconds": 600,
+      // Seconds between two polls while the setup waits.
+      "poll_seconds": 10,
+      // Seconds the setup waits for the handoff statement.
+      "handoff_statement_seconds": 900,
+    },
   },
   "chats": {
     // Whether chat sessions are on. While they are off, bongos neither indexes
@@ -3552,6 +3569,13 @@
     "tree_key_debounce_ms": 2000,
     // At most one live-state write per task per this many milliseconds.
     "live_write_ms": 1000,
+    // The flaky test registry (`definitions/checks/flaky.toml`): reruns a failing test alone,
+    // passes a known flaky one with a note and files new flakes to the fix queue. A project
+    // without the file behaves as if this were off.
+    "flaky_registry": true,
+    // How many times the registry file's landing is tried again after master moved under it,
+    // before the registry writer gives up.
+    "flaky_land_retries": 3,
   },
   "confinement": {
     // Run agent steps inside the sandbox (writes only to the job tree, scratch, declared

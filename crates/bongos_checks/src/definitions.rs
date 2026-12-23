@@ -1,12 +1,13 @@
 //! The check declarations in a project's definitions: the validator of the `checks` folder, which
 //! reads the named sets in `checks/sets/*.toml`, and the landing check `checks-valid`, which reads
 //! the `checks` table of every task definition a change adds or redefines. Both name the file and
-//! the line of each problem, so a broken set never reaches master.
+//! the line of each problem, so a broken set never reaches master. The
+//! validator also parses `checks/flaky.toml`.
 
 use std::collections::BTreeSet;
 use std::path::{Component, Path};
 
-use bongos_checks_model::{Finding, NamedSets, Severity, decl, effective_set, validate};
+use bongos_checks_model::{Finding, NamedSets, Severity, decl, effective_set, flaky, validate};
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, DefinitionFolders, LandingCheck, LandingChecks,
 };
@@ -23,10 +24,27 @@ pub(crate) const SETS_FOLDER: &str = "sets";
 /// The name of the landing check over the task definitions of a change.
 pub const CHECKS_VALID: &str = "checks-valid";
 
-/// Registers the `checks` definition folder and the `checks-valid` landing check.
+/// Registers the `checks` definition folder and the `checks-valid` landing check. The folder
+/// validator also parses the flaky test registry whatever `task_checks.flaky_registry` says now:
+/// the setting is read afresh by each run, so a registry that lands while it is off must still
+/// parse.
 pub fn register(cx: &mut App) {
-    DefinitionFolders::register(CHECKS_FOLDER, validate_folder, cx);
+    DefinitionFolders::register(CHECKS_FOLDER, validate_folder_with_registry, cx);
     LandingChecks::register(std::sync::Arc::new(ChecksValid), cx);
+}
+
+/// [`validate_folder`], and the errors of the flaky test registry (`checks/flaky.toml`) with
+/// their lines, so a registry that does not parse never reaches master.
+pub fn validate_folder_with_registry(path: &Path, text: &str) -> Vec<Problem> {
+    if path.to_string_lossy().replace('\\', "/") != flaky::REGISTRY_PATH {
+        return validate_folder(path, text);
+    }
+    let (_, findings) = flaky::parse(text);
+    findings
+        .iter()
+        .filter(|finding| finding.severity == Severity::Error)
+        .map(problem)
+        .collect()
 }
 
 /// Whether `path` (relative to `definitions/`) is a named set file.

@@ -148,6 +148,49 @@ fn the_policy_reads_whether_weaker_approvals_count() {
 }
 
 #[test]
+fn the_policy_reads_whether_agents_must_be_confined() {
+    assert!(ApprovalPolicy::default().require_confined_agents);
+    assert!(ApprovalPolicy::strict().require_confined_agents);
+    let parse = |extra: &str| ApprovalPolicy::parse(Some(&project(extra)));
+    assert!(parse("").unwrap().require_confined_agents);
+    assert!(
+        !parse("[approval]\nrequire_confined_agents = false\n")
+            .unwrap()
+            .require_confined_agents
+    );
+    assert!(
+        parse("[approval]\nrequire_confined_agents = true\n")
+            .unwrap()
+            .require_confined_agents
+    );
+    assert_eq!(
+        parse("[approval]\nrequire_confined_agents = \"no\"\n").unwrap_err(),
+        ["approval.require_confined_agents must be true or false"]
+    );
+}
+
+#[test]
+fn the_policy_reads_the_paired_key_ids() {
+    assert!(ApprovalPolicy::default().paired_key_ids.is_empty());
+    assert!(ApprovalPolicy::strict().paired_key_ids.is_empty());
+    let parse = |extra: &str| ApprovalPolicy::parse(Some(&project(extra)));
+    assert!(parse("").unwrap().paired_key_ids.is_empty());
+    assert_eq!(
+        parse("[approval]\npaired_key_ids = [\"k1\", \"k2\"]\n")
+            .unwrap()
+            .paired_key_ids,
+        ["k1", "k2"]
+    );
+    assert!(
+        approval_policy_problems(&project("[approval]\npaired_key_ids = [\"k1\"]\n")).is_empty()
+    );
+    assert_eq!(
+        parse("[approval]\npaired_key_ids = [\"k1\", 2]\n").unwrap_err(),
+        ["approval.paired_key_ids must be a list of strings"]
+    );
+}
+
+#[test]
 fn a_person_row_of_the_author_part_approves_and_names_the_person() {
     let policy = ApprovalPolicy::default();
     for (basis, words) in [

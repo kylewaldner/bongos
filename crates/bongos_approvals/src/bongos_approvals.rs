@@ -24,18 +24,26 @@ use gpui::{App, AppContext as _};
 use settings::{SettingsContent, SettingsStore};
 
 pub mod approvers;
+pub mod change_pairing;
 pub mod grants;
 pub mod keys;
 pub mod pairing;
+pub mod person_command;
 pub mod verify_view;
 pub mod window;
+
+pub use change_pairing::{PairingTerminal, StdioTerminal, TerminalPairing};
 
 #[cfg(test)]
 mod approvers_tests;
 #[cfg(test)]
+mod change_pairing_tests;
+#[cfg(test)]
 mod grants_tests;
 #[cfg(test)]
 mod pairing_tests;
+#[cfg(test)]
+mod person_command_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

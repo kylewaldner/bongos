@@ -5952,6 +5952,7 @@ pub(crate) mod tests {
                 "buffer_search",
                 "builder",
                 "chat",
+                "checks",
                 "cli",
                 "command_palette",
                 "console",

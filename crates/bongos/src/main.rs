@@ -292,6 +292,8 @@ fn main() {
     #[cfg(unix)]
     util::prevent_root_execution();
 
+    run_person_proof_if_invoked();
+
     let args = Args::parse();
 
     // `zed --askpass` Makes zed operate in nc/netcat mode for use with askpass
@@ -2361,4 +2363,19 @@ mod url_arg_tests {
         assert_eq!(parse_url_arg("ssh://me@host/tmp"), "ssh://me@host/tmp");
         assert_eq!(parse_url_arg("bongos://open"), "bongos://open");
     }
+}
+
+/// `bongos --person-proof <plan document>`: the proof of a person the `github` words of a person's
+/// own command acquire, in a headless app of kind person command (see
+/// `bongos_engine_start::person_proof`). It runs before the arguments are parsed and exits.
+fn run_person_proof_if_invoked() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let Some(plan) = bongos_engine_start::person_proof::requested(&args) else {
+        return;
+    };
+    // The data directory as the app chooses it, for the approvals directory: `$BONGOS_DATA_DIR`.
+    if let Some(dir) = bongos_server_model::data_dir_override(None) {
+        paths::set_custom_data_dir(&dir);
+    }
+    bongos_engine_start::person_proof::run(plan)
 }

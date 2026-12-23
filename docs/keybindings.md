@@ -44,6 +44,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `chat::TogglePanel` (`c shift-p`) | `ctrl-c c shift-p` / `ctrl-c c shift-p` | `ctrl-k b c shift-p`, `space c shift-p` / `cmd-k b c shift-p`, `space c shift-p` | `ctrl-k b c shift-p` / `cmd-k b c shift-p` |
 | `chat::TogglePromptEditor` (`c p`) | `ctrl-c c p` / `ctrl-c c p` | `ctrl-k b c p`, `space c p` / `cmd-k b c p`, `space c p` | `ctrl-k b c p` / `cmd-k b c p` |
 
+## checks
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `checks::FlakyTests` (`w x f`) | `ctrl-c w x f` / `ctrl-c w x f` | `ctrl-k b w x f`, `space w x f` / `cmd-k b w x f`, `space w x f` | `ctrl-k b w x f` / `cmd-k b w x f` |
+
 ## decision
 
 | Command | Emacs | Vim | VS Code |
@@ -461,6 +467,11 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `ChatList` | `r` | `chat::Rename` |
 | `ChatList` | `t` | `chat::ToggleAllTasks` |
 | `ChatList` | `u` | `chat::Restore` |
+| `FlakyTestsView` | `e` | `checks::FlakyEvidence` |
+| `FlakyTestsView` | `enter` | `checks::FlakyOpenItem` |
+| `FlakyTestsView` | `g` | `checks::FlakyRefresh` |
+| `FlakyTestsView` | `n` | `menu::SelectNext` |
+| `FlakyTestsView` | `p` | `menu::SelectPrevious` |
 | `GraphEditsView` | `enter` | `menu::Confirm` |
 | `GraphEditsView` | `g` | `graph::RefreshEdits` |
 | `GraphEditsView` | `l` | `graph::ShowEditLanding` |

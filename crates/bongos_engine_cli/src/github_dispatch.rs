@@ -115,15 +115,9 @@ pub(super) fn in_host_steps(
     label: &str,
     steps: Vec<(&'static str, serde_json::Value)>,
 ) -> Outcome {
-    let started = match env.writer(project) {
-        Some(writer) if !writer.window => false,
-        writer => {
-            let hand_over = writer.is_some();
-            if let Err(failure) = env.start_host(project, label, hand_over) {
-                return start_failed(&failure);
-            }
-            true
-        }
+    let started = match attach_host(project, env, label) {
+        Ok(started) => started,
+        Err(outcome) => return outcome,
     };
     let mut outcome = Outcome {
         code: 0,
@@ -140,9 +134,39 @@ pub(super) fn in_host_steps(
             break;
         }
     }
+    release_host(project, env, label, started, outcome)
+}
+
+/// Attaches to the live engine host of `project`, or starts one (a host takes a window's writer
+/// over); whether this call started it. A host that did not start is the outcome.
+pub(super) fn attach_host(
+    project: &ProjectRef,
+    env: &dyn Env,
+    label: &str,
+) -> Result<bool, Outcome> {
+    match env.writer(project) {
+        Some(writer) if !writer.window => Ok(false),
+        writer => {
+            let hand_over = writer.is_some();
+            match env.start_host(project, label, hand_over) {
+                Ok(_) => Ok(true),
+                Err(failure) => Err(start_failed(&failure)),
+            }
+        }
+    }
+}
+
+/// Ends the use of the host [`attach_host`] answered `started` for: a host this command started is
+/// gone before it returns, so a next command never reaches a host that is stopping. `outcome` is
+/// the command's own, kept unless the host could not be stopped.
+pub(super) fn release_host(
+    project: &ProjectRef,
+    env: &dyn Env,
+    label: &str,
+    started: bool,
+    outcome: Outcome,
+) -> Outcome {
     if started {
-        // The host this command started is gone before it returns, so a next command never
-        // reaches a host that is stopping.
         let stopped = run_command(project, Command::HostStop { now: false }, env);
         let gone = stopped.code == 0 && env.wait_writer_gone(project, HOST_EXIT_WAIT);
         if !gone && outcome.code == 0 {

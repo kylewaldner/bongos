@@ -1292,6 +1292,8 @@ pub(crate) fn watch_queues(queues: QueueWatch, cx: &mut App) {
                     refresh_claims(&project, &writer, &book, &claims);
                     drop(writer);
                     cx.update(|cx| wake(&project, cx));
+                    // An item that became `Done` (its fix job ended) is the closer's to verify.
+                    cx.update(crate::flaky_queue::queues_written);
                 }
             }
             claims.forget(&project);

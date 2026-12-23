@@ -2243,7 +2243,9 @@ name = "bongos_authority"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals",
  "bongos_approvals_model",
+ "bongos_engine_cli",
  "bongos_lanes_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -2254,6 +2256,8 @@ dependencies = [
  "gpui",
  "log",
  "parking_lot",
+ "paths",
+ "ring",
  "serde",
  "serde_json",
  "settings",
@@ -2469,6 +2473,7 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.17",
  "toml 0.8.23",
+ "toml_edit 0.22.27",
  "util",
  "uuid",
  "which 6.0.3",
@@ -2495,11 +2500,16 @@ dependencies = [
  "anyhow",
  "bongos_checks",
  "bongos_checks_model",
+ "bongos_pools_model",
+ "bongos_pools_ui",
  "bongos_project_repo",
  "bongos_work",
  "bongos_work_model",
+ "chrono",
  "command_palette_hooks",
+ "futures 0.3.32",
  "gpui",
+ "menu",
  "paths",
  "project",
  "release_channel",
@@ -2647,6 +2657,8 @@ dependencies = [
 name = "bongos_engine_cli"
 version = "0.1.0"
 dependencies = [
+ "bongos_approvals",
+ "bongos_approvals_model",
  "bongos_hosted",
  "bongos_hosted_model",
  "bongos_project_profile_model",
@@ -2654,6 +2666,7 @@ dependencies = [
  "bongos_version",
  "chrono",
  "clap",
+ "futures 0.3.32",
  "libc",
  "paths",
  "serde",
@@ -2670,6 +2683,7 @@ name = "bongos_engine_host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_authority",
  "bongos_checks",
  "bongos_engine_cli",
  "bongos_project_profile_model",
@@ -2708,6 +2722,7 @@ dependencies = [
  "bongos_confine",
  "bongos_engine_host",
  "bongos_graph",
+ "bongos_hosted_setup",
  "bongos_inbox_engine",
  "bongos_lanes",
  "bongos_mcp",
@@ -2742,6 +2757,7 @@ dependencies = [
  "release_channel",
  "reqwest_client",
  "semver",
+ "serde_json",
  "settings",
  "sysinfo 0.37.2",
  "tempfile",
@@ -2925,6 +2941,7 @@ dependencies = [
  "bongos_supervision_model",
  "bongos_workflow_model",
  "chrono",
+ "rand 0.9.4",
  "serde",
  "serde_json",
  "smol",
@@ -2949,6 +2966,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_hosted_setup"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_approvals",
+ "bongos_approvals_model",
+ "bongos_engine_cli",
+ "bongos_engine_host",
+ "bongos_forge",
+ "bongos_hosted",
+ "bongos_hosted_model",
+ "bongos_lanes",
+ "bongos_project_profile_model",
+ "bongos_project_repo",
+ "bongos_project_repo_model",
+ "bongos_work_model",
+ "chrono",
+ "gpui",
+ "paths",
+ "serde_json",
+ "settings",
+ "smol",
+ "tempfile",
+ "toml 0.8.23",
+]
+
+[[package]]
 name = "bongos_hosted_ui"
 version = "0.1.0"
 dependencies = [
@@ -2956,11 +3000,13 @@ dependencies = [
  "bongos_forge",
  "bongos_hosted",
  "bongos_hosted_model",
+ "bongos_hosted_setup",
  "bongos_lanes",
  "bongos_lanes_ui",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_work",
+ "bongos_work_model",
  "bongos_workflow_ui",
  "command_palette_hooks",
  "gpui",
@@ -4657,6 +4703,8 @@ dependencies = [
 name = "bongos_work_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_approvals_model",
+ "bongos_work_model",
  "chrono",
  "gpui",
  "serde",

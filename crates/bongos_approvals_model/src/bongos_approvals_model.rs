@@ -11,7 +11,9 @@ mod grant;
 mod keys;
 mod landed;
 mod pairing;
+mod person_proof;
 mod promise;
+mod run_markers;
 mod signer;
 mod statement;
 mod verify;
@@ -39,7 +41,14 @@ pub use landed::{
 pub use pairing::{
     PairingError, pairing_code, parse_request, parse_response, request_line, response_line,
 };
+pub use person_proof::{
+    ProofMethod, ProofMode, ProofPolicy, ProofRefusal, ProofVerb, ProtectedChangeStatement,
+    SignedProtectedChange, VerifiedPersonProof, WeakerRule, before_files_digest,
+    before_switch_digest, content_digest, plan_files_digest, plan_handoff_digest,
+    plan_switch_digest, sign_protected_change_with, verify_person_proof,
+};
 pub use promise::{Platform, promise};
+pub use run_markers::{RUN_MARKERS, inside_job_text, job_run};
 pub use signer::{ApprovalSigner, SignError};
 pub use statement::{ApprovalStatement, Basis, LineError, Method, SignedApproval};
 pub use verify::{Expected, RowState, UnverifiedReason, WeakerReason, verify, verify_line};

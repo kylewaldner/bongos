@@ -163,3 +163,36 @@ pub enum SecretScope {
     Repository,
     Environment(String),
 }
+
+/// An environment as read; `exists` is false when the provider answered 404.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvironmentInfo {
+    pub exists: bool,
+    /// The wait timer in minutes; `None` when the environment has no timer or does not exist.
+    pub wait_timer: Option<u32>,
+}
+
+/// One rule that applies to a branch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BranchRule {
+    /// The rule type, such as `pull_request` or `required_status_checks`.
+    pub kind: String,
+    /// The ruleset the rule comes from, when the provider says.
+    pub ruleset_id: Option<u64>,
+}
+
+/// The repository's Actions permissions.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ActionsPermissions {
+    pub enabled: bool,
+    /// `all`, `local_only` or `selected`.
+    pub allowed_actions: Option<String>,
+}
+
+/// The actions a repository allows when `allowed_actions` is `selected`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectedActions {
+    pub github_owned_allowed: bool,
+    pub verified_allowed: bool,
+    pub patterns_allowed: Vec<String>,
+}

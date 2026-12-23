@@ -24,6 +24,15 @@ pub mod edit;
 pub mod engine;
 mod evidence_store;
 mod exporter;
+mod flaky_close;
+mod flaky_file;
+pub mod flaky_guard;
+mod flaky_history;
+mod flaky_repo;
+mod flaky_run;
+pub mod flaky_seams;
+pub mod flaky_state;
+pub mod flaky_writer;
 pub mod group_decider;
 pub mod holds;
 pub mod host;
@@ -100,7 +109,11 @@ pub use workflow_node::{ChecksNode, ChecksNodeStatus, NodeJob, node_result};
 /// `checks` state exporter, the `checks` definition folder, the `checks-valid` landing check, the
 /// global [`ChecksEngine`], its workflow completion hook, the built-in behind `use = "checks"`
 /// workflow nodes with its run view status, the `check` landing kind whose jobs the engine
-/// receives, and the approval hook over loosened checks (inert while the setting is off).
+/// receives, and the approval hook over loosened checks (inert while the setting is off),
+/// the `flaky-registry` landing check and the parsing of `checks/flaky.toml` in the folder
+/// validator, whatever `task_checks.flaky_registry` says at startup (the engine reads it afresh
+/// and, while it is on, also files flaky tests in the fix queue and their entries in the
+/// registry, `flaky_file`).
 /// Runs before any project opens: the first state writer seals the registry of state hooks.
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
@@ -113,6 +126,7 @@ pub fn init(cx: &mut gpui::App) {
     decider::init(engine.clone(), cx);
     completion::register(cx);
     landing::register(&engine, cx);
+    flaky_guard::register(&engine, cx);
     workflow_node::ChecksNode::register(&engine, cx);
     // What a crash left in the scratch folder goes at load. The parts it left running go as the
     // decider (started above) follows each project's store: `ChecksEngine::follow_project`.
@@ -141,6 +155,24 @@ mod evidence_store_tests;
 #[cfg(test)]
 mod exporter_tests;
 #[cfg(test)]
+mod flaky_close_tests;
+#[cfg(test)]
+mod flaky_file_tests;
+#[cfg(test)]
+mod flaky_guard_tests;
+#[cfg(test)]
+mod flaky_history_tests;
+#[cfg(test)]
+mod flaky_repo_tests;
+#[cfg(test)]
+mod flaky_run_tests;
+#[cfg(test)]
+mod flaky_seams_tests;
+#[cfg(test)]
+mod flaky_state_tests;
+#[cfg(test)]
+mod flaky_writer_tests;
+#[cfg(test)]
 mod group_decider_tests;
 #[cfg(test)]
 mod host_tests;
@@ -150,6 +182,8 @@ mod landing_group_tests;
 mod landing_tests;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod output_view_tests;
 #[cfg(test)]
 mod owed_tests;
 #[cfg(test)]

@@ -364,6 +364,7 @@ fn init_engine(
     );
     bongos_checks::init(cx);
     bongos_lanes::init(cx);
+    bongos_hosted_setup::init(cx);
     bongos_graph::init(cx);
     bongos_pools::init(cx);
     bongos_lanes::group_jobs::init(cx);
@@ -817,6 +818,8 @@ fn serve_when_ready(repo: bongos_project_repo::ProjectRepo, system: &str, cx: &m
         Ok(engine) => engine,
         Err(error) => fail(1, format!("{error:#}")),
     };
+    // The flaky registry bounds its base reruns only on the hosted runner.
+    bongos_checks::flaky_seams::HostedRunner::set(engine.is_hosted(), cx);
     let settings = AuthoritySettings::get_global(cx).clone();
     let opened = match repo.authority(engine, &settings) {
         Ok(opened) => opened,

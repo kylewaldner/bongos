@@ -935,6 +935,65 @@ scope = "all"
   `task: complete` still refuses a tree edited after its pass. The `task_checks.tree_key_debounce_ms`
   setting is not used yet.
 
+### Flaky test registry
+
+A test that fails a check run but passes when run again alone is a flake. The registry lists the
+known ones in `definitions/checks/flaky.toml`; bongos reruns each failing test itself and never
+takes a script's word for it. A project without the file behaves as if the feature were off.
+
+```toml
+# definitions/checks/flaky.toml
+version = 1
+
+[registry]
+queue = "fixes"            # the fix queue; it must declare dedupe = "signature"
+
+[[test]]
+check = "tests"            # the check whose result file names the test
+key = "billing::retry"     # exactly as in the result file's `failing` list
+group = "billing"          # optional, shown only
+first_seen = "2026-12-20T10:31:00Z"
+evidence = ["0193f0c1-..."]   # the engine's records that added it
+item = "fixes#12"          # the fix-queue item that tracks it
+```
+
+- **The items-list rule.** Only a check with `result_file = true` is classified, and it must honor
+  `BONGOS_CHECK_ITEMS`: a rerun "alone" runs the check with `BONGOS_CHECK_SCOPE=items` and the one
+  key in that file. A check that ignores it runs every test, another test's failure makes the rerun
+  inconclusive, and the check fails.
+- **Policy.** On the check, in a `flaky` table (`flaky = { tip_reruns = 5 }`): `enabled` (true),
+  `tip_reruns` (3, reruns alone on the task's tree), `base_reruns` (3, reruns alone at the base
+  commit for a test not in the registry), `rerun_registered` (true; false counts a registered test
+  flaky without a rerun), `first_time_cap` (2, first-time flakes one run may accept),
+  `rate_percent` (50) and `rate_window` (20) (a registered test flaking in more than that share of
+  its last runs stops counting), `close_repeats` (10) and `hosted_base_budget_minutes` (10, the
+  bound on base reruns on a hosted runner). Lowering a rerun count or raising a cap is a loosening
+  and needs a person's approval.
+- **Outcomes.** Each failing test is rerun alone, and the row reads by the worst one. A registered
+  test whose tip reruns all pass is a known flake: the row passes as "pass, 1 flaky (rerun and
+  passed)". A test not in the registry that passes alone at the tip and at the base commit is a
+  first-time flake: "pass, 1 flaky (first time)". A tip rerun that fails is a regression, registered
+  or not; anything mixed or inconclusive is unclassified; a first-time flake past the cap or a
+  registered test over the rate is not accepted. Any of those three fails the row, whatever an
+  `or_accepted` check says, and the detail view names each test with its reason and rerun records.
+  The registry is read from the pin, so an edit of `flaky.toml` in a working copy changes nothing.
+- **Filing.** Every flake files a sighting on the registry's queue, folded into the one item of its
+  signature. A first-time flake files its item first, then lands its entry naming that item; two
+  lanes that see the same flake end with one item and one entry. Only the engine writes the file
+  for a job, and the `flaky-registry` landing check refuses a job's edit of it without the engine's
+  rerun evidence; a person may edit it freely. Regressions file nothing.
+- **Closing.** When a test's item is `Done` (its fix job succeeded), bongos runs the test alone
+  `close_repeats` times at the head of the task's base branch, in a temporary tree. All pass: the
+  entry is removed and the item closed ("flaky test passed 10 repeat runs"). A repeat that fails
+  reopens the item with an attempt counted and keeps the entry; a sighting meanwhile keeps it open.
+- **Commands.** `checks: flaky tests` (`C-c w x f`; `space w x f` under vim, `ctrl-k b w x f` under
+  VS Code) lists every entry: key, check, first seen, recent flakes ("1 of 20"), item and state;
+  `RET` opens the item in its queue, `e` the latest evidence, `g` refreshes, `n`/`p` move.
+  `bongos checks flaky [--json]` prints the same rows from a shell.
+- **Settings.** `task_checks.flaky_registry` (true) turns it all off: no rerun, filing, landing or
+  closing, and the commands are hidden. `task_checks.flaky_land_retries` (3) is how often a landing
+  of the file is retried after master moved.
+
 ## Lanes
 
 A lane is a worker that takes one job at a time from a project's tasks and runs a workflow on it, so
@@ -1621,6 +1680,16 @@ it is off nothing here is used and the four commands refuse.
   from remote` reads the remote state again and says what changed. `project: break lock` lists the
   locks other engines hold on the remote and breaks the one you choose; it offers expired locks, and
   with `C-u` every lock.
+- **Headless hand over.** `bongos project hand-over [--to local|github] [--dry-run] [--yes]` (also
+  written `project hand over`) does the same from a terminal. It asks the engine host of the
+  project (started when none runs) for the plan and its statement, asks `[y/N]` (`--yes` skips
+  only the question), gets your proof as `github set-up` does (a paired proof from a key listed in
+  `[approval] paired_key_ids`; a job's attempt is refused) and hands the authority over; it
+  prints `handed over to github: handoff 1, remote <url>, landed as <commit>`. Without `--to` it
+  hands over to the system the project is not under; `--to` naming the system the project is under
+  exits 2. The landed definitions change audits as your paired approval. Exit codes: 0 handed over
+  or planned; 1 refused, declined, no proof, or the result unknown; 2 `--to` names the current
+  system; 3 the host did not start; 4 the host's answer is not as expected.
 - **Keys.** Under Emacs: `C-c w g p` authority, `C-c w g H` hand over, `C-c w g f` refresh from
   remote, `C-c w g u` break lock. The vim and VS Code profiles derive the same chords
   (`space w g p`, `ctrl-k b w g p`, and so on); see `docs/keybindings.md`.
@@ -1685,6 +1754,34 @@ says so. Every verb also refuses under local authority: run `project: hand over 
   `hosted/pause`, and the dispatcher starts nothing until it passes. `github: cancel run` asks one
   live run to stop. Also: `github: requirements`, `github: status` (caps, switches, limits),
   `github: sync`.
+- **Headless set up.** With `github_lanes.setup.headless` on (the default) the same steps run
+  from a terminal, with no window. `bongos github set-up [--yes] [--dry-run] [--no-wait]`
+  (also written `github set up`) shows the files and the steps still pending, asks `[y/N]`, gets
+  your proof, then writes as the window does. `--dry-run` stops after the listing and `--yes` skips
+  only the question; the proof is always acquired. A host repository of its own gets a pull
+  request: the word exits 5 while it is open, and after you merge it a rerun disables the
+  dispatcher and the timer, runs the verify and exits 0. `--no-wait` dispatches the verify and
+  returns. Example: `bongos github set-up --project ~/work/example-repo`.
+  - **Regenerate.** `bongos github regenerate [--yes] [--dry-run]` prints `Nothing to change.` when
+    the definitions give the files that are there, and otherwise lists each file that would
+    change; a file you edited by hand is kept.
+  - **Requirements.** `bongos github requirements [--json]` exits 1 while a secret, repository,
+    workflow file or merge method it lists is missing and 0 once none is. It reads no secret value.
+  - **Switch.** `bongos github switch <name> on|off [--yes]` changes one switch of `github.toml` as
+    one commit made on your proof (`dispatch` needs a passed verify first).
+  - **Proof.** Your own key signs only where agents are confined. Under the shipped defaults
+    (`[approval] require_confined_agents` on) the word prints a pairing request: confirm it on the
+    machine that holds your key (`project: confirm pairing`) and paste the response back. The key
+    must be listed in `[approval] paired_key_ids`; the mode line says `proof: weaker (paired from
+    another machine)`. A process inside a job (it carries `BONGOS_RUN_ID`), a key a job minted into
+    the approvers chain, and an apply started with no person's command in front of it are all
+    refused, naming the missing proof, and change nothing. No word prints a token's value or the
+    project repository's name.
+  - **Exit codes.** 0 done; 1 refused, declined, a step failed or a requirement is missing; 2
+    usage or project not found; 3 the read mode or the proof's process did not start; 4 the
+    read mode's plan is not JSON (a different bongos version) or the host's hand-over answer is
+    not as expected; 5 nothing failed but something waits (the open pull request, a pending step, a verify that has not
+    answered).
 - **Words.** `bongos-headless github requirements|status [--json]` answer anywhere. The workflows
   run `github dispatch --project <checkout> [--report]`, `github job --project <checkout> --kind
   <kind>`, `github finish`, `github verify-job --nonce <nonce>` and `github prepare` (clones the

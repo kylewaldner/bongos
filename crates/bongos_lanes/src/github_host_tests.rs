@@ -3031,3 +3031,41 @@ mod endings_in_waits {
         assert!(waits(&retried, false).is_empty());
     }
 }
+
+mod setup_api_limits {
+    use bongos_hosted::requirements_api::ApiLimits;
+    use bongos_project_repo::GithubLanesSettings;
+    use gpui::{TestAppContext, UpdateGlobal as _};
+    use settings::{Settings as _, SettingsStore};
+
+    use crate::github_host::api_limits;
+
+    #[gpui::test]
+    fn the_setup_api_settings_reach_the_limits(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            GithubLanesSettings::register(cx);
+            assert_eq!(api_limits(cx), ApiLimits::default());
+
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let setup = content
+                        .github_lanes
+                        .get_or_insert_default()
+                        .setup
+                        .get_or_insert_default();
+                    setup.api_attempts = Some(5);
+                    setup.api_timeout_seconds = Some(7);
+                });
+            });
+            assert_eq!(
+                api_limits(cx),
+                ApiLimits {
+                    attempts: 5,
+                    timeout_seconds: 7,
+                }
+            );
+        });
+    }
+}

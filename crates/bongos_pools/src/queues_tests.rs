@@ -1006,3 +1006,169 @@ async fn a_queue_without_dedupe_pushes_every_time(_cx: &mut TestAppContext) {
     }
     assert_eq!(items(&bench.writer).len(), 2);
 }
+
+/// `fixes` de-duplicating on `signature`, with two attempts at an item.
+const TWO_ATTEMPT_FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { type = \"text\" }, signature = { type = \"text\" }, run = { type = \"text\", optional = true } }\ndedupe = \"signature\"\nmax_attempts = 2\n";
+
+/// Item `seq` of `fixes`, written straight into the store in `state` with `attempts`; a done or
+/// closed item has its end.
+fn set_item(writer: &StateWriter, seq: u64, state: ItemState, attempts: u32) -> Item {
+    let mut item = items(writer)
+        .into_iter()
+        .find(|item| item.seq == seq)
+        .unwrap();
+    item.state = state;
+    item.attempts = attempts;
+    item.ended =
+        matches!(state, ItemState::Done | ItemState::Closed).then(|| bongos_pools_model::Ended {
+            by: "queues".to_string(),
+            at: NOW.to_string(),
+            why: "run r-1 succeeded".to_string(),
+        });
+    writer
+        .transact(|tx| crate::queues::put_item(tx, &item))
+        .unwrap();
+    item
+}
+
+// Reopening a done item counts exactly one attempt and records the failure (`why`, `by`), in one
+// write: the item is open again with no end.
+#[gpui::test]
+async fn reopen_counted_counts_one_attempt_and_records_the_failure(_cx: &mut TestAppContext) {
+    let bench = crate::queue_links_tests::bench();
+    let book = book("p", DEDUPE_FIXES);
+    let queues = queues("p", &bench.writer, &book);
+    push_signed(&queues, "sig-1", "run-1");
+    set_item(&bench.writer, 1, ItemState::Done, 1);
+
+    let mut events = bench.writer.subscribe();
+    let reopened = queues
+        .reopen_counted("fixes", 1, "flaked again", "checks-flaky")
+        .await
+        .unwrap();
+
+    assert_eq!(reopened.state, ItemState::Open);
+    assert_eq!(reopened.attempts, 2);
+    assert_eq!(reopened.ended, None);
+    assert_eq!(
+        reopened.failures,
+        vec![bongos_pools_model::Failure {
+            attempt: 2,
+            run: "checks-flaky".to_string(),
+            reason: "flaked again".to_string(),
+            at: NOW.to_string(),
+        }]
+    );
+    assert_eq!(items(&bench.writer), vec![reopened]);
+    assert!(events.try_recv().is_ok(), "the reopen is one write");
+    assert!(events.try_recv().is_err(), "and no second one");
+    assert!(
+        crate::queues::take_exhausted_notices(&bench.writer)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// The reopen whose attempt reaches the queue's `max_attempts` exhausts the item, and its
+// exhaustion notice is owed.
+#[gpui::test]
+async fn reopen_counted_on_the_last_attempt_exhausts_with_the_notice_owed(
+    _cx: &mut TestAppContext,
+) {
+    let bench = crate::queue_links_tests::bench();
+    let book = book("p", TWO_ATTEMPT_FIXES);
+    let queues = queues("p", &bench.writer, &book);
+    push_signed(&queues, "sig-1", "run-1");
+    set_item(&bench.writer, 1, ItemState::Done, 1);
+
+    let exhausted = queues
+        .reopen_counted("fixes", 1, "flaked again", "checks-flaky")
+        .await
+        .unwrap();
+
+    assert_eq!(exhausted.state, ItemState::Exhausted);
+    assert_eq!(exhausted.attempts, 2);
+    let ended = exhausted.ended.clone().unwrap();
+    assert_eq!(
+        (ended.by.as_str(), ended.at.as_str(), ended.why.as_str()),
+        ("checks-flaky", NOW, "attempt 2 of 2 failed")
+    );
+    assert_eq!(exhausted.failures.len(), 1);
+    assert_eq!(items(&bench.writer), vec![exhausted]);
+    assert_eq!(
+        crate::queues::take_exhausted_notices(&bench.writer).unwrap(),
+        vec![crate::queues::ExhaustedNotice {
+            queue: "fixes".to_string(),
+            item: 1,
+            holds: Vec::new(),
+        }]
+    );
+}
+
+// An item that is not done (open, claimed, exhausted, closed) is refused and left as it is; a
+// missing item is refused naming it.
+#[gpui::test]
+async fn reopen_counted_refuses_an_item_that_is_not_done(_cx: &mut TestAppContext) {
+    let bench = crate::queue_links_tests::bench();
+    let book = book("p", DEDUPE_FIXES);
+    let queues = queues("p", &bench.writer, &book);
+    let states = [
+        ItemState::Open,
+        ItemState::Claimed,
+        ItemState::Exhausted,
+        ItemState::Closed,
+    ];
+    for (index, state) in states.into_iter().enumerate() {
+        push_signed(&queues, &format!("sig-{index}"), "run-1");
+        set_item(&bench.writer, index as u64 + 1, state, 1);
+    }
+    let before = items(&bench.writer);
+
+    for (index, state) in states.into_iter().enumerate() {
+        let error = queues
+            .reopen_counted("fixes", index as u64 + 1, "flaked again", "checks-flaky")
+            .await
+            .unwrap_err();
+        let refused = error
+            .downcast_ref::<crate::queues::NotDone>()
+            .unwrap_or_else(|| panic!("{state:?}: {error:#}"));
+        assert_eq!(refused.state, state);
+    }
+    let error = queues
+        .reopen_counted("fixes", 9, "flaked again", "checks-flaky")
+        .await
+        .unwrap_err();
+    assert!(error.downcast_ref::<crate::queues::NotDone>().is_none());
+    assert_eq!(format!("{error:#}"), "queue fixes has no item 9");
+
+    assert_eq!(items(&bench.writer), before, "nothing changed");
+}
+
+// Two reopens of one done item count one attempt: the second finds it open and is refused.
+#[gpui::test]
+async fn two_reopens_of_one_done_item_count_one_attempt(_cx: &mut TestAppContext) {
+    let bench = crate::queue_links_tests::bench();
+    let book = book("p", DEDUPE_FIXES);
+    let desk = queues("p", &bench.writer, &book);
+    let laptop = queues("p", &bench.writer, &book);
+    push_signed(&desk, "sig-1", "run-1");
+    set_item(&bench.writer, 1, ItemState::Done, 0);
+
+    let (first, second) = futures::join!(
+        desk.reopen_counted("fixes", 1, "flaked on the desk", "desk"),
+        laptop.reopen_counted("fixes", 1, "flaked on the laptop", "laptop"),
+    );
+
+    let reopened = first.unwrap();
+    let refused = second.unwrap_err();
+    assert_eq!(
+        refused
+            .downcast_ref::<crate::queues::NotDone>()
+            .map(|refused| refused.state),
+        Some(ItemState::Open)
+    );
+    assert_eq!(reopened.attempts, 1);
+    let stored = items(&bench.writer);
+    assert_eq!(stored, vec![reopened]);
+    assert_eq!(stored[0].failures.len(), 1, "one failure recorded");
+}

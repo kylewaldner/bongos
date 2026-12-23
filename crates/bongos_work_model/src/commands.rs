@@ -108,6 +108,21 @@ impl Context {
         }
     }
 
+    /// The person a verified proof proves, now: the person is the approver the proof's key is
+    /// enrolled under, and the marker made from the proof moves in as the attestation. A caller
+    /// that records the person's approval with the proof's line needs that name, since the line
+    /// is checked as that approver's.
+    #[cfg(feature = "person-proof")]
+    pub fn proven(proof: bongos_approvals_model::VerifiedPersonProof) -> Self {
+        let name = proof.approver().to_string();
+        Self {
+            author: Author::person(name.clone()),
+            by: name,
+            at: now(),
+            attestation: Some(PersonAtKeyboard::from_proof(proof)),
+        }
+    }
+
     /// The same context written by `author`; `by` becomes the author's name.
     pub fn with_author(mut self, author: Author) -> Self {
         self.by = author.name.clone();
