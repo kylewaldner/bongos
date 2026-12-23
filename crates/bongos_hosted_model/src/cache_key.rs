@@ -1,0 +1,187 @@
+//! The keys of keyed project caches, as pure functions of the files that enter them.
+//!
+//! A key is the cache's namespace, `bongos.<profile>.<cache>.`, followed by the first 32 hex
+//! digits of the SHA-256 of its key lines: one `file <path> <git blob sha>` line per key file,
+//! sorted and joined with newlines. Only paths and blob shas enter a key, never an environment
+//! value, so the same tree gives the same key on every runner, in any order the files are listed.
+//!
+//! [`restore_list`] is the prefixes a restore tries when the exact key is missing, [`parse`] reads
+//! a key back (and refuses every other shape, such as the older dash-joined keys), [`key_set`]
+//! names the keys of one profile at once, and [`github_repo`] reads the GitHub repository a warm
+//! run's key files come from.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use bongos_forge::RepoRef;
+use bongos_project_profile_model::format::Cache;
+use sha2::{Digest, Sha256};
+
+/// The start of every key.
+pub const KEY_PREFIX: &str = "bongos.";
+/// The token at the start of a restore prefix that stands for the cache's own namespace.
+pub const CACHE_TOKEN: &str = "{cache}";
+/// How many hex digits of the hash a key keeps.
+pub const KEY_HEX: usize = 32;
+/// How many hex digits of the hash a key set keeps.
+pub const KEY_SET_HEX: usize = 12;
+/// The longest profile or cache name a key may hold.
+const NAME_MAX: usize = 64;
+
+/// Why a key cannot be computed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum KeyError {
+    /// A declared key file (or every file of a declared key folder) is absent from the tree.
+    MissingFile { cache: String, file: String },
+}
+
+impl fmt::Display for KeyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            KeyError::MissingFile { cache, file } => write!(
+                f,
+                "cache `{cache}`: key file `{file}` is missing from the warm repository"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for KeyError {}
+
+/// Whether a cache uses the keyed fields: a key folder, restore prefixes, a writer, a number
+/// of versions kept or a budget.
+pub fn is_keyed(cache: &Cache) -> bool {
+    !cache.key_files_in.is_empty()
+        || !cache.restore_prefixes.is_empty()
+        || cache.writer.is_some()
+        || cache.keep.is_some()
+        || cache.budget.is_some()
+}
+
+/// `bongos.<profile>.<cache>.`
+pub fn namespace(profile: &str, cache: &str) -> String {
+    format!("{KEY_PREFIX}{profile}.{cache}.")
+}
+
+fn sha256_hex(text: &str) -> String {
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+/// The key of a cache from its key files, as `(path, git blob sha)` pairs in any order.
+pub fn key<'a>(
+    profile: &str,
+    cache: &str,
+    files: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> String {
+    let mut lines: Vec<String> = files
+        .into_iter()
+        .map(|(path, blob)| format!("file {path} {blob}"))
+        .collect();
+    lines.sort();
+    let hash = sha256_hex(&lines.join("\n"));
+    format!("{}{}", namespace(profile, cache), &hash[..KEY_HEX])
+}
+
+/// The key of `cache` from a tree's blob shas by path: every `key_files` entry must be in
+/// `blobs`, and every `key_files_in` folder must hold at least one file of it.
+pub fn cache_key(
+    profile: &str,
+    cache: &Cache,
+    blobs: &BTreeMap<String, String>,
+) -> Result<String, KeyError> {
+    let missing = |file: &str| KeyError::MissingFile {
+        cache: cache.name.clone(),
+        file: file.to_string(),
+    };
+    let mut files: BTreeMap<&str, &str> = BTreeMap::new();
+    for file in &cache.key_files {
+        let blob = blobs.get(file).ok_or_else(|| missing(file))?;
+        files.insert(file, blob);
+    }
+    for folder in &cache.key_files_in {
+        let inside = format!("{}/", folder.trim_end_matches('/'));
+        let mut found = false;
+        for (path, blob) in blobs.range(inside.clone()..) {
+            if !path.starts_with(&inside) {
+                break;
+            }
+            found = true;
+            files.insert(path, blob);
+        }
+        if !found {
+            return Err(missing(folder));
+        }
+    }
+    Ok(key(profile, &cache.name, files))
+}
+
+/// The prefixes a restore tries, in order: `restore_prefixes` with a leading `{cache}` expanded
+/// to the cache's namespace, or the namespace alone when none is declared.
+pub fn restore_list(profile: &str, cache: &Cache) -> Vec<String> {
+    let own = namespace(profile, &cache.name);
+    if cache.restore_prefixes.is_empty() {
+        return vec![own];
+    }
+    cache
+        .restore_prefixes
+        .iter()
+        .map(|prefix| match prefix.strip_prefix(CACHE_TOKEN) {
+            Some(rest) => format!("{own}{rest}"),
+            None => prefix.clone(),
+        })
+        .collect()
+}
+
+fn is_name(part: &str) -> bool {
+    (1..=NAME_MAX).contains(&part.len())
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// Reads a key back into `(profile, cache, hash)`. Only `bongos.<profile>.<cache>.<32 hex>`
+/// with names of `[a-z0-9-]`, 1 to 64 characters, is a key.
+pub fn parse(key: &str) -> Option<(&str, &str, &str)> {
+    let rest = key.strip_prefix(KEY_PREFIX)?;
+    let mut parts = rest.split('.');
+    let profile = parts.next()?;
+    let cache = parts.next()?;
+    let hash = parts.next()?;
+    if parts.next().is_some() || !is_name(profile) || !is_name(cache) {
+        return None;
+    }
+    let hex = hash.len() == KEY_HEX
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
+    hex.then_some((profile, cache, hash))
+}
+
+/// The name of the keys of every keyed cache of one profile at once: the first 12 hex digits
+/// of the SHA-256 of the sorted keys, joined with newlines.
+pub fn key_set<S: AsRef<str>>(keys: &[S]) -> String {
+    let mut keys: Vec<&str> = keys.iter().map(AsRef::as_ref).collect();
+    keys.sort_unstable();
+    sha256_hex(&keys.join("\n"))[..KEY_SET_HEX].to_string()
+}
+
+/// The GitHub repository of a clone URL: `https://github.com/<o>/<n>`,
+/// `ssh://git@github.com/<o>/<n>` or `git@github.com:<o>/<n>`, each with an optional `.git`.
+/// Any other host, a bare path or extra path segments give `None`.
+pub fn github_repo(url: &str) -> Option<RepoRef> {
+    let slug = ["https://github.com/", "ssh://git@github.com/", "git@github.com:"]
+        .iter()
+        .find_map(|prefix| url.strip_prefix(prefix))?;
+    let slug = slug.strip_suffix(".git").unwrap_or(slug);
+    if slug
+        .chars()
+        .any(|c| matches!(c, ':' | '@' | '?' | '#' | '\\'))
+    {
+        return None;
+    }
+    let (_, name) = slug.split_once('/')?;
+    if name.is_empty() || name == "." || name == ".." {
+        return None;
+    }
+    RepoRef::parse(slug)
+}

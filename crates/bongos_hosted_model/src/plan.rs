@@ -20,10 +20,11 @@ use std::fmt;
 
 use bongos_lanes_model::{LaneKind, LaneTable};
 use bongos_project_profile_model::Profile;
-use bongos_project_profile_model::format::CacheSave;
+use bongos_project_profile_model::format::{CacheBudget, CacheSave};
 use bongos_project_repo_model::{DeclaredRepository, GateRule, declared_repositories, gate_rules};
 use bongos_work_model::ProjectFile;
 
+use crate::cache_key;
 use crate::{Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
 
 /// What a token of the project repository should be able to do.
@@ -158,6 +159,43 @@ pub struct PlanCache {
     pub kinds: Vec<String>,
     /// The kinds that save it; empty for `save = "never"`.
     pub saved_by: Vec<String>,
+    /// The keyed fields, for a cache that declares any; `None` for a plain cache.
+    pub keyed: Option<KeyedCache>,
+}
+
+/// The keyed fields of a cache (`[cache] keyed` on, see [`crate::cache_key`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedCache {
+    /// The cache's namespace, `bongos.<profile>.<cache>.`.
+    pub namespace: String,
+    /// The files whose blob shas enter the key (`key_files`).
+    pub key_files: Vec<String>,
+    /// The folders whose files enter the key (`key_files_in`).
+    pub key_files_in: Vec<String>,
+    /// The prefixes a restore tries, expanded ([`crate::cache_key::restore_list`]).
+    pub restore: Vec<String>,
+    /// The lane kind or job that writes the cache, when declared.
+    pub writer: Option<String>,
+    /// How many saved versions to keep, when declared.
+    pub keep: Option<u32>,
+    /// Which of the run's cache budget the cache takes.
+    pub budget: CacheBudget,
+}
+
+/// A profile's `[warm]` run: a scheduled job that keeps its keyed caches warm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanWarm {
+    pub profile: String,
+    /// The runner label of the job: the first hosted kind's label on the profile, else the
+    /// profile's first label.
+    pub label: Option<String>,
+    /// The declared code repository whose tree gives the key files, by name.
+    pub repository: String,
+    /// What the warm run runs.
+    pub run: String,
+    pub env: BTreeMap<String, String>,
+    pub every_hours: Option<u32>,
+    pub minutes: Option<u32>,
 }
 
 /// A branch of a declared code repository that a `push` trigger watches: a push to it wakes the
@@ -176,6 +214,8 @@ pub struct HostedPlan {
     pub repositories: Vec<PlanRepository>,
     pub secrets: Vec<PlanSecret>,
     pub caches: Vec<PlanCache>,
+    /// The profiles' `[warm]` runs, in profile order.
+    pub warm: Vec<PlanWarm>,
     pub host: WorkflowHost,
     /// The hosted kind that runs a trigger's workflow action.
     pub trigger_kind: Option<String>,
@@ -218,6 +258,14 @@ pub enum PlanError {
     },
     /// `workflow_host` names a repository the project does not declare.
     UndeclaredHost { host: String },
+    /// A profile declares a keyed cache or a `[warm]` table while `[cache] keyed` is off.
+    KeyedCachesOff { profile: String },
+    /// A `[warm]` table names no repository and the project declares several (or none).
+    WarmRepositoryRequired { profile: String },
+    /// `[warm] repository` names a repository the project does not declare.
+    UnknownWarmRepository { profile: String, repository: String },
+    /// The warm repository's URL is not a GitHub repository.
+    WarmRepositoryNotOnGithub { repository: String },
 }
 
 impl fmt::Display for PlanError {
@@ -257,6 +305,28 @@ impl fmt::Display for PlanError {
             PlanError::UndeclaredHost { host } => write!(
                 f,
                 "workflow_host names \"{host}\", which is not a declared code repository"
+            ),
+            PlanError::KeyedCachesOff { .. } => write!(
+                f,
+                "keyed caches are off: set `[cache] keyed = true` in github.toml"
+            ),
+            PlanError::WarmRepositoryRequired { profile } => write!(
+                f,
+                "profile \"{profile}\" has a [warm] table without a repository; name the declared \
+                 code repository whose key files it reads"
+            ),
+            PlanError::UnknownWarmRepository {
+                profile,
+                repository,
+            } => write!(
+                f,
+                "profile \"{profile}\" warms repository \"{repository}\", which is not a declared \
+                 code repository"
+            ),
+            PlanError::WarmRepositoryNotOnGithub { repository } => write!(
+                f,
+                "warm repository `{repository}` is not on github.com; its key files are read \
+                 through the GitHub contents API"
             ),
         }
     }
@@ -390,6 +460,38 @@ impl HostedPlan {
                 }
             }
         }
+        for profile in profiles {
+            let keyed = profile.cache.iter().any(cache_key::is_keyed);
+            if !hosted.cache.keyed {
+                if keyed || profile.warm.is_some() {
+                    errors.push(PlanError::KeyedCachesOff {
+                        profile: profile.name.clone(),
+                    });
+                }
+                continue;
+            }
+            let Some(warm) = &profile.warm else {
+                continue;
+            };
+            match warm_repository(&warm.repository, &declared) {
+                None if warm.repository.is_empty() => {
+                    errors.push(PlanError::WarmRepositoryRequired {
+                        profile: profile.name.clone(),
+                    });
+                }
+                None => errors.push(PlanError::UnknownWarmRepository {
+                    profile: profile.name.clone(),
+                    repository: warm.repository.clone(),
+                }),
+                Some(repository) => {
+                    if cache_key::github_repo(&repository.url).is_none() {
+                        errors.push(PlanError::WarmRepositoryNotOnGithub {
+                            repository: repository.name.clone(),
+                        });
+                    }
+                }
+            }
+        }
         if !errors.is_empty() {
             return Err(errors);
         }
@@ -432,12 +534,14 @@ impl HostedPlan {
             &receivers,
         );
         let caches = plan_caches(profiles, &kinds);
+        let warm = plan_warm(profiles, &kinds, &declared);
 
         Ok(HostedPlan {
             kinds,
             repositories,
             secrets,
             caches,
+            warm,
             host,
             trigger_kind: hosted.trigger_kind.clone(),
             release_source: hosted.release_source.clone(),
@@ -750,10 +854,61 @@ fn plan_caches(profiles: &[Profile], kinds: &[PlanKind]) -> Vec<PlanCache> {
                 key_env: cache.key_env.clone(),
                 kinds: used_by.clone(),
                 saved_by,
+                keyed: cache_key::is_keyed(cache).then(|| KeyedCache {
+                    namespace: cache_key::namespace(&profile.name, &cache.name),
+                    key_files: cache.key_files.clone(),
+                    key_files_in: cache.key_files_in.clone(),
+                    restore: cache_key::restore_list(&profile.name, cache),
+                    writer: cache.writer.clone(),
+                    keep: cache.keep,
+                    budget: cache.effective_budget(),
+                }),
             });
         }
     }
     out
+}
+
+/// The declared repository a `[warm] repository` names; an empty name means the only one.
+fn warm_repository<'a>(
+    name: &str,
+    declared: &'a [DeclaredRepository],
+) -> Option<&'a DeclaredRepository> {
+    if name.is_empty() {
+        return match declared {
+            [only] => Some(only),
+            _ => None,
+        };
+    }
+    declared.iter().find(|repository| repository.name == name)
+}
+
+fn plan_warm(
+    profiles: &[Profile],
+    kinds: &[PlanKind],
+    declared: &[DeclaredRepository],
+) -> Vec<PlanWarm> {
+    profiles
+        .iter()
+        .filter_map(|profile| {
+            let warm = profile.warm.as_ref()?;
+            let repository = warm_repository(&warm.repository, declared)?;
+            let label = kinds
+                .iter()
+                .find(|kind| kind.profiles.contains(&profile.name))
+                .map(|kind| kind.label.clone())
+                .or_else(|| profile.runner.labels.first().cloned());
+            Some(PlanWarm {
+                profile: profile.name.clone(),
+                label,
+                repository: repository.name.clone(),
+                run: warm.run.clone(),
+                env: warm.env.clone(),
+                every_hours: warm.every_hours,
+                minutes: warm.minutes,
+            })
+        })
+        .collect()
 }
 
 /// The two projects whose plans become golden files, built from text so a test of another crate
@@ -1240,6 +1395,166 @@ mod tests {
             error.to_string(),
             "workflow_host names \"elsewhere\", which is not a declared code repository"
         );
+    }
+
+    const KEYED_PROFILE: &str = r#"
+schema = 1
+name = "ci"
+[runner]
+labels = ["ubuntu-24.04"]
+[[cache]]
+name = "cargo"
+paths = ["{home}/.cargo/registry"]
+key_files = ["Cargo.lock"]
+key_files_in = ["crates"]
+restore_prefixes = ["{cache}", "bongos.ci.old."]
+writer = "implement"
+keep = 3
+budget = "last"
+save = ["implement"]
+[[cache]]
+name = "npm"
+paths = ["{home}/.npm"]
+[warm]
+run = "cargo build"
+repository = "app"
+every_hours = 6
+minutes = 20
+[warm.env]
+FLAVOR = "fast"
+"#;
+
+    fn profile(text: &str) -> Profile {
+        bongos_project_profile_model::parse_profile("profile.toml", text).unwrap()
+    }
+
+    /// `host_is_project` with the keyed profile, the switch on and `app` on github.com.
+    fn keyed_fixture() -> fixtures::Fixture {
+        let mut fixture = host_is_project();
+        fixture.profiles = vec![profile(KEYED_PROFILE)];
+        fixture.hosted.cache.keyed = true;
+        fixture.project = toml::from_str(
+            "title = \"x\"\nrepositories = [\"app\"]\n[code_repository.app]\nurl = \"https://github.com/owner/app.git\"\ntoken = \"APP_TOKEN\"\n",
+        )
+        .unwrap();
+        fixture
+    }
+
+    #[test]
+    fn plan_of_the_fixtures_has_no_keyed_cache_or_warm_run() {
+        for fixture in [host_is_project(), private_with_host()] {
+            let plan = fixture.build().unwrap();
+            assert!(plan.warm.is_empty());
+            assert!(plan.caches.iter().all(|cache| cache.keyed.is_none()));
+            // Turning the switch on changes nothing for profiles without the new fields.
+            let mut on = fixture.clone();
+            on.hosted.cache.keyed = true;
+            assert_eq!(on.build().unwrap(), plan);
+        }
+    }
+
+    #[test]
+    fn plan_error_a_keyed_profile_while_keyed_caches_are_off() {
+        let mut fixture = keyed_fixture();
+        fixture.hosted.cache.keyed = false;
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::KeyedCachesOff {
+                profile: "ci".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "keyed caches are off: set `[cache] keyed = true` in github.toml"
+        );
+        // A `[warm]` table alone is refused too, and so is a keyed cache alone.
+        let mut warm_only = fixture.clone();
+        warm_only.profiles[0].cache.clear();
+        assert_eq!(only_error(&warm_only).to_string(), error.to_string());
+        let mut keyed_only = fixture;
+        keyed_only.profiles[0].warm = None;
+        assert_eq!(only_error(&keyed_only).to_string(), error.to_string());
+    }
+
+    #[test]
+    fn plan_of_a_keyed_profile_with_keyed_caches_on() {
+        let plan = keyed_fixture().build().unwrap();
+        assert_eq!(plan.caches.len(), 2);
+        assert_eq!(
+            plan.caches[0].keyed,
+            Some(KeyedCache {
+                namespace: "bongos.ci.cargo.".into(),
+                key_files: vec!["Cargo.lock".into()],
+                key_files_in: vec!["crates".into()],
+                restore: vec!["bongos.ci.cargo.".into(), "bongos.ci.old.".into()],
+                writer: Some("implement".into()),
+                keep: Some(3),
+                budget: CacheBudget::Last,
+            })
+        );
+        assert_eq!(plan.caches[1].keyed, None);
+        assert_eq!(
+            plan.warm,
+            vec![PlanWarm {
+                profile: "ci".into(),
+                label: Some("ubuntu-24.04".into()),
+                repository: "app".into(),
+                run: "cargo build".into(),
+                env: BTreeMap::from([("FLAVOR".to_string(), "fast".to_string())]),
+                every_hours: Some(6),
+                minutes: Some(20),
+            }]
+        );
+    }
+
+    #[test]
+    fn plan_error_a_warm_repository_not_on_github() {
+        let mut fixture = keyed_fixture();
+        fixture.project = toml::from_str(
+            "title = \"x\"\nrepositories = [\"app\"]\n[code_repository.app]\nurl = \"https://git.example.com/o/n.git\"\ntoken = \"APP_TOKEN\"\n",
+        )
+        .unwrap();
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::WarmRepositoryNotOnGithub {
+                repository: "app".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "warm repository `app` is not on github.com; its key files are read through the GitHub contents API"
+        );
+    }
+
+    #[test]
+    fn plan_error_a_warm_repository_that_is_unknown_or_missing() {
+        let mut fixture = keyed_fixture();
+        fixture.profiles[0].warm.as_mut().unwrap().repository = "elsewhere".into();
+        assert_eq!(
+            only_error(&fixture),
+            PlanError::UnknownWarmRepository {
+                profile: "ci".into(),
+                repository: "elsewhere".into()
+            }
+        );
+        // With one declared repository an empty name means that one.
+        fixture.profiles[0].warm.as_mut().unwrap().repository = String::new();
+        assert_eq!(fixture.build().unwrap().warm[0].repository, "app");
+        // With several it must be named.
+        fixture.project = toml::from_str(
+            "title = \"x\"\nrepositories = [\"app\", \"lib\"]\n[code_repository.app]\nurl = \"https://github.com/o/app\"\ntoken = \"APP_TOKEN\"\n[code_repository.lib]\nurl = \"https://github.com/o/lib\"\ntoken = \"LIB_TOKEN\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            only_error(&fixture),
+            PlanError::WarmRepositoryRequired {
+                profile: "ci".into()
+            }
+        );
+        fixture.profiles[0].warm.as_mut().unwrap().repository = "lib".into();
+        assert_eq!(fixture.build().unwrap().warm[0].repository, "lib");
     }
 
     #[test]

@@ -15,6 +15,7 @@ use std::ops::Range;
 use toml_edit::{ImDocument, Item, TableLike};
 
 pub mod actions;
+pub mod cache_key;
 pub mod dispatch;
 pub mod fan;
 pub mod generate;
@@ -24,6 +25,8 @@ pub mod plan;
 pub mod requirements;
 pub mod setup;
 
+#[cfg(test)]
+mod cache_key_tests;
 #[cfg(test)]
 mod fan_tests;
 #[cfg(test)]
