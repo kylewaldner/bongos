@@ -153,7 +153,7 @@ struct Project {
 
 /// Opens the github authority of `local`'s project on `remote`, its landings waiting for the
 /// shared lock through `timer`, refreshed once and its adoption settled.
-async fn open_github(
+pub(crate) async fn open_github(
     local: &Local,
     remote: &Remote,
     timer: Arc<dyn LandingTimer>,

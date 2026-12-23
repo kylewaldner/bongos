@@ -12,18 +12,40 @@
 //! number of statements asked on other connections takes a connection's own slot. A dry run
 //! answers the plan only and keeps nothing. Nothing is written to the project, its state or the
 //! remote.
+//!
+//! `run {line}` on the connection that asked for the statement hands the authority over. It takes
+//! the connection's statement out of its slot first ([`StatementSlots::take`]), so the nonce is
+//! used once whatever happens next: a second `run`, a `run` on another connection or one after
+//! the statement expired finds nothing and asks for a new statement. The line must name that
+//! statement's nonce. The plan is then made again now, through the same path as `statement`,
+//! with the same nonce and method, and the line is checked with [`verify_person_proof`] against
+//! the statement made now (a line for another plan is refused), the approvers chain of this
+//! machine's approvals directory ([`FileApprovers`], public key ids only: the key store is never
+//! opened), the project's pinned approvers root and the `[approval]` rule of the definitions at
+//! the statement's definitions commit. Agents count as unconfined here (chat agents are never
+//! confined), so with the shipped defaults only a key in `[approval] paired_key_ids` passes, and
+//! `weaker = "refuse"` refuses every line. Only then is the verified proof made the person at the
+//! keyboard ([`PersonAtKeyboard::from_proof`]) and the handoff run as the window runs it; the
+//! answer reports the direction, the handoff number, the remote and the proof's mode line.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context as _, Result, anyhow};
+use bongos_approvals::approvers::FileApprovers;
+use bongos_approvals::person_command::{AcquiredMode, PersonCommandRefusal, proof_policy};
 use bongos_approvals_model::{
-    ProofMethod, ProofVerb, ProtectedChangeStatement, before_files_digest, content_digest,
-    plan_handoff_digest,
+    ProofMethod, ProofMode, ProofVerb, ProtectedChangeStatement, SignedProtectedChange,
+    TrustedApprovers, before_files_digest, content_digest, plan_handoff_digest,
+    verify_person_proof,
 };
-use bongos_project_repo::{AuthoritySettings, GithubLanesSettings, MAIN_BRANCH, ProjectRepo};
+use bongos_project_repo::{
+    ApprovalPolicy, AuthoritySettings, GithubLanesSettings, MAIN_BRANCH, ProjectRepo,
+};
 use bongos_project_repo_model::authority::EngineId;
+use bongos_work_model::{PersonAtKeyboard, ProjectFile};
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use gpui::{App, AppContext as _, Global, Task};
@@ -32,7 +54,7 @@ use serde_json::{Value, json};
 use settings::Settings as _;
 
 use crate::commands::{
-    self, Direction, HandoffReport, Handoffs, Prepared, RealHandoffs, refusal_text,
+    self, Direction, Executed, HandoffReport, Handoffs, Prepared, RealHandoffs, refusal_text,
 };
 use crate::handoff::{HANDOFF_LOCK, HandoffConfig, HandoffRefused, target_store, writer};
 use crate::locks::{LockClock, RemoteLocks, SystemClock};
@@ -42,6 +64,14 @@ pub const HANDOFF_NAMESPACE: &str = "authority-handoff";
 
 /// The file whose text a handoff statement binds as what the handoff replaces.
 const PROJECT_FILE_PATH: &str = "definitions/project.toml";
+
+/// What `run` says when the connection holds no statement.
+pub const NO_STATEMENT: &str = "Refused: this connection holds no statement to run (it was used, \
+                                expired or asked on another connection); ask for a new statement.";
+
+/// Whether the agents of this process are confined. Chat agents are never confined, so neither
+/// are the engine host's; it is no input, so no caller can say otherwise.
+const AGENTS_CONFINED: bool = false;
 
 /// A connection to the engine host, by the host's number for it.
 pub type Connection = u64;
@@ -108,6 +138,20 @@ impl StatementSlots {
             .values()
             .filter(|slot| slot.outstanding.is_some() && slot.expires_at > now)
             .count()
+    }
+
+    /// Takes the statement `connection` holds for `project` out of its slot, unless it expired:
+    /// it is used once. The slot is emptied either way.
+    pub fn take(&self, project: &str, connection: Connection) -> Option<Outstanding> {
+        let now = self.now();
+        let slot = self
+            .slots
+            .lock()
+            .remove(&(project.to_string(), connection))?;
+        if slot.expires_at <= now {
+            return None;
+        }
+        slot.outstanding
     }
 
     /// Drops what `connection` holds for `project`.
@@ -223,13 +267,21 @@ pub fn serve(
     connection: Connection,
     cx: &mut App,
 ) -> Task<Result<Value>> {
-    match payload["verb"].as_str() {
-        Some("statement") => {}
-        Some(verb) => return Task::ready(Err(anyhow!("unknown authority-handoff verb `{verb}`"))),
-        None => return Task::ready(Err(anyhow!("the authority-handoff command names no verb"))),
+    enum Verb {
+        Statement(StatementRequest),
+        Run(String),
     }
-    let request = match StatementRequest::parse(&payload) {
-        Ok(request) => request,
+    let verb = match payload["verb"].as_str() {
+        Some("statement") => StatementRequest::parse(&payload).map(Verb::Statement),
+        Some("run") => payload["line"]
+            .as_str()
+            .map(|line| Verb::Run(line.to_string()))
+            .context("the run names no line (the signed proof line of the statement)"),
+        Some(verb) => Err(anyhow!("unknown authority-handoff verb `{verb}`")),
+        None => Err(anyhow!("the authority-handoff command names no verb")),
+    };
+    let verb = match verb {
+        Ok(verb) => verb,
         Err(error) => return Task::ready(Err(error)),
     };
     let system = match repo.opened_authority() {
@@ -257,15 +309,164 @@ pub fn serve(
         AuthoritySettings::get_global(cx).clone(),
     );
     let slots = slots(cx);
-    let planning = statement(
-        config,
-        record.system,
-        request,
-        slots,
-        connection,
-        u64::from(lifetime_seconds),
-    );
-    cx.background_spawn(planning)
+    let answering = match verb {
+        Verb::Statement(request) => statement(
+            config,
+            record.system,
+            request,
+            slots,
+            connection,
+            u64::from(lifetime_seconds),
+        ),
+        Verb::Run(line) => run(
+            config,
+            record.system,
+            line,
+            slots,
+            connection,
+            machine_trust(bongos_approvals::approvals_dir(paths::data_dir())),
+        ),
+    };
+    cx.background_spawn(answering)
+}
+
+/// What a proof line is checked against: the approvers chain and the project's pinned root.
+pub struct Trust {
+    pub approvers: Arc<dyn TrustedApprovers>,
+    /// The project's pinned approvers root ([`ProjectRepo::pinned_approval_root`]).
+    pub pinned_root: Option<String>,
+}
+
+/// Reads the [`Trust`] of a project when a `run` checks its line.
+pub type LoadTrust = Box<dyn FnOnce(&ProjectRepo) -> Result<Trust> + Send>;
+
+/// The trust of this machine: the approvers chain listed in `approvals_dir` (public keys only;
+/// one that cannot be read trusts no one) and the project's pinned root.
+pub fn machine_trust(approvals_dir: PathBuf) -> LoadTrust {
+    Box::new(move |repo| {
+        let pinned_root = repo.pinned_approval_root().map_err(|error| {
+            anyhow!("Refused: this project's pinned approvers root cannot be read: {error:#}")
+        })?;
+        Ok(Trust {
+            approvers: Arc::new(FileApprovers::load(&approvals_dir).unwrap_or_default()),
+            pinned_root,
+        })
+    })
+}
+
+/// Hands `config`'s project, now under `system`, over as the person whose signed proof `line`
+/// is, with the statement `connection` holds in `slots`. See the module docs for the checks. A
+/// refusal or a failure is the error, with the window's words.
+///
+/// The statement is taken before this returns, so it is used once whether or not the line then
+/// verifies and the handoff then runs.
+pub fn run(
+    config: HandoffConfig,
+    system: String,
+    line: String,
+    slots: Arc<StatementSlots>,
+    connection: Connection,
+    trust: LoadTrust,
+) -> BoxFuture<'static, Result<Value>> {
+    let project = config.repo.location().id.clone();
+    let taken = slots.take(&project, connection);
+    Box::pin(async move {
+        let outstanding = taken.ok_or_else(|| anyhow!(NO_STATEMENT))?;
+        let line = line.trim();
+        let signed = SignedProtectedChange::from_line(line)
+            .map_err(|refusal| anyhow!(PersonCommandRefusal::from(refusal).to_string()))?;
+        if signed.statement.nonce != outstanding.statement.nonce {
+            return Err(anyhow!(
+                "Refused: the proof line does not name this connection's statement (another \
+                 nonce); the statement is used, so ask for a new one and sign it."
+            ));
+        }
+
+        // The statement as it would be made now, for the same handoff, nonce and method.
+        let request = StatementRequest {
+            direction: outstanding.direction,
+            dry_run: false,
+            method: outstanding.statement.method,
+        };
+        let nonce = Some(outstanding.statement.nonce.clone());
+        let expected = match plan_statement(&config, &system, request, nonce, &slots, 0).await? {
+            Planned::Statement(_, now) => now.statement,
+            Planned::DryRun(_) => return Err(anyhow!("a run is no dry run")),
+        };
+
+        let trust = trust(&config.repo)?;
+        let approval = approval_policy_at(&config.repo, &expected.definitions_commit).await;
+        let policy = proof_policy(&approval, AGENTS_CONFINED);
+        let now = slots_time(&slots);
+        let verified = verify_person_proof(
+            line,
+            &expected,
+            &*trust.approvers,
+            trust.pinned_root.as_deref(),
+            &policy,
+            now,
+        )
+        .map_err(|refusal| anyhow!(PersonCommandRefusal::from(refusal).to_string()))?;
+        let proof = mode_line(verified.mode(), verified.approver());
+
+        let last = Arc::new(Mutex::new(None));
+        let handoffs = Recorded {
+            inner: RealHandoffs::new(
+                config,
+                system,
+                now,
+                Some(PersonAtKeyboard::from_proof(verified)),
+            ),
+            last: last.clone(),
+        };
+        match commands::execute(&handoffs, true).await {
+            Executed::Done(progress) => {
+                let report = last
+                    .lock()
+                    .take()
+                    .context("the handoff ran without a report")?;
+                Ok(json!({
+                    "handed_over": true,
+                    "direction": report.direction.as_word(),
+                    "handoff": report.target,
+                    "remote": report.remote,
+                    "landed": report.landed,
+                    "proof": proof,
+                    "progress": progress,
+                }))
+            }
+            Executed::Stopped(text) => Err(anyhow!(
+                "{proof}\n{text}\nThe statement was used: ask for a new one to run again."
+            )),
+            Executed::Declined => Err(anyhow!("the handoff was not confirmed")),
+        }
+    })
+}
+
+/// The mode line of a proof accepted in `mode`, as the person's command prints it.
+fn mode_line(mode: ProofMode, approver: &str) -> String {
+    let acquired = match mode {
+        ProofMode::Verified => AcquiredMode::Verified,
+        ProofMode::Paired => AcquiredMode::Paired,
+        ProofMode::Weaker => AcquiredMode::KeyringWeaker,
+    };
+    acquired.line(approver)
+}
+
+/// The `[approval]` rule of the project file at `commit`. A file that cannot be read or parsed
+/// gives the strict rule, which lists no paired key, so every line is refused while agents are
+/// unconfined.
+async fn approval_policy_at(repo: &ProjectRepo, commit: &str) -> ApprovalPolicy {
+    project_file_at(repo, commit)
+        .await
+        .and_then(|text| toml::from_str::<ProjectFile>(&text).ok())
+        .and_then(|project| ApprovalPolicy::parse(Some(&project)).ok())
+        .unwrap_or_else(ApprovalPolicy::strict)
+}
+
+/// The slots' clock as a time.
+fn slots_time(slots: &StatementSlots) -> DateTime<Utc> {
+    DateTime::<Utc>::from_timestamp(slots.now() as i64, 0).unwrap_or_default()
 }
 
 /// Plans the handoff of `config`'s project, now under `system`, for `connection` and answers the
@@ -285,7 +486,8 @@ pub fn statement(
     let project = config.repo.location().id.clone();
     let ticket = (!request.dry_run).then(|| slots.begin(&project, connection, lifetime_seconds));
     Box::pin(async move {
-        let planned = plan_statement(&config, &system, request, &slots, lifetime_seconds).await;
+        let planned =
+            plan_statement(&config, &system, request, None, &slots, lifetime_seconds).await;
         match (planned, ticket) {
             (Ok(Planned::DryRun(plan)), _) => Ok(json!({ "dry_run": true, "plan": plan })),
             (Ok(Planned::Statement(plan, outstanding)), Some(request)) => {
@@ -336,10 +538,14 @@ impl Handoffs for Recorded {
     }
 }
 
+/// Plans the handoff and makes the statement to sign, with `nonce` (a fresh one when `None`).
+/// `statement` and `run` both plan through here, so a run checks its line against the statement
+/// `statement` would make now.
 async fn plan_statement(
     config: &HandoffConfig,
     system: &str,
     request: StatementRequest,
+    nonce: Option<String>,
     slots: &StatementSlots,
     lifetime_seconds: u64,
 ) -> Result<Planned> {
@@ -356,10 +562,9 @@ async fn plan_statement(
         };
         return Err(anyhow!(refusal_text(&refused.into())));
     }
-    let now = DateTime::<Utc>::from_timestamp(slots.now() as i64, 0).unwrap_or_default();
     let last = Arc::new(Mutex::new(None));
     let handoffs = Recorded {
-        inner: RealHandoffs::new(config.clone(), system.to_string(), now, None),
+        inner: RealHandoffs::new(config.clone(), system.to_string(), slots_time(slots), None),
         last: last.clone(),
     };
     let plan = match commands::prepare(&handoffs, request.dry_run).await {
@@ -429,14 +634,19 @@ async fn plan_statement(
         }
     }
 
+    let commit = definitions_commit(&config.repo).await?;
+    let nonce = match nonce {
+        Some(nonce) => nonce,
+        None => fresh_nonce()?,
+    };
     let statement = ProtectedChangeStatement {
         project_id: config.repo.location().id.clone(),
         verb: ProofVerb::HandOver,
-        definitions_commit: definitions_commit(&config.repo).await?,
         plan_digest: plan_handoff_digest(report.direction.as_word(), report.target, &report.remote),
-        before_digest: before_digest(&config.repo).await?,
+        before_digest: before_digest(&config.repo, &commit).await,
+        definitions_commit: commit,
         handoff: Some(report.target),
-        nonce: fresh_nonce()?,
+        nonce,
         method: request.method,
     };
     Ok(Planned::Statement(
@@ -458,18 +668,24 @@ async fn definitions_commit(repo: &ProjectRepo) -> Result<String> {
         .context("reading the project's main commit")
 }
 
-/// The digest of the project file at main: the `[authority]` table the handoff replaces.
-async fn before_digest(repo: &ProjectRepo) -> Result<String> {
-    let commit = definitions_commit(repo).await?;
-    let text = repo
-        .git()
+/// The digest of the project file at `commit`: the `[authority]` table the handoff replaces.
+async fn before_digest(repo: &ProjectRepo, commit: &str) -> String {
+    let text = project_file_at(repo, commit).await;
+    before_files_digest(&[(PROJECT_FILE_PATH, text.as_deref())])
+}
+
+/// The text of the project file at `commit`, when it has one.
+async fn project_file_at(repo: &ProjectRepo, commit: &str) -> Option<String> {
+    if commit.is_empty() {
+        return None;
+    }
+    repo.git()
         .run(
             &repo.location().repository,
             &["show", &format!("{commit}:{PROJECT_FILE_PATH}")],
         )
         .await
-        .ok();
-    Ok(before_files_digest(&[(PROJECT_FILE_PATH, text.as_deref())]))
+        .ok()
 }
 
 /// 128 bits from the system's random source, as 32 hex digits.
