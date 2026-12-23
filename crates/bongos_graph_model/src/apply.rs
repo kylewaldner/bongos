@@ -25,7 +25,7 @@ use bongos_project_repo_model::{
 };
 use bongos_work_model::commands::{default_todos, default_unblock, free_slug};
 use bongos_work_model::deps::DepGraph;
-use bongos_work_model::rules::{self, Place};
+use bongos_work_model::rules::{self, GROUP_BRANCH_STACKED_ON, Place, group_branch_nested};
 use bongos_work_model::slug::slugify;
 use bongos_work_model::store::Task;
 use bongos_work_model::{
@@ -160,6 +160,10 @@ pub enum EditRefusal {
         b: String,
         kind: EdgeKind,
     },
+    /// The edit would break the rules of branch-owning groups (groups do not nest, and nothing
+    /// under one is stacked on a sibling). Holds the refusal in the words the work-model
+    /// commands use.
+    GroupBranch(String),
     /// A definition that could not be written; never expected.
     Internal(String),
 }
@@ -215,7 +219,9 @@ impl fmt::Display for EditRefusal {
             EditRefusal::NoEdge { a, b, kind } => {
                 write!(f, "{a} has no {} edge to {b}", kind.as_str())
             }
-            EditRefusal::Internal(message) => f.write_str(message),
+            EditRefusal::GroupBranch(message) | EditRefusal::Internal(message) => {
+                f.write_str(message)
+            }
         }
     }
 }
@@ -408,6 +414,47 @@ impl<'c, 'a> Work<'c, 'a> {
         }
     }
 
+    /// The nearest task that owns a branch among `id` (when `include_self`) and its ancestors.
+    fn branch_group_from(&self, id: &str, include_self: bool) -> Option<&DefinitionNode> {
+        let mut current = if include_self {
+            Some(id.to_string())
+        } else {
+            self.parent_id(id)
+        };
+        while let Some(at) = current {
+            let node = self.tree.node(&at)?;
+            if node.definition.group_branch.is_some() {
+                return Some(node);
+            }
+            current = self.parent_id(&at);
+        }
+        None
+    }
+
+    /// The name of `node` in a group-branch refusal.
+    fn group_name(node: &DefinitionNode) -> String {
+        if node.slug.is_empty() {
+            format!("the top group ({})", node.definition.id)
+        } else {
+            node.slug.clone()
+        }
+    }
+
+    /// Refuses a task under a branch group gaining a child (it would become a group below one).
+    /// A branch group itself may gain children.
+    fn child_keeps_one_level(&self, parent: &str) -> Result<(), EditRefusal> {
+        if self.node(parent)?.definition.group_branch.is_some() {
+            return Ok(());
+        }
+        match self.branch_group_from(parent, false) {
+            Some(above) => Err(EditRefusal::GroupBranch(group_branch_nested(
+                &Self::group_name(self.node(parent)?),
+                &Self::group_name(above),
+            ))),
+            None => Ok(()),
+        }
+    }
+
     fn parent_id(&self, id: &str) -> Option<TaskId> {
         self.tree
             .nodes()
@@ -507,6 +554,7 @@ impl<'c, 'a> Work<'c, 'a> {
         let parent = self.resolve(parent)?;
         self.in_scope(&parent)?;
         self.not_held(&parent)?;
+        self.child_keeps_one_level(&parent)?;
         let id = reference
             .and_then(|name| self.ctx.refs.get(name))
             .cloned()
@@ -655,6 +703,7 @@ impl<'c, 'a> Work<'c, 'a> {
         if old_parent == new_parent {
             return Ok(());
         }
+        self.move_keeps_one_level(&id, &new_parent)?;
         let old_slug = self.node(&id)?.slug.clone();
         self.drop_edges_to(&old_parent, &old_slug)?;
         let mut node = self
@@ -673,6 +722,22 @@ impl<'c, 'a> Work<'c, 'a> {
         self.attach(&new_parent, node)?;
         self.record_move(&from, &to);
         self.touched.extend(ids);
+        Ok(())
+    }
+
+    /// Refuses a move that would nest branch groups: the moved task below a branch group while
+    /// it is a group or owns a branch, or under a task that is below one.
+    fn move_keeps_one_level(&self, id: &str, new_parent: &str) -> Result<(), EditRefusal> {
+        self.child_keeps_one_level(new_parent)?;
+        let node = self.node(id)?;
+        if let Some(above) = self.branch_group_from(new_parent, true)
+            && (node.definition.group_branch.is_some() || !node.children.is_empty())
+        {
+            return Err(EditRefusal::GroupBranch(group_branch_nested(
+                &Self::group_name(node),
+                &Self::group_name(above),
+            )));
+        }
         Ok(())
     }
 
@@ -746,6 +811,9 @@ impl<'c, 'a> Work<'c, 'a> {
         let a = self.resolve(from)?;
         let b = self.resolve(to)?;
         let parent = self.edge_ends(&a, &b, kind)?;
+        if kind == EdgeKind::StackedOn && self.branch_group_from(&a, false).is_some() {
+            return Err(EditRefusal::GroupBranch(GROUP_BRANCH_STACKED_ON.to_string()));
+        }
         self.not_held(&a)?;
         self.require_not_started(&a, StartedChange::Reordered)?;
         let holder = self.node(&a)?;

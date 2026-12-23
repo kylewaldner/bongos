@@ -815,3 +815,107 @@ fn siblings_only_scope_still_refuses_cross_task_edges() {
     .to_string();
     assert_eq!(refusal, "edges join siblings only: a and x");
 }
+
+fn branch_fixture() -> bongos_project_repo_model::DefinitionTree {
+    let mut files = fixture_files();
+    let text = files["tasks/run/task.toml"].clone();
+    files.insert(
+        "tasks/run/task.toml".to_string(),
+        format!("{text}[group_branch]\nname = \"feature\"\n"),
+    );
+    parse(&files)
+}
+
+fn run_on(
+    tree: &bongos_project_repo_model::DefinitionTree,
+    ops: Value,
+) -> Result<Applied, crate::apply::EditRefusal> {
+    run_with(
+        tree,
+        batch(ops),
+        Scope::OwnProject,
+        &Facts::default(),
+        &BTreeMap::new(),
+    )
+}
+
+#[test]
+fn a_branch_group_gains_leaf_children_and_a_leaf_gains_none() {
+    let tree = branch_fixture();
+    run_on(
+        &tree,
+        json!([{ "op": "create", "parent": "run", "goal": "New leaf" }]),
+    )
+    .unwrap();
+    let refused = run_on(
+        &tree,
+        json!([{ "op": "create", "parent": "a", "goal": "Too deep" }]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        crate::apply::EditRefusal::GroupBranch(
+            "branch-owning groups do not nest: a is a group under run".to_string()
+        )
+    );
+    assert_eq!(
+        refused.to_string(),
+        bongos_work_model::rules::group_branch_nested("a", "run")
+    );
+}
+
+#[test]
+fn a_move_that_nests_branch_groups_is_refused() {
+    let tree = branch_fixture();
+    // A group (x's parent `other` has a child) moved under the branch group.
+    let refused = run_on(
+        &tree,
+        json!([{ "op": "move", "task": "other", "parent": "run" }]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "branch-owning groups do not nest: other is a group under run"
+    );
+    assert!(matches!(refused, crate::apply::EditRefusal::GroupBranch(_)));
+    // A leaf moved under a leaf of the branch group.
+    let refused = run_on(&tree, json!([{ "op": "move", "task": "x", "parent": "a" }])).unwrap_err();
+    assert!(matches!(refused, crate::apply::EditRefusal::GroupBranch(_)));
+    // A leaf moved into the branch group is fine.
+    run_on(&tree, json!([{ "op": "move", "task": "x", "parent": "run" }])).unwrap();
+}
+
+#[test]
+fn stacked_on_under_a_branch_group_is_refused_and_after_is_not() {
+    let tree = branch_fixture();
+    let refused = run_on(
+        &tree,
+        json!([{ "op": "add_edge", "from": "c", "to": "a", "kind": "stacked_on" }]),
+    )
+    .unwrap_err();
+    assert_eq!(
+        refused,
+        crate::apply::EditRefusal::GroupBranch(
+            bongos_work_model::rules::GROUP_BRANCH_STACKED_ON.to_string()
+        )
+    );
+    run_on(
+        &tree,
+        json!([{ "op": "add_edge", "from": "c", "to": "a", "kind": "after" }]),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_graph_without_a_group_branch_applies_unchanged() {
+    let tree = fixture();
+    run_on(
+        &tree,
+        json!([
+            { "op": "create", "parent": "a", "goal": "Deep" },
+            { "op": "move", "task": "other", "parent": "run" },
+            { "op": "add_edge", "from": "c", "to": "a", "kind": "stacked_on" },
+        ]),
+    )
+    .unwrap();
+}
