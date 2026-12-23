@@ -284,7 +284,7 @@ impl Report {
 }
 
 /// What a file looks like on the repository now.
-enum Current {
+pub(crate) enum Current {
     Same,
     Missing,
     Differs,
@@ -292,7 +292,7 @@ enum Current {
     EditedByHand,
 }
 
-fn current(
+pub(crate) fn current(
     forge: &dyn Forge,
     call: &CallOptions,
     repo: &RepoRef,
@@ -333,7 +333,7 @@ fn pending(
     out
 }
 
-fn default_branch(
+pub(crate) fn default_branch(
     forge: &dyn Forge,
     call: &CallOptions,
     repo: &RepoRef,
@@ -342,6 +342,18 @@ fn default_branch(
     match declared {
         Some(branch) => Ok(branch.to_string()),
         None => forge.repo_view(call, repo).map(|info| info.default_branch),
+    }
+}
+
+/// The default branch the plan declares for the workflow host, if it does.
+pub(crate) fn declared_branch(plan: &HostedPlan) -> Option<&str> {
+    match &plan.host {
+        WorkflowHost::Repository(name) => plan
+            .repositories
+            .iter()
+            .find(|repository| &repository.name == name)
+            .and_then(|repository| repository.default_branch.as_deref()),
+        WorkflowHost::ProjectRepository => None,
     }
 }
 

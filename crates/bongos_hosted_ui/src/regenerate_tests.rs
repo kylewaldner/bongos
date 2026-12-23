@@ -54,3 +54,31 @@ fn a_stale_or_unchanged_file_is_not_asked_about() {
     assert!(question(&planned(FileChange::Replace, Some("a\n"), Some("b\n"))).is_none());
     assert!(question(&planned(FileChange::Unchanged, Some("a\n"), Some("a\n"))).is_none());
 }
+
+#[test]
+fn the_regenerate_window_and_the_confirmation_show_the_same_lines_for_one_state() {
+    use bongos_forge::CallOptions;
+    use bongos_hosted::set_up::plan_regenerate;
+    use bongos_hosted::setup_listing::listing;
+
+    use crate::regenerate::listing_text;
+    use crate::set_up_tests::{forge_in_state, proposal};
+
+    let proposal = proposal();
+    let call = CallOptions::default();
+    let plan = plan_regenerate(&proposal, &call, &*forge_in_state(&proposal), &[]).unwrap();
+    let confirmation = listing(&proposal, &*forge_in_state(&proposal), &call).lines();
+    assert_eq!(
+        listing_text(&plan),
+        format!("{}\n", confirmation.join("\n"))
+    );
+}
+
+#[test]
+fn a_plan_with_no_change_lists_nothing_to_change() {
+    use crate::regenerate::listing_text;
+    let plan = bongos_hosted::set_up::RegeneratePlan {
+        files: vec![planned(FileChange::Unchanged, Some("a\n"), Some("a\n"))],
+    };
+    assert_eq!(listing_text(&plan), "Nothing to change.\n");
+}
