@@ -1021,14 +1021,11 @@ fn a_connection_lost_after_the_run_says_the_result_is_unknown() {
     )));
     let outcome = fake.run("project hand-over --yes");
     assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
-    assert!(
-        outcome.stderr.contains("the result is unknown"),
-        "{outcome:?}"
-    );
-    assert!(
-        outcome
-            .stderr
-            .contains("`bongos project hand-over --dry-run`"),
+    assert_eq!(
+        outcome.stderr,
+        "project hand-over: the connection to the engine host was lost after the hand over was \
+         sent, so the result is unknown; run `bongos project hand-over --dry-run` to see the \
+         state\n",
         "{outcome:?}"
     );
     assert!(!outcome.stdout.contains("handed over"));

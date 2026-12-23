@@ -374,7 +374,8 @@ const HANDOFF_NAMESPACE: &str = "authority-handoff";
 const AUTHORITY_IS: &str = "this project's authority is `";
 
 /// What `project hand-over` prints when the connection went after the line was sent.
-const RESULT_UNKNOWN: &str = "project hand-over: the connection to the engine host was lost after      the hand over was sent, so the result is unknown; run `bongos project hand-over --dry-run` \
+const RESULT_UNKNOWN: &str = "project hand-over: the connection to the engine host was lost after \
+     the hand over was sent, so the result is unknown; run `bongos project hand-over --dry-run` \
      to see the state";
 
 /// The system a host refusal says the project is under.
@@ -566,10 +567,12 @@ fn hand_over_in_host(
         ));
     }
     let direction = done["direction"].as_str().unwrap_or(word);
+    let handoff = done["handoff"]
+        .as_u64()
+        .map_or_else(|| "?".to_string(), |handoff| handoff.to_string());
     let mut handed = format!(
-        "handed over to {}: handoff {}, remote {}",
+        "handed over to {}: handoff {handoff}, remote {}",
         direction.trim_start_matches("to-"),
-        done["handoff"],
         done["remote"].as_str().unwrap_or("?")
     );
     if let Some(commit) = done["landed"].as_str() {
