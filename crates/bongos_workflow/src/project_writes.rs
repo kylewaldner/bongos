@@ -91,6 +91,28 @@ pub trait DocumentSink {
     fn state(&self, change_id: &str, cx: &mut App) -> Task<DocumentWriteState>;
 }
 
+/// The documents view a run was started with: the main commit its documents folders were read at,
+/// and after each of the run's own writes the commit that write landed at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentsView {
+    pub commit: String,
+}
+
+/// One file of a documents folder: its path relative to the folder, and its bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderFile {
+    pub rel: String,
+    pub content: Vec<u8>,
+}
+
+/// Reads documents folders of the project repository at its main commit.
+pub trait DocumentsSource {
+    /// The current main commit. An error is the message of a failed read.
+    fn main_commit(&self) -> Result<String, String>;
+    /// The files of `<folder>/documents/` at `commit`; empty when the folder has none yet.
+    fn read_folder(&self, commit: &str, folder: &TaskFolder) -> Result<Vec<FolderFile>, String>;
+}
+
 /// One item a node pushes onto a queue.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StepPush {
@@ -160,6 +182,7 @@ pub trait HostedWriteFilter {
 struct ProjectWrites {
     documents: Option<Arc<dyn DocumentSink>>,
     queue: Option<Arc<dyn QueuePushSink>>,
+    view_source: Option<Arc<dyn DocumentsSource>>,
     filter: Option<Arc<dyn HostedWriteFilter>>,
 }
 
@@ -180,6 +203,23 @@ pub fn clear_document_sink(cx: &mut App) {
 pub fn document_sink(cx: &App) -> Option<Arc<dyn DocumentSink>> {
     cx.try_global::<ProjectWrites>()
         .and_then(|writes| writes.documents.clone())
+}
+
+/// Reads documents views through `source` from now on.
+pub fn set_documents_source(source: Arc<dyn DocumentsSource>, cx: &mut App) {
+    cx.default_global::<ProjectWrites>().view_source = Some(source);
+}
+
+/// No source: runs start with no documents view.
+pub fn clear_documents_source(cx: &mut App) {
+    if cx.has_global::<ProjectWrites>() {
+        cx.global_mut::<ProjectWrites>().view_source = None;
+    }
+}
+
+pub fn documents_source(cx: &App) -> Option<Arc<dyn DocumentsSource>> {
+    cx.try_global::<ProjectWrites>()
+        .and_then(|writes| writes.view_source.clone())
 }
 
 /// Pushes queue items through `sink` from now on.
