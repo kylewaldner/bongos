@@ -3037,7 +3037,8 @@ struct SettleContext {
     run: RunId,
     workflow: String,
     task_id: String,
-    todo: TodoRef,
+    /// `None` for a group run, which completes no todo.
+    todo: Option<TodoRef>,
     task: Option<Task>,
     definition: Definition,
     state: RunState,
@@ -3064,7 +3065,8 @@ impl WorkflowEngine {
             (
                 record.workflow.clone(),
                 record.task_id.clone(),
-                record.todo.clone()?,
+                // A group run has no todo.
+                record.todo.clone(),
                 lifecycle.runtime().definition(run)?.clone(),
                 lifecycle.state(run)?,
                 lifecycle.task_checkout(run)?.clone(),
@@ -3446,7 +3448,7 @@ impl WorkflowEngine {
             let finale = Finale::read(
                 &context.definition,
                 context.task.as_ref(),
-                &context.todo,
+                context.todo.as_ref(),
                 context.merge_is_ship,
             );
             let mut merged = context
@@ -3522,9 +3524,15 @@ impl WorkflowEngine {
                     }
                 }
                 Next::CompleteTodo => {
+                    // A group run has no todo to complete: it ends succeeded, and neither @todo
+                    // nor @refused opens.
+                    let Some(todo) = context.todo.clone() else {
+                        return Some(Settlement::Succeed);
+                    };
                     let verify = cx.update(|cx| self.verifies_ends(cx));
                     let advancing = context.state.advancing.clone();
-                    let (task_id, todo) = (context.task_id.clone(), context.todo.clone());
+                    let task_id = context.task_id.clone();
+                    let todo_id = task_link::todo_id(context.task.as_ref(), &todo);
                     let command: WriteCommand = match advancing.clone() {
                         // The advance may have happened before a crash or a wait: exactly the
                         // todo `Advancing` named, and only while it is still open.
@@ -3542,7 +3550,6 @@ impl WorkflowEngine {
                         }),
                     };
                     if verify && advancing.is_none() {
-                        let todo_id = task_link::todo_id(context.task.as_ref(), &context.todo);
                         if !cx.update(|_| self.mark_end(run, Event::Advancing { todo_id })) {
                             return None;
                         }
@@ -3727,7 +3734,7 @@ fn merge_request(context: &SettleContext) -> Option<MergeRequest> {
         run_branch: context.worktree.branch.clone(),
         run_id: context.run.clone(),
         workflow: context.workflow.clone(),
-        todo: context.todo.name.clone(),
+        todo: context.todo.as_ref()?.name.clone(),
         style: MergeStyle::default(),
         job: false,
     })
