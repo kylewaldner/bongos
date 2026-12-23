@@ -9,6 +9,25 @@ pub enum Callers {
     Any,
     /// Only a workflow step.
     Step,
+    /// Only a workflow step whose workflow declares graph edits of scope `own-subtree`.
+    GroupStep,
+}
+
+impl Callers {
+    /// Whether a session of `identity` is offered, and may call, a tool with these callers.
+    pub fn allows(self, identity: &crate::SessionIdentity) -> bool {
+        match (self, &identity.kind) {
+            (Callers::Any, _) => true,
+            (Callers::Step, crate::SessionKind::Step { .. }) => true,
+            (
+                Callers::GroupStep,
+                crate::SessionKind::Step {
+                    own_subtree_edits, ..
+                },
+            ) => *own_subtree_edits,
+            _ => false,
+        }
+    }
 }
 
 /// One tool of the catalog.
@@ -65,7 +84,7 @@ pub(crate) const fn tool<T: JsonSchema + DeserializeOwned>(
 }
 
 /// The tool catalog, in listing order.
-pub static TOOLS: [ToolSpec; 11] = [
+pub static TOOLS: [ToolSpec; 12] = [
     tool::<GetContextInput>(
         "get_context",
         "Describe the project, task, notes and pull requests this session belongs to.",
@@ -127,6 +146,7 @@ pub static TOOLS: [ToolSpec; 11] = [
         true,
     ),
     crate::propose::PROPOSE_TASKS,
+    crate::children::CREATE_CHILDREN,
 ];
 
 /// A task stage.

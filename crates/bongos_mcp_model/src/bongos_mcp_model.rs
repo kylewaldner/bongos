@@ -3,6 +3,7 @@
 
 #[cfg(unix)]
 pub mod bridge;
+mod children;
 mod config;
 mod dispatch;
 mod handshake;
@@ -14,6 +15,7 @@ pub mod scope;
 mod socket;
 mod tools;
 
+pub use children::*;
 pub use config::*;
 pub use dispatch::*;
 pub use handshake::*;

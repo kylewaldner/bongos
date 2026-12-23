@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 bongos_chat_engine.workspace = true
 bongos_chat_model.workspace = true
+bongos_graph_model.workspace = true
 bongos_mcp_model.workspace = true
 bongos_notes_model.workspace = true
 # The UI-free half of work: the headless binary links this crate (script/bongos/headless-excluded-crates).
@@ -23,6 +24,7 @@ bongos_work_model.workspace = true
 bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true
 chrono.workspace = true
+futures.workspace = true
 gpui.workspace = true
 log.workspace = true
 parking_lot.workspace = true

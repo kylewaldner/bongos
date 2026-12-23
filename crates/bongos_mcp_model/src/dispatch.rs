@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::{Callers, SessionIdentity, SessionKind, TOOLS, ToolSpec};
+use crate::{Callers, SessionIdentity, TOOLS, ToolSpec};
 
 /// The MCP protocol versions the server speaks, oldest first.
 pub const SUPPORTED_PROTOCOL_VERSIONS: [&str; 3] = ["2024-11-05", "2025-03-26", "2025-06-18"];
@@ -105,7 +105,7 @@ pub fn dispatch(line: &str, identity: &SessionIdentity, flags: &DispatchFlags) -
             NOT_INITIALIZED,
             "the connection is not initialized; call initialize first",
         )),
-        "tools/list" => Dispatch::Reply(result_reply(&id, tools_list_result())),
+        "tools/list" => Dispatch::Reply(result_reply(&id, tools_list_result(identity))),
         "tools/call" => tools_call(id, params, identity, flags),
         _ => Dispatch::Reply(error_reply(
             &id,
@@ -129,9 +129,11 @@ fn initialize_result(params: Option<&Value>) -> Value {
     })
 }
 
-fn tools_list_result() -> Value {
+fn tools_list_result(identity: &SessionIdentity) -> Value {
     let tools: Vec<Value> = TOOLS
         .iter()
+        // A step-only tool stays listed for every session; only the group tool is held back.
+        .filter(|tool| tool.callers != Callers::GroupStep || tool.callers.allows(identity))
         .map(|tool| {
             json!({
                 "name": tool.name,
@@ -169,7 +171,9 @@ fn tools_call(
             &format!("unknown tool `{name}`; call tools/list"),
         ));
     };
-    if tool.callers == Callers::Step && !matches!(identity.kind, SessionKind::Step { .. }) {
+    // A step tool called by another session is refused for that first; the group tool says first
+    // that writes are off.
+    if tool.callers != Callers::GroupStep && !tool.callers.allows(identity) {
         return Dispatch::Reply(tool_error_reply(
             &id,
             &format!("{} is for workflow steps", tool.name),
@@ -179,6 +183,16 @@ fn tools_call(
         return Dispatch::Reply(tool_error_reply(
             &id,
             "writes are disabled (mcp: toggle write tools)",
+        ));
+    }
+    if !tool.callers.allows(identity) {
+        return Dispatch::Reply(tool_error_reply(
+            &id,
+            &format!(
+                "{} is offered only to a step of a workflow that declares graph edits of \
+                 scope own-subtree",
+                tool.name
+            ),
         ));
     }
     let input = params
