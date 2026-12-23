@@ -2024,7 +2024,8 @@ impl ProjectRepo {
     }
 
     /// The commit of a squashed landing: the change's tree on `based_on`, with the message of
-    /// `meta`, the words of the check `results`, the approval `evidence` and the move trailers.
+    /// `meta`, the words of the check `results`, the approval `evidence`, the move trailers and the
+    /// document write trailers.
     #[allow(clippy::too_many_arguments)]
     async fn squash_commit(
         &self,
@@ -2052,6 +2053,12 @@ impl ProjectRepo {
         // Only the move's coordinator makes a change of a move; the caller's text never carries
         // these (`landing_meta` stripped it).
         for trailer in self.read_state(|read| crate::moves::trailers(read, change_id))? {
+            message.push_str(&trailer);
+            message.push('\n');
+        }
+        // Only the engine records a document write; the caller's text never carries these
+        // either.
+        for trailer in self.read_state(|read| crate::document_checks::trailers(read, change_id))? {
             message.push_str(&trailer);
             message.push('\n');
         }
