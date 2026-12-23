@@ -760,7 +760,7 @@ pub trait Env {
         let _ = limit;
         self.writer(project).is_none()
     }
-    /// `github_lanes.setup.headless` of the user settings; off unless the settings turn it on.
+    /// `github_lanes.setup.headless` of the user settings; on unless the settings turn it off.
     fn github_setup_headless(&self) -> bool {
         hosted_setup_cli::HEADLESS_DEFAULT
     }

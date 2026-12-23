@@ -2894,7 +2894,7 @@
     // The headless setup of a hosted project. It names no repository or owner.
     "setup": {
       // Whether the setup runs without a window.
-      "headless": false,
+      "headless": true,
       // How many times a call to the forge is tried before the setup gives up.
       "api_attempts": 3,
       // Seconds one call to the forge may take.

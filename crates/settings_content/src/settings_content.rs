@@ -1662,7 +1662,7 @@ pub struct GithubLanesSettingsContent {
 pub struct GithubLanesSetupSettingsContent {
     /// Whether the setup runs without a window.
     ///
-    /// Default: false
+    /// Default: true
     pub headless: Option<bool>,
     /// How many times a call to the forge is tried before the setup gives up.
     ///

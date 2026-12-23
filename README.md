@@ -1587,6 +1587,16 @@ it is off nothing here is used and the four commands refuse.
   from remote` reads the remote state again and says what changed. `project: break lock` lists the
   locks other engines hold on the remote and breaks the one you choose; it offers expired locks, and
   with `C-u` every lock.
+- **Headless hand over.** `bongos project hand-over [--to local|github] [--dry-run] [--yes]` (also
+  written `project hand over`) does the same from a terminal. It asks the engine host of the
+  project (started when none runs) for the plan and its statement, asks `[y/N]` (`--yes` skips
+  only the question), gets your proof as `github set-up` does (a paired proof from a key listed in
+  `[approval] paired_key_ids`; a job's attempt is refused) and hands the authority over; it
+  prints `handed over to github: handoff 1, remote <url>, landed as <commit>`. Without `--to` it
+  hands over to the system the project is not under; `--to` naming the system the project is under
+  exits 2. The landed definitions change audits as your paired approval. Exit codes: 0 handed over
+  or planned; 1 refused, declined, no proof, or the result unknown; 2 `--to` names the current
+  system; 3 the host did not start; 4 the host's answer is not as expected.
 - **Keys.** Under Emacs: `C-c w g p` authority, `C-c w g H` hand over, `C-c w g f` refresh from
   remote, `C-c w g u` break lock. The vim and VS Code profiles derive the same chords
   (`space w g p`, `ctrl-k b w g p`, and so on); see `docs/keybindings.md`.
@@ -1651,6 +1661,33 @@ says so. Every verb also refuses under local authority: run `project: hand over 
   `hosted/pause`, and the dispatcher starts nothing until it passes. `github: cancel run` asks one
   live run to stop. Also: `github: requirements`, `github: status` (caps, switches, limits),
   `github: sync`.
+- **Headless set up.** With `github_lanes.setup.headless` on (the default) the same steps run
+  from a terminal, with no window. `bongos github set-up [--yes] [--dry-run] [--no-wait]`
+  (also written `github set up`) shows the files and the steps still pending, asks `[y/N]`, gets
+  your proof, then writes as the window does. `--dry-run` stops after the listing and `--yes` skips
+  only the question; the proof is always acquired. A host repository of its own gets a pull
+  request: the word exits 5 while it is open, and after you merge it a rerun disables the
+  dispatcher and the timer, runs the verify and exits 0. `--no-wait` dispatches the verify and
+  returns. Example: `bongos github set-up --project ~/work/example-repo`.
+  - **Regenerate.** `bongos github regenerate [--yes] [--dry-run]` prints `Nothing to change.` when
+    the definitions give the files that are there, and otherwise lists each file that would
+    change; a file you edited by hand is kept.
+  - **Requirements.** `bongos github requirements [--json]` exits 1 while a secret, repository,
+    workflow file or merge method it lists is missing and 0 once none is. It reads no secret value.
+  - **Switch.** `bongos github switch <name> on|off [--yes]` changes one switch of `github.toml` as
+    one commit made on your proof (`dispatch` needs a passed verify first).
+  - **Proof.** Your own key signs only where agents are confined. Under the shipped defaults
+    (`[approval] require_confined_agents` on) the word prints a pairing request: confirm it on the
+    machine that holds your key (`project: confirm pairing`) and paste the response back. The key
+    must be listed in `[approval] paired_key_ids`; the mode line says `proof: weaker (paired from
+    another machine)`. A process inside a job (it carries `BONGOS_RUN_ID`), a key a job minted into
+    the approvers chain, and an apply started with no person's command in front of it are all
+    refused, naming the missing proof, and change nothing. No word prints a token's value or the
+    project repository's name.
+  - **Exit codes.** 0 done; 1 refused, declined, a step failed or a requirement is missing; 2
+    usage or project not found; 3 the read mode or the proof's process did not start; 5 nothing
+    failed but something waits (the open pull request, a pending step, a verify that has not
+    answered).
 - **Words.** `bongos-headless github requirements|status [--json]` answer anywhere. The workflows
   run `github dispatch --project <checkout> [--report]`, `github job --project <checkout> --kind
   <kind>`, `github finish`, `github verify-job --nonce <nonce>` and `github prepare` (clones the

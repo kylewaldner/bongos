@@ -38,7 +38,7 @@ use super::{
 pub const HEADLESS_OFF: &str = "headless set up is off (github_lanes.setup.headless)";
 
 /// `github_lanes.setup.headless` when the settings do not name it: the value of `default.json`.
-pub const HEADLESS_DEFAULT: bool = false;
+pub const HEADLESS_DEFAULT: bool = true;
 
 /// What a declined question prints.
 pub const DECLINED: &str = "nothing was written";
