@@ -176,17 +176,18 @@ pub enum AssignedWork {
         kind: String,
         task: Option<TaskId>,
         payload: serde_json::Value,
-        /// Where a job with no task runs: `None` (and any job with a task) runs where the lane's
-        /// jobs run.
+        /// Where the job runs: a group job (a task-group job with the group as its task) runs on
+        /// the group branch's tree, a job with no task on the tree given here; `None` runs where
+        /// the lane's jobs run.
         #[serde(skip_serializing_if = "Option::is_none")]
         tree: Option<ExtensionTree>,
     },
 }
 
-/// The tree of an extension job with no task (a project subject): a fresh run worktree of the
-/// repository `repo` (by name; `None` is the project's only repository) on a new run branch from
-/// `base` (by default the branch its primary checkout has out), merged into `merge_into` at
-/// success (`None` merges nothing).
+/// The tree of an extension job with no task (a project subject), or of a group job (whose `base`
+/// is the group branch): a fresh run worktree of the repository `repo` (by name; `None` is the
+/// project's only repository) on a new run branch from `base` (by default the branch its primary
+/// checkout has out), merged into `merge_into` at success (`None` merges nothing).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ExtensionTree {
     pub repo: Option<String>,
