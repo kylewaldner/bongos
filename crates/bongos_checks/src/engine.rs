@@ -1405,21 +1405,50 @@ async fn classify_failed_row(
         hosted: cx.update(|cx| HostedRunner::get(cx)),
         included,
     };
-    let classified = flaky_run::classify_failed(failed, |params, started_by, stop| {
-        let this = this.clone();
-        let mut cx = cx.clone();
-        async move { run_rerun(plan, row, pin, params, started_by, stop, &this, &mut cx).await }
-    })
+    let project = plan.task.project.location().id.clone();
+    let rerun_cx = cx.clone();
+    let classified = classify_and_file(
+        failed,
+        &project,
+        &plan.writer,
+        |params, started_by, stop| {
+            let this = this.clone();
+            let mut cx = rerun_cx.clone();
+            async move { run_rerun(plan, row, pin, params, started_by, stop, &this, &mut cx).await }
+        },
+        this,
+        cx,
+    )
     .await;
     // Each rerun lets go of its second trees when it ends; none is held past the reruns.
     plan.leases.borrow_mut().clear();
+    classified
+}
+
+/// Classifies the failing tests of `failed` against the flaky registry at its pin through
+/// [`flaky_run::classify_failed`], running each rerun through `rerun`, and files a written
+/// outcome for `project`. The task gate and landing checks both classify through this.
+pub(crate) async fn classify_and_file<F, Fut>(
+    failed: FailedRow<'_>,
+    project: &str,
+    writer: &Arc<StateWriter>,
+    rerun: F,
+    this: &WeakEntity<ChecksEngine>,
+    cx: &mut AsyncApp,
+) -> Classified
+where
+    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    Fut: Future<Output = Option<EvidenceRecord>>,
+{
+    let pin = failed.pin;
+    let record = failed.record;
+    let classified = flaky_run::classify_failed(failed, rerun).await;
     // The outcome alone decides the row; filing it runs on its own and changes nothing of it.
     if let Classified::Written(outcome) = &classified
         && let Some(registry) = flaky_run::registry_at(pin)
     {
-        let project = plan.task.project.location().id.clone();
         this.update(cx, |engine, cx| {
-            engine.file_flaky(&project, &plan.writer, &registry, record, outcome, cx)
+            engine.file_flaky(project, writer, &registry, record, outcome, cx)
         })
         .ok();
     }

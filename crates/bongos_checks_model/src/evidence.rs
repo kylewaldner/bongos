@@ -277,7 +277,7 @@ fn whole_pass(decl: &CheckDecl, record: &EvidenceRecord) -> bool {
 /// skipped, clears every failing key and blocks nothing. Every part passed or failed naming
 /// only cleared keys; a no-verdict part, or a failed part (or record) naming no failing key,
 /// never clears. Its verdict stays a fail; only the row counts it as satisfied.
-fn cleared_fail(decl: &CheckDecl, record: &EvidenceRecord) -> bool {
+pub fn cleared_fail(decl: &CheckDecl, record: &EvidenceRecord) -> bool {
     let Some(outcome) = &record.flaky else {
         return false;
     };
