@@ -296,7 +296,7 @@ fn a_landing_that_loses_more_races_than_it_tolerates_halts_as_landing_contended(
         .expect_err("the landing halts");
 
     assert_eq!(failure.reason, FailureReason::LandingContended);
-    assert_eq!(failure.class, FailureClass::Environment);
+    assert_eq!(failure.class, FailureClass::Task);
     assert!(world.written.lock().unwrap().is_empty());
 }
 

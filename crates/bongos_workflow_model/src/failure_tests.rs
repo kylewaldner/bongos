@@ -345,12 +345,12 @@ fn the_hosted_reasons_are_listed_once_with_a_label_and_the_right_class() {
 }
 
 #[test]
-fn a_contended_landing_is_an_environment_failure_with_its_own_words() {
+fn a_contended_landing_is_a_task_failure_with_its_own_words() {
     assert_eq!(LandingContended.label(), "landing contended");
-    assert_eq!(LandingContended.class(), Environment);
-    assert_eq!(LandingContended.class_for_cap(true), Environment);
+    assert_eq!(LandingContended.class(), Task);
+    assert_eq!(LandingContended.class_for_cap(true), Task);
     assert_eq!(
         Failure::new(LandingContended, None, "lost 2 races").class,
-        Environment
+        Task
     );
 }
