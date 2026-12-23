@@ -1628,13 +1628,6 @@ impl PickExtension for GroupJobs {
 
     /// The group jobs the lanes run, and each due group job's wait as the last pick saw it.
     fn explain(&self, project: &str, state: &LanesState, _table: &LaneTable) -> Vec<String> {
-        // No group is declared while group branches are off, or in a project with none.
-        if self
-            .facts(project)
-            .is_none_or(|facts| facts.groups.is_empty())
-        {
-            return Vec::new();
-        }
         let mut lines: Vec<String> = state
             .lanes
             .iter()

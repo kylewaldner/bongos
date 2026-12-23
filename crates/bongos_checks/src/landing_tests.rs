@@ -758,10 +758,7 @@ fn group_landing_a_check_with_no_verdict_stops_the_landing() {
     use bongos_work::group_landing::LandingChecksRun as _;
     let (checks, _) = group_checks(&["lint"], vec![CheckOutcome::no_verdict(MOVING_TO_HOST)]);
     let result = block_on(checks.run(Path::new("/merged")));
-    assert_eq!(
-        result,
-        Err(format!("lint: no verdict: {MOVING_TO_HOST}"))
-    );
+    assert_eq!(result, Err(format!("lint: no verdict: {MOVING_TO_HOST}")));
 }
 
 #[test]

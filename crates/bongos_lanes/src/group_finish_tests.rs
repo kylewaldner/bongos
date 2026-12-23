@@ -30,10 +30,10 @@ impl FinishHost for FakeHost {
     }
 
     fn start(&self, request: StartRequest) -> LocalBoxFuture<'_, Result<String>> {
-        self.calls.lock().unwrap().push(format!(
-            "start {}",
-            request.workflow.clone().unwrap_or_default()
-        ));
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("start {}", request.workflow.unwrap_or_default()));
         let answer = if self.start_fails {
             Err(anyhow!("refused"))
         } else {
