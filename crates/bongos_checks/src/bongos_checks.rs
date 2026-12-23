@@ -168,6 +168,8 @@ mod landing_tests;
 #[cfg(test)]
 mod live_tests;
 #[cfg(test)]
+mod output_view_tests;
+#[cfg(test)]
 mod owed_tests;
 #[cfg(test)]
 mod pools_tests;
