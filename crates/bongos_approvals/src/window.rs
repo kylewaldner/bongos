@@ -42,11 +42,14 @@ use crate::approvers::{
 pub use crate::approvers::{Enrollment, ReEnrolled, Retired};
 use crate::keys::{ApprovalKeyStore, KeyPair, KeyStoreError, load_or_create, process_store};
 
-/// Which kind of process asks: a window, where a person acts, or the headless engine host.
+/// Which kind of process asks: a window, where a person acts; the headless engine host; or a
+/// person's own command at a terminal, which signs only its own statement explicitly (see
+/// [`crate::person_command::acquire`]) and is not a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessKind {
     Window,
     Headless,
+    PersonCommand,
 }
 
 /// A key store that can be used from any thread.
@@ -141,7 +144,8 @@ pub(crate) async fn enroll_on_approve(
 }
 
 /// The signer a process of `kind` registers: a [`KeyringSigner`] on `store` in a window, none in
-/// a headless host.
+/// a headless host (the engine never signs) and none in a person's command, which signs its one
+/// statement through [`crate::person_command::acquire`] and never makes a key.
 pub fn process_signer(
     kind: ProcessKind,
     store: SharedKeyStore,
@@ -149,7 +153,7 @@ pub fn process_signer(
 ) -> Option<Arc<dyn ApprovalSigner>> {
     match kind {
         ProcessKind::Window => Some(Arc::new(KeyringSigner::new(store, approvals_dir))),
-        ProcessKind::Headless => None,
+        ProcessKind::Headless | ProcessKind::PersonCommand => None,
     }
 }
 
