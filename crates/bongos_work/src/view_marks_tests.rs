@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bongos_work_model::fixtures::{self, after, file_mut, id_of, leaf, pr_ship};
+use bongos_work_model::groups::{GroupRecord, Phase};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{
     Extra, ResultKind, ResultState, Status, TaskResult, TodoState, UnblockPoint,
@@ -112,6 +113,7 @@ fn build(
             rebase: &rebase,
             live_modes: &live,
             row_chips: &chips,
+            group_records: &|_| None,
             row_badges: &badges,
             task_summaries: &summaries,
             changed_files: &changed,
@@ -124,6 +126,113 @@ fn build(
             repositories: &BTreeMap::new(),
         },
     )
+}
+
+/// The detail line under the title `slug`, with `records` as the run records of branch groups.
+fn detail_with(
+    tree: &WorkTree,
+    slug: &str,
+    records: &dyn Fn(&str) -> Option<GroupRecord>,
+) -> String {
+    let rebase = HashMap::new();
+    let filters = Filters::default();
+    let live = |_: &str| LiveModes::default();
+    let chips = |_: &str| Vec::new();
+    let badges = |_: &str| Vec::new();
+    let summaries = |_: &str| Vec::new();
+    let changed = |_: &str| None;
+    let needs_you = BTreeMap::new();
+    let expanded = HashSet::new();
+    let level = view::build(
+        &[Key::Task(id_of(tree, "p"))],
+        &Inputs {
+            tree,
+            needs_you: &needs_you,
+            rebase: &rebase,
+            live_modes: &live,
+            row_chips: &chips,
+            group_records: records,
+            row_badges: &badges,
+            task_summaries: &summaries,
+            changed_files: &changed,
+            now: Utc::now(),
+            expanded: &expanded,
+            filters: &filters,
+            fade: TimeDelta::days(100_000),
+            stale: TimeDelta::days(365),
+            graph: false,
+            repositories: &BTreeMap::new(),
+        },
+    );
+    let index = level
+        .lines
+        .iter()
+        .position(|line| line.kind == LineKind::Title && line.text == slug)
+        .unwrap_or_else(|| panic!("no title {slug:?}: {:?}", level.lines));
+    level.lines[index + 1].text.clone()
+}
+
+fn branch_tree() -> WorkTree {
+    fixtures::tree(vec![
+        fixtures::branch_group(
+            "bg",
+            "strip-picker",
+            vec![
+                fixtures::landed(pr_ship("l1"), "strip-picker"),
+                fixtures::landed(pr_ship("l2"), "strip-picker"),
+                started(pr_ship("run")),
+                pr_ship("wait"),
+            ],
+        ),
+        fixtures::group("plain", vec![pr_ship("x")]),
+    ])
+}
+
+#[test]
+fn a_branch_group_row_names_its_branch_counts_and_phases() {
+    let tree = branch_tree();
+    let running = GroupRecord {
+        design: Phase::Done { created: 4 },
+        ..GroupRecord::default()
+    };
+    let text = detail_with(&tree, "bg", &|_| Some(running.clone()));
+    assert!(
+        text.ends_with(
+            "owns branch strip-picker · 2 landed, 1 running, 1 waiting, 0 failed; design done, finish waiting"
+        ),
+        "{text}"
+    );
+    let done = GroupRecord {
+        design: Phase::Done { created: 4 },
+        finish: Phase::Done { created: 0 },
+        ..GroupRecord::default()
+    };
+    let text = detail_with(&tree, "bg", &|_| Some(done.clone()));
+    assert!(text.ends_with("design done, finish done"), "{text}");
+}
+
+#[test]
+fn a_design_that_created_no_steps_says_so() {
+    let tree = branch_tree();
+    let empty = GroupRecord {
+        design: Phase::Done { created: 0 },
+        ..GroupRecord::default()
+    };
+    let text = detail_with(&tree, "bg", &|_| Some(empty.clone()));
+    assert!(
+        text.ends_with("owns branch strip-picker · design created no steps"),
+        "{text}"
+    );
+}
+
+#[test]
+fn rows_are_unchanged_while_branches_are_off_and_for_a_group_with_no_branch() {
+    let tree = branch_tree();
+    let record = GroupRecord::default();
+    let off = detail_with(&tree, "bg", &|_| None);
+    assert!(!off.contains("owns branch"), "{off}");
+    let plain = detail_with(&tree, "plain", &|_| Some(record.clone()));
+    assert!(!plain.contains("owns branch"), "{plain}");
 }
 
 fn title<'a>(level: &'a Level, text: &str) -> &'a Line {

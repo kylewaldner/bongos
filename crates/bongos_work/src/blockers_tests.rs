@@ -1,9 +1,11 @@
 //! The blockers buffer text, built without a window.
 
-use bongos_work_model::fixtures::{after, file_mut, find, group, id_of, pr_ship, tree};
+use bongos_work_model::fixtures::{
+    after, branch_group, file_mut, find, group, id_of, landed, pr_ship, stacked_on, tree,
+};
 use bongos_work_model::graph::state_label;
 use bongos_work_model::store::WorkTree;
-use bongos_work_model::{CrossEdge, Extra, UnblockPoint, derive};
+use bongos_work_model::{CrossEdge, Extra, Status, UnblockPoint, derive};
 
 use bongos_wait_graph::{GraphSnapshot, ItemRef, WaitArrival};
 use bongos_wait_graph_model::{Chain, ChainEnd, Classified, EdgeKind, Link};
@@ -87,6 +89,40 @@ fn a_sibling_blocker_and_an_ancestors_blocker_are_both_listed() {
     assert!(text.contains("Blockers of g / a3"), "{text}");
     assert!(text.contains("\ng / s2\n  waits for: merged"), "{text}");
     assert!(text.contains("\ne1\n  waits for: review"), "{text}");
+}
+
+fn branch_tree(sibling_landed: bool) -> WorkTree {
+    let a3 = stacked_on(pr_ship("a3"), "s2", UnblockPoint::Merged);
+    let s2 = if sibling_landed {
+        // A landed sibling has reached every point, so only a cancelled stacked-on target is
+        // still listed.
+        let mut s2 = landed(pr_ship("s2"), "strip-picker");
+        file_mut(&mut s2).status = Status::Cancelled;
+        s2
+    } else {
+        pr_ship("s2")
+    };
+    tree(vec![branch_group("g", "strip-picker", vec![a3, s2])])
+}
+
+#[test]
+fn a_sibling_under_a_branch_group_says_whether_it_landed() {
+    let tree = branch_tree(false);
+    let text = blockers_text(&tree, &id_of(&tree, "a3"), &|_, _, _| None);
+    assert!(text.contains("\ng / s2\n"), "{text}");
+    assert!(text.contains("\n  not landed in strip-picker\n"), "{text}");
+    let tree = branch_tree(true);
+    let text = blockers_text(&tree, &id_of(&tree, "a3"), &|_, _, _| None);
+    assert!(text.contains("\n  landed in strip-picker\n"), "{text}");
+    assert!(!text.contains("not landed"), "{text}");
+}
+
+#[test]
+fn a_group_that_owns_no_branch_adds_no_landing_line() {
+    let a3 = after(pr_ship("a3"), "s2", UnblockPoint::Merged);
+    let tree = tree(vec![group("g", vec![a3, pr_ship("s2")])]);
+    let text = blockers_text(&tree, &id_of(&tree, "a3"), &|_, _, _| None);
+    assert!(!text.contains("landed"), "{text}");
 }
 
 #[test]

@@ -44,6 +44,7 @@ fn phase_level(tree: &bongos_work_model::store::WorkTree, graph: bool) -> Level 
             rebase: &rebase,
             live_modes: &live,
             row_chips: &chips,
+            group_records: &|_| None,
             row_badges: &badges,
             task_summaries: &summaries,
             changed_files: &changed,
