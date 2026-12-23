@@ -26,6 +26,9 @@
 //! group's remote record and then drops the entry. While an end is owed the engine keeps the
 //! group's claim ([`PickExtension::kept_claims`]), so no engine's refresh sees a `Running` phase
 //! no claim names and clears it, and a crash loses nothing: the entry is in the lanes' store.
+//! The lane claims nothing new until that claim is released, so its lane ref names the group
+//! throughout and a restarted engine recovers the claim (adopting no owner for it) and releases
+//! it once the end landed.
 //!
 //! [`GroupJobs::job_changed`] writes the ending phase: a design's `Done` counts the tasks its
 //! landed graph edits created, a failed or halted design or finish is `Failed { fix: None }` and
@@ -747,6 +750,8 @@ impl GroupJobs {
                 entry.job
             ))));
         };
+        // Where the records live as the pick saw it, as the job's end is settled.
+        let remote = entry.remote;
         let group = TaskId::new(entry.group);
         let decls = self.host.groups(project, cx);
         if let Err(refusal) = recheck(&decls, &group, kind) {
@@ -760,8 +765,8 @@ impl GroupJobs {
             );
             return Some(Task::ready(Err(refusal)));
         }
-        match self.host.backing(project, cx) {
-            Some(GroupBacking::Remote { store, .. }) => {
+        match (remote, self.host.backing(project, cx)) {
+            (true, Some(GroupBacking::Remote { store, .. })) => {
                 let jobs = self.clone();
                 Some(cx.foreground_executor().spawn(async move {
                     let applied = store
@@ -798,7 +803,12 @@ impl GroupJobs {
                     }
                 }))
             }
-            Some(GroupBacking::Local(_)) | None => {
+            // Picked under a remote authority the project no longer has: nothing can write the
+            // started phase where the end goes.
+            (true, _) => Some(Task::ready(Err(format!(
+                "the records of group {group} are no longer on the remote they were picked on"
+            )))),
+            (false, _) => {
                 let record = match writer.read(|read| groups_record(read, &group.0)) {
                     Ok(record) => record,
                     Err(error) => {
@@ -1493,28 +1503,45 @@ impl GroupJobsHost for AppGroupHost {
         let already = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let seen = already.clone();
         let write = store.update(cx, |store, cx| {
-            store.write(
-                ctx,
-                move |tree, ctx| {
-                    let done = tree
-                        .task_by_id(&id)
-                        .and_then(|task| task.file.as_ref())
-                        .is_some_and(|file| file.status == bongos_work_model::Status::Done);
-                    if done {
-                        seen.store(true, std::sync::atomic::Ordering::SeqCst);
-                    }
-                    bongos_work_model::commands::close(tree, ctx, &id)
-                },
-                cx,
-            )
+            store.write(ctx, move |tree, ctx| close_group(tree, ctx, &id, &seen), cx)
         });
         cx.background_spawn(async move {
-            match write.await {
-                Ok(_) => Ok(()),
-                Err(_) if already.load(std::sync::atomic::Ordering::SeqCst) => Ok(()),
-                Err(error) => Err(anyhow!("{error}")),
-            }
+            done_written(
+                write.await,
+                already.load(std::sync::atomic::Ordering::SeqCst),
+            )
         })
+    }
+}
+
+/// The `status = done` write of group `id` on `tree`: the close command, with `done_already` set
+/// when the file was done already (the command's refusal then is no error, see
+/// [`done_written`]).
+fn close_group(
+    tree: &WorkTree,
+    ctx: &bongos_work_model::commands::Context,
+    id: &str,
+    done_already: &std::sync::atomic::AtomicBool,
+) -> bongos_work_model::commands::Outcome {
+    let done = tree
+        .task_by_id(id)
+        .and_then(|task| task.file.as_ref())
+        .is_some_and(|file| file.status == bongos_work_model::Status::Done);
+    if done {
+        done_already.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    bongos_work_model::commands::close(tree, ctx, id)
+}
+
+/// What a `status = done` write came to: a refusal of a file done already is no error.
+fn done_written<T, E: std::fmt::Display>(
+    written: std::result::Result<T, E>,
+    done_already: bool,
+) -> Result<()> {
+    match written {
+        Ok(_) => Ok(()),
+        Err(_) if done_already => Ok(()),
+        Err(error) => Err(anyhow!("{error}")),
     }
 }
 

@@ -33,7 +33,9 @@ use crate::dispatcher::LanesStarted;
 use crate::dispatcher_tests::{Harness, builds, harness_in, leaf, start, start_request};
 use crate::pick_extension::{ExtensionPick, PickExtension, PickExtensions};
 use crate::remote_claims::{TaskClaim, release_held};
-use crate::remote_claims_tests::{FakeRemote, policy, remote_harness_for};
+use crate::remote_claims_tests::{
+    FakeRemote, claim_on, policy, remote_harness_for, request, task_claim,
+};
 use crate::test_support::InstantWaiter;
 
 const GROUP: &str = "g";
@@ -830,6 +832,27 @@ impl SharedState for Flaky {
     }
 }
 
+/// Makes `project` write its group records to `shared` through a remote that can go down; its
+/// claims still go to `shared` itself.
+fn flaky_records(groups: &TestGroups, shared: &Arc<FakeRemote>, project: &str) -> Arc<Flaky> {
+    let flaky = Arc::new(Flaky {
+        inner: shared.clone(),
+        down: AtomicBool::new(false),
+    });
+    groups.backings.lock().unwrap().insert(
+        project.to_string(),
+        GroupBacking::Remote {
+            store: Arc::new(GroupStore::remote(
+                flaky.clone(),
+                policy(),
+                Arc::new(InstantWaiter::default()),
+            )),
+            state: shared.clone(),
+        },
+    );
+    flaky
+}
+
 // While a remote design's end is owed (its write did not land yet), the engine keeps the
 // group's claim, so another engine's refresh, with its own group jobs, does not take the
 // `Running` phase for one no claim names and clear it; once the write lands the claim goes.
@@ -849,22 +872,7 @@ async fn an_owed_remote_end_keeps_the_claim_so_no_other_engine_clears_the_phase(
         group_graph(&[]),
         "laptop",
     );
-    // The laptop writes its group records through a remote that can go down.
-    let flaky = Arc::new(Flaky {
-        inner: shared.clone(),
-        down: AtomicBool::new(false),
-    });
-    laptop_groups.backings.lock().unwrap().insert(
-        "project-1".to_string(),
-        GroupBacking::Remote {
-            store: Arc::new(GroupStore::remote(
-                flaky.clone(),
-                policy(),
-                Arc::new(InstantWaiter::default()),
-            )),
-            state: shared.clone(),
-        },
-    );
+    let flaky = flaky_records(&laptop_groups, &shared, "project-1");
     let desk = remote(&desk_groups, &shared, "project-2", group_graph(&[]), "desk");
     register(&laptop_groups, cx);
     register(&desk_groups, cx);
@@ -898,4 +906,252 @@ async fn an_owed_remote_end_keeps_the_claim_so_no_other_engine_clears_the_phase(
     pick_now(&desk_started, cx);
     assert!(desk.engine.jobs.borrow().is_empty(), "the design ran once");
     assert_eq!(started_workflows(&laptop), ["design"]);
+}
+
+// An engine that stopped while a remote design's end was owed starts again with the end in its
+// store and its lane's claim on the group on the remote. The lane recovers the claim and adopts
+// no owner for the group (which would make the group its own lane work), and claims nothing new
+// while the end is owed, so its lane ref keeps naming the group; once the end lands the group's
+// claim is released and the lane takes other work.
+#[gpui::test]
+async fn a_restart_with_an_owed_end_releases_the_group_once_the_end_lands(cx: &mut TestAppContext) {
+    let groups = Arc::new(TestGroups::default());
+    let shared = Arc::new(FakeRemote::default());
+    groups.set_groups(PROJECT, vec![decl(Vec::new())]);
+    let graph = PickGraph::new(
+        vec![TaskId::new(GROUP), TaskId::new("a")],
+        vec![PickTask::group(GROUP, &[]), leaf("a")],
+    );
+    let harness = remote(&groups, &shared, PROJECT, graph, "laptop");
+    let flaky = flaky_records(&groups, &shared, PROJECT);
+    flaky.down.store(true, Ordering::SeqCst);
+    // As the stopped engine left it.
+    let run = "0190owed";
+    put_remote_record(
+        &shared,
+        &GroupRecord {
+            design: running(run),
+            ..GroupRecord::default()
+        },
+    );
+    claim_on(&shared, &request(1, &[GROUP])).await;
+    harness
+        .writer
+        .transact(|tx| {
+            super::put_entry(
+                tx,
+                run,
+                &super::JobEntry {
+                    group: GROUP.to_string(),
+                    job: "design".to_string(),
+                    request: None,
+                    remote: true,
+                    ends: vec![super::PhaseWrite::Done { created: 1 }],
+                },
+            )
+        })
+        .unwrap();
+    register(&groups, cx);
+
+    let started = start(&harness, start_request(), cx).await;
+    pick_now(&started, cx);
+
+    let lane = LaneId::new("build", 1);
+    assert!(
+        !harness.state().owners.contains_key(&TaskId::new(GROUP)),
+        "no owner is adopted for the group: {:?}",
+        harness.state().owners
+    );
+    assert!(harness.engine.jobs.borrow().is_empty());
+    assert_eq!(claim_lane(&shared), Some(lane.clone()));
+    assert_eq!(task_claim(&shared, "a"), None, "nothing new is claimed");
+    assert_eq!(remote_record(&shared).design, running(run));
+    assert_eq!(job_entries(&harness), 1);
+
+    flaky.down.store(false, Ordering::SeqCst);
+    pick_now(&started, cx);
+
+    assert_eq!(remote_record(&shared).design, Phase::Done { created: 1 });
+    assert_eq!(job_entries(&harness), 0);
+    assert_eq!(claim_lane(&shared), None, "the group is claimed no more");
+    assert_eq!(harness.engine.job_tasks(), ["a"]);
+    assert_eq!(task_claim(&shared, "a").unwrap().lane, Some(lane));
+}
+
+/// A shared state that, at its first swap, deletes the group job entry of `run` from `lanes`
+/// before the swap goes through: a job cleared while its started phase is in flight.
+struct ClearsAtSwap {
+    inner: Arc<FakeRemote>,
+    lanes: Arc<StateWriter>,
+    run: Mutex<Option<String>>,
+}
+
+impl SharedState for ClearsAtSwap {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Task<Result<Fresh>> {
+        self.inner.read_fresh(keys)
+    }
+
+    fn swap(&self, writes: Vec<RecordWrite>) -> Task<Result<Swapped, StateError>> {
+        if let Some(run) = self.run.lock().unwrap().take() {
+            self.lanes
+                .transact(|tx| tx.kv(JOBS_NAMESPACE).delete(&run))
+                .unwrap();
+        }
+        self.inner.swap(writes)
+    }
+
+    fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>> {
+        self.inner.append(append)
+    }
+}
+
+/// The lane job of group job `run` of group [`GROUP`].
+fn group_job(run: &str) -> bongos_lanes_model::JobRecord {
+    bongos_lanes_model::JobRecord {
+        run_id: run.to_string(),
+        subject: RunSubject::Task(TaskId::new(GROUP)),
+        workflow: "design".to_string(),
+        started: "2026-01-01T00:00:00Z".to_string(),
+        definition_commit: None,
+        extension: Some(bongos_lanes_model::GROUP_JOB_KIND.to_string()),
+    }
+}
+
+/// Writes the entry of a design picked as `run`, under a remote authority when `remote`.
+fn put_design_entry(harness: &Harness, run: &str, remote: bool) {
+    harness
+        .writer
+        .transact(|tx| {
+            super::put_entry(
+                tx,
+                run,
+                &super::JobEntry {
+                    group: GROUP.to_string(),
+                    job: "design".to_string(),
+                    request: None,
+                    remote,
+                    ends: Vec::new(),
+                },
+            )
+        })
+        .unwrap();
+}
+
+// A started phase that lands on the remote after its job was cleared is cleared again at once,
+// and the start is refused.
+#[gpui::test]
+async fn a_start_landing_after_its_job_was_cleared_is_cleared_again(cx: &mut TestAppContext) {
+    let groups = Arc::new(TestGroups::default());
+    let shared = Arc::new(FakeRemote::default());
+    groups.set_groups(PROJECT, vec![decl(Vec::new())]);
+    let harness = local(&groups, PROJECT, group_graph(&[]), 1);
+    let run = "0190late";
+    let state = Arc::new(ClearsAtSwap {
+        inner: shared.clone(),
+        lanes: harness.writer.clone(),
+        run: Mutex::new(Some(run.to_string())),
+    });
+    groups.backings.lock().unwrap().insert(
+        PROJECT.to_string(),
+        GroupBacking::Remote {
+            store: Arc::new(GroupStore::remote(
+                state,
+                policy(),
+                Arc::new(InstantWaiter::default()),
+            )),
+            state: shared.clone(),
+        },
+    );
+    put_design_entry(&harness, run, true);
+    let jobs = GroupJobs::new(groups.clone());
+
+    let start = cx
+        .update(|cx| jobs.start_check(PROJECT, &group_job(run), cx))
+        .unwrap();
+    let refused = start.await.unwrap_err();
+
+    assert!(refused.contains("cleared before its start"), "{refused}");
+    assert_eq!(remote_record(&shared).design, Phase::NotRun);
+    assert_eq!(job_entries(&harness), 0);
+}
+
+// The start check writes where the pick saw the records, as the job's end does: a job picked
+// under the local authority checks its local phase even once the project's records moved to a
+// remote, and one picked under a remote authority the project no longer has does not start.
+#[gpui::test]
+async fn the_start_check_follows_where_the_pick_saw_the_records(cx: &mut TestAppContext) {
+    let groups = Arc::new(TestGroups::default());
+    let shared = Arc::new(FakeRemote::default());
+    groups.set_groups(PROJECT, vec![decl(Vec::new())]);
+    let harness = local(&groups, PROJECT, group_graph(&[]), 1);
+    let jobs = GroupJobs::new(groups.clone());
+
+    // Picked locally, its phase written locally; the records now live on a remote.
+    let local_run = "0190local";
+    put_design_entry(&harness, local_run, false);
+    put_record(
+        &harness,
+        &GroupRecord {
+            design: running(local_run),
+            ..GroupRecord::default()
+        },
+    );
+    groups.backings.lock().unwrap().insert(
+        PROJECT.to_string(),
+        GroupBacking::Remote {
+            store: Arc::new(GroupStore::remote(
+                shared.clone(),
+                policy(),
+                Arc::new(InstantWaiter::default()),
+            )),
+            state: shared.clone(),
+        },
+    );
+    let start = cx
+        .update(|cx| jobs.start_check(PROJECT, &group_job(local_run), cx))
+        .unwrap();
+    assert_eq!(start.await, Ok(()));
+    assert_eq!(
+        remote_record(&shared),
+        GroupRecord::default(),
+        "nothing written remotely"
+    );
+
+    // Picked under a remote authority; the records are local again.
+    let remote_run = "0190remote";
+    put_design_entry(&harness, remote_run, true);
+    groups.backings.lock().unwrap().insert(
+        PROJECT.to_string(),
+        GroupBacking::Local(harness.writer.clone()),
+    );
+    let start = cx
+        .update(|cx| jobs.start_check(PROJECT, &group_job(remote_run), cx))
+        .unwrap();
+    let refused = start.await.unwrap_err();
+    assert!(refused.contains("no longer on the remote"), "{refused}");
+}
+
+// The `status = done` write of a group whose file is done already is no error; any other
+// refusal is.
+#[test]
+fn the_done_write_of_a_group_done_already_is_no_error() {
+    use bongos_work_model::Status;
+    use bongos_work_model::fixtures::{ctx, id_of, leaf as work_leaf, tree};
+
+    let done = tree(vec![work_leaf("g", Status::Done)]);
+    let already = AtomicBool::new(false);
+    let refused = super::close_group(&done, &ctx(), &id_of(&done, "g"), &already);
+    assert!(refused.is_err());
+    assert!(already.load(Ordering::SeqCst));
+    assert!(super::done_written(refused, true).is_ok());
+
+    let open = tree(vec![work_leaf("g", Status::Open)]);
+    let already = AtomicBool::new(false);
+    let closed = super::close_group(&open, &ctx(), &id_of(&open, "g"), &already);
+    assert!(closed.is_ok());
+    assert!(!already.load(Ordering::SeqCst));
+    assert!(super::done_written(closed, false).is_ok());
+
+    let failed: Result<(), String> = Err("the work store did not answer".to_string());
+    assert!(super::done_written(failed, false).is_err());
 }
