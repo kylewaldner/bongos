@@ -50,7 +50,7 @@ const MODIFIER_KEYS: [&str; 5] = ["shift", "control", "alt", "platform", "functi
 
 /// Picks a target window and calls `on_pick` with it. With fewer than two targets nothing
 /// happens, except that from a side window the one target is picked at once; with exactly two
-/// the other one is picked at once. Otherwise every target shows its letter until the next key:
+/// targets and focus in one of them the other one is picked at once. Otherwise every target shows its letter until the next key:
 /// a shown letter (with no modifier) picks its window, any other key cancels and is consumed. A
 /// cancel, a focus change or the frame losing activation zooms again what the picker un-zoomed.
 /// A second pick in the same frame replaces a running one.
@@ -64,7 +64,9 @@ pub fn pick_pane(
     let previous = take_running(id, cx);
     let panes = targets(workspace, window, cx);
     let current = workspace.focused_pane(window, cx);
-    if panes.len() < 3 {
+    // From a side window `current` is no target, so two targets are a real choice.
+    let from_target = panes.contains(&current);
+    if panes.len() < 3 && (from_target || panes.len() < 2) {
         if let Some(previous) = previous {
             end(previous, None, window, cx);
         }
