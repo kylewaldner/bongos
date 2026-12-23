@@ -2998,9 +2998,10 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: 1000
     pub live_write_ms: Option<u32>,
-    /// The flaky test registry is off until this is true.
+    /// The flaky test registry (`definitions/checks/flaky.toml`). A project without the file
+    /// behaves as if this were off.
     ///
-    /// Default: false
+    /// Default: true
     pub flaky_registry: Option<bool>,
     /// How many times a landing check that failed on a registered flaky test is run again
     /// before the landing fails.
