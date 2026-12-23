@@ -662,6 +662,7 @@ async fn ten_passing_repeats_remove_the_entry_and_close_the_item(cx: &mut TestAp
                 repeat_index: Some(index as u32 + 1),
                 tree: Some(TreeKind::Base),
                 at: Some(HEAD.to_string()),
+                flaky_rerun: false,
             }
         );
     }

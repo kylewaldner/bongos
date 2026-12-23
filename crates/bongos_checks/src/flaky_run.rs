@@ -331,6 +331,7 @@ where
             repeat_index: Some(u32::try_from(done).unwrap_or(u32::MAX).saturating_add(1)),
             tree: Some(TreeKind::Tip),
             at: None,
+            flaky_rerun: false,
         };
         let ran = rerun(
             params.clone(),
@@ -420,6 +421,7 @@ where
             repeat_index: Some(u32::try_from(count).unwrap_or(u32::MAX).saturating_add(1)),
             tree: Some(TreeKind::Base),
             at: at.clone(),
+            flaky_rerun: false,
         };
         let part = StopHandle::default();
         let out_of_time = Cell::new(false);

@@ -907,6 +907,7 @@ impl CheckRun {
             started_by: self.started_by.clone(),
             parts: Vec::new(),
             flaky: None,
+            origin: None,
             output: Output::Path(folder.to_string_lossy().into_owned()),
             cut: 0,
         }
