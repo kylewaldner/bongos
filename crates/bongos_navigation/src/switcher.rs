@@ -568,7 +568,7 @@ fn row(item: &dyn ItemHandle, pane: &Entity<Pane>, pane_name: &str, cx: &App) ->
     })
 }
 
-/// The name of `pane`: by its place in the center tree, or `dock: terminal` for a dock pane.
+/// The name of `pane`: by its place in the center tree, or `dock: terminal` for a pane outside it.
 fn pane_label(workspace: &Workspace, pane: &Entity<Pane>) -> &'static str {
     let root = &workspace.center_group().root;
     if !contains(root, pane) {
