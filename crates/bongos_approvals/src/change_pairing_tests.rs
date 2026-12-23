@@ -172,7 +172,7 @@ fn a_change_request_round_trips() {
     assert!(request.code().chars().all(|ch| ch.is_ascii_digit()));
     assert_eq!(
         ChangePairingRequest::parse(&format!(" {line}\n")),
-        Ok(request.clone())
+        Ok(request)
     );
     for entries in [
         PlanEntries::Switch {
@@ -409,7 +409,7 @@ fn a_response_signed_by_another_statement_refuses() {
         ours.accept(&response, &*keys.trusted(), fixed_now()),
         Err(ChangePairingError::OtherStatement)
     );
-    let terminal = FakeTerminal::new(true, &[response.clone()]);
+    let terminal = FakeTerminal::new(true, std::slice::from_ref(&response));
     assert!(matches!(
         pair_with(&keys, &terminal, ours.statement()),
         Err(PairingError::Failed(_))
@@ -511,7 +511,7 @@ fn an_approval_request_still_opens_the_approval_confirm_screen() {
     let change = request("nonce-1");
     assert_eq!(
         read_any_request(&change.line()),
-        Ok(AnyPairingRequest::Change(change.clone()))
+        Ok(AnyPairingRequest::Change(change))
     );
     assert!(read_any_request("bongos-pair-change/1.cut").is_err());
     assert!(read_any_request("bap1.cut").is_err());
