@@ -39,9 +39,10 @@ use super::{Finish, Runner, Runtime};
 use crate::builtin_group_give_back::GROUP_GIVE_BACK_USE;
 use crate::builtin_group_update::GROUP_UPDATE_USE;
 use crate::builtin_land_group::LAND_GROUP_USE;
-use crate::builtin_publish::PUBLISH_USE;
+use crate::builtin_publish::{GroupLanding, PUBLISH_USE, group_landing};
 use crate::builtin_wait::{SATISFIED, WaitCondition};
 use crate::merge_repos::MERGE_USE;
+use crate::runtime::RunBinding;
 
 /// `what` of a refused merge.
 pub const MERGE: &str = "merge";
@@ -153,10 +154,12 @@ impl<R: Runner> Runtime<R> {
                 ))),
                 None => return false,
             },
-            NodeKind::Program if test_mode => match program_refusal(node, rules) {
-                Some(shortcut) => shortcut,
-                None => return false,
-            },
+            NodeKind::Program if test_mode => {
+                match program_refusal(node, rules, run.binding.as_ref()) {
+                    Some(shortcut) => shortcut,
+                    None => return false,
+                }
+            }
             _ => return false,
         };
         let try_number = run.next_try(key);
@@ -196,6 +199,25 @@ impl<R: Runner> Runtime<R> {
     }
 }
 
+/// The result of the refused `publish`: like the real one, a task in a branch group has a `target`
+/// by its landing (the group's or its project's, else direct, as test mode reads no settings), so
+/// a group leaf never reaches the rebase.
+pub(crate) fn publish_result(binding: Option<&RunBinding>) -> Value {
+    let mut result = json!({
+        "pr": "https://example.invalid/test-mode/pull/0",
+        "bongos_test_mode": true
+    });
+    match binding.and_then(|binding| group_landing(binding, false)) {
+        Some(GroupLanding::Direct) => {
+            result["pr"] = json!("");
+            result["target"] = json!("direct");
+        }
+        Some(GroupLanding::PullRequest(_)) => result["target"] = json!("group"),
+        None => {}
+    }
+    result
+}
+
 /// A scripted result of `node`, checked against its output.
 fn scripted_result(node: &Node, key: &NodeKey, value: Value) -> Result<Value, Failure> {
     match schema::validate(&node.schema, &value) {
@@ -212,7 +234,7 @@ fn scripted_result(node: &Node, key: &NodeKey, value: Value) -> Result<Value, Fa
 }
 
 /// What test mode does instead of running the program node `node`: `None` when it runs.
-fn program_refusal(node: &Node, rules: &[Rule]) -> Option<Shortcut> {
+fn program_refusal(node: &Node, rules: &[Rule], binding: Option<&RunBinding>) -> Option<Shortcut> {
     let used = node.use_node.as_ref()?.value.as_str();
     if used == MERGE_USE {
         return Some(Shortcut::Refused {
@@ -225,10 +247,7 @@ fn program_refusal(node: &Node, rules: &[Rule]) -> Option<Shortcut> {
         return Some(Shortcut::Refused {
             what: PUBLISH.to_string(),
             detail: "the branch was not pushed and no pull request was opened".to_string(),
-            result: json!({
-                "pr": "https://example.invalid/test-mode/pull/0",
-                "bongos_test_mode": true
-            }),
+            result: publish_result(binding),
         });
     }
     if used == GROUP_UPDATE_USE {

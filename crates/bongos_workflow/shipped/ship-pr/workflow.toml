@@ -71,6 +71,28 @@ routes = [
 kind = "agent"
 purpose = "Resolve the conflicts with the group branch"
 prompt = "resolve_group.md"
+# The defaults, plus the fetch and merge the prompt asks for; it works in the task's own worktree,
+# where `land` (which merges in a scratch directory) left nothing conflicted.
+allowed_tools = [
+  "Read",
+  "Edit",
+  "Write",
+  "Glob",
+  "Grep",
+  "Bash(git diff:*)",
+  "Bash(git status:*)",
+  "Bash(git add:*)",
+  "Bash(git commit:*)",
+  "Bash(git fetch:*)",
+  "Bash(git merge:*)",
+  "Bash(git rebase --continue:*)",
+  "Bash(gh pr checks:*)",
+  "Bash(gh run view:*)",
+  "Bash(cargo test:*)",
+  "Bash(gradle test:*)",
+  "Bash(npm test:*)",
+  "Bash(make test:*)",
+]
 output = { summary = { type = "text" } }
 routes = [{ to = "land", max_passes = 3, on_bound = "conflicts" }]
 

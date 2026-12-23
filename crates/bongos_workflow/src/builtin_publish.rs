@@ -27,6 +27,7 @@
 //! `other`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bongos_forge::{CallOptions, Forge, ForgeError, PrInfo, PrRequest, PrState, RepoRef, Token};
 use bongos_work::branch_sync::{self, Pushed, SyncTarget};
@@ -75,8 +76,9 @@ pub(crate) enum GroupLanding {
 }
 
 /// The landing of the task in a group: `None` for a task outside one (no `task.group_branch.name`
-/// input with a value). A group that declares no landing lands directly.
-pub(crate) fn group_landing(binding: &RunBinding) -> Option<GroupLanding> {
+/// input with a value). The landing input is the group's own, else its project's `[task_groups]`
+/// default; with neither, `user_pull_request` (the user's `task_groups.landing` setting) decides.
+pub(crate) fn group_landing(binding: &RunBinding, user_pull_request: bool) -> Option<GroupLanding> {
     let input = |source: &str| {
         binding
             .inputs
@@ -87,9 +89,14 @@ pub(crate) fn group_landing(binding: &RunBinding) -> Option<GroupLanding> {
             .filter(|text| !text.is_empty())
     };
     let name = input("task.group_branch.name")?;
-    Some(match input("task.group_branch.landing").as_deref() {
-        Some("pull-request") => GroupLanding::PullRequest(name),
-        _ => GroupLanding::Direct,
+    let pull_request = match input("task.group_branch.landing").as_deref() {
+        Some(landing) => landing == "pull-request",
+        None => user_pull_request,
+    };
+    Some(if pull_request {
+        GroupLanding::PullRequest(name)
+    } else {
+        GroupLanding::Direct
     })
 }
 
@@ -102,6 +109,9 @@ pub struct PublishNode {
     vars: EnvLookup,
     /// The declared repositories with a token, the process's own unless a test says otherwise.
     declared: Option<Vec<RepoAccess>>,
+    /// Whether the user's `task_groups.landing` setting is `pull-request`: the landing of a group
+    /// that, with its project, names none.
+    user_pull_request: Arc<AtomicBool>,
 }
 
 impl PublishNode {
@@ -112,6 +122,34 @@ impl PublishNode {
             git: Git::new("git"),
             vars: Arc::new(|name| std::env::var(name).ok()),
             declared: None,
+            user_pull_request: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The landing of a group that names none, instead of the user's setting.
+    pub fn with_default_pull_request(self, pull_request: bool) -> Self {
+        self.user_pull_request.store(pull_request, Ordering::SeqCst);
+        self
+    }
+
+    /// Keeps the default landing at the user's `task_groups.landing` setting.
+    pub fn follow_landing(&self, cx: &mut gpui::App) {
+        use ::settings::Settings as _;
+        fn read(cx: &gpui::App) -> Option<bool> {
+            bongos_work::group_settings::TaskGroupsSettings::try_get(cx)
+                .map(|settings| settings.landing == bongos_work_model::LandingMode::PullRequest)
+        }
+        let landing = self.user_pull_request.clone();
+        if let Some(value) = read(cx) {
+            landing.store(value, Ordering::SeqCst);
+        }
+        if cx.has_global::<::settings::SettingsStore>() {
+            cx.observe_global::<::settings::SettingsStore>(move |cx| {
+                if let Some(value) = read(cx) {
+                    landing.store(value, Ordering::SeqCst);
+                }
+            })
+            .detach();
         }
     }
 
@@ -222,7 +260,8 @@ impl PublishNode {
                 .or_else(|| value.as_str().map(|text| text == "true"))
                 .ok_or_else(|| invalid(key, "`with.draft` must be true or false"))?,
         };
-        let group_base = match group_landing(binding) {
+        let group_base = match group_landing(binding, self.user_pull_request.load(Ordering::SeqCst))
+        {
             Some(GroupLanding::PullRequest(name)) => Some(name),
             _ => None,
         };
@@ -387,7 +426,8 @@ impl BuiltinNode for PublishNode {
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
         // A task that lands directly on its group branch has no pull request: nothing is pushed
         // or opened, and the definition routes on `target` to its landing node.
-        if group_landing(binding(&start)?) == Some(GroupLanding::Direct) {
+        let user_pull_request = self.user_pull_request.load(Ordering::SeqCst);
+        if group_landing(binding(&start)?, user_pull_request) == Some(GroupLanding::Direct) {
             let id = (start.run.to_string(), start.key.clone(), start.try_number);
             return self
                 .tries

@@ -3,16 +3,16 @@
 //! result (`branch`, `merged`, landed on the group branch) once the merge is there.
 //!
 //! Its output `result` is `landed` (with the merge commit as `commit`) or `conflict` (nothing was
-//! pushed), and `group_branch` names the group branch in both; a definition routes on it. A landing that lost more races than it tolerates fails the
-//! try with the reason `landing contended`; an unreachable remote, a failed landing check, a
-//! denied push and any other failure fail it with the reason of the outcome
-//! ([`LandOutcome::failure_reason`]). A task branch with nothing the group branch lacks fails the
-//! try `no progress`.
+//! pushed), and `group_branch` names the group branch in both; a definition routes on it. A
+//! landing that lost more races than it tolerates fails the try with the reason
+//! `landing contended`; an unreachable remote, a failed landing check, a denied push and any other
+//! failure fail it with the reason of the outcome ([`LandOutcome::failure_reason`]). A task branch
+//! with nothing the group branch lacks fails the try `no progress`.
 //!
 //! `with` keys, all optional and all expanded (`{{inputs.x}}`, `{{nodes.n.f}}`) first:
 //! `group_branch` (default the input from `task.group_branch.name`), `retries` (default the input
-//! from `task.group_branch.landing_retries`, else the `task_groups.landing_retries` setting) and
-//! `remote` (default `origin`).
+//! from `task.group_branch.landing_retries`, which is the group's own, else its project's, else
+//! the `task_groups.landing_retries` setting) and `remote` (default `origin`).
 //!
 //! The landing checks of a leaf run through a [`LandingChecksRun`] the node is given
 //! ([`LandGroupNode::with_checks`]); the default runs none.

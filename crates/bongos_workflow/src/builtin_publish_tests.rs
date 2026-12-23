@@ -871,3 +871,45 @@ fn a_group_with_no_landing_lands_directly_and_a_task_outside_a_group_is_unchange
     let output = case.try_publish(WITH, vec![goal("Goal title")]).unwrap();
     assert_eq!(output, json!({ "pr": PR_URL }), "no target outside a group");
 }
+
+#[test]
+fn a_group_that_names_no_landing_follows_the_users_default() {
+    let case = case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+    let node = PublishNode::new(case.forge.clone())
+        .with_git(test_git(&case.world.home))
+        .with_vars(Arc::new(|_| None))
+        .with_default_pull_request(true);
+    let inputs = vec![input("group", "task.group_branch.name", "group/feature")];
+
+    let output = case.try_publish_with(&node, WITH, inputs, None).unwrap();
+
+    assert_eq!(output, json!({ "pr": PR_URL, "target": "group" }));
+    assert_eq!(
+        case.forge
+            .calls()
+            .iter()
+            .filter(|call| call.method == "pr_open")
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn test_mode_publish_reports_the_target_of_a_group_leaf() {
+    use crate::runtime::test_mode::publish_result;
+    let case = case();
+    let target = |inputs: Vec<Input>| {
+        let binding = binding(&case.world.dir, inputs, None);
+        publish_result(Some(&binding)).get("target").cloned()
+    };
+    assert_eq!(target(group_inputs("direct")), Some(json!("direct")));
+    assert_eq!(target(group_inputs("pull-request")), Some(json!("group")));
+    assert_eq!(target(vec![goal("Goal title")]), None);
+    assert_eq!(
+        publish_result(None).get("target"),
+        None,
+        "an unbound run is outside a group"
+    );
+}

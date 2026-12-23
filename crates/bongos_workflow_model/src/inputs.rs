@@ -13,7 +13,9 @@
 use std::collections::BTreeMap;
 
 use bongos_work_model::artifacts::task_artifacts;
-use bongos_work_model::groups::{branch_group_of, is_branch_group};
+use bongos_work_model::groups::{
+    ProjectGroupDefaults, branch_group_of, is_branch_group, project_defaults,
+};
 use bongos_work_model::layout::PLAN_FILE;
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::{LandingMode, TaskFile, Visibility};
@@ -204,10 +206,21 @@ pub fn source_value_declared(
     }
 }
 
+/// The `[task_groups]` defaults of the project that holds `group`; none when it has no readable
+/// ones.
+fn project_defaults_of(group: &Task, tree: &WorkTree) -> ProjectGroupDefaults {
+    tree.projects
+        .iter()
+        .find(|project| project.task.walk().iter().any(|task| task.dir == group.dir))
+        .and_then(|project| project.file.as_ref())
+        .and_then(|file| project_defaults(file).ok())
+        .unwrap_or_default()
+}
+
 /// A `task.group_branch.*` source: read from the task's own `[group_branch]` when it is a
 /// branch-owning group, else from the nearest branch-owning group above it. `default_branch` is
-/// that group's `base`; `landing` and `landing_retries` are only what the group itself declares
-/// (no value otherwise, so a reader falls back to the project's and the user's defaults).
+/// that group's `base`; `landing` and `landing_retries` are the group's own, else its project's
+/// `[task_groups]` default (no value otherwise, so a reader falls back to the user's setting).
 fn group_branch_value(source: &str, task: &Task, tree: &WorkTree) -> Option<InputValue> {
     let group = if is_branch_group(task) {
         task
@@ -216,22 +229,24 @@ fn group_branch_value(source: &str, task: &Task, tree: &WorkTree) -> Option<Inpu
     };
     let file = group.file.as_ref()?;
     let declared = file.group_branch.as_deref()?;
+    let project = project_defaults_of(group, tree);
     let text = match source {
         "task.group_branch.name" => Some(declared.name.trim().to_string()),
-        "task.group_branch.landing" => declared.landing.map(|landing| {
+        "task.group_branch.landing" => declared.landing.or(project.landing).map(|landing| {
             match landing {
                 LandingMode::Direct => "direct",
                 LandingMode::PullRequest => "pull-request",
             }
             .to_string()
         }),
-        "task.group_branch.base" => file.base.clone(),
+        "task.group_branch.base" => file.base.as_deref().map(|base| base.trim().to_string()),
         "task.group_branch.default_branch" => {
             file.base.as_deref().map(|base| base.trim().to_string())
         }
-        "task.group_branch.landing_retries" => {
-            declared.landing_retries.map(|retries| retries.to_string())
-        }
+        "task.group_branch.landing_retries" => declared
+            .landing_retries
+            .or(project.landing_retries)
+            .map(|retries| retries.to_string()),
         _ => None,
     };
     text.filter(|text| !text.is_empty()).map(InputValue::Text)
