@@ -14,11 +14,12 @@ pub use classify::{ForgeError, classify};
 pub use fake::{FakeForge, ForgeCall};
 pub use gh::{
     GhForge, actions_permissions_args, branch_required_checks_args, branch_rules_args,
-    environment_create_args, environment_secret_names_args, environment_view_args, file_view_args,
-    owner_view_args, pr_find_args, pr_open_args, pr_view_args, repo_organization_secret_names_args,
-    repo_view_args, run_cancel_args, run_jobs_args, run_view_args, runs_list_args,
-    secret_names_args, secret_set_args, selected_actions_args, workflow_disable_args,
-    workflow_dispatch_args, workflow_enable_args, workflow_view_args,
+    cache_delete_args, cache_usage_args, caches_list_args, environment_create_args,
+    environment_secret_names_args, environment_view_args, file_view_args, owner_view_args,
+    pr_find_args, pr_open_args, pr_view_args, repo_organization_secret_names_args, repo_view_args,
+    run_cancel_args, run_jobs_args, run_view_args, runs_list_args, secret_names_args,
+    secret_set_args, selected_actions_args, workflow_disable_args, workflow_dispatch_args,
+    workflow_enable_args, workflow_view_args,
 };
 pub use types::*;
 
@@ -179,6 +180,29 @@ pub trait Forge: Send + Sync {
         _opts: &CallOptions,
         _repo: &RepoRef,
     ) -> Result<SelectedActions, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Every Actions cache entry whose key starts with `key_prefix` (all of them when it is
+    /// empty), across all pages.
+    fn caches_list(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _key_prefix: &str,
+    ) -> Result<Vec<CacheEntry>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Deletes one Actions cache entry. An unknown id is `NotFound`.
+    fn cache_delete(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _id: u64,
+    ) -> Result<(), ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// The repository's Actions cache usage.
+    fn cache_usage(&self, _opts: &CallOptions, _repo: &RepoRef) -> Result<CacheUsage, ForgeError> {
         Err(ForgeError::Unsupported)
     }
 }

@@ -196,3 +196,24 @@ pub struct SelectedActions {
     pub verified_allowed: bool,
     pub patterns_allowed: Vec<String>,
 }
+
+/// One GitHub Actions cache entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheEntry {
+    pub id: u64,
+    pub key: String,
+    /// The git ref the cache was saved for, such as `refs/heads/main`.
+    pub git_ref: String,
+    pub size_in_bytes: u64,
+    /// The provider's timestamp text, for example `2026-12-17T10:00:00Z`.
+    pub created_at: String,
+    /// The provider's timestamp text of the last use.
+    pub last_accessed_at: String,
+}
+
+/// How much of the repository's Actions cache quota is in use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheUsage {
+    pub active_caches_count: u64,
+    pub active_caches_size_in_bytes: u64,
+}

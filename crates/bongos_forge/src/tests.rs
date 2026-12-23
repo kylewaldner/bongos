@@ -880,3 +880,355 @@ fn an_implementor_without_the_read_methods_is_unsupported() {
         unsupported
     );
 }
+
+fn cache(id: u64, key: &str, size: u64) -> CacheEntry {
+    CacheEntry {
+        id,
+        key: key.into(),
+        git_ref: "refs/heads/main".into(),
+        size_in_bytes: size,
+        created_at: "2026-12-17T10:00:00Z".into(),
+        last_accessed_at: "2026-12-18T10:00:00Z".into(),
+    }
+}
+
+#[test]
+fn cache_args_exact() {
+    assert_eq!(
+        caches_list_args(&repo(), "", 1),
+        strs(&[
+            "api",
+            "repos/acme/widgets/actions/caches?per_page=100&page=1"
+        ])
+    );
+    assert_eq!(
+        caches_list_args(&repo(), "cargo target-", 3),
+        strs(&[
+            "api",
+            "repos/acme/widgets/actions/caches?per_page=100&page=3&key=cargo%20target-"
+        ])
+    );
+    assert_eq!(
+        cache_delete_args(&repo(), 42),
+        strs(&[
+            "api",
+            "-X",
+            "DELETE",
+            "repos/acme/widgets/actions/caches/42"
+        ])
+    );
+    assert_eq!(
+        cache_usage_args(&repo()),
+        strs(&["api", "repos/acme/widgets/actions/cache/usage"])
+    );
+}
+
+#[test]
+fn gh_forge_parses_caches_usage_and_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    let opts = CallOptions::default();
+    let list = r#"{"total_count":2,"actions_caches":[
+        {"id":1,"ref":"refs/heads/main","key":"deps-a","version":"v1",
+         "last_accessed_at":"2026-12-18T10:00:00Z","created_at":"2026-12-17T10:00:00Z",
+         "size_in_bytes":1024},
+        {"id":2,"ref":"refs/pull/5/merge","key":"other","version":"v1",
+         "last_accessed_at":"2026-12-19T10:00:00Z","created_at":"2026-12-17T11:00:00Z",
+         "size_in_bytes":7}]}"#;
+    let forge = script_forge(
+        &dir,
+        &format!("cat <<'EOF'\n{list}\nEOF\n"),
+        Duration::from_secs(20),
+    );
+    // The client-side prefix filter drops entries the server let through.
+    assert_eq!(
+        forge.caches_list(&opts, &repo(), "deps-").unwrap(),
+        vec![CacheEntry {
+            id: 1,
+            key: "deps-a".into(),
+            git_ref: "refs/heads/main".into(),
+            size_in_bytes: 1024,
+            created_at: "2026-12-17T10:00:00Z".into(),
+            last_accessed_at: "2026-12-18T10:00:00Z".into(),
+        }]
+    );
+    assert_eq!(forge.caches_list(&opts, &repo(), "").unwrap().len(), 2);
+
+    let usage = r#"{"full_name":"acme/widgets","active_caches_size_in_bytes":2048,"active_caches_count":3}"#;
+    let forge = script_forge(
+        &dir,
+        &format!("cat <<'EOF'\n{usage}\nEOF\n"),
+        Duration::from_secs(20),
+    );
+    assert_eq!(
+        forge.cache_usage(&opts, &repo()).unwrap(),
+        CacheUsage {
+            active_caches_count: 3,
+            active_caches_size_in_bytes: 2048
+        }
+    );
+
+    let forge = script_forge(&dir, "exit 0\n", Duration::from_secs(20));
+    assert_eq!(forge.cache_delete(&opts, &repo(), 1), Ok(()));
+    let forge = script_forge(
+        &dir,
+        "echo 'gh: Not Found (HTTP 404)' >&2\nexit 1\n",
+        Duration::from_secs(20),
+    );
+    assert_eq!(
+        forge.cache_delete(&opts, &repo(), 99),
+        Err(ForgeError::NotFound)
+    );
+}
+
+#[test]
+fn gh_forge_lists_caches_until_a_short_page() {
+    let dir = tempfile::tempdir().unwrap();
+    // $2 is the request path; page 1 is full (100 entries), page 2 has one.
+    let body = r#"
+entry() { printf '{"id":%s,"ref":"r","key":"k-%s","size_in_bytes":1}' "$1" "$1"; }
+case "$2" in
+*page=1*)
+  printf '{"total_count":101,"actions_caches":['
+  i=1
+  while [ $i -le 100 ]; do
+    [ $i -gt 1 ] && printf ','
+    entry $i
+    i=$((i+1))
+  done
+  printf ']}'
+  ;;
+*page=2*) printf '{"total_count":101,"actions_caches":['; entry 101; printf ']}' ;;
+*) echo "unexpected $2" >&2; exit 1 ;;
+esac
+"#;
+    let forge = script_forge(&dir, body, Duration::from_secs(20));
+    let all = forge
+        .caches_list(&CallOptions::default(), &repo(), "k-")
+        .unwrap();
+    assert_eq!(all.len(), 101);
+    assert_eq!(all[100].id, 101);
+    assert_eq!(all[0].created_at, "");
+}
+
+#[test]
+fn file_view_keeps_the_sha_of_a_file_over_one_megabyte() {
+    let dir = tempfile::tempdir().unwrap();
+    // The contents API answers a 1 to 100 MB file with empty content and encoding "none".
+    let json = r#"{"name":"big.json","path":"big.json","sha":"abc123def456","size":5242880,
+        "type":"file","content":"","encoding":"none"}"#;
+    let forge = script_forge(
+        &dir,
+        &format!("cat <<'EOF'\n{json}\nEOF\n"),
+        Duration::from_secs(20),
+    );
+    let file = forge
+        .file_view(&CallOptions::default(), &repo(), "big.json", "main")
+        .unwrap();
+    assert_eq!(file.sha, "abc123def456");
+    assert_eq!(file.text, "");
+    // A response with no content field at all still keeps the sha.
+    let forge = script_forge(
+        &dir,
+        "echo '{\"sha\":\"abc123def456\",\"encoding\":\"none\"}'\n",
+        Duration::from_secs(20),
+    );
+    let file = forge
+        .file_view(&CallOptions::default(), &repo(), "big.json", "main")
+        .unwrap();
+    assert_eq!(file.sha, "abc123def456");
+}
+
+#[test]
+fn fake_caches_list_by_prefix_across_pages_delete_usage_and_fail_once() {
+    let fake = FakeForge::new();
+    let opts = CallOptions::default();
+    fake.set_cache_page_size(2);
+    for (id, key, size) in [
+        (1, "deps-a", 10),
+        (2, "other", 20),
+        (3, "deps-b", 30),
+        (4, "deps-c", 40),
+        (5, "deps-d", 50),
+    ] {
+        fake.seed_cache(cache(id, key, size));
+    }
+    let listed = fake.caches_list(&opts, &repo(), "deps-").unwrap();
+    assert_eq!(
+        listed.iter().map(|entry| entry.id).collect::<Vec<_>>(),
+        [1, 3, 4, 5]
+    );
+    // Four matches at two per page: two full pages and an empty third.
+    let pages: Vec<String> = fake
+        .calls()
+        .iter()
+        .filter(|call| call.method == "caches_list")
+        .map(|call| call.args[2].clone())
+        .collect();
+    assert_eq!(pages, ["1", "2", "3"]);
+    assert_eq!(fake.caches_list(&opts, &repo(), "").unwrap().len(), 5);
+
+    assert_eq!(
+        fake.cache_usage(&opts, &repo()).unwrap(),
+        CacheUsage {
+            active_caches_count: 5,
+            active_caches_size_in_bytes: 150
+        }
+    );
+    assert_eq!(fake.cache_delete(&opts, &repo(), 2), Ok(()));
+    assert_eq!(
+        fake.cache_delete(&opts, &repo(), 2),
+        Err(ForgeError::NotFound)
+    );
+    assert_eq!(
+        fake.cache_usage(&opts, &repo()).unwrap(),
+        CacheUsage {
+            active_caches_count: 4,
+            active_caches_size_in_bytes: 130
+        }
+    );
+
+    for method in ["caches_list", "cache_delete", "cache_usage"] {
+        fake.fail_once(method, ForgeError::Offline);
+    }
+    assert_eq!(
+        fake.caches_list(&opts, &repo(), ""),
+        Err(ForgeError::Offline)
+    );
+    assert_eq!(fake.caches_list(&opts, &repo(), "").unwrap().len(), 4);
+    assert_eq!(
+        fake.cache_delete(&opts, &repo(), 1),
+        Err(ForgeError::Offline)
+    );
+    assert_eq!(fake.cache_delete(&opts, &repo(), 1), Ok(()));
+    assert_eq!(fake.cache_usage(&opts, &repo()), Err(ForgeError::Offline));
+    assert_eq!(
+        fake.cache_usage(&opts, &repo())
+            .unwrap()
+            .active_caches_count,
+        3
+    );
+}
+
+#[test]
+fn cache_methods_default_to_unsupported() {
+    struct Bare;
+    impl Forge for Bare {
+        fn pr_open(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &PrRequest,
+        ) -> Result<PrInfo, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn pr_find(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+        ) -> Result<Option<PrInfo>, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn pr_view(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<PrInfo, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn workflow_dispatch(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+            _: &str,
+            _: &[(String, String)],
+        ) -> Result<(), ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn workflow_enable(&self, _: &CallOptions, _: &RepoRef, _: &str) -> Result<(), ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn workflow_disable(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+        ) -> Result<(), ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn workflow_view(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+        ) -> Result<WorkflowInfo, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn runs_list(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+            _: u32,
+        ) -> Result<Vec<RunInfo>, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn run_view(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<RunInfo, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn run_cancel(&self, _: &CallOptions, _: &RepoRef, _: u64) -> Result<(), ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn run_jobs(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: u64,
+        ) -> Result<Vec<JobInfo>, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn secret_names(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &SecretScope,
+        ) -> Result<Vec<String>, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn environment_put(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+            _: &str,
+            _: &str,
+        ) -> Result<(), ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn repo_view(&self, _: &CallOptions, _: &RepoRef) -> Result<RepoInfo, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn owner_is_user(&self, _: &CallOptions, _: &str) -> Result<bool, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+        fn file_view(
+            &self,
+            _: &CallOptions,
+            _: &RepoRef,
+            _: &str,
+            _: &str,
+        ) -> Result<FileContent, ForgeError> {
+            Err(ForgeError::Offline)
+        }
+    }
+    let opts = CallOptions::default();
+    assert_eq!(
+        Bare.caches_list(&opts, &repo(), "k").unwrap_err(),
+        ForgeError::Unsupported
+    );
+    assert_eq!(
+        Bare.cache_delete(&opts, &repo(), 1).unwrap_err(),
+        ForgeError::Unsupported
+    );
+    assert_eq!(
+        Bare.cache_usage(&opts, &repo()).unwrap_err(),
+        ForgeError::Unsupported
+    );
+}
