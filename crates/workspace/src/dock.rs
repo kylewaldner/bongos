@@ -1027,14 +1027,6 @@ impl Dock {
         cx.notify();
     }
 
-    pub fn toggle_action(&self) -> Box<dyn Action> {
-        match self.position {
-            DockPosition::Left => crate::ToggleLeftDock.boxed_clone(),
-            DockPosition::Bottom => crate::ToggleBottomDock.boxed_clone(),
-            DockPosition::Right => crate::ToggleRightDock.boxed_clone(),
-        }
-    }
-
     fn dispatch_context() -> KeyContext {
         let mut dispatch_context = KeyContext::new_with_defaults();
         dispatch_context.add("Dock");
@@ -1240,7 +1232,7 @@ impl Render for PanelButtons {
 
                 let is_active_button = Some(i) == active_index && is_open;
                 let (action, tooltip) = if is_active_button {
-                    let action = dock.toggle_action();
+                    let action = entry.panel.toggle_action(window, cx);
 
                     let tooltip: SharedString =
                         format!("Close {} Dock", dock.position.label()).into();

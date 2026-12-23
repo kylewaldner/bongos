@@ -103,8 +103,6 @@ poll 60 "a rendered frame" ui_rendered
 wait_for_settled
 
 act keys ctrl+c w w
-# Close the right dock (the project panel) so only the Work panel is docked, as in the design.
-act keys ctrl+alt+b
 wait_for_settled
 xdo mousemove 700 500 click 1
 wait_for_settled
