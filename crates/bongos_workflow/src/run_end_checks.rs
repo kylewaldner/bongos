@@ -164,6 +164,9 @@ pub struct DocumentClaim {
 pub struct RunClaims {
     /// Each value of a `merged_pr` outcome: a pull request said to be merged.
     pub merged_prs: Vec<String>,
+    /// Each value of a `pr` outcome: a pull request the run gives its task as the result when it
+    /// settles.
+    pub prs: Vec<String>,
     /// Each `document` outcome.
     pub documents: Vec<DocumentClaim>,
 }
@@ -642,6 +645,7 @@ fn claims(
                 let root = outcomes::source_root(worktree, &reported.key, &path);
                 claims.documents.push(DocumentClaim { path, root });
             }
+            RunOutcome::Pr { url, .. } if !url.is_empty() => claims.prs.push(url),
             RunOutcome::Pr { .. } | RunOutcome::Tasks { .. } => {}
         }
     }

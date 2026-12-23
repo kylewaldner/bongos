@@ -867,10 +867,15 @@ git -C "$CODE_BARE" merge-base --is-ancestor "$OLD_HEAD" "refs/heads/$GROUP_BRAN
 [ "$(git -C "$CODE_BARE" rev-list --parents -n1 "refs/heads/$GROUP_BRANCH" | wc -w)" = 3 ] || fail "the head of $GROUP_BRANCH is not a merge commit"
 branch_has upstream.txt || fail "the new file of main is not on $GROUP_BRANCH"
 say "smoke: the update merged main ($UPSTREAM_SHA) into $GROUP_BRANCH: head $(branch_head | cut -c1-10) is a merge over the old head $(printf '%s' "$OLD_HEAD" | cut -c1-10)"
+# The merge is on the remote before the run's give_back node ends; stopping the host earlier
+# leaves the update run open on the group, and the finish would wait on it.
+update_ended() { st_true 'not any(l.get("workflow") == "update group branch" for l in L.values())'; }
+poll 120 "the update run to end" update_ended || fail "the update run did not end: $(cat "$CLI_OUT")"
 stop_host
 
 # ---------------------------------------------------------------------------------------------
 step "the finish: refused while a step is open; then, with no dispatcher, it starts directly and opens one pull request"
+REFUSED_HEAD=$(branch_head)
 launch_drawn
 focus_center
 wait_listed Storefront
@@ -880,7 +885,10 @@ choose "Search steps"
 poll 60 "the refusal naming an open step" toast_said "step-" || fail "ship group did not name an open step: $(grep -F 'work toast' "$LOG_FILE" | tail -n5)"
 grep -E 'work toast: step-[a-z]+ is open$' "$LOG_FILE" >/dev/null || fail "ship group did not say a step is open: $(grep -F 'work toast' "$LOG_FILE" | tail -n5)"
 say "smoke: task: ship group refused: $(grep -E 'work toast: step-[a-z]+ is open$' "$LOG_FILE" | tail -n1 | sed 's/.*work toast: //')"
-[ ! -s "$FAKE_GH_LOG" ] || fail "the refused finish reached gh: $(cat "$FAKE_GH_LOG")"
+# The pull request watch's sign-in probe (`gh auth status`) may run while the app is open; the
+# refused finish itself must neither touch a pull request nor push.
+! grep -q '^pr ' "$FAKE_GH_LOG" || fail "the refused finish reached gh: $(grep '^pr ' "$FAKE_GH_LOG")"
+[ "$(branch_head)" = "$REFUSED_HEAD" ] || fail "the refused finish moved $GROUP_BRANCH"
 for goal in "Step two" "Step six"; do
   focus_center
   palette "task: drop"
