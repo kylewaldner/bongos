@@ -8,12 +8,16 @@ use bongos_project_repo_model::{DefinitionTree, RelPath};
 use bongos_work_model::groups::{self, GroupRunId, PhaseEnd};
 use tempfile::TempDir;
 
-use super::GroupLiveSource;
-use crate::group_store::GroupStore;
+use super::GroupFinishes;
+use crate::group_store::{GroupStore, KV_NAMESPACE, group_key};
 
 const GROUP: &str = "g";
 
 fn store(root: &TempDir) -> Arc<GroupStore> {
+    GroupStore::local(writer(root)).into()
+}
+
+fn writer(root: &TempDir) -> Arc<StateWriter> {
     let folder = root.path().join("project");
     let state = folder.join("state");
     std::fs::create_dir_all(&state).unwrap();
@@ -27,9 +31,7 @@ fn store(root: &TempDir) -> Arc<GroupStore> {
         remote: None,
         converted_from: None,
     };
-    let writer: Arc<StateWriter> =
-        Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
-    Arc::new(GroupStore::local(writer))
+    Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap())
 }
 
 fn task_toml(id: &str, extra: &str) -> String {
@@ -62,9 +64,11 @@ fn tree(ids: &[&str]) -> DefinitionTree {
     .unwrap()
 }
 
-fn live(store: &Arc<GroupStore>) -> LiveFacts {
+/// The live facts a landing of `new` reads: the group records read before the checks run.
+fn live(store: &GroupStore, new: &DefinitionTree) -> LiveFacts {
+    let finishes = smol::block_on(GroupFinishes::read(store, new)).unwrap();
     let mut live = LiveFacts::default();
-    live.register(Arc::new(GroupLiveSource::over(store.clone())));
+    live.register(Arc::new(finishes));
     live
 }
 
@@ -72,7 +76,7 @@ fn land(store: &Arc<GroupStore>, master: &DefinitionTree, new: &DefinitionTree) 
     group_branches(&GroupsInput {
         master,
         new,
-        live: &live(store),
+        live: &live(store, new),
     })
 }
 
@@ -86,7 +90,7 @@ fn apply(store: &GroupStore, transition: impl FnMut(&groups::GroupRecord) -> gro
 fn a_group_with_no_record_has_not_started_its_finish() {
     let root = TempDir::new().unwrap();
     let store = store(&root);
-    assert!(!live(&store).group_finish_started(GROUP));
+    assert!(!live(&store, &tree(&["a"])).group_finish_started(GROUP));
     assert_eq!(
         land(&store, &tree(&["a"]), &tree(&["a", "b"])),
         CheckOutcome::Pass
@@ -100,7 +104,7 @@ fn a_child_created_after_the_finish_started_is_refused_at_landing() {
     apply(&store, |record| {
         groups::finish_started(record, GroupRunId("r1".to_string()))
     });
-    assert!(live(&store).group_finish_started(GROUP));
+    assert!(live(&store, &tree(&["a"])).group_finish_started(GROUP));
     let refused = land(&store, &tree(&["a"]), &tree(&["a", "b"]));
     assert_eq!(
         refused.message(),
@@ -127,7 +131,7 @@ fn a_finished_group_refuses_new_children_and_a_failed_finish_does_not() {
             PhaseEnd::Done { created: 0 },
         )
     });
-    assert!(live(&store).group_finish_started(GROUP));
+    assert!(live(&store, &tree(&["a"])).group_finish_started(GROUP));
 
     let other = TempDir::new().unwrap();
     let failed = self::store(&other);
@@ -143,12 +147,52 @@ fn a_finished_group_refuses_new_children_and_a_failed_finish_does_not() {
             },
         )
     });
-    assert!(!live(&failed).group_finish_started(GROUP));
+    assert!(!live(&failed, &tree(&["a"])).group_finish_started(GROUP));
 }
 
 #[test]
-fn a_group_source_with_no_store_reads_as_not_started() {
-    let mut facts = LiveFacts::default();
-    facts.register(Arc::new(GroupLiveSource::lazy(|| None)));
-    assert!(!facts.group_finish_started(GROUP));
+fn a_record_that_cannot_be_read_fails_the_read_before_the_checks() {
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    writer
+        .transact(|tx| {
+            tx.kv(KV_NAMESPACE)
+                .put(&group_key(GROUP), toml::Value::Integer(1))
+        })
+        .unwrap();
+    let store = GroupStore::local(writer);
+    let error = smol::block_on(GroupFinishes::read(&store, &tree(&["a", "b"]))).unwrap_err();
+    assert!(
+        format!("{error:#}").contains("reading the run records of the branch groups"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn a_tree_without_branch_groups_reads_no_record() {
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    // A record that cannot be read is never read: no task of the tree owns a branch.
+    writer
+        .transact(|tx| {
+            tx.kv(KV_NAMESPACE)
+                .put(&group_key(GROUP), toml::Value::Integer(1))
+        })
+        .unwrap();
+    let store = GroupStore::local(writer);
+    let plain = DefinitionTree::parse_files([
+        (
+            RelPath::new("project.toml".to_string()).unwrap(),
+            b"schema = 1\nid = \"p\"\ntitle = \"P\"\n".to_vec(),
+        ),
+        (
+            RelPath::new("task.toml".to_string()).unwrap(),
+            task_toml("top", "").into_bytes(),
+        ),
+    ])
+    .unwrap();
+    assert_eq!(
+        smol::block_on(GroupFinishes::read(&store, &plain)).unwrap(),
+        GroupFinishes::default()
+    );
 }

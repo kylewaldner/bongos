@@ -181,7 +181,7 @@ impl ProjectRepo {
     }
 
     /// [`Self::prepare_checks`] whose live facts also read `extra` (the started tasks of a
-    /// remote authority, as just fetched).
+    /// remote authority, as just fetched) and what the registered prefetches read now.
     pub(crate) async fn prepare_checks_with_live(
         &self,
         change_id: &str,
@@ -216,6 +216,13 @@ impl ProjectRepo {
         let mut live = self.live_facts(&registry, &facts.task_ids())?;
         if let Some(source) = extra {
             live.register(source);
+        }
+        // The prefetched sources are read here, before any check runs; a failed read fails the
+        // landing. A new tree that does not parse is refused by the schema check without them.
+        if let Ok(new) = &facts.new.definitions {
+            for prefetch in &registry.prefetch {
+                live.register(prefetch.fetch(self, new).await?);
+            }
         }
         let staged = self
             .read_state(|read| read.staged(change_id))?
