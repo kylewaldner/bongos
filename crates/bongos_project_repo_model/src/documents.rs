@@ -22,7 +22,16 @@ pub const MAX_SEGMENT_BYTES: usize = 255;
 /// A task folder relative to `definitions/`, such as `tasks/a/tasks/b`. The top group (`""`) is
 /// not a task folder.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(try_from = "String")]
 pub struct TaskFolder(String);
+
+impl TryFrom<String> for TaskFolder {
+    type Error = String;
+
+    fn try_from(folder: String) -> Result<Self, Self::Error> {
+        Self::new(&folder).ok_or_else(|| format!("not a task folder: {folder:?}"))
+    }
+}
 
 impl TaskFolder {
     pub fn new(folder: &str) -> Option<Self> {
@@ -142,6 +151,8 @@ impl DocumentPath {
             if segment.len() > MAX_SEGMENT_BYTES {
                 return Err(refuse(RefusalReason::SegmentTooLong));
             }
+            // Git's own protectHFS and protectNTFS checks are the backstop for Unicode-ignorable
+            // and short-name variants of `.git` that this ASCII check does not catch.
             if segment
                 .get(..4)
                 .is_some_and(|head| head.eq_ignore_ascii_case(".git"))

@@ -105,16 +105,35 @@ fn refusal_display_names_path_and_folder() {
 #[test]
 fn accepted_paths_stay_under_documents() {
     let good = ["a", "a/b", "a.b/c", "..a", "a..", "x/.hidden", "é/ü"];
-    let bad = [".g/x", "a/../b", "a//b", "/a", "a/", ".", "..", "a\\b"];
-    let inputs = good.iter().chain(bad.iter());
+    let bad = [".git/x", "a/../b", "a//b", "/a", "a/", ".", "..", "a\\b"];
     let prefix = "tasks/a/tasks/b/documents/";
-    for input in inputs {
-        if let Ok(path) = DocumentPath::parse(&folder(), input) {
-            assert!(path.as_str().starts_with(prefix), "{input}");
-            assert!(!path.as_str()[prefix.len()..].split('/').any(|s| s == ".."));
-            assert!(path.repo_path().starts_with("definitions/tasks/"));
-        }
+    for input in good {
+        let path = DocumentPath::parse(&folder(), input).unwrap();
+        assert!(path.as_str().starts_with(prefix), "{input}");
+        assert!(!path.as_str()[prefix.len()..].split('/').any(|s| s == ".."));
+        assert!(path.repo_path().starts_with("definitions/tasks/"));
     }
+    for input in bad {
+        assert!(DocumentPath::parse(&folder(), input).is_err(), "{input}");
+    }
+}
+
+#[test]
+fn task_folder_deserialization_validates() {
+    #[derive(Debug, serde::Serialize, serde::Deserialize)]
+    struct Holder {
+        folder: TaskFolder,
+    }
+    let err = toml::from_str::<Holder>("folder = \"../../x\"").unwrap_err();
+    assert!(err.to_string().contains("../../x"), "{err}");
+    let valid = Holder {
+        folder: TaskFolder::new("tasks/a").unwrap(),
+    };
+    let text = toml::to_string(&valid).unwrap();
+    assert_eq!(
+        toml::from_str::<Holder>(&text).unwrap().folder,
+        valid.folder
+    );
 }
 
 #[test]
