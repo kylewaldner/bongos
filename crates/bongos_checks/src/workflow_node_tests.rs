@@ -690,3 +690,79 @@ async fn a_drain_names_a_waiting_checks_key_which_then_does_not_hold_the_runs_dr
     assert_eq!(state(&runtime, 1).finished, []);
     assert!(world.lines("runs").is_empty(), "no part ever ran");
 }
+
+fn flaky_record(
+    id: &str,
+    verdicts: Vec<(&str, bongos_checks_model::flaky::TestVerdict)>,
+) -> bongos_checks_model::evidence::EvidenceRecord {
+    use bongos_checks_model::flaky::{FlakyOutcome, TestOutcome};
+    let mut record = crate::test_support::record("t1", "tree1", "tests", id);
+    record.verdict = bongos_checks_model::verdict::Verdict::Fail;
+    record.flaky = Some(FlakyOutcome {
+        pin_commit: "c1".into(),
+        tests: verdicts
+            .into_iter()
+            .map(|(key, verdict)| TestOutcome {
+                check: "tests".into(),
+                key: key.into(),
+                signature: "sig".into(),
+                verdict,
+            })
+            .collect(),
+        skipped: None,
+    });
+    record
+}
+
+#[test]
+fn the_status_line_carries_the_flaky_note_of_a_check() {
+    use bongos_checks_model::flaky::TestVerdict;
+    use bongos_checks_model::section::Live;
+    let live = std::collections::BTreeMap::from([
+        (
+            "lint".to_string(),
+            Live::Running {
+                part: 1,
+                of: 2,
+                kept: 0,
+            },
+        ),
+        (
+            "tests".to_string(),
+            Live::Running {
+                part: 1,
+                of: 2,
+                kept: 0,
+            },
+        ),
+    ]);
+    let cleared = flaky_record(
+        "1",
+        vec![(
+            "t::a",
+            TestVerdict::Known {
+                reruns: vec!["r1".into()],
+            },
+        )],
+    );
+    let line = crate::workflow_node::status_line(&live, &[cleared]);
+    assert!(
+        line.contains("tests: running part 1 of 2, 0 kept (pass, 1 flaky (rerun and passed))"),
+        "{line}"
+    );
+    assert!(
+        line.contains("lint: running part 1 of 2, 0 kept;"),
+        "{line}"
+    );
+    // A regression blocks accepting, so no note shows; with no record the line is as before.
+    let blocked = flaky_record(
+        "2",
+        vec![("t::a", TestVerdict::Regression { rerun: "r2".into() })],
+    );
+    let line = crate::workflow_node::status_line(&live, &[blocked]);
+    assert!(!line.contains("flaky"), "{line}");
+    assert_eq!(
+        crate::workflow_node::status_line(&Default::default(), &[]),
+        "checks starting"
+    );
+}
