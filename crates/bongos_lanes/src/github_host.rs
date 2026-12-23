@@ -4568,7 +4568,7 @@ pub fn planned_kinds(loaded: &Loaded) -> Vec<(String, u32)> {
 }
 
 /// How often and how long one forge call is tried, from `github_lanes.setup`.
-fn api_limits(cx: &App) -> bongos_hosted::requirements_api::ApiLimits {
+pub fn api_limits(cx: &App) -> bongos_hosted::requirements_api::ApiLimits {
     GithubLanesSettings::try_get(cx).map_or_else(Default::default, |settings| {
         bongos_hosted::requirements_api::ApiLimits {
             attempts: settings.setup.api_attempts,

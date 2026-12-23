@@ -1685,8 +1685,9 @@ says so. Every verb also refuses under local authority: run `project: hand over 
     refused, naming the missing proof, and change nothing. No word prints a token's value or the
     project repository's name.
   - **Exit codes.** 0 done; 1 refused, declined, a step failed or a requirement is missing; 2
-    usage or project not found; 3 the read mode or the proof's process did not start; 5 nothing
-    failed but something waits (the open pull request, a pending step, a verify that has not
+    usage or project not found; 3 the read mode or the proof's process did not start; 4 the
+    read mode's plan is not JSON (a different bongos version) or the host's hand-over answer is
+    not as expected; 5 nothing failed but something waits (the open pull request, a pending step, a verify that has not
     answered).
 - **Words.** `bongos-headless github requirements|status [--json]` answer anywhere. The workflows
   run `github dispatch --project <checkout> [--report]`, `github job --project <checkout> --kind

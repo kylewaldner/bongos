@@ -70,7 +70,7 @@ plan; run the command again` when the statement now is not the signed one.
 | 1 | Refused (on standard error, nothing written), declined, a step failed, or a requirement is missing. |
 | 2 | Usage, or the project is not found. |
 | 3 | The read mode or the proof's process did not start; nothing was written. |
-| 4 | `project hand-over` only: the host's answer is not as expected. |
+| 4 | The answer is not as expected: the plan of the read mode is not JSON, or the host's answer to `project hand-over` is not what it should be. |
 | 5 | Nothing failed but something waits: the open pull request and the files it carries, a pending step, or a verify that has not answered. |
 
 `github requirements` exits 1 while a requirement is missing and 0 once none is.

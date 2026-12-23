@@ -19,8 +19,10 @@
 //! Every line printed is scrubbed of the values of the token variables, on top of the read
 //! mode's own scrub. Exit codes: 0 done and every checkable requirement passes; 1 refused, a step
 //! failed or a checkable requirement fails (the report printed first); 2 usage or project not
-//! found; 3 the read mode or the proof's process did not start (nothing written); 5 ([`super::EXIT_PENDING`]) nothing failed but a
-//! step is pending (a pull request to merge, a verify to answer).
+//! found; 3 the read mode or the proof's process did not start (nothing written); 4
+//! ([`EXIT_PROTOCOL`]) the read mode's plan is not JSON (a different bongos version) or the host's
+//! hand-over answer is not as expected; 5 ([`super::EXIT_PENDING`]) nothing failed but a step is
+//! pending (a pull request to merge, a verify to answer).
 
 use bongos_approvals_model::{inside_job_text, job_run};
 use bongos_hosted::scrub::Scrub;

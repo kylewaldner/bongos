@@ -417,6 +417,7 @@ pub(crate) fn apply_mode(
     };
     let approvals = approvals_dir(paths::data_dir());
     let times = crate::set_up::verify_times(cx);
+    let limits = bongos_lanes::github_host::api_limits(cx);
     cx.background_spawn(async move {
         let line = read_proof_line();
         let env = |name: &str| std::env::var(name).ok();
@@ -459,7 +460,7 @@ pub(crate) fn apply_mode(
                 forge: &forge,
                 writes_for: &|proposal| Box::new(GitWrites::for_proposal(proposal)),
                 clock: &SystemClock::new(),
-                limits: ApiLimits::default(),
+                limits,
                 list_workflows: &|repo| gh_list_workflows(&input.call, &forge, repo),
                 env: &env,
                 trusted: &trusted,

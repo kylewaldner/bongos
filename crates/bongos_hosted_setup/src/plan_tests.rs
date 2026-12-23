@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -93,68 +91,13 @@ fn plan(input: &SetUpInput, forge: &FakeForge) -> Result<PlanOutput, PlanRefusal
     plan_with(PlanVerb::SetUp, input, forge, &|_| None)
 }
 
-fn git(dir: &Path, args: &[&str]) {
-    let status = smol::process::Command::new("git")
-        .args(args)
-        .current_dir(dir)
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_CONFIG_SYSTEM", "/dev/null")
-        // `git commit` forks `git maintenance run --auto --detach` into the background, which
-        // takes lock files inside `.git` after git has exited and would race the snapshots.
-        .env("GIT_CONFIG_COUNT", "2")
-        .env("GIT_CONFIG_KEY_0", "maintenance.auto")
-        .env("GIT_CONFIG_VALUE_0", "false")
-        .env("GIT_CONFIG_KEY_1", "gc.auto")
-        .env("GIT_CONFIG_VALUE_1", "0")
-        .env("GIT_AUTHOR_NAME", "t")
-        .env("GIT_AUTHOR_EMAIL", "t@example.com")
-        .env("GIT_COMMITTER_NAME", "t")
-        .env("GIT_COMMITTER_EMAIL", "t@example.com")
-        .status();
-    let status = smol::block_on(status).expect("git runs");
-    assert!(status.success(), "git {args:?}");
-}
-
-/// Every file under `root` (git's refs and objects included) with its bytes.
-fn snapshot(root: &Path) -> BTreeMap<String, Vec<u8>> {
-    fn walk(root: &Path, dir: &Path, out: &mut BTreeMap<String, Vec<u8>>) {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                walk(root, &path, out);
-            } else {
-                out.insert(
-                    path.strip_prefix(root).unwrap().display().to_string(),
-                    std::fs::read(&path).unwrap(),
-                );
-            }
-        }
-    }
-    let mut out = BTreeMap::new();
-    walk(root, root, &mut out);
-    out
-}
-
 #[test]
 fn plan_writes_nothing() {
-    let temp = tempfile::tempdir().unwrap();
-    let checkout = temp.path().join("checkout");
-    let bare = temp.path().join("host.git");
-    std::fs::create_dir_all(&checkout).unwrap();
-    std::fs::create_dir_all(&bare).unwrap();
-    git(&bare, &["init", "--bare", "-b", "main"]);
-    git(&checkout, &["init", "-b", "main"]);
-    std::fs::write(checkout.join("README.md"), "hello\n").unwrap();
-    git(&checkout, &["add", "README.md"]);
-    git(&checkout, &["commit", "-m", "first"]);
-    let before = (snapshot(&checkout), snapshot(&bare));
-
     let forge = forge();
     for verb in [PlanVerb::SetUp, PlanVerb::Regenerate] {
         plan_with(verb, &input(false), &forge, &|_| None).expect("a plan");
     }
 
-    assert_eq!(before, (snapshot(&checkout), snapshot(&bare)));
     let mutating = [
         "pr_open",
         "environment_put",

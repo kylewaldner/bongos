@@ -25,11 +25,9 @@ use crate::retry::{Clock, RetryingForge};
 /// How often and how long one API call is tried.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ApiLimits {
-    /// How many times one call is tried. The settings are not wired in yet, so callers use the
-    /// default (3 attempts).
+    /// How many times one call is tried: `github_lanes.setup.api_attempts` (default 3).
     pub attempts: u32,
-    /// How long one call may take. The settings are not wired in yet, so callers use the default
-    /// (30 seconds).
+    /// How long one call may take: `github_lanes.setup.api_timeout_seconds` (default 30 seconds).
     pub timeout_seconds: u32,
 }
 

@@ -56,7 +56,9 @@ use bongos_hosted_model::generate::{
 };
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement, TIMER_ENVIRONMENT};
 use bongos_hosted_model::setup::{FileChange as ListedChange, PlannedWrite, SetupListing, Target};
-use bongos_lanes::github_host::{PlanBuildError, actions_call, in_transaction, load};
+use bongos_lanes::github_host::{
+    PlanBuildError, actions_call, api_limits, in_transaction, load,
+};
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::ProjectRepo;
 use bongos_project_repo_model::authority::RecordKey;
@@ -749,6 +751,7 @@ fn hosted_setup_mode(
         Ok(started) => started,
         Err(error) => return Task::ready(Err(error)),
     };
+    let limits = api_limits(cx);
     cx.background_spawn(async move {
         let env = |name: &str| std::env::var(name).ok();
         let input = read_input(&repo).await.map_err(|error| {
@@ -764,7 +767,7 @@ fn hosted_setup_mode(
             input: &input,
             forge: &forge,
             clock: &SystemClock::new(),
-            limits: ApiLimits::default(),
+            limits,
             list_workflows: &|repo| gh_list_workflows(&input.call, &forge, repo),
             env: &env,
         })
