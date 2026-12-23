@@ -609,6 +609,70 @@ async fn test_toggle_all_stays_open_after_closing_last_tab_in_active_pane(
     });
 }
 
+/// The switcher opened from a side window (a dedicated center pane along an edge) lists that
+/// window's buffers, and the all-panes list includes them, with no dock involved.
+#[gpui::test]
+async fn test_lists_side_window_buffers(cx: &mut gpui::TestAppContext) {
+    let app_state = init_test(cx);
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+
+    let main_item = cx.update(|_, cx| cx.new(TestItem::new));
+    workspace.update_in(cx, |workspace, window, cx| {
+        workspace.add_item_to_active_pane(Box::new(main_item.clone()), None, true, window, cx);
+    });
+    let main = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    let side_items = [
+        cx.update(|_, cx| cx.new(TestItem::new)),
+        cx.update(|_, cx| cx.new(TestItem::new)),
+    ];
+    let side = workspace.update_in(cx, |workspace, window, cx| {
+        let side = workspace.split_pane_at_edge(workspace::SplitDirection::Right, 0.3, window, cx);
+        side.update(cx, |pane, cx| {
+            pane.set_dedicated(true, cx);
+            for item in &side_items {
+                pane.add_item(Box::new(item.clone()), true, true, None, window, cx);
+            }
+        });
+        side
+    });
+    cx.update(|window, cx| window.focus(&side.focus_handle(cx), cx));
+    cx.run_until_parked();
+    assert_ne!(main, side);
+
+    let tab_switcher = open_tab_switcher(false, &workspace, cx);
+    tab_switcher.update(cx, |tab_switcher, _| {
+        assert_eq!(tab_switcher.delegate.matches.len(), 2, "the side window's two buffers");
+        for tab_match in &tab_switcher.delegate.matches {
+            assert_eq!(tab_match.pane, side.downgrade());
+        }
+        assert_match_at_position(tab_switcher, 0, Box::new(side_items[1].clone()));
+        assert_match_at_position(tab_switcher, 1, Box::new(side_items[0].clone()));
+    });
+    cx.dispatch_action(menu::Cancel);
+    cx.run_until_parked();
+    assert_tab_switcher_is_closed(workspace.clone(), cx);
+
+    cx.dispatch_action(ToggleAll);
+    cx.run_until_parked();
+    let tab_switcher = get_active_tab_switcher(&workspace, cx);
+    tab_switcher.update(cx, |tab_switcher, _| {
+        let ids: HashSet<EntityId> = tab_switcher
+            .delegate
+            .matches
+            .iter()
+            .map(|tab_match| tab_match.item.item_id())
+            .collect();
+        assert_eq!(ids.len(), 3, "the main pane's and the side window's buffers");
+        assert!(ids.contains(&main_item.entity_id()));
+        for item in &side_items {
+            assert!(ids.contains(&item.entity_id()));
+        }
+    });
+}
+
 mod live_buffers {
     use super::*;
     use anyhow::Result;
