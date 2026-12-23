@@ -11,7 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use bongos_notes::Scope;
-use bongos_notes_model::ops::{copy_note_as_with, create_named_note, move_note_as_checked_with};
+use bongos_notes_model::ops::{
+    copy_note_as_with, create_named_note, move_note_as, move_note_as_checked_with,
+};
 use bongos_save_flow_model::Purpose;
 use bongos_work::model::layout;
 use command_palette_hooks::CommandPaletteFilter;
@@ -23,7 +25,7 @@ use settings::SettingsStore;
 use workspace::OpenOptions;
 
 use super::{Env, Options, PROJECT_SLUG, PROJECT_TITLE, file_names, setup};
-use crate::project_note_move::{NoteOp, NoteOps, transfer};
+use crate::project_note_move::{NoteOp, NoteOps, moved_with_warning_message, transfer};
 use crate::{NAME_PROMPT, WHERE_PROMPT, copied_message, gated_action_types, moved_message, notes};
 
 const OTHER_SLUG: &str = "payroll";
@@ -426,6 +428,55 @@ async fn after_a_move_the_tab_shows_the_note_at_its_new_path_with_its_cursor(
             && bongos_notes::list::read_last_opened(&kv, &source_scope.id).is_none()
     })
     .await;
+}
+
+#[gpui::test]
+async fn a_move_that_fails_after_the_note_moved_lets_the_tab_follow_with_a_warning(
+    cx: &mut TestAppContext,
+) {
+    let mut env = setup(cx, two_projects()).await;
+    let (source, editor) = env.open_source().await;
+    env.set_cursor(&editor, 7);
+    // The note moves, then a later step (its sidecars or the source's default) fails.
+    env.set_note_ops(|ops| {
+        ops.moves = Arc::new(|src_dir, rel, dst_dir, name| {
+            move_note_as(src_dir, rel, dst_dir, name)?;
+            Err(io::Error::other("a sidecar could not be moved"))
+        })
+    });
+
+    env.transfer_to(Purpose::Move, "payroll", "moved");
+    let warned = moved_with_warning_message(
+        "draft",
+        OTHER_TITLE,
+        "moved",
+        "a sidecar could not be moved",
+    );
+    env.wait_until("the warning and the tab", |env| {
+        env.messages().contains(&warned)
+            && env.active_editor().is_some_and(|active| active != editor)
+    })
+    .await;
+
+    assert!(
+        !env.has_message_starting("Not moved: "),
+        "the move is not reported as failed: {:?}",
+        env.messages()
+    );
+    let new_path = env.other_notes().join("moved.md");
+    assert!(!source.exists(), "the old path is not recreated");
+    assert_eq!(fs::read_to_string(&new_path).unwrap(), SOURCE_TEXT);
+    let moved = env.active_editor().unwrap();
+    assert_eq!(env.text(&moved), SOURCE_TEXT);
+    assert_eq!(env.cursor(&moved), 7);
+    assert!(!env.read_only(&moved));
+    let moved_buffer = env.buffer(&moved);
+    let shown = env.cx.read(|cx| {
+        let file = moved_buffer.read(cx).file().expect("a file buffer").clone();
+        file.as_local().map(|file| file.abs_path(cx))
+    });
+    assert_eq!(shown, Some(new_path));
+    assert_eq!(env.tabs().len(), 1, "the old tab closed: {:?}", env.tabs());
 }
 
 #[gpui::test]

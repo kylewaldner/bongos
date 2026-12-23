@@ -455,6 +455,13 @@ pub struct OpenNoteTab {
     cursor: Option<MultiBufferOffset>,
 }
 
+impl OpenNoteTab {
+    /// The id of the item the tab shows.
+    pub fn item_id(&self) -> EntityId {
+        self.item_id
+    }
+}
+
 /// The tabs of the workspace that show the file at `path` with no unsaved changes, with their
 /// cursors, for [`reopen_tabs`].
 pub fn clean_tabs_of(workspace: &Entity<Workspace>, path: &Path, cx: &mut App) -> Vec<OpenNoteTab> {

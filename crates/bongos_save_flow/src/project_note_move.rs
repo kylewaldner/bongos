@@ -10,8 +10,11 @@
 //! without a notes folder gets one. A taken name is refused.
 //!
 //! On any failure nothing moves: the source and its tabs stay as they were, writable again, and
-//! the echo area says why. After a move each tab that showed the note shows it at its new path,
-//! at the same index with the same cursor, and the last-opened record follows it.
+//! the echo area says why. After a move each tab of this window that showed the note shows it at
+//! its new path, at the same index with the same cursor, and the last-opened record follows it.
+//! A step that fails after the note itself moved (its sidecars, the source's default) is told as
+//! a warning, and the tabs still follow. A tab left at the old path (in another window, or one
+//! that could not be reopened) stays read-only, so a save cannot recreate the note there.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -23,7 +26,7 @@ use bongos_notes_model::ops::{copy_note_as, move_note_as, taken_note_names};
 use bongos_save_flow_model::{Destination, Flow, ProjectRef, Purpose, Setup};
 use bongos_scratch_model::same_name;
 use bongos_work::WorkStore;
-use bongos_work::model::layout::LINK_SUFFIX;
+use bongos_work::model::layout::{LINK_SUFFIX, NOTES_DIR};
 use editor::Editor;
 use gpui::{App, AppContext as _, AsyncWindowContext, Context, Entity, WeakEntity, Window};
 use language::Buffer;
@@ -92,10 +95,24 @@ pub fn project_kept_message(purpose: Purpose, title: &str, reason: &str) -> Stri
     format!("Created project {title}, but the note was not {done}: {reason}")
 }
 
-/// What the echo area says when the note moved but a tab of it could not follow.
+/// What the echo area says when the note moved but a tab of it could not follow; that tab stays
+/// read-only at the old path.
 pub fn not_reopened_message(name: &str, reason: &str) -> String {
-    format!("Moved the note to {name}, but a tab of it could not be reopened: {reason}")
+    format!(
+        "Moved the note to {name}, but a tab of it could not be reopened and stays read-only: \
+         {reason}"
+    )
 }
+
+/// What the echo area says when the note moved but a step after the move (its sidecar files or
+/// the source project's default) failed.
+pub fn moved_with_warning_message(note: &str, project: &str, name: &str, warning: &str) -> String {
+    format!("Moved {note} to {project} as {name}, but: {warning}")
+}
+
+/// What is added to the echo after a move when tabs of the note outside this window could not
+/// follow it: they stay read-only at the old path.
+pub const OTHER_TABS_READ_ONLY: &str = "its tabs in other windows stay read-only at the old path";
 
 /// A copy or move of a note: `(source project dir, path relative to its notes folder, target
 /// project dir, name)` to the path written. The target project dir is the one holding `notes/`.
@@ -467,13 +484,27 @@ async fn run_transfer(
         .unwrap_or(&target.directory)
         .to_path_buf();
     let target_name = name.to_string();
+    let expected = dst_dir
+        .join(NOTES_DIR)
+        .join(format!("{name}{}", suffix_of(&source.rel)));
     let written = cx
         .background_spawn(
             async move { transfer(&ops, purpose, &src_dir, &rel, &dst_dir, &target_name) },
         )
         .await;
+    let mut warning = None;
     let new_path = match written {
         Ok(path) => path,
+        // A step after the move itself failed (its sidecars or the source's default): the note is
+        // at its new path, so its tabs and records follow it, and the error is told.
+        Err(error)
+            if purpose == Purpose::Move
+                && source.path.symlink_metadata().is_err()
+                && expected.exists() =>
+        {
+            warning = Some(error.to_string());
+            expected
+        }
         Err(error) => {
             let reason = error.to_string();
             let message = match &made_project {
@@ -500,6 +531,12 @@ async fn run_transfer(
         return Ok(());
     }
 
+    // Editors of the note that no gathered tab holds (tabs in other windows) cannot follow it.
+    let followed: Vec<_> = tabs.iter().map(|tab| tab.item_id()).collect();
+    let stranded = locked
+        .editors
+        .iter()
+        .any(|editor| !followed.contains(&editor.entity_id()));
     let reopening = cx.update(|window, cx| {
         let new_rel = new_path
             .strip_prefix(&target.directory)
@@ -515,19 +552,28 @@ async fn run_transfer(
         Ok(reopening) => reopening.await,
         Err(error) => Err(error),
     };
+    // The old tabs are closed; any left shows a path that is gone, so it stays read-only and a
+    // save cannot make a second copy of the note there.
+    locked.keep();
     cx.update(|window, cx| {
-        // The old tabs are closed; any left shows a note that is gone, and is writable again.
-        locked.unlock(cx);
-        let (message, kind) = match reopened {
-            Ok(()) => (
-                moved_message(&source.name(), &project_label, &new_name),
-                MinibufferMessageKind::Message,
-            ),
-            Err(error) => (
+        let (mut message, mut kind) = match (reopened, warning) {
+            (Err(error), _) => (
                 not_reopened_message(&new_name, &format!("{error:#}")),
                 MinibufferMessageKind::Error,
             ),
+            (Ok(()), Some(warning)) => (
+                moved_with_warning_message(&source.name(), &project_label, &new_name, &warning),
+                MinibufferMessageKind::Error,
+            ),
+            (Ok(()), None) => (
+                moved_message(&source.name(), &project_label, &new_name),
+                MinibufferMessageKind::Message,
+            ),
         };
+        if stranded {
+            message = format!("{message}; {OTHER_TABS_READ_ONLY}");
+            kind = MinibufferMessageKind::Error;
+        }
         echo(window, cx, &message, kind);
     })
     .ok();
