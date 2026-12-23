@@ -926,11 +926,8 @@ fn the_request_of_a_spread_list_fan_passes_the_index_checks() {
 fn a_mixed_list_fan_with_one_node_reading_the_run_is_kept_whole() {
     let text = LIST.replace(
         "[nodes.lint]\nkind = \"agent\"",
-        "[nodes.lint]\nkind = \"agent\"\nprompt = \"lint.md\"",
+        "[nodes.lint]\nkind = \"agent\"\nwith = { note = \"{{run.id}}\" }",
     );
-    assert_ne!(text, LIST);
-    // A prompt file needs a binding; read the template through `with` instead.
-    let text = text.replace("prompt = \"lint.md\"", "with = { note = \"{{run.id}}\" }");
     assert_eq!(
         list_spec(&text),
         Err("node 'lint' reads run.id, which is not frozen into the request".to_string())
@@ -945,7 +942,10 @@ fn a_checks_branch_reading_items_from_a_result_is_kept_naming_it() {
     );
     assert_ne!(text, LIST);
     let kept = list_spec(&text).unwrap_err();
-    assert!(kept.contains("node 'review'"), "{kept}");
+    assert_eq!(
+        kept,
+        "node 'review' reads its items from an earlier node's result"
+    );
 }
 
 #[test]

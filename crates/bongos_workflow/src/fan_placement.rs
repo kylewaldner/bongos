@@ -30,7 +30,7 @@
 use std::collections::BTreeMap;
 use std::sync::RwLock;
 
-use bongos_workflow_model::definition::{Definition, Node, NodeKind, Target};
+use bongos_workflow_model::definition::{Definition, Node, NodeKind};
 use bongos_workflow_model::inputs::Input;
 use bongos_workflow_model::template::references;
 use bongos_workflow_model::{Failure, NodeKey, RunState, RunToml};
@@ -248,6 +248,13 @@ pub(crate) fn spec_for(
         .map(|key| key.node.clone())
         .ok_or("the spread has no branch")?;
     let nodes: Vec<String> = keys.iter().map(|key| key.node.clone()).collect();
+    // A list fan (its branches run different nodes) has the node names, from the keys the
+    // branches run under, as its items; a per-item fan has the items of its result.
+    let items = if nodes.iter().all(|listed| *listed == nodes[0]) {
+        items_of(definition, state, fan)
+    } else {
+        nodes.iter().cloned().map(Value::String).collect()
+    };
     let inputs = binding.map_or(&[][..], |binding| binding.inputs.as_slice());
     // Each distinct node is checked on its own; one kept node keeps the whole fan.
     let mut frozen = Frozen::default();
@@ -301,7 +308,7 @@ pub(crate) fn spec_for(
         fan: fan.clone(),
         node: name,
         nodes,
-        items: items_of(definition, state, fan),
+        items,
         keys: keys.to_vec(),
         inputs: frozen.inputs,
         upstream: frozen.upstream,
@@ -484,19 +491,6 @@ pub fn size_check(count: usize, limit: Option<&SpreadLimit>) -> Result<(), Strin
 /// The items the fan `fan` spreads, in branch order: the list its last succeeded result holds
 /// under the `over` of its spreading route.
 pub fn items_of(definition: &Definition, state: &RunState, fan: &NodeKey) -> Vec<Value> {
-    // A spread list route's items are the listed node names, in list order.
-    let listed = definition
-        .node(&fan.node)
-        .into_iter()
-        .flat_map(|node| &node.routes)
-        .filter(|route| route.spread && route.fan_out.is_none())
-        .find_map(|route| match &route.to {
-            Some(Target::Many(targets)) => Some(targets),
-            _ => None,
-        });
-    if let Some(targets) = listed {
-        return targets.iter().cloned().map(Value::String).collect();
-    }
     let Some(result) = state
         .finished
         .iter()
