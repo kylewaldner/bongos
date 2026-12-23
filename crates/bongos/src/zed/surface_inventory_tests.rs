@@ -436,6 +436,78 @@ fn no_bongos_crate_uses_the_dock_api_in_its_tests() {
     );
 }
 
+/// Sources of Zed's crates moved off the dock API: whole crates end in `/`.
+const MOVED_OFF_DOCKS: &[&str] = &[
+    "crates/tab_switcher/",
+    "crates/settings_ui/",
+    "crates/git_ui/",
+    "crates/agent_ui/src/agent_ui.rs",
+    "crates/agent/src/tool_permissions.rs",
+    "crates/editor/src/edit_prediction_tests.rs",
+];
+
+/// Files under [`MOVED_OFF_DOCKS`] that still name the dock module, `(path, reason)`.
+const MOVED_OFF_DOCKS_ALLOWED: &[(&str, &str)] = &[(
+    "crates/git_ui/src/git_panel.rs",
+    "the git surface emits the shared panel event, and its tests host it in a stand-in dock",
+)];
+
+/// Uses of the workspace's dock API in `text`; comments are ignored. A settings `DockPosition` is
+/// a settings type, so only the dock module's is matched.
+fn workspace_dock_api_uses(text: &str) -> Vec<&'static str> {
+    let code: String = text
+        .lines()
+        .map(|line| match line.find("//") {
+            Some(at) => &line[..at],
+            None => line,
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
+    [
+        ".left_dock(",
+        ".right_dock(",
+        ".bottom_dock(",
+        "dock_at_position",
+        "focused_dock_position",
+        "workspace::dock",
+        "dock::DockPosition",
+        "dock::{",
+    ]
+    .into_iter()
+    .filter(|needle| code.contains(needle))
+    .collect()
+}
+
+/// The tab switcher, the settings, git, agent and edit-prediction sources name no dock API: they
+/// reach panes through the center group and surfaces through `workspace::buffers`.
+#[test]
+fn moved_zed_crates_name_no_dock_api() {
+    let mut scanned = 0;
+    let mut violations = Vec::new();
+    for (path, text) in workspace_sources() {
+        if !MOVED_OFF_DOCKS.iter().any(|prefix| path.starts_with(prefix)) {
+            continue;
+        }
+        scanned += 1;
+        if MOVED_OFF_DOCKS_ALLOWED.iter().any(|row| path == row.0) {
+            continue;
+        }
+        for needle in workspace_dock_api_uses(&text) {
+            violations.push(format!("{path}: uses the dock API (`{needle}`)"));
+        }
+    }
+    assert!(scanned >= MOVED_OFF_DOCKS.len(), "only {scanned} sources scanned");
+    assert!(
+        violations.is_empty(),
+        "the dock API is used by sources moved off docks:\n{}",
+        violations.join("\n")
+    );
+    assert!(workspace_dock_api_uses("workspace.left_dock().update(cx, f)").contains(&".left_dock("));
+    assert!(workspace_dock_api_uses("use workspace::{dock::DockPosition};").contains(&"dock::DockPosition"));
+    assert!(workspace_dock_api_uses("use settings::DockPosition; // workspace::dock").is_empty());
+    assert!(workspace_dock_api_uses("json_path: Some(\"bottom_dock_layout\")").is_empty());
+}
+
 /// The Runs panel and the inbox sidebar are gone: no source implements `Panel` for them or names
 /// them, and they are in no list of the guard. The Runs buffer keeps its view type, which is no
 /// panel.

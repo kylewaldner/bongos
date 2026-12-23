@@ -920,6 +920,39 @@ async fn git_surface_without_a_repository_holds_focus(cx: &mut TestAppContext) {
     assert!(focused, "with no repository the panel itself takes focus");
 }
 
+/// The commit command run from the git panel's side window opens the commit modal over the panel
+/// shown there; no dock is involved.
+#[gpui::test]
+async fn commit_modal_opens_from_the_git_side_window(cx: &mut TestAppContext) {
+    let app_state = init_git(true, cx);
+    let (window, workspace) = open_repo_window(&app_state, cx).await;
+    let cx = &mut VisualTestContext::from_window(window.into(), cx);
+    focus_main_pane(&workspace, cx);
+    dispatch(ShowPanel, cx);
+    let panel = git_surface(&workspace, cx).expect("the git surface is shown");
+    let side = git_pane(&workspace, cx).expect("the git side window");
+    assert!(side.read_with(cx, |pane, _| pane.is_dedicated()));
+    let in_side = cx.update(|window, cx| side.focus_handle(cx).contains_focused(window, cx));
+    assert!(in_side, "focus is in the side window");
+    let has_modal = |cx: &mut VisualTestContext| {
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.has_active_modal(window, cx)
+        })
+    };
+    assert!(!has_modal(cx));
+
+    dispatch(git::Commit, cx);
+
+    assert!(has_modal(cx), "the commit modal is open");
+    assert_eq!(git_surface(&workspace, cx), Some(panel));
+    assert_eq!(
+        git_pane(&workspace, cx),
+        Some(side),
+        "the panel stays in its side window"
+    );
+    assert!(!docked::<GitPanel>(&workspace, cx));
+}
+
 /// The show commands open the project tree, the outline and the git panel as buffers in their own
 /// side windows, each focused as it is shown, and nothing is docked.
 #[gpui::test]
