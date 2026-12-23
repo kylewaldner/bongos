@@ -467,7 +467,14 @@ impl GroupJobs {
             return None;
         }
         state.published.insert(project.to_string(), records);
-        Some(state.published.values().flatten().map(|(id, record)| (id.clone(), record.clone())).collect())
+        Some(
+            state
+                .published
+                .values()
+                .flatten()
+                .map(|(id, record)| (id.clone(), record.clone()))
+                .collect(),
+        )
     }
 
     fn facts(&self, project: &str) -> Option<ProjectFacts> {

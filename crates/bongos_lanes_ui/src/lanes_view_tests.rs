@@ -329,9 +329,15 @@ fn a_lane_running_a_group_design_shows_the_job_and_its_workflow() {
 
     let design = rows_of(job("r1", Some("task-group")));
     assert_eq!(design.group_job, Some("design"));
-    assert_eq!(design.job_text().as_deref(), Some("design \u{b7} group-design"));
+    assert_eq!(
+        design.job_text().as_deref(),
+        Some("design \u{b7} group-design")
+    );
     let update = rows_of(job("r2", Some("task-group")));
-    assert_eq!(update.job_text().as_deref(), Some("update \u{b7} group-design"));
+    assert_eq!(
+        update.job_text().as_deref(),
+        Some("update \u{b7} group-design")
+    );
     let leaf = rows_of(job("r1", None));
     assert_eq!(leaf.job_text().as_deref(), Some("group-design"));
 }

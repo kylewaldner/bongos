@@ -10,8 +10,8 @@ use bongos_lanes_model::{
     AreaExemption, BranchState, DryRun, GROUP_JOB_KIND, GroupJob, LaneId, LaneState, PickOutcome,
     Progress, TaskId,
 };
-use bongos_work_model::groups::{GroupRecord, Phase};
 use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
+use bongos_work_model::groups::{GroupRecord, Phase};
 
 use crate::remote_claims::LaneClaim;
 
@@ -194,7 +194,10 @@ pub fn lanes_view_rows_with(
                     if job.extension.as_deref() != Some(GROUP_JOB_KIND) {
                         return None;
                     }
-                    let record = lane.task.as_ref().and_then(|task| (facts.group_record)(task));
+                    let record = lane
+                        .task
+                        .as_ref()
+                        .and_then(|task| (facts.group_record)(task));
                     Some(group_job_of(&record.unwrap_or_default(), &job.run_id).word())
                 }),
                 run: lane.job.as_ref().map(|job| job.run_id.clone()),

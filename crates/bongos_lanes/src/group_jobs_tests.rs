@@ -10,8 +10,8 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use bongos_hosted_model::note::{EndClass, HostedNote};
 use bongos_lanes_model::{
-    AssignedWork, Assignment, GroupChild, GroupJob, GroupWait, GroupWaitReason, LaneId, LaneState, OwnerState, PickGraph, PickTask,
-    RankKey, RunSubject, TaskId, TaskState, WaitReason,
+    AssignedWork, Assignment, GroupChild, GroupJob, GroupWait, GroupWaitReason, LaneId, LaneState,
+    OwnerState, PickGraph, PickTask, RankKey, RunSubject, TaskId, TaskState, WaitReason,
 };
 use bongos_project_repo::{
     Fresh, LedgerAppend, RecordWrite, SharedState, StateError, StateTx, StateWriter, Swapped,
