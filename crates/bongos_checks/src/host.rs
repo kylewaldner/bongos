@@ -12,11 +12,19 @@
 
 use std::rc::Rc;
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context as _, Result, anyhow};
+use bongos_checks_model::flaky::{self, FlakyRow, ItemStatus};
 use gpui::{App, AppContext as _, Entity, Global, Task};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 
 use crate::engine::{ChecksEngine, RunChecksRequest};
+use crate::flaky_history::history_for;
+use crate::flaky_run::registry_at;
+use crate::flaky_seams::{FlakyItemState, FlakyQueueRegistry};
+use crate::settings::TaskChecksSettings;
 
 /// The namespace of the host command.
 pub const CHECKS_NAMESPACE: &str = "checks";
@@ -73,6 +81,9 @@ pub fn handle(
     cx: &mut App,
 ) -> Task<Result<serde_json::Value>> {
     let _ = person;
+    if payload.get("verb").is_some() {
+        return verb(payload, cx);
+    }
     let command: ChecksCommand = match serde_json::from_value(payload) {
         Ok(command) => command,
         Err(error) => return Task::ready(Err(anyhow!("not a checks command: {error}"))),
@@ -112,6 +123,123 @@ pub fn handle(
             cx.background_spawn(async move { ChecksReply::Hold { reason: hold.await }.to_value() })
         }
     }
+}
+
+/// The answer of the `flaky` verb while `task_checks.flaky_registry` is off.
+pub const FLAKY_OFF: &str = "the flaky test registry is off (task_checks.flaky_registry)";
+
+/// The schema a `checks flaky --json` document names.
+pub const FLAKY_SCHEMA: &str = "flaky-tests 1";
+
+/// A read verb of the command line: `{ "verb": "flaky", "json": bool }`, with the project's id
+/// as `project` when the caller names one.
+#[derive(Deserialize)]
+struct Verb {
+    verb: String,
+    #[serde(default)]
+    json: bool,
+    project: Option<String>,
+}
+
+/// Answers a verb of the command line with `{ "message": text }`.
+fn verb(payload: serde_json::Value, cx: &mut App) -> Task<Result<serde_json::Value>> {
+    use ::settings::Settings as _;
+    let verb: Verb = match serde_json::from_value(payload) {
+        Ok(verb) => verb,
+        Err(error) => return Task::ready(Err(anyhow!("not a checks verb: {error}"))),
+    };
+    if verb.verb != "flaky" {
+        return Task::ready(Err(anyhow!("not a checks verb: {}", verb.verb)));
+    }
+    if !TaskChecksSettings::get_global(cx).flaky_registry {
+        return Task::ready(Ok(json!({ "message": FLAKY_OFF })));
+    }
+    let Some(engine) = ChecksEngine::global(cx) else {
+        return Task::ready(Err(anyhow!("task checks are not running in this process")));
+    };
+    let mut repos = engine.read(cx).source.projects(cx);
+    if let Some(id) = &verb.project {
+        repos.retain(|repo| repo.location().id == *id);
+    }
+    let repo = match repos.len() {
+        1 => repos.remove(0),
+        0 => return Task::ready(Err(anyhow!("no project repository is open"))),
+        _ => return Task::ready(Err(anyhow!("several projects are open; name one"))),
+    };
+    let weak = engine.downgrade();
+    cx.spawn(async move |cx| {
+        let pinned = crate::decider::pinned(&weak, &repo, cx).await?;
+        let registry = registry_at(&pinned.pin).unwrap_or_default();
+        let queue = cx.update(|cx| FlakyQueueRegistry::get(cx));
+        let mut asked = Vec::new();
+        for entry in &registry.tests {
+            if let Some(id) = &entry.item {
+                let signature = flaky::signature(&entry.check, &entry.key);
+                asked.push((signature, queue.item(&registry.queue, id)));
+            }
+        }
+        let mut items = BTreeMap::new();
+        for (signature, item) in asked {
+            // An item that cannot be read has no state to show.
+            if let Ok(item) = item.await {
+                items.insert(signature, status_of(item.state));
+            }
+        }
+        let signatures: Vec<String> = registry
+            .tests
+            .iter()
+            .map(|entry| flaky::signature(&entry.check, &entry.key))
+            .collect();
+        let histories = match repo.state().and_then(|state| state.writer().cloned()) {
+            Some(writer) => history_for(&writer, signatures.iter().map(String::as_str)),
+            None => Default::default(),
+        };
+        let rows = flaky::rows(&registry, &items, &histories);
+        let message = if verb.json {
+            render_json(&rows)?
+        } else {
+            render_text(&rows)
+        };
+        Ok(json!({ "message": message }))
+    })
+}
+
+fn status_of(state: FlakyItemState) -> ItemStatus {
+    match state {
+        FlakyItemState::Open => ItemStatus::Open,
+        FlakyItemState::Claimed => ItemStatus::Claimed,
+        FlakyItemState::Done => ItemStatus::Done,
+        FlakyItemState::Exhausted => ItemStatus::Exhausted,
+        FlakyItemState::Closed => ItemStatus::Closed,
+        FlakyItemState::Missing => ItemStatus::Missing,
+    }
+}
+
+/// The text of the flaky list: a header and one line per row, tab separated.
+pub fn render_text(rows: &[FlakyRow]) -> String {
+    let none = |text: Option<&str>| text.unwrap_or("-").to_string();
+    let mut lines = vec!["check\tkey\tgroup\tfirst seen\trecent\titem\tstate".to_string()];
+    for row in rows {
+        lines.push(
+            [
+                row.check.clone(),
+                row.key.clone(),
+                none(row.group.as_deref()),
+                none(row.first_seen.as_deref()),
+                row.recent(),
+                none(row.item.as_deref()),
+                none(row.state.map(ItemStatus::label)),
+            ]
+            .join("\t"),
+        );
+    }
+    lines.join("\n")
+}
+
+/// The JSON document of the flaky list.
+pub fn render_json(rows: &[FlakyRow]) -> Result<String> {
+    serde_json::to_string_pretty(&json!({ "schema": FLAKY_SCHEMA, "rows": rows }))
+        .context("serializing the flaky list")
 }
 
 /// The reason the done rule would hold `task_id` if it were finished now, as the done decider

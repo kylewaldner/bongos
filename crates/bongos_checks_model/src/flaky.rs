@@ -381,6 +381,91 @@ pub struct Rerun {
 /// true when the test flaked.
 pub type FlakeHistory = BTreeMap<String, Vec<bool>>;
 
+/// Where a registered test's fix queue item stands, as the list shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ItemStatus {
+    Open,
+    Claimed,
+    Done,
+    Exhausted,
+    Closed,
+    Missing,
+}
+
+impl ItemStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            ItemStatus::Open => "open",
+            ItemStatus::Claimed => "claimed",
+            ItemStatus::Done => "done",
+            ItemStatus::Exhausted => "exhausted",
+            ItemStatus::Closed => "closed",
+            ItemStatus::Missing => "missing",
+        }
+    }
+}
+
+/// One line of the flaky test list: a registry entry with its item and recent flakes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FlakyRow {
+    pub check: String,
+    pub key: String,
+    pub group: Option<String>,
+    pub signature: String,
+    pub first_seen: Option<String>,
+    /// Runs among the recent ones in which the test flaked.
+    pub flaked: u32,
+    /// How many recent runs the history holds.
+    pub runs: u32,
+    /// The fix queue item the entry names.
+    pub item: Option<String>,
+    /// The item's state; `None` when the entry names no item or its state is not known.
+    pub state: Option<ItemStatus>,
+}
+
+impl FlakyRow {
+    /// The recent flakes as text, such as `4 of 20`.
+    pub fn recent(&self) -> String {
+        format!("{} of {}", self.flaked, self.runs)
+    }
+}
+
+/// The rows of the flaky test list, one per registry entry, ordered by check and then key. The
+/// maps are keyed by test signature: `items` holds the state of the item of each entry, and
+/// `histories` the flake outcomes of each test, newest last, `true` for a flake. An entry absent
+/// from `items` has no known state; one absent from `histories` has no runs. Pure.
+pub fn rows(
+    registry: &Registry,
+    items: &BTreeMap<String, ItemStatus>,
+    histories: &FlakeHistory,
+) -> Vec<FlakyRow> {
+    let mut rows: Vec<FlakyRow> = registry
+        .tests
+        .iter()
+        .map(|entry| {
+            let signature = signature(&entry.check, &entry.key);
+            let history = histories.get(&signature).map_or(&[][..], Vec::as_slice);
+            FlakyRow {
+                check: entry.check.clone(),
+                key: entry.key.clone(),
+                group: entry.group.clone(),
+                first_seen: entry.first_seen.clone(),
+                flaked: history.iter().filter(|flaked| **flaked).count() as u32,
+                runs: history.len() as u32,
+                item: entry.item.clone(),
+                state: entry
+                    .item
+                    .as_ref()
+                    .and_then(|_| items.get(&signature).copied()),
+                signature,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| (&a.check, &a.key).cmp(&(&b.check, &b.key)));
+    rows
+}
+
 /// True when the last `rate_window` entries hold strictly more than `rate_percent` percent
 /// flakes. A shorter history is never over.
 pub fn over_threshold(history: &[bool], policy: &FlakyPolicy) -> bool {

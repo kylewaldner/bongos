@@ -4,8 +4,8 @@ use crate::decl::FlakyPolicy;
 use crate::evidence::Scope;
 use crate::evidence_tests::record;
 use crate::flaky::{
-    ClassifyInput, FlakeHistory, PlanInput, Registry, Rerun, RerunPlan, RerunResult, TestVerdict,
-    classify, over_threshold, parse, plan_reruns, signature,
+    ClassifyInput, FlakeHistory, ItemStatus, PlanInput, Registry, Rerun, RerunPlan, RerunResult, TestVerdict,
+    classify, over_threshold, parse, plan_reruns, rows, signature,
 };
 use crate::verdict::Verdict;
 
@@ -460,4 +460,60 @@ fn a_registered_test_over_the_rate_threshold_is_not_accepted() {
         base: &BTreeMap::new(),
     });
     assert_eq!(plan["a"], RerunPlan::default());
+}
+
+#[test]
+fn rows_list_each_entry_with_its_item_state_and_recent_flakes() {
+    let (registry, _) = parse(FULL);
+    let slow = signature("unit", "crate::a::slow");
+    let items = BTreeMap::from([(slow.clone(), ItemStatus::Claimed)]);
+    let mut outcomes = vec![false; 16];
+    outcomes.extend([true, true, true, true]);
+    let histories: FlakeHistory = BTreeMap::from([(slow.clone(), outcomes)]);
+
+    let listed = rows(&registry, &items, &histories);
+
+    assert_eq!(listed.len(), 3);
+    let row = listed
+        .iter()
+        .find(|row| row.check == "unit" && row.key == "crate::a::slow")
+        .unwrap();
+    assert_eq!(row.recent(), "4 of 20");
+    assert_eq!((row.flaked, row.runs), (4, 20));
+    assert_eq!(row.group.as_deref(), Some("timing"));
+    assert_eq!(row.first_seen.as_deref(), Some("first run"));
+    assert_eq!(row.item.as_deref(), Some("FIX-1"));
+    assert_eq!(row.state, Some(ItemStatus::Claimed));
+    assert_eq!(row.signature, slow);
+    // An entry with no item and no history has neither.
+    let bare = listed.iter().find(|row| row.key == "crate::b").unwrap();
+    assert_eq!(bare.recent(), "0 of 0");
+    assert_eq!((bare.item.as_deref(), bare.state), (None, None));
+    let json = serde_json::to_value(row).unwrap();
+    assert_eq!(json["state"], "claimed");
+    assert_eq!(json["flaked"], 4);
+}
+
+#[test]
+fn rows_are_ordered_by_check_then_key_whatever_the_file_order() {
+    let (registry, _) = parse(FULL);
+    let mut reversed = registry.clone();
+    reversed.tests.reverse();
+
+    let first = rows(&registry, &BTreeMap::new(), &FlakeHistory::new());
+    let second = rows(&reversed, &BTreeMap::new(), &FlakeHistory::new());
+
+    let order: Vec<(&str, &str)> = first
+        .iter()
+        .map(|row| (row.check.as_str(), row.key.as_str()))
+        .collect();
+    assert_eq!(
+        order,
+        [
+            ("smoke", "crate::a::slow"),
+            ("unit", "crate::a::slow"),
+            ("unit", "crate::b"),
+        ]
+    );
+    assert_eq!(first, second);
 }
