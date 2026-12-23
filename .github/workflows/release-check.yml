@@ -510,3 +510,19 @@ jobs:
           PUBLISH_VERSION: ${{ needs.release.outputs.version }}
           PUBLISH_NOTES_B64: ${{ needs.release.outputs.notes_b64 }}
         run: python3 "$AUTOPILOT_PRIVATE/autopilot/runner/release_job.py" publish
+
+      # A check that passed but published nothing is a pipeline failure: start track-pipeline-issue for this run, as the
+      # release job's final step does for a check with no verdict, so a fixer repairs the cause.
+      - name: File a failed publish
+        if: failure() && github.run_attempt == 1
+        env:
+          GH_TOKEN: ${{ secrets.COORD_TOKEN }}
+          COORD_REPO: ${{ secrets.COORD_REPO }}
+          PUBLISH_VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          set -uo pipefail
+          if [ -f "${AUTOPILOT_PRIVATE:-}/autopilot/runner/release_job.py" ]; then
+            python3 "$AUTOPILOT_PRIVATE/autopilot/runner/release_job.py" publish-failed
+          else
+            echo "::warning::the job stopped before the coordination repository was cloned: nothing is filed"
+          fi
