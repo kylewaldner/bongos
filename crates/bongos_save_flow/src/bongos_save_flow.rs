@@ -22,8 +22,10 @@
 //! again, keeps it a scratch buffer with its text, and the echo area says why.
 
 mod palette;
+mod project_note_move;
 mod write;
 
+use std::any::TypeId;
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::rc::Rc;
@@ -44,8 +46,8 @@ use bongos_work::{Then, WorkStore};
 use editor::{Editor, MultiBufferOffset, SelectionEffects};
 use futures::channel::{mpsc, oneshot};
 use gpui::{
-    App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId, Global, SharedString,
-    Task, WeakEntity, Window,
+    Action as _, App, AppContext as _, AsyncWindowContext, Context, Entity, EntityId, Global,
+    SharedString, Task, WeakEntity, Window,
 };
 use language::Buffer;
 use project::ProjectPath;
@@ -158,11 +160,16 @@ pub struct SaveRequest {
 }
 
 pub use palette::{gated_action_types, hide_while_save_flow_off};
+pub use project_note_move::{
+    COPYING_MESSAGE, MOVING_MESSAGE, NO_NOTE_MESSAGE, NOT_PROJECT_NOTE_MESSAGE, copied_message,
+    moved_message, not_done_message, notes,
+};
 
 /// Routes the saves of scratch buffers (`C-x C-s`, `C-x C-w`) to the save modal while
-/// `scratch_buffers.save_flow` is on, and hides `project: set up` from the command palette while
-/// it is off. Call after `bongos_buffers::init`, `bongos_work::init_palette` and
-/// `command_palette_hooks::init`.
+/// `scratch_buffers.save_flow` is on, registers `notes: copy to other project` and
+/// `notes: move to other project` on every workspace, and hides those two and `project: set up`
+/// from the command palette while the setting is off. Call after `bongos_buffers::init`,
+/// `bongos_emacs::init`, `bongos_work::init_palette` and `command_palette_hooks::init`.
 pub fn init(cx: &mut App) {
     set_scratch_save_handler(
         Rc::new(|request: ScratchSaveRequest, window, cx| {
@@ -177,6 +184,21 @@ pub fn init(cx: &mut App) {
         cx,
     );
     palette::init(cx);
+    for name in [
+        notes::CopyToOtherProject::name_for_type(),
+        notes::MoveToOtherProject::name_for_type(),
+    ] {
+        bongos_emacs::prefix_arg::declare(cx, name, bongos_emacs::prefix_arg::Meaning::Ignored);
+    }
+    cx.observe_new(|workspace: &mut Workspace, _, _| project_note_move::register(workspace))
+        .detach();
+    hide_while_save_flow_off(
+        &[
+            TypeId::of::<notes::CopyToOtherProject>(),
+            TypeId::of::<notes::MoveToOtherProject>(),
+        ],
+        cx,
+    );
 }
 
 /// Opens the save modal for the scratch buffer of `request`. The first session opens once the
@@ -278,6 +300,7 @@ fn start(
                 reply,
                 projects: Arc::new(projects),
                 project_slugs: Arc::new(project_slugs),
+                source: None,
             };
             cx.update(|window, cx| ask_where(chain, window, cx)).ok();
         })
@@ -364,6 +387,8 @@ struct Chain {
     projects: Arc<Vec<Scope>>,
     /// The slug of every project of the Work tree.
     project_slugs: Arc<Vec<String>>,
+    /// The project note a copy or move starts from; none for a save of a scratch buffer.
+    source: Option<Rc<project_note_move::NoteSource>>,
 }
 
 impl Chain {
@@ -585,7 +610,16 @@ fn full_setup(chain: Chain, window: &mut Window, cx: &mut App) {
                         .workspace
                         .update(cx, |workspace, cx| workspace.has_active_modal(window, cx))
                         .unwrap_or(true);
-                    if !busy {
+                    if !busy && let Some(source) = chain.source.clone() {
+                        project_note_move::start(
+                            chain.workspace,
+                            chain.editor,
+                            chain.buffer,
+                            source,
+                            window,
+                            cx,
+                        );
+                    } else if !busy {
                         start(
                             chain.workspace,
                             chain.editor,
@@ -694,6 +728,9 @@ struct Place {
 }
 
 fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut App) {
+    if let Some(source) = chain.source.clone() {
+        return project_note_move::confirmed(chain, source, destination, window, cx);
+    }
     let write = match destination {
         Destination::ProjectNote { project, name } => {
             let Some(scope) = chain.projects.iter().find(|scope| scope.id == project.id) else {
@@ -1067,12 +1104,13 @@ fn echo(window: &mut Window, cx: &mut App, text: &str, kind: MinibufferMessageKi
 }
 
 /// What a save takes from its surroundings: a gate the background task waits on before it builds
-/// the text, after a quick project was made (none outside tests), the project note writer and the
-/// quick project create.
+/// the text, after a quick project was made (none outside tests), the project note writer, the
+/// quick project create, and the copy and move of a project note.
 struct Hooks {
     gate: Option<oneshot::Receiver<()>>,
     project_writer: ProjectWriter,
     create_project: ProjectCreator,
+    note_ops: project_note_move::NoteOps,
 }
 
 impl Default for Hooks {
@@ -1083,6 +1121,7 @@ impl Default for Hooks {
             create_project: Rc::new(|title, workspace, window, cx| {
                 bongos_work::create_quick(title, workspace, window, cx)
             }),
+            note_ops: project_note_move::NoteOps::default(),
         }
     }
 }
