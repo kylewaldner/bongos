@@ -62,7 +62,7 @@ use serde_json::{Value, json};
 pub const MODE: &str = "hosted-setup";
 
 /// What the read mode says about its arguments.
-pub const USAGE: &str = "hosted-setup <set-up|regenerate> <plan|apply>";
+pub const USAGE: &str = "hosted-setup <set-up|regenerate> <plan|apply> | hosted-setup switch <plan|apply> <key> <on|off>";
 
 /// Which change is planned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,13 +199,29 @@ fn is_failing(requirement: &Requirement) -> bool {
         )
 }
 
-fn scrub_value(scrub: &Scrub, value: &mut Value) {
+pub(crate) fn scrub_value(scrub: &Scrub, value: &mut Value) {
     match value {
         Value::String(text) => *text = scrub.text(text),
         Value::Array(items) => items.iter_mut().for_each(|item| scrub_value(scrub, item)),
         Value::Object(map) => map.values_mut().for_each(|item| scrub_value(scrub, item)),
         _ => {}
     }
+}
+
+/// The statement as the plan document shows it, with the bytes the person signs.
+pub(crate) fn statement_json(statement: &ProtectedChangeStatement) -> Value {
+    let signing_bytes = statement.signing_bytes();
+    json!({
+        "project_id": statement.project_id,
+        "verb": statement.verb.as_word(),
+        "definitions_commit": statement.definitions_commit,
+        "plan_digest": statement.plan_digest,
+        "before_digest": statement.before_digest,
+        "nonce": statement.nonce,
+        "method": statement.method.as_word(),
+        "signing_bytes_hex": hex(&signing_bytes),
+        "digest": content_digest(&signing_bytes),
+    })
 }
 
 fn change_json(change: &ListedChange) -> Value {
@@ -455,7 +471,6 @@ pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal
         request.clock,
     );
 
-    let signing_bytes = statement.signing_bytes();
     let mut document = json!({
         "verb": statement.verb.as_word(),
         "project": request.project_id,
@@ -463,17 +478,7 @@ pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal
         "listing": listing_json(&listing),
         "failing_requirements": serde_json::to_value(&failing).unwrap_or(Value::Null),
         "pending_steps": pending,
-        "statement": {
-            "project_id": statement.project_id,
-            "verb": statement.verb.as_word(),
-            "definitions_commit": statement.definitions_commit,
-            "plan_digest": statement.plan_digest,
-            "before_digest": statement.before_digest,
-            "nonce": statement.nonce,
-            "method": statement.method.as_word(),
-            "signing_bytes_hex": hex(&signing_bytes),
-            "digest": content_digest(&signing_bytes),
-        },
+        "statement": statement_json(&statement),
     });
     scrub_value(&scrub, &mut document);
     Ok(PlanOutput {
@@ -628,7 +633,7 @@ pub enum Call {
     Apply,
 }
 
-/// Parses `<set-up|regenerate> <plan|apply>`.
+/// Parses `<set-up|regenerate> <plan|apply>`; `switch` is parsed by [`crate::switch_mode`].
 pub fn parse_args(args: &[String]) -> Result<(PlanVerb, Call), ReadExit> {
     let usage = || ReadExit::message(2, format!("usage: {USAGE}"));
     let [verb, call] = args else {
@@ -652,6 +657,9 @@ fn hosted_setup_mode(
     _reader: &bongos_project_repo::StateReader,
     cx: &mut App,
 ) -> Task<anyhow::Result<String>> {
+    if args.first().is_some_and(|word| word == "switch") {
+        return crate::switch_mode::switch_mode(&args[1..], cx);
+    }
     let (verb, call) = match parse_args(args) {
         Ok(parsed) => parsed,
         Err(exit) => return Task::ready(Err(anyhow::Error::new(exit))),
