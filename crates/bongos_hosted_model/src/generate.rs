@@ -635,8 +635,8 @@ fn owner_and_name(url: &str) -> Option<(&str, &str)> {
 /// Which part of the project repository a generated file names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepositoryPart {
+    /// The project repository's URL, or its `owner/name` slug.
     Url,
-    Owner,
     Name,
 }
 
@@ -650,13 +650,14 @@ pub struct PrivateName {
 }
 
 /// Every line of a file bound for the workflow host that names the project repository's URL,
-/// owner or name. A file bound for the project repository itself (the wake file) is not checked.
+/// its `owner/name` slug or its name. A file bound for the project repository itself (the wake
+/// file) is not checked.
 ///
-/// Matching ignores ASCII case. The URL matches anywhere, with or without `.git`. The owner and
-/// the name match only as whole words, bounded by characters other than letters, digits, `_` and
-/// `-`, so a short or common name (`app`) is not found inside a longer word (`apply`); a word
-/// equal to it anywhere is still reported, the URL of a release source under the same owner
-/// included, since that names the owner.
+/// Matching ignores ASCII case. The URL and the slug match anywhere, with or without `.git`, and
+/// are reported as the `Url` part. The name matches only as a whole word, bounded by characters
+/// other than letters, digits, `_` and `-`, so a short or common name (`app`) is not found inside
+/// a longer word (`apply`). The owner alone is not matched: a public host's owner is public, so a
+/// release source under the project repository's owner is fine.
 pub fn private_names(
     files: &[GeneratedFile],
     plan: &HostedPlan,
@@ -665,8 +666,8 @@ pub fn private_names(
     let url = project.url.to_ascii_lowercase();
     let url = url.trim_end_matches('/');
     let url = url.strip_suffix(".git").unwrap_or(url).to_string();
-    let owner = project.owner.to_ascii_lowercase();
     let name = project.name.to_ascii_lowercase();
+    let slug = format!("{}/{name}", project.owner.to_ascii_lowercase());
     let mut out = Vec::new();
     for file in files {
         if plan.host.is_separate() && file.target == FileTarget::ProjectRepository {
@@ -675,8 +676,10 @@ pub fn private_names(
         for (index, line) in file.content.lines().enumerate() {
             let line = line.to_ascii_lowercase();
             for (part, found) in [
-                (RepositoryPart::Url, !url.is_empty() && line.contains(&url)),
-                (RepositoryPart::Owner, contains_word(&line, &owner)),
+                (
+                    RepositoryPart::Url,
+                    (!url.is_empty() && line.contains(&url)) || line.contains(&slug),
+                ),
                 (RepositoryPart::Name, contains_word(&line, &name)),
             ] {
                 if found {
