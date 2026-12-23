@@ -12,6 +12,7 @@ use std::process::Output;
 use std::time::{Duration, SystemTime};
 
 use bongos_confine::safe_git::{SafeGit, linked_git_dir_from_record};
+use bongos_work::group_branch::GroupBranchError;
 use bongos_work_model::TaskFile;
 use bongos_workflow_model::record::{EndState, Lifecycle};
 
@@ -303,8 +304,101 @@ pub enum WorktreeError {
     },
     #[error("creating {}: {message}", .path.display())]
     Io { path: PathBuf, message: String },
+    /// A group run's branch could not be read from the remote ([`create_group_run`]); nothing
+    /// was made.
+    #[error("{0}")]
+    Remote(GroupBranchError),
     #[error(transparent)]
     Git(#[from] GitError),
+}
+
+/// The remote a group run's branch is fetched from.
+pub const GROUP_REMOTE: &str = "origin";
+
+/// Creates the run worktree of attempt `attempt` of the group run `run_id` of the branch group
+/// `slug`, in the repository checkout `repo`: a new branch ([`run_branch_name`] of the group
+/// branch) cut from the group branch as `origin` has it, freshly fetched (the remote-only cut of a
+/// branch group: a local branch of that name is never read), checked out at
+/// `<runs dir>/<slug>-<short>-<attempt>/run`. A remote that cannot be reached or that has no such
+/// branch makes nothing ([`WorktreeError::Remote`]); so does a disk with less than
+/// `workflows.min_free_disk_mb` free. The checkout is only read, and fetched into.
+pub async fn create_group_run(
+    git: &Git,
+    repo: &Path,
+    slug: &str,
+    group_branch: &str,
+    run_id: &str,
+    attempt: u32,
+    settings: &WorkflowsSettings,
+    free_space: &dyn Fn(&Path) -> Option<u64>,
+) -> Result<RunWorktree, WorktreeError> {
+    if !repo.is_dir() {
+        return Err(WorktreeError::NotStarted);
+    }
+    if !bongos_project_repo::is_valid_branch_name(group_branch) {
+        return Err(WorktreeError::Remote(GroupBranchError::InvalidName {
+            what: "group branch",
+            name: group_branch.to_string(),
+        }));
+    }
+    let repository = repository_root(git, repo).await?;
+    let runs = runs_dir(&repository, settings.worktrees_dir.as_deref());
+    check_free_space(&runs, settings.min_free_disk_mb, free_space)?;
+    let head_ref = format!("refs/heads/{group_branch}");
+    let listed = git
+        .run(repo, &["ls-remote", "--heads", GROUP_REMOTE, &head_ref])
+        .await
+        .map_err(|error| {
+            WorktreeError::Remote(GroupBranchError::RemoteUnreachable(format!(
+                "listing the branches of {GROUP_REMOTE} failed: {}",
+                error.message
+            )))
+        })?;
+    if !listed
+        .lines()
+        .any(|line| line.split_whitespace().nth(1) == Some(head_ref.as_str()))
+    {
+        return Err(WorktreeError::Remote(GroupBranchError::Failed(format!(
+            "{GROUP_REMOTE} has no group branch {group_branch} to start the group run from; \
+             nothing was started"
+        ))));
+    }
+    let tracking = format!("refs/remotes/{GROUP_REMOTE}/{group_branch}");
+    let refspec = format!("+{head_ref}:{tracking}");
+    git.run(
+        repo,
+        &["fetch", "--quiet", "--no-tags", GROUP_REMOTE, &refspec],
+    )
+    .await
+    .map_err(|error| {
+        WorktreeError::Remote(GroupBranchError::RemoteUnreachable(format!(
+            "fetching {group_branch} from {GROUP_REMOTE} failed: {}",
+            error.message
+        )))
+    })?;
+    let head = git
+        .run(
+            repo,
+            &["rev-parse", "--verify", &format!("{tracking}^{{commit}}")],
+        )
+        .await
+        .map_err(|error| {
+            WorktreeError::Remote(GroupBranchError::Failed(format!(
+                "reading the fetched {group_branch}: {}",
+                error.message
+            )))
+        })?;
+    let run_dir = run_dir(&runs, slug, run_id, attempt);
+    let path = run_worktree_path(&run_dir);
+    let branch = run_branch_name(group_branch, run_id, attempt);
+    add_worktree(git, Added::From(repo), &run_dir, &path, &branch, &head).await?;
+    let git_dir = read_git_dir(git, &path).await?;
+    Ok(RunWorktree {
+        run_dir,
+        path,
+        branch,
+        git_dir,
+    })
 }
 
 /// What a run worktree is made from: the task's slug, worktree and branch.

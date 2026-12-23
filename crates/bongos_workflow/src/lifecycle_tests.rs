@@ -2412,6 +2412,9 @@ fn a_fresh_retry_changing_a_nested_property_of_a_data_field_is_refused() {
     assert!(schema_file(&attempt, 1, "plan").is_file());
 }
 
+#[path = "group_run_tests.rs"]
+mod group_run_tests;
+
 #[path = "landing_tests.rs"]
 mod landing_tests;
 

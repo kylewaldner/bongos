@@ -517,6 +517,24 @@ pub trait RunWorktrees: Send {
         None
     }
 
+    /// The run worktree of attempt `attempt` of the group run `run_id` of the branch group
+    /// `slug`, cut in the checkout `repo` from the fetched remote head of `group_branch`
+    /// ([`worktrees::create_group_run`]). By default no group run is made.
+    fn group_run(
+        &mut self,
+        repo: &Path,
+        _slug: &str,
+        _group_branch: &str,
+        _run_id: &str,
+        _attempt: u32,
+        _settings: &WorkflowsSettings,
+    ) -> Result<RunWorktree, WorktreeError> {
+        Err(WorktreeError::Io {
+            path: repo.to_path_buf(),
+            message: "no group run is made here".to_string(),
+        })
+    }
+
     /// The run worktree of a task run in a lane's tree at `path`, which the lane already put on
     /// the run branch ([`worktrees::lane_run`]); `common_dir` is the repository's trusted git
     /// common directory. By default no run is made in a lane's tree.
@@ -581,6 +599,28 @@ impl RunWorktrees for GitWorktrees {
 
     fn base_branch(&mut self, repo: &Path) -> Option<String> {
         futures::executor::block_on(worktrees::checked_out_branch(&self.git, repo))
+    }
+
+    fn group_run(
+        &mut self,
+        repo: &Path,
+        slug: &str,
+        group_branch: &str,
+        run_id: &str,
+        attempt: u32,
+        settings: &WorkflowsSettings,
+    ) -> Result<RunWorktree, WorktreeError> {
+        let free_space = self.free_space.clone();
+        futures::executor::block_on(worktrees::create_group_run(
+            &self.git,
+            repo,
+            slug,
+            group_branch,
+            run_id,
+            attempt,
+            settings,
+            &move |path: &Path| free_space(path),
+        ))
     }
 
     fn lane(
@@ -2354,7 +2394,8 @@ impl<R: Runner> Lifecycle<R> {
     /// honored (a lane tree, a snapshot or repository tree for a task, lane directories with no
     /// lane, a taken or malformed run id, a definition commit the
     /// layers were not read from) is refused first, and a project subject goes to
-    /// [`Self::start_project`]. Then refused, in this order: a group, no open
+    /// [`Self::start_project`], and a group run on a branch group's own branch with no todo named
+    /// ([`group_run_tree`]) to [`Self::start_group`]. Then refused, in this order: a group, no open
     /// todo, an active run, an unknown workflow, a definition with errors, a missing required
     /// input, an agent CLI that cannot run, a missing interpreter, an allowed MCP server not
     /// installed, the workflow at its `instances` in the project (a hand start that asks to queue
@@ -2384,6 +2425,11 @@ impl<R: Runner> Lifecycle<R> {
             )
         })?;
         self.refuse_moving(&task.dir)?;
+        if todo_index.is_none()
+            && let Some((repo, group_branch)) = group_run_tree(&request, tree)
+        {
+            return self.start_group(request, task, repo, group_branch, dirs, context);
+        }
         if derive::shape(task, tree) == Shape::Group {
             return Err(Refusal::new(
                 RefusalKind::Group,
@@ -2559,6 +2605,155 @@ impl<R: Runner> Lifecycle<R> {
             .filter(|_| resolved.layer == Layer::Project);
         self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)?;
         self.hold_for_start(&id, held_back, gate, deferred);
+        self.runs.push(entry);
+        self.note(&id);
+        Ok(id)
+    }
+
+    /// A group run: a task run on the branch-owning group `task` in a fresh tree of the checkout
+    /// `repo`, cut from `group_branch` as the remote has it ([`group_run_tree`]). The workflow comes
+    /// from the request (a group has no todos), its inputs read no todo, and it must give the run
+    /// back with a `group-give-back` node, which is its merge node. Then the same refusals as
+    /// [`Self::start`] in the same order (an active run, the definition, its inputs, the machine,
+    /// `instances`), and the tree ([`RunWorktrees::group_run`]), made at once even when the
+    /// start waits on its preflight. The record names the repository and the group branch as its
+    /// base and no todo, so its end completes none.
+    fn start_group(
+        &mut self,
+        request: StartRequest,
+        task: &Task,
+        repo: PathBuf,
+        group_branch: String,
+        dirs: &LayerDirs,
+        context: &StartContext<'_>,
+    ) -> Result<RunId, Refusal> {
+        let tree = context.tree;
+        let task_id = task.id().unwrap_or_default().to_string();
+        if let Some(refusal) = self.active_refusal(&task_id, context.active_run.clone()) {
+            return Err(refusal);
+        }
+        let name = request.workflow.clone().ok_or_else(|| {
+            Refusal::new(
+                RefusalKind::UnknownWorkflow,
+                "A group run has no todo to name its workflow.",
+                "Name the workflow when starting.",
+            )
+        })?;
+        let (resolved, mut definition) = load_definition(
+            dirs,
+            &name,
+            context.checks.validation(),
+            Some(context.checks),
+        )?;
+        self.apply_start_overrides(&mut definition, &request)?;
+        refuse_dispatcher(&name, &definition)?;
+        if is_rebalancer(&definition) {
+            return Err(Refusal::new(
+                RefusalKind::BadRequest,
+                "the rebalancer runs on a project, not a task: use graph: rebalance",
+                "",
+            ));
+        }
+        if !crate::task_link::has_group_give_back(&definition) {
+            return Err(Refusal::new(
+                RefusalKind::Invalid,
+                "a group workflow must end with group-give-back",
+                "Add a `use = \"group-give-back\"` node before the workflow's success end.",
+            ));
+        }
+        let inputs = start_inputs(
+            &name,
+            &definition,
+            Some(task),
+            tree,
+            None,
+            &request.overrides,
+            context.checks.merge_method(tree, &task_id).as_deref(),
+        )?;
+        check_machine(&definition, context.checks)?;
+        let project = project_of(tree, &task_id);
+        let held_back = self.check_instances(&name, &definition, project.as_deref(), &request)?;
+
+        let checkout = TaskCheckout {
+            slug: task.slug.clone(),
+            worktree: Some(repo.clone()),
+            branch: Some(group_branch.clone()),
+        };
+        let gate = self.gates(&request, &definition);
+        let id = request.run_id.clone().unwrap_or_else(new_id);
+        let worktree = self
+            .worktrees
+            .group_run(&repo, &task.slug, &group_branch, &id, 1, &self.settings)
+            .map_err(|error| group_tree_refusal(&group_branch, error))?;
+        let dir = task.dir.join(RUNS_DIR).join(&id);
+        let created = now().to_string();
+        let record = RunToml {
+            schema: RUN_SCHEMA,
+            id: id.clone(),
+            workflow: name,
+            layer: resolved.layer.label().to_string(),
+            subject: RunSubject::Task {
+                id: task_id.clone(),
+            },
+            task_id: task_id.clone(),
+            created: created.clone(),
+            started_by: request.started_by,
+            parent: request.parent.clone(),
+            lane: request.lane.clone(),
+            unattended: request.unattended,
+            origin: request.origin.clone(),
+            tree: Some(RunTreeRecord::Repository {
+                repo,
+                base: group_branch,
+                merge_into: None,
+            }),
+            definitions: task.definition.as_ref().and(context.definitions.clone()),
+            env: request.env.clone(),
+            lane_dirs: request.lane_dirs,
+            todo: None,
+            repos: Vec::new(),
+            inputs: inputs
+                .into_iter()
+                .map(|input| RecordedInput {
+                    name: input.name,
+                    source: input.source,
+                    value: input.value,
+                })
+                .collect(),
+            attempts: Vec::new(),
+            test_mode: request.test_mode,
+            pass_limits: request.pass_limits.clone(),
+            node_tiers: request.node_tiers.clone(),
+        };
+        let setup = setup_of(&record, tree, &task.dir);
+        let mut entry = RunEntry {
+            id: id.clone(),
+            task_id,
+            project,
+            task: checkout,
+            dir,
+            record,
+            worktree,
+            rev: 0,
+            setup,
+        };
+        let commit = context
+            .definition_commit
+            .clone()
+            .filter(|_| resolved.layer == Layer::Project);
+        if let Err(refusal) =
+            self.begin_attempt(&mut entry, 1, &resolved.dir, definition, created, commit)
+        {
+            if let Err(error) = self.worktrees.discard(&entry.task, &entry.worktree) {
+                log::warn!(
+                    "removing the run worktree {} of a refused group run: {error}",
+                    entry.worktree.path.display()
+                );
+            }
+            return Err(refusal);
+        }
+        // The tree is made already: a preflight that holds the start has nothing left to make.
+        self.hold_for_start(&id, held_back, gate, None);
         self.runs.push(entry);
         self.note(&id);
         Ok(id)
@@ -3014,6 +3209,9 @@ impl<R: Runner> Lifecycle<R> {
                     "Name the repository too, or neither.",
                 ));
             }
+            // A branch group's run on its own group branch ([`group_run_tree`]).
+            (RunTree::Fresh { .. }, StartSubject::Task { .. })
+                if group_run_tree(request, context.tree).is_some() => {}
             (RunTree::Fresh { .. }, StartSubject::Task { .. }) => {
                 return Err(unsupported(
                     "A task run makes its worktree from the task's own repository and branch.",
@@ -4356,6 +4554,12 @@ impl<R: Runner> Lifecycle<R> {
         // runs in the same one.
         let worktree = if self.runs[index].setup.branchless() {
             self.runs[index].worktree.clone()
+        } else if let Some((repo, group_branch)) = group_run_of(&self.runs[index].record) {
+            // A group run's new attempt is cut from the group branch as the remote has it now.
+            let slug = checkout.slug.clone();
+            self.worktrees
+                .group_run(&repo, &slug, &group_branch, run, attempt, &self.settings)
+                .map_err(|error| group_tree_refusal(&group_branch, error))?
         } else {
             check_repo_sources(&self.runs[index].record.repos)?;
             self.create_worktree(&checkout, run, attempt)?
@@ -4961,6 +5165,65 @@ pub fn open_todo(task: &Task, index: Option<usize>) -> Option<(usize, &bongos_wo
 
 fn unsupported(message: &str) -> Refusal {
     Refusal::new(RefusalKind::Unsupported, message, "")
+}
+
+/// The repository checkout and group branch of a group run: a task start whose task is a
+/// branch-owning group and whose tree is `RunTree::Fresh` on a repository, based on exactly that
+/// group's branch, with no branch to merge into. `None` for every other start.
+pub(crate) fn group_run_tree(request: &StartRequest, tree: &WorkTree) -> Option<(PathBuf, String)> {
+    let (
+        RunTree::Fresh {
+            repo: Some(repo),
+            base: Some(base),
+            merge_into: None,
+        },
+        StartSubject::Task { id, .. },
+    ) = (&request.tree, &request.subject)
+    else {
+        return None;
+    };
+    let declared = tree
+        .task_by_id(id)?
+        .file
+        .as_ref()?
+        .group_branch
+        .as_deref()?;
+    let name = declared.name.trim();
+    (!name.is_empty() && name == base).then(|| (repo.clone(), base.clone()))
+}
+
+/// The repository checkout and group branch of a group run's record ([`Lifecycle::start_group`]):
+/// a task run with no todo, on a repository tree with no branch to merge into.
+fn group_run_of(record: &RunToml) -> Option<(PathBuf, String)> {
+    match (&record.subject, &record.tree, &record.todo) {
+        (
+            RunSubject::Task { .. },
+            Some(RunTreeRecord::Repository {
+                repo,
+                base,
+                merge_into: None,
+            }),
+            None,
+        ) => Some((repo.clone(), base.clone())),
+        _ => None,
+    }
+}
+
+/// The refusal of a group run whose tree was not made.
+fn group_tree_refusal(group_branch: &str, error: WorktreeError) -> Refusal {
+    match error {
+        WorktreeError::NotStarted => Refusal::new(
+            RefusalKind::BadRequest,
+            "The group run names a repository that is not a directory here.",
+            "Name a checkout of the group's repository this machine has.",
+        ),
+        WorktreeError::Remote(error) => Refusal::new(
+            RefusalKind::Io,
+            format!("The group branch {group_branch} could not be read from the remote: {error}."),
+            "Check the remote and the group branch, then start the group run again.",
+        ),
+        other => worktree_refusal(other),
+    }
 }
 
 /// The slug of the project whose tree holds task `task_id`; `None` for a one-off or an unknown

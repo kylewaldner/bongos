@@ -417,7 +417,12 @@ fn group_branch_sources_read_the_group_itself_or_the_nearest_group_above() {
     let definition = definition(GROUP_BRANCH_INPUTS);
     for task in [&group, &leaf] {
         let inputs = resolve(&definition, Some(task), &tree, None, &BTreeMap::new()).unwrap();
-        assert_eq!(value(&inputs, "name"), text("group/parser"), "{}", task.slug);
+        assert_eq!(
+            value(&inputs, "name"),
+            text("group/parser"),
+            "{}",
+            task.slug
+        );
         assert_eq!(value(&inputs, "landing"), text("direct"), "{}", task.slug);
         assert_eq!(value(&inputs, "default"), text("release"), "{}", task.slug);
         assert_eq!(value(&inputs, "retries"), text("4"), "{}", task.slug);

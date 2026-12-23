@@ -224,7 +224,9 @@ fn group_branch_value(source: &str, task: &Task, tree: &WorkTree) -> Option<Inpu
             }
             .to_string()
         }),
-        "task.group_branch.default_branch" => file.base.as_deref().map(|base| base.trim().to_string()),
+        "task.group_branch.default_branch" => {
+            file.base.as_deref().map(|base| base.trim().to_string())
+        }
         "task.group_branch.landing_retries" => {
             declared.landing_retries.map(|retries| retries.to_string())
         }
