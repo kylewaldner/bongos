@@ -55,7 +55,7 @@ use ui::{
 use util::{RangeExt, ResultExt, TryFutureExt, debug_panic, rel_path::RelPath};
 use workspace::{
     OpenInTerminal, OpenTarget, WeakItemHandle, Workspace,
-    dock::PanelEvent,
+    buffers::SurfaceEvent,
     item::ItemHandle,
     searchable::{SearchEvent, SearchableItem},
 };
@@ -5005,7 +5005,7 @@ impl Focusable for OutlinePanel {
 
 impl EventEmitter<Event> for OutlinePanel {}
 
-impl EventEmitter<PanelEvent> for OutlinePanel {}
+impl EventEmitter<SurfaceEvent> for OutlinePanel {}
 
 impl Render for OutlinePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

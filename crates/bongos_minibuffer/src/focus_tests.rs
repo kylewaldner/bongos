@@ -162,7 +162,6 @@ async fn minibuffer_cancel_returns_to_the_same_editor_and_cursor(cx: &mut TestAp
     assert!(strip_focused(&workspace, cx));
     let recorded = origin(&workspace, cx).expect("a prompt in the strip records its origin");
     assert_eq!(recorded.item, Some(editor.entity_id()));
-    assert_eq!(recorded.dock, None);
 
     cancel(cx);
     assert!(!session_open(&workspace, cx));

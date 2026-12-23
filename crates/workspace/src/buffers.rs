@@ -3,11 +3,9 @@
 //! Every hook is optional. With no hook set, panes close and save items
 //! exactly as they always have.
 
-use std::{any::TypeId, collections::HashMap, future::Future, rc::Rc};
+use std::{any::TypeId, collections::HashMap, rc::Rc};
 
-use gpui::{
-    AnyView, App, AsyncWindowContext, Context, Entity, Global, TaskExt as _, WeakEntity, Window,
-};
+use gpui::{AnyView, App, Context, Entity, Global, Window};
 
 use crate::{Workspace, item::ItemHandle};
 
@@ -71,6 +69,14 @@ pub fn hidden_dirty_items(cx: &App) -> Vec<Box<dyn ItemHandle>> {
     }
 }
 
+/// What a view shown as a surface asks of whoever shows it: to be shown (revealing an entry,
+/// say) or to be closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SurfaceEvent {
+    Show,
+    Close,
+}
+
 type FindSurface = Rc<dyn Fn(&Workspace, &App) -> Option<AnyView>>;
 type ShowSurface =
     Rc<dyn Fn(&mut Workspace, bool, &mut Window, &mut Context<Workspace>) -> Option<AnyView>>;
@@ -99,7 +105,7 @@ pub fn set_surface_hook<V: 'static>(hook: SurfaceHook, cx: &mut App) {
         .insert(TypeId::of::<V>(), hook);
 }
 
-/// Removes the surface hook for `V`, restoring the dock lookup.
+/// Removes the surface hook for `V`.
 pub fn clear_surface_hook<V: 'static>(cx: &mut App) {
     if cx.has_global::<GlobalSurfaceHooks>() {
         cx.global_mut::<GlobalSurfaceHooks>()
@@ -115,190 +121,215 @@ fn surface_hook<V: 'static>(cx: &App) -> Option<SurfaceHook> {
         .cloned()
 }
 
-/// The view of type `V` the workspace shows as a surface. With a hook set for
-/// `V` the hook answers; otherwise the docks are searched for a panel of that
-/// type.
+/// The view of type `V` the workspace shows as a surface, as the hook set for `V` answers.
+/// `None` without a hook.
 pub fn surface<V: 'static>(workspace: &Workspace, cx: &App) -> Option<Entity<V>> {
-    match surface_hook::<V>(cx) {
-        Some(hook) => (hook.find)(workspace, cx)?.downcast::<V>().ok(),
-        None => workspace.dock_view::<V>(cx),
-    }
+    let hook = surface_hook::<V>(cx)?;
+    (hook.find)(workspace, cx)?.downcast::<V>().ok()
 }
 
-/// Shows the surface of type `V`, focusing it when `focus` is set. Without a
-/// hook this opens the dock holding the panel of that type.
+/// Shows the surface of type `V`, focusing it when `focus` is set. Does nothing and answers
+/// `None` without a hook.
 pub fn show_surface<V: 'static>(
     workspace: &mut Workspace,
     focus: bool,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> Option<Entity<V>> {
-    match surface_hook::<V>(cx) {
-        Some(hook) => (hook.show)(workspace, focus, window, cx)?
-            .downcast::<V>()
-            .ok(),
-        None => workspace.show_dock_view::<V>(focus, window, cx),
-    }
+    let hook = surface_hook::<V>(cx)?;
+    (hook.show)(workspace, focus, window, cx)?
+        .downcast::<V>()
+        .ok()
 }
 
-/// Whether a surface hook answers for `V`, so `surface`, `show_surface` and
-/// `close_surface` do not read the docks.
+/// Whether a surface hook answers for `V`.
 pub fn has_surface_hook<V: 'static>(cx: &App) -> bool {
     surface_hook::<V>(cx).is_some()
 }
 
-/// Shows and focuses the panel of type `P` for a workspace whose docks may
-/// hold none, as when the workspace was made while a surface stood in for
-/// the panel. A docked panel is focused; otherwise, while a surface hook
-/// answers for `P`, its surface is shown and focused; otherwise the panel is
-/// loaded with `load`, added to the docks unless one was added meanwhile, and
-/// focused.
-pub fn focus_or_load_panel<P, F, Fut>(
-    workspace: &mut Workspace,
-    load: F,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) where
-    P: crate::Panel,
-    F: FnOnce(WeakEntity<Workspace>, AsyncWindowContext) -> Fut + 'static,
-    Fut: Future<Output = anyhow::Result<Entity<P>>> + 'static,
-{
-    if workspace.panel::<P>(cx).is_some() {
-        workspace.focus_panel::<P>(window, cx);
-        return;
-    }
-    if has_surface_hook::<P>(cx) {
-        show_surface::<P>(workspace, true, window, cx);
-        return;
-    }
-    cx.spawn_in(window, async move |workspace, cx| {
-        let panel = load(workspace.clone(), cx.clone()).await?;
-        workspace.update_in(cx, |workspace, window, cx| {
-            // Another load may have added a panel first.
-            if workspace.panel::<P>(cx).is_none() {
-                workspace.add_panel(panel, window, cx);
-            }
-            workspace.focus_panel::<P>(window, cx);
-        })
-    })
-    .detach_and_log_err(cx);
-}
-
-/// Closes the surface of type `V`. Without a hook this closes the dock
-/// holding the panel of that type.
+/// Closes the surface of type `V`. Does nothing without a hook.
 pub fn close_surface<V: 'static>(
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    match surface_hook::<V>(cx) {
-        Some(hook) => (hook.close)(workspace, window, cx),
-        None => workspace.close_dock_view::<V>(window, cx),
+    if let Some(hook) = surface_hook::<V>(cx) {
+        (hook.close)(workspace, window, cx);
+    }
+}
+
+/// Tests that need a surface view painted in the window show it in a center pane of its own.
+#[cfg(any(test, feature = "test-support"))]
+pub mod test {
+    use super::*;
+    use crate::{Pane, item::Item};
+    use gpui::{
+        AppContext as _, EventEmitter, FocusHandle, Focusable, IntoElement, ParentElement as _,
+        Render, SharedString, Styled as _, div,
+    };
+
+    /// A center pane item that paints a view the app shows as a surface.
+    pub struct CenterSurface {
+        view: AnyView,
+        focus_handle: FocusHandle,
+        name: SharedString,
+    }
+
+    impl EventEmitter<()> for CenterSurface {}
+
+    impl Focusable for CenterSurface {
+        fn focus_handle(&self, _: &App) -> FocusHandle {
+            self.focus_handle.clone()
+        }
+    }
+
+    impl Render for CenterSurface {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(self.view.clone())
+        }
+    }
+
+    impl Item for CenterSurface {
+        type Event = ();
+
+        fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+            self.name.clone()
+        }
+    }
+
+    /// The pane and item of `workspace` that show the view of type `V`.
+    fn find<V: 'static>(
+        workspace: &Workspace,
+        cx: &App,
+    ) -> Option<(Entity<Pane>, Entity<CenterSurface>)> {
+        workspace.panes().iter().find_map(|pane| {
+            pane.read(cx).items().find_map(|item| {
+                let item = item.downcast::<CenterSurface>()?;
+                let shows_v = item.read(cx).view.clone().downcast::<V>().is_ok();
+                shows_v.then(|| (pane.clone(), item))
+            })
+        })
+    }
+
+    /// Shows `view` in an item of a new dedicated pane along the bottom of the center of
+    /// `workspace`, keeping the active pane active, so opened files go elsewhere, and answers the
+    /// surface calls for `V` from such items: `surface::<V>` finds the view a workspace shows,
+    /// `show_surface::<V>` activates its item and focuses the view when asked, and
+    /// `close_surface::<V>` keeps it. Returns the new pane.
+    pub fn show_in_center<V: Render + Focusable>(
+        workspace: &mut Workspace,
+        view: Entity<V>,
+        window: &mut Window,
+        cx: &mut Context<Workspace>,
+    ) -> Entity<Pane> {
+        set_surface_hook::<V>(
+            SurfaceHook {
+                find: Rc::new(|workspace, cx| {
+                    find::<V>(workspace, cx).map(|(_, item)| item.read(cx).view.clone())
+                }),
+                show: Rc::new(|workspace, focus, window, cx| {
+                    let (pane, item) = find::<V>(workspace, cx)?;
+                    pane.update(cx, |pane, cx| {
+                        if let Some(ix) = pane.index_for_item(&item) {
+                            pane.activate_item(ix, false, false, window, cx);
+                        }
+                    });
+                    if focus {
+                        let focus_handle = item.read(cx).focus_handle.clone();
+                        window.focus(&focus_handle, cx);
+                    }
+                    Some(item.read(cx).view.clone())
+                }),
+                close: Rc::new(|_, _, _| {}),
+            },
+            cx,
+        );
+        let focus_handle = view.focus_handle(cx);
+        let name = SharedString::from(std::any::type_name::<V>());
+        let item = cx.new(|_| CenterSurface {
+            view: view.into(),
+            focus_handle,
+            name,
+        });
+        let active_pane = workspace.active_pane().clone();
+        let pane = workspace.split_pane_at_edge(crate::SplitDirection::Down, 0.3, window, cx);
+        pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(item), true, false, None, window, cx);
+            pane.set_dedicated(true, cx);
+        });
+        workspace.set_active_pane(&active_pane, window, cx);
+        window.focus(&active_pane.focus_handle(cx), cx);
+        pane
     }
 }
 
 #[cfg(test)]
 mod surface_tests {
     use super::*;
-    use crate::{DockPosition, dock::test::TestPanel};
     use fs::FakeFs;
     use gpui::{AppContext as _, TestAppContext, VisualTestContext};
     use project::Project;
     use std::cell::Cell;
 
-    struct Undocked;
+    struct TestSurface;
 
-    impl gpui::Render for Undocked {
+    impl gpui::Render for TestSurface {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
             gpui::div()
         }
     }
 
-    async fn workspace_with_panel(
+    async fn test_workspace(
         cx: &mut TestAppContext,
-    ) -> (Entity<Workspace>, Entity<TestPanel>, &mut VisualTestContext) {
+    ) -> (Entity<Workspace>, &mut VisualTestContext) {
         crate::tests::init_test(cx);
         let fs = FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
-        let (workspace, cx) =
-            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
-        let panel = workspace.update_in(cx, |workspace, window, cx| {
-            let panel = cx.new(|cx| TestPanel::new(DockPosition::Right, 100, cx));
-            workspace.add_panel(panel.clone(), window, cx);
-            panel
-        });
-        (workspace, panel, cx)
+        cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx))
     }
 
     #[gpui::test]
-    async fn test_surface_finds_docked_panel(cx: &mut TestAppContext) {
-        let (workspace, panel, cx) = workspace_with_panel(cx).await;
-        let found = workspace.read_with(cx, |workspace, cx| surface::<TestPanel>(workspace, cx));
-        assert_eq!(found, Some(panel));
-    }
-
-    #[gpui::test]
-    async fn test_show_surface_opens_and_focuses_dock(cx: &mut TestAppContext) {
-        let (workspace, panel, cx) = workspace_with_panel(cx).await;
-        let shown = workspace.update_in(cx, |workspace, window, cx| {
-            show_surface::<TestPanel>(workspace, true, window, cx)
-        });
-        assert_eq!(shown, Some(panel.clone()));
-        workspace.update_in(cx, |workspace, window, cx| {
-            assert!(workspace.right_dock().read(cx).is_open());
-            assert!(panel.read(cx).focus_handle.contains_focused(window, cx));
-        });
-    }
-
-    #[gpui::test]
-    async fn test_close_surface_closes_dock(cx: &mut TestAppContext) {
-        let (workspace, _panel, cx) = workspace_with_panel(cx).await;
-        workspace.update_in(cx, |workspace, window, cx| {
-            show_surface::<TestPanel>(workspace, false, window, cx);
-            assert!(workspace.right_dock().read(cx).is_open());
-            close_surface::<TestPanel>(workspace, window, cx);
-            assert!(!workspace.right_dock().read(cx).is_open());
-        });
-    }
-
-    #[gpui::test]
-    async fn test_surface_hook_answers_without_reading_docks(cx: &mut TestAppContext) {
-        let (workspace, panel, cx) = workspace_with_panel(cx).await;
-        let other = cx.new(|cx| TestPanel::new(DockPosition::Left, 101, cx));
+    async fn test_surface_hook_answers(cx: &mut TestAppContext) {
+        let (workspace, cx) = test_workspace(cx).await;
+        let surface_view = cx.new(|_| TestSurface);
         let closes = Rc::new(Cell::new(0));
         cx.update(|_, cx| {
-            let find_other = other.clone();
-            let show_other = other.clone();
+            let find_view = surface_view.clone();
+            let show_view = surface_view.clone();
             let closes = closes.clone();
-            set_surface_hook::<TestPanel>(
+            set_surface_hook::<TestSurface>(
                 SurfaceHook {
-                    find: Rc::new(move |_, _| Some(find_other.clone().into())),
-                    show: Rc::new(move |_, _, _, _| Some(show_other.clone().into())),
+                    find: Rc::new(move |_, _| Some(find_view.clone().into())),
+                    show: Rc::new(move |_, _, _, _| Some(show_view.clone().into())),
                     close: Rc::new(move |_, _, _| closes.set(closes.get() + 1)),
                 },
                 cx,
             );
         });
         workspace.update_in(cx, |workspace, window, cx| {
-            assert_eq!(surface::<TestPanel>(workspace, cx), Some(other.clone()));
-            assert_ne!(surface::<TestPanel>(workspace, cx), Some(panel.clone()));
-            let shown = show_surface::<TestPanel>(workspace, true, window, cx);
-            assert_eq!(shown, Some(other.clone()));
-            assert!(!workspace.right_dock().read(cx).is_open());
-            close_surface::<TestPanel>(workspace, window, cx);
+            assert!(has_surface_hook::<TestSurface>(cx));
+            assert_eq!(
+                surface::<TestSurface>(workspace, cx),
+                Some(surface_view.clone())
+            );
+            let shown = show_surface::<TestSurface>(workspace, true, window, cx);
+            assert_eq!(shown, Some(surface_view.clone()));
+            close_surface::<TestSurface>(workspace, window, cx);
         });
         assert_eq!(closes.get(), 1);
-        cx.update(|_, cx| clear_surface_hook::<TestPanel>(cx));
-        let found = workspace.read_with(cx, |workspace, cx| surface::<TestPanel>(workspace, cx));
-        assert_eq!(found, Some(panel));
+        cx.update(|_, cx| clear_surface_hook::<TestSurface>(cx));
+        let found = workspace.read_with(cx, |workspace, cx| surface::<TestSurface>(workspace, cx));
+        assert!(found.is_none());
     }
 
     #[gpui::test]
-    async fn test_surface_of_undocked_type_is_none(cx: &mut TestAppContext) {
-        let (workspace, _panel, cx) = workspace_with_panel(cx).await;
+    async fn test_surface_without_hook_is_none(cx: &mut TestAppContext) {
+        let (workspace, cx) = test_workspace(cx).await;
         workspace.update_in(cx, |workspace, window, cx| {
-            assert!(surface::<Undocked>(workspace, cx).is_none());
-            assert!(show_surface::<Undocked>(workspace, true, window, cx).is_none());
+            assert!(!has_surface_hook::<TestSurface>(cx));
+            assert!(surface::<TestSurface>(workspace, cx).is_none());
+            assert!(show_surface::<TestSurface>(workspace, true, window, cx).is_none());
+            close_surface::<TestSurface>(workspace, window, cx);
         });
     }
 }

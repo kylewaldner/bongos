@@ -38,10 +38,7 @@ use util::rel_path::RelPath;
 use util::{ResultExt, debug_panic, maybe};
 use workspace::SplitDirection;
 use workspace::item::SaveOptions;
-use workspace::{
-    Item, Workspace,
-    dock::{DockPosition, PanelEvent},
-};
+use workspace::{Item, Workspace, buffers::SurfaceEvent};
 
 pub struct DebuggerHistoryFeatureFlag;
 
@@ -64,9 +61,6 @@ pub struct DebugPanel {
     pub(crate) session_picker_menu_handle: PopoverMenuHandle<ContextMenu>,
     _subscriptions: [Subscription; 1],
     breakpoint_list: Entity<BreakpointList>,
-    /// The side the debugger lays its panes out for. The app never docks the debugger, so this
-    /// is the bottom unless a test moves it.
-    position: DockPosition,
 }
 
 impl DebugPanel {
@@ -117,7 +111,6 @@ impl DebugPanel {
                 session_picker_menu_handle,
                 _subscriptions: [focus_subscription],
                 debug_scenario_scheduled_last: true,
-                position: DockPosition::Bottom,
             }
         });
         cx.default_global::<DebugPanels>()
@@ -146,9 +139,9 @@ impl DebugPanel {
         self.sessions_with_children.keys().cloned()
     }
 
-    /// The side the debugger lays its panes out for.
-    pub(crate) fn position(&self, _window: &Window, _cx: &App) -> DockPosition {
-        self.position
+    /// The axis the debugger lays its panes out along: it is shown wide, as below the editors.
+    pub(crate) fn layout_axis(&self) -> gpui::Axis {
+        gpui::Axis::Vertical
     }
 
     pub fn active_session(&self) -> Option<Entity<DebugSession>> {
@@ -632,7 +625,7 @@ impl DebugPanel {
     ) -> Option<Div> {
         let active_session = self.active_session.clone();
         let focus_handle = self.focus_handle.clone();
-        let is_side = self.position(window, cx).axis() == gpui::Axis::Horizontal;
+        let is_side = self.layout_axis() == gpui::Axis::Horizontal;
         let div = if is_side { v_flex() } else { h_flex() };
 
         let new_session_button = || {
@@ -1482,7 +1475,7 @@ async fn register_session_inner(
                 .map(|p| p.read(cx).running_state().read(cx).debug_terminal.clone()),
             session,
             serialized_layout,
-            this.position(window, cx).axis(),
+            this.layout_axis(),
             window,
             cx,
         );
@@ -1518,7 +1511,7 @@ async fn register_session_inner(
     Ok(debug_session)
 }
 
-impl EventEmitter<PanelEvent> for DebugPanel {}
+impl EventEmitter<SurfaceEvent> for DebugPanel {}
 
 impl Focusable for DebugPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -1709,7 +1702,7 @@ impl Render for DebugPanel {
                 if let Some(active_session) = self.active_session.clone() {
                     this.child(active_session)
                 } else {
-                    let docked_to_bottom = self.position(window, cx) == DockPosition::Bottom;
+                    let docked_to_bottom = self.layout_axis() == gpui::Axis::Vertical;
 
                     let welcome_experience = v_flex()
                         .when_else(
@@ -1927,69 +1920,5 @@ impl workspace::DebuggerProvider for DebuggerProvider {
         let session = self.panel(cx)?.read(cx).active_session()?;
         let thread = session.read(cx).running_state().read(cx).thread_id()?;
         session.read(cx).session(cx).read(cx).thread_state(thread)
-    }
-}
-
-/// A dock stand-in for the tests: their windows render the panel only while a dock holds it. The
-/// app never docks the debugger; it is a surface buffer.
-#[cfg(test)]
-mod test_dock {
-    use super::*;
-    use workspace::dock::Panel;
-
-    impl Panel for DebugPanel {
-        fn persistent_name() -> &'static str {
-            "DebugPanel"
-        }
-
-        fn panel_key() -> &'static str {
-            "DebugPanel"
-        }
-
-        fn position(&self, window: &Window, cx: &App) -> DockPosition {
-            DebugPanel::position(self, window, cx)
-        }
-
-        fn position_is_valid(&self, _: DockPosition) -> bool {
-            true
-        }
-
-        fn set_position(
-            &mut self,
-            position: DockPosition,
-            window: &mut Window,
-            cx: &mut Context<Self>,
-        ) {
-            if position.axis() != self.position(window, cx).axis() {
-                self.sessions_with_children.keys().for_each(|session_item| {
-                    session_item.update(cx, |item, cx| {
-                        item.running_state()
-                            .update(cx, |state, cx| state.invert_axies(cx))
-                    })
-                });
-            }
-
-            self.position = position;
-        }
-
-        fn default_size(&self, _window: &Window, _: &App) -> Pixels {
-            px(300.)
-        }
-
-        fn icon(&self, _window: &Window, _cx: &App) -> Option<IconName> {
-            None
-        }
-
-        fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-            None
-        }
-
-        fn toggle_action(&self) -> Box<dyn Action> {
-            Box::new(crate::Start)
-        }
-
-        fn activation_priority(&self) -> u32 {
-            7
-        }
     }
 }

@@ -453,7 +453,7 @@ impl PaneLeaderDecorator for PaneRenderContext<'_> {
                 None
             }
         });
-        let Some((leader_id, follower_state)) = follower_state else {
+        let Some((leader_id, _)) = follower_state else {
             return LeaderDecoration::default();
         };
 
@@ -462,12 +462,7 @@ impl PaneLeaderDecorator for PaneRenderContext<'_> {
             CollaboratorId::Agent => cx.theme().players().agent().cursor,
         };
 
-        let is_in_panel = follower_state.dock_pane.is_some();
-        if is_in_panel {
-            leader_color.fade_out(0.75);
-        } else {
-            leader_color.fade_out(0.3);
-        }
+        leader_color.fade_out(0.3);
 
         LeaderDecoration {
             status_box: None,

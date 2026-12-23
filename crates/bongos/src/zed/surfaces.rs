@@ -25,7 +25,7 @@ use project::{Fs, Project, ProjectEntryId, WorktreeId};
 use project_panel::{ProjectPanel, project_panel_settings::ProjectPanelSettings};
 use settings::{Settings as _, SettingsStore};
 use settings_ui::SettingsWindow;
-use workspace::{ModeName, ShowRule, Workspace, dock::PanelEvent};
+use workspace::{ModeName, ShowRule, Workspace, buffers::SurfaceEvent};
 
 actions!(
     project_tree,
@@ -410,10 +410,9 @@ fn make_debugger(
     Some(DebugPanel::new_detached(workspace, project, window, cx))
 }
 
-/// A panel asks its dock to show it (revealing an entry, say) with `PanelEvent::Activate` and to
-/// close with `PanelEvent::Close`; a surface panel is shown in, or hidden from, its side window
-/// instead.
-fn show_on_activate<V: gpui::EventEmitter<PanelEvent> + 'static>(
+/// A panel asks to be shown (revealing an entry, say) with `SurfaceEvent::Show` and to close with
+/// `SurfaceEvent::Close`; the surface is shown in, or hidden from, its side window.
+fn show_on_activate<V: gpui::EventEmitter<SurfaceEvent> + 'static>(
     panel: &Entity<V>,
     workspace: WeakEntity<Workspace>,
     window: &mut Window,
@@ -423,22 +422,21 @@ fn show_on_activate<V: gpui::EventEmitter<PanelEvent> + 'static>(
         .subscribe(
             panel,
             cx,
-            move |_, event: &PanelEvent, window, cx| match event {
-                PanelEvent::Activate => {
+            move |_, event: &SurfaceEvent, window, cx| match event {
+                SurfaceEvent::Show => {
                     workspace
                         .update(cx, |workspace, cx| {
                             workspace::buffers::show_surface::<V>(workspace, true, window, cx);
                         })
                         .ok();
                 }
-                PanelEvent::Close => {
+                SurfaceEvent::Close => {
                     workspace
                         .update(cx, |workspace, cx| {
                             workspace::buffers::close_surface::<V>(workspace, window, cx);
                         })
                         .ok();
                 }
-                _ => {}
             },
         )
         .detach();

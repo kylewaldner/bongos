@@ -3741,13 +3741,5 @@ mod test {
                 .is_some()
         });
         assert!(shown, "the terminal buffer is shown in the active pane");
-        let panels = cx.workspace(|workspace, _, cx| {
-            workspace
-                .all_docks()
-                .iter()
-                .map(|dock| dock.read(cx).panels_len())
-                .sum::<usize>()
-        });
-        assert_eq!(panels, 0, "no panel is involved");
     }
 }

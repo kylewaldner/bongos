@@ -54,7 +54,7 @@ use model::{
     SerializedPaneGroup, SerializedWorkspace,
 };
 
-use self::model::{DockStructure, SerializedWorkspaceLocation, SessionWorkspace};
+use self::model::{SerializedWorkspaceLocation, SessionWorkspace};
 
 // https://www.sqlite.org/limits.html
 // > <..> the maximum value of a host parameter number is SQLITE_MAX_VARIABLE_NUMBER,
@@ -371,24 +371,6 @@ pub fn read_serialized_multi_workspaces(
             })
         })
         .collect()
-}
-
-const DEFAULT_DOCK_STATE_KEY: &str = "default_dock_state";
-
-pub fn read_default_dock_state(kvp: &KeyValueStore) -> Option<DockStructure> {
-    let json_str = kvp.read_kvp(DEFAULT_DOCK_STATE_KEY).log_err().flatten()?;
-
-    serde_json::from_str::<DockStructure>(&json_str).ok()
-}
-
-pub async fn write_default_dock_state(
-    kvp: &KeyValueStore,
-    docks: DockStructure,
-) -> anyhow::Result<()> {
-    let json_str = serde_json::to_string(&docks)?;
-    kvp.write_kvp(DEFAULT_DOCK_STATE_KEY.to_string(), json_str)
-        .await?;
-    Ok(())
 }
 
 #[derive(Debug)]
@@ -1108,7 +1090,6 @@ impl WorkspaceDb {
             window_bounds,
             display,
             centered_layout,
-            docks,
             window_id,
         ): (
             WorkspaceId,
@@ -1119,7 +1100,6 @@ impl WorkspaceDb {
             Option<SerializedWindowBounds>,
             Option<Uuid>,
             Option<bool>,
-            DockStructure,
             Option<u64>,
         ) = self
             .select_row_bound(sql! {
@@ -1136,15 +1116,6 @@ impl WorkspaceDb {
                     window_height,
                     display,
                     centered_layout,
-                    left_dock_visible,
-                    left_dock_active_panel,
-                    left_dock_zoom,
-                    right_dock_visible,
-                    right_dock_active_panel,
-                    right_dock_zoom,
-                    bottom_dock_visible,
-                    bottom_dock_active_panel,
-                    bottom_dock_zoom,
                     window_id
                 FROM workspaces
                 WHERE
@@ -1196,7 +1167,6 @@ impl WorkspaceDb {
             window_bounds,
             centered_layout: centered_layout.unwrap_or(false),
             display,
-            docks,
             session_id: None,
             bookmarks: self.bookmarks(workspace_id),
             breakpoints: self.breakpoints(workspace_id),
@@ -1218,7 +1188,6 @@ impl WorkspaceDb {
             window_bounds,
             display,
             centered_layout,
-            docks,
             window_id,
             remote_connection_id,
         ): (
@@ -1229,7 +1198,6 @@ impl WorkspaceDb {
             Option<SerializedWindowBounds>,
             Option<Uuid>,
             Option<bool>,
-            DockStructure,
             Option<u64>,
             Option<i32>,
         ) = self
@@ -1246,15 +1214,6 @@ impl WorkspaceDb {
                     window_height,
                     display,
                     centered_layout,
-                    left_dock_visible,
-                    left_dock_active_panel,
-                    left_dock_zoom,
-                    right_dock_visible,
-                    right_dock_active_panel,
-                    right_dock_zoom,
-                    bottom_dock_visible,
-                    bottom_dock_active_panel,
-                    bottom_dock_zoom,
                     window_id,
                     remote_connection_id
                 FROM workspaces
@@ -1300,7 +1259,6 @@ impl WorkspaceDb {
             window_bounds,
             centered_layout: centered_layout.unwrap_or(false),
             display,
-            docks,
             session_id: None,
             bookmarks: self.bookmarks(workspace_id),
             breakpoints: self.breakpoints(workspace_id),
@@ -1618,20 +1576,11 @@ impl WorkspaceDb {
                         identity_paths,
                         identity_paths_order,
                         remote_connection_id,
-                        left_dock_visible,
-                        left_dock_active_panel,
-                        left_dock_zoom,
-                        right_dock_visible,
-                        right_dock_active_panel,
-                        right_dock_zoom,
-                        bottom_dock_visible,
-                        bottom_dock_active_panel,
-                        bottom_dock_zoom,
                         session_id,
                         window_id,
                         timestamp
                     )
-                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, CURRENT_TIMESTAMP)
+                    VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, CURRENT_TIMESTAMP)
                     ON CONFLICT DO
                     UPDATE SET
                         paths = ?2,
@@ -1639,17 +1588,8 @@ impl WorkspaceDb {
                         identity_paths = ?4,
                         identity_paths_order = ?5,
                         remote_connection_id = ?6,
-                        left_dock_visible = ?7,
-                        left_dock_active_panel = ?8,
-                        left_dock_zoom = ?9,
-                        right_dock_visible = ?10,
-                        right_dock_active_panel = ?11,
-                        right_dock_zoom = ?12,
-                        bottom_dock_visible = ?13,
-                        bottom_dock_active_panel = ?14,
-                        bottom_dock_zoom = ?15,
-                        session_id = ?16,
-                        window_id = ?17,
+                        session_id = ?7,
+                        window_id = ?8,
                         timestamp = CURRENT_TIMESTAMP
                 );
                 let mut prepared_query = conn.exec_bound(query)?;
@@ -1660,7 +1600,6 @@ impl WorkspaceDb {
                     identity_paths.as_ref().map(|paths| paths.paths.clone()),
                     identity_paths.as_ref().map(|paths| paths.order.clone()),
                     remote_connection_id,
-                    workspace.docks,
                     workspace.session_id,
                     workspace.window_id,
                 );
@@ -2948,7 +2887,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: {
@@ -3105,7 +3043,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: {
@@ -3155,7 +3092,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: collections::BTreeMap::default(),
@@ -3255,7 +3191,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: Default::default(),
@@ -3272,7 +3207,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: Default::default(),
@@ -3383,7 +3317,6 @@ mod tests {
             bookmarks: Default::default(),
             breakpoints: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: None,
             window_id: Some(999),
@@ -3419,7 +3352,6 @@ mod tests {
             bookmarks: Default::default(),
             breakpoints: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: None,
             window_id: Some(1),
@@ -3434,7 +3366,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: Default::default(),
@@ -3480,7 +3411,6 @@ mod tests {
             bookmarks: Default::default(),
             breakpoints: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: None,
             window_id: Some(3),
@@ -3518,7 +3448,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: Default::default(),
@@ -3535,7 +3464,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: Default::default(),
@@ -3552,7 +3480,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: Default::default(),
@@ -3569,7 +3496,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: Default::default(),
@@ -3597,7 +3523,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             bookmarks: Default::default(),
             breakpoints: Default::default(),
@@ -3616,7 +3541,6 @@ mod tests {
             bookmarks: Default::default(),
             breakpoints: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: Some("session-id-3".to_owned()),
             window_id: Some(60),
@@ -3673,7 +3597,6 @@ mod tests {
             center_group: center_group.clone(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             bookmarks: Default::default(),
             breakpoints: Default::default(),
             centered_layout: false,
@@ -3716,7 +3639,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: Some("one-session".to_owned()),
             bookmarks: Default::default(),
@@ -3815,7 +3737,6 @@ mod tests {
             center_group,
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             bookmarks: Default::default(),
             breakpoints: Default::default(),
             centered_layout: false,
@@ -3839,7 +3760,6 @@ mod tests {
             center_group: empty_pane_group(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             bookmarks: Default::default(),
             breakpoints: Default::default(),
             centered_layout: false,
@@ -4097,7 +4017,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: Some("one-session".to_owned()),
             bookmarks: Default::default(),
@@ -4361,6 +4280,119 @@ mod tests {
         assert_eq!(workspace.center_group, new_workspace.center_group);
     }
 
+    /// Whether every legacy dock column of the workspace row is NULL.
+    fn legacy_dock_columns_are_null(db: &WorkspaceDb, id: WorkspaceId) -> bool {
+        db.select_row_bound::<WorkspaceId, bool>(sql!(
+            SELECT
+                left_dock_visible IS NULL AND
+                left_dock_active_panel IS NULL AND
+                left_dock_zoom IS NULL AND
+                right_dock_visible IS NULL AND
+                right_dock_active_panel IS NULL AND
+                right_dock_zoom IS NULL AND
+                bottom_dock_visible IS NULL AND
+                bottom_dock_active_panel IS NULL AND
+                bottom_dock_zoom IS NULL
+            FROM workspaces
+            WHERE workspace_id = ?
+        ))
+        .unwrap()(id)
+        .unwrap()
+        .unwrap()
+    }
+
+    #[gpui::test]
+    async fn test_fresh_workspace_leaves_legacy_dock_columns_empty() {
+        zlog::init_test();
+
+        let db = WorkspaceDb::open_test_db("test_fresh_workspace_leaves_legacy_dock_columns_empty")
+            .await;
+        let center_pane = SerializedPaneGroup::Pane(SerializedPane::new(
+            vec![SerializedItem::new("Terminal", 1, true, false)],
+            true,
+            0,
+        ));
+        let workspace = default_workspace(&["/tmp"], &center_pane);
+        db.save_workspace(workspace.clone()).await;
+
+        assert!(legacy_dock_columns_are_null(&db, workspace.id));
+    }
+
+    #[gpui::test]
+    async fn test_workspace_with_legacy_dock_rows_restores_its_panes() {
+        zlog::init_test();
+
+        let db =
+            WorkspaceDb::open_test_db("test_workspace_with_legacy_dock_rows_restores_its_panes")
+                .await;
+        let center_pane = group(
+            Axis::Horizontal,
+            vec![
+                SerializedPaneGroup::Pane(SerializedPane::new(
+                    vec![
+                        SerializedItem::new("Terminal", 1, false, false),
+                        SerializedItem::new("Terminal", 2, true, false),
+                    ],
+                    true,
+                    0,
+                )),
+                SerializedPaneGroup::Pane(SerializedPane::new(
+                    vec![SerializedItem::new("Terminal", 3, true, false)],
+                    false,
+                    0,
+                )),
+            ],
+        );
+        let workspace = default_workspace(&["/tmp"], &center_pane);
+        db.save_workspace(workspace.clone()).await;
+
+        // The dock columns as an older version wrote them for a workspace with open docks.
+        let id = workspace.id;
+        db.write(move |conn| {
+            conn.exec_bound(sql!(
+                UPDATE workspaces
+                SET
+                    left_dock_visible = ?,
+                    left_dock_active_panel = ?,
+                    left_dock_zoom = ?,
+                    right_dock_visible = ?,
+                    right_dock_active_panel = ?,
+                    right_dock_zoom = ?,
+                    bottom_dock_visible = ?,
+                    bottom_dock_active_panel = ?,
+                    bottom_dock_zoom = ?
+                WHERE workspace_id = ?
+            ))
+            .unwrap()((
+                true,
+                "ProjectPanel",
+                false,
+                true,
+                "GitPanel",
+                true,
+                true,
+                "DebugPanel",
+                false,
+                id,
+            ))
+            .unwrap()
+        })
+        .await;
+        assert!(!legacy_dock_columns_are_null(&db, id));
+
+        let by_roots = db.workspace_for_roots(&["/tmp"]).unwrap();
+        assert_eq!(by_roots.id, id);
+        assert_eq!(by_roots.center_group, center_pane);
+        let by_id = db.workspace_for_id(id).unwrap();
+        assert_eq!(by_id.center_group, center_pane);
+
+        // Saving the workspace again keeps its panes and leaves the old columns alone.
+        db.save_workspace(by_id).await;
+        let reloaded = db.workspace_for_roots(&["/tmp"]).unwrap();
+        assert_eq!(reloaded.center_group, center_pane);
+        assert!(!legacy_dock_columns_are_null(&db, id));
+    }
+
     #[gpui::test]
     async fn test_cleanup_panes() {
         zlog::init_test();
@@ -4460,7 +4492,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: None,
             display: None,
-            docks: Default::default(),
             bookmarks: Default::default(),
             breakpoints: Default::default(),
             centered_layout: false,
@@ -4538,7 +4569,6 @@ mod tests {
                 center_group: Default::default(),
                 window_bounds: Default::default(),
                 display: Default::default(),
-                docks: Default::default(),
                 centered_layout: false,
                 session_id: Some("test-session".to_owned()),
                 bookmarks: Default::default(),
@@ -4855,7 +4885,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: Some(session_id.clone()),
             bookmarks: Default::default(),
@@ -4952,7 +4981,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: Some(session_id.to_owned()),
             bookmarks: Default::default(),
@@ -4970,7 +4998,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: Some(session_id.to_owned()),
             bookmarks: Default::default(),
@@ -5050,7 +5077,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: Some(session_id.clone()),
             bookmarks: Default::default(),

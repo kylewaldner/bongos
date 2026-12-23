@@ -22,9 +22,8 @@ use agent_settings::AgentSettings;
 
 use crate::open_remote_project_with_existing_connection;
 use crate::{
-    CloseIntent, CloseWindow, DockPosition, Event as WorkspaceEvent, Item, ModalView, OpenMode,
-    Panel, Workspace, WorkspaceId, client_side_decorations,
-    persistence::model::MultiWorkspaceState,
+    CloseIntent, CloseWindow, Event as WorkspaceEvent, Item, ModalView, OpenMode, Workspace,
+    WorkspaceId, client_side_decorations, persistence::model::MultiWorkspaceState,
 };
 
 actions!(
@@ -1362,57 +1361,16 @@ impl MultiWorkspace {
     }
 
     pub fn focus_active_workspace(&self, window: &mut Window, cx: &mut App) {
-        // If a dock panel is zoomed, focus it instead of the center pane.
-        // Otherwise, focusing the center pane triggers dismiss_zoomed_items_to_reveal
-        // which closes the zoomed dock.
         let focus_handle = {
             let workspace = self.workspace().read(cx);
-            let mut target = None;
-            for dock in workspace.all_docks() {
-                let dock = dock.read(cx);
-                if dock.is_open() {
-                    if let Some(panel) = dock.active_panel() {
-                        if panel.is_zoomed(window, cx) {
-                            target = Some(panel.panel_focus_handle(cx));
-                            break;
-                        }
-                    }
-                }
-            }
-            target.unwrap_or_else(|| {
-                let pane = workspace.active_pane().clone();
-                pane.read(cx).focus_handle(cx)
-            })
+            let pane = workspace.active_pane().clone();
+            pane.read(cx).focus_handle(cx)
         };
         window.focus(&focus_handle, cx);
     }
 
-    pub fn panel<T: Panel>(&self, cx: &App) -> Option<Entity<T>> {
-        self.workspace().read(cx).panel::<T>(cx)
-    }
-
     pub fn active_modal<V: ManagedView + 'static>(&self, cx: &App) -> Option<Entity<V>> {
         self.workspace().read(cx).active_modal::<V>(cx)
-    }
-
-    pub fn add_panel<T: Panel>(
-        &mut self,
-        panel: Entity<T>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.workspace().update(cx, |workspace, cx| {
-            workspace.add_panel(panel, window, cx);
-        });
-    }
-
-    pub fn focus_panel<T: Panel>(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Entity<T>> {
-        self.workspace()
-            .update(cx, |workspace, cx| workspace.focus_panel::<T>(window, cx))
     }
 
     // used in a test
@@ -1426,17 +1384,6 @@ impl MultiWorkspace {
     {
         self.workspace().update(cx, |workspace, cx| {
             workspace.toggle_modal(window, cx, build);
-        });
-    }
-
-    pub fn toggle_dock(
-        &mut self,
-        dock_side: DockPosition,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.workspace().update(cx, |workspace, cx| {
-            workspace.toggle_dock(dock_side, window, cx);
         });
     }
 
