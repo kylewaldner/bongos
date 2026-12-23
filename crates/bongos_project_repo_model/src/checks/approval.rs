@@ -101,9 +101,11 @@ pub struct ApprovalPolicy {
     pub workflow: Option<AutomaticRule>,
     pub healer: Option<AutomaticRule>,
     pub weaker: WeakerRule,
-    /// `require_confined_agents`, true by default. Nothing reads it yet.
+    /// `require_confined_agents`, true by default. The proof of a person for a protected change
+    /// reads it: while agents are unconfined, the keyring signs only when it is false.
     pub require_confined_agents: bool,
-    /// `paired_key_ids`, empty by default. Nothing reads it yet.
+    /// `paired_key_ids`, empty by default. The proof of a person for a protected change reads it:
+    /// while agents are unconfined, only a key it lists passes.
     pub paired_key_ids: Vec<String>,
 }
 

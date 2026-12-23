@@ -158,6 +158,18 @@ fn a_process_that_did_not_start_windows_is_headless(cx: &mut gpui::TestAppContex
     assert_eq!(kind, ProcessKind::Headless);
 }
 
+#[gpui::test]
+fn a_person_command_is_its_own_kind(cx: &mut gpui::TestAppContext) {
+    let kind = cx.update(|cx| {
+        crate::window::init_person_command(cx);
+        crate::window::process_kind(cx)
+    });
+    assert_eq!(kind, ProcessKind::PersonCommand);
+    let root = TempDir::new().unwrap();
+    let shared: SharedKeyStore = Arc::new(FakeKeyStore::new());
+    assert!(process_signer(kind, shared, root.path()).is_none());
+}
+
 #[test]
 fn show_prints_the_line_of_the_key() {
     let root = TempDir::new().unwrap();
