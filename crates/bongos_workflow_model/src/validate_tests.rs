@@ -1045,14 +1045,43 @@ fn a_checks_node_gets_its_fixed_output_and_needs_no_no_verdict_route() {
             .iter()
             .map(|field| field.name.as_str())
             .collect::<Vec<_>>(),
-        ["verdict", "failing", "scope", "evidence", "summary"]
+        [
+            "verdict", "failing", "scope", "evidence", "summary", "cleared"
+        ]
     );
+    assert!(check.output[5].optional);
 }
 
 #[test]
 fn a_checks_node_may_declare_exactly_its_fixed_output() {
     let output = r#"output = { summary = { type = "text" }, verdict = { type = "choice", values = ["pass", "fail", "no_verdict"] }, failing = { type = "list", of = "text" }, scope = { type = "text" }, evidence = { type = "list", of = "text" } }"#;
+    let text = CHECKS.replace(r#"use = "checks""#, &format!("use = \"checks\"\n{output}"));
+    assert_no_errors(&text);
+    // The five required fields alone still get the optional `cleared`.
+    let definition = parse(&text).unwrap();
+    let check = definition.node("check").unwrap();
+    assert!(
+        check
+            .output
+            .iter()
+            .any(|field| field.name == "cleared" && field.optional)
+    );
+}
+
+#[test]
+fn a_checks_node_may_declare_its_optional_cleared_field() {
+    let output = r#"output = { summary = { type = "text" }, verdict = { type = "choice", values = ["pass", "fail", "no_verdict"] }, failing = { type = "list", of = "text" }, scope = { type = "text" }, evidence = { type = "list", of = "text" }, cleared = { type = "list", of = "text", optional = true } }"#;
     assert_no_errors(&CHECKS.replace(r#"use = "checks""#, &format!("use = \"checks\"\n{output}")));
+    let required = output.replace(", optional = true", "");
+    assert_error(
+        &CHECKS.replace(
+            r#"use = "checks""#,
+            &format!("use = \"checks\"\n{required}"),
+        ),
+        Some("check"),
+        "output = { summary",
+        "a checks node's output is fixed",
+    );
 }
 
 #[test]
