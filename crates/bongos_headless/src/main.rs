@@ -5,6 +5,7 @@
 //!   `bongos_engine_cli`, which starts this same executable as the engine host when it needs one;
 //! - `--engine-host <project id>` (with `--probe` or `--read <mode> ...`) and
 //!   `--engine-host --checkout <path>`, the engine host itself;
+//! - `--person-proof <plan document>`, the proof of a person the `github` words acquire;
 //! - `--version`;
 //! - `--git-credential <NAME> <operation>`, the git credential helper a hosted checkout
 //!   configures, answered from the environment variable `NAME` (see
@@ -159,6 +160,7 @@ fn main() -> ExitCode {
     #[cfg(not(target_os = "windows"))]
     run_askpass_if_invoked();
     reentry::run_if_invoked(&start_env);
+    run_person_proof_if_invoked(&args);
 
     let decision = dispatch(&args);
 
@@ -244,6 +246,20 @@ fn run_words(words: &[String]) -> ExitCode {
 fn run_words(_words: &[String]) -> ExitCode {
     eprintln!("{PROGRAM}: the lanes' words need a Unix system");
     process::exit(1)
+}
+
+/// `--person-proof <plan document>`: the proof of a person the `github` words of a person's own
+/// command acquire, in a headless app of kind person command (see
+/// `bongos_engine_start::person_proof`). It runs before dispatch and exits.
+fn run_person_proof_if_invoked(args: &[String]) {
+    let Some(plan) = bongos_engine_start::person_proof::requested(args) else {
+        return;
+    };
+    // The data directory as the app chooses it, for the approvals directory: `$BONGOS_DATA_DIR`.
+    if let Some(dir) = bongos_server_model::data_dir_override(None) {
+        paths::set_custom_data_dir(&dir);
+    }
+    bongos_engine_start::person_proof::run(plan)
 }
 
 #[cfg(test)]

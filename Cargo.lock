@@ -2648,6 +2648,8 @@ dependencies = [
 name = "bongos_engine_cli"
 version = "0.1.0"
 dependencies = [
+ "bongos_approvals",
+ "bongos_approvals_model",
  "bongos_hosted",
  "bongos_hosted_model",
  "bongos_project_profile_model",
@@ -2655,6 +2657,7 @@ dependencies = [
  "bongos_version",
  "chrono",
  "clap",
+ "futures 0.3.32",
  "libc",
  "paths",
  "serde",
@@ -2745,6 +2748,7 @@ dependencies = [
  "release_channel",
  "reqwest_client",
  "semver",
+ "serde_json",
  "settings",
  "sysinfo 0.37.2",
  "tempfile",

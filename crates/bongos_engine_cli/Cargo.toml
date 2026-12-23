@@ -30,4 +30,7 @@ toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_approvals.workspace = true
+bongos_approvals_model.workspace = true
+futures.workspace = true
 tempfile.workspace = true
