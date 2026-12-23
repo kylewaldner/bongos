@@ -1374,3 +1374,60 @@ fn generate_dispatcher_env_gains_the_code_repository_tokens_only_with_a_fan_cap(
         }
     }
 }
+
+/// A group branch, the workflows of its design and finish jobs and a child goal: values that
+/// live in the project's private settings and never reach a generated file.
+const GROUP_BRANCH: &str = "group/zebra-harbor-migration";
+const GROUP_WORKFLOWS: [&str; 2] = ["zebra-design-flow", "zebra-finish-flow"];
+const CHILD_GOAL: &str = "Port the harbor ledger to the new schema";
+
+#[test]
+fn generate_files_are_the_same_with_and_without_group_branches() {
+    // A project with branch groups plans exactly as one without: the plan has no field for them,
+    // so the lane workflows are the ones every project gets, byte for byte, with the dispatch
+    // inputs carrying only a slot.
+    for (fixture, fan_out) in [(host_is_project(), 3), (private_with_host(), 5)] {
+        let (_, plain) = with_fan_out(fixture.clone(), fan_out);
+        let (_, again) = with_fan_out(fixture, fan_out);
+        assert_eq!(plain, again);
+        for file in &plain {
+            for text in [
+                GROUP_BRANCH,
+                CHILD_GOAL,
+                GROUP_WORKFLOWS[0],
+                GROUP_WORKFLOWS[1],
+            ] {
+                assert!(!file.content.contains(text), "{} names {text}", file.path);
+            }
+        }
+    }
+}
+
+#[test]
+fn generate_private_names_find_a_group_branch_project_name_only_when_inserted() {
+    for ((plan, mut files), url) in both().into_iter().zip([SOLO_URL, PRIVATE_URL]) {
+        let project = ProjectIdentity::from_url(url).unwrap();
+        // A repository named like the group branch is not in any generated file.
+        let named = ProjectIdentity {
+            url: url.to_string(),
+            owner: project.owner.clone(),
+            name: "zebra-harbor-migration".to_string(),
+        };
+        assert_eq!(private_names(&files, &plan, &named), []);
+        let lane = files
+            .iter_mut()
+            .find(|f| f.path.contains("bongos-lane-"))
+            .unwrap();
+        let path = lane.path.clone();
+        lane.content.push_str(&format!("# {GROUP_BRANCH}\n"));
+        let lines = lane.content.lines().count();
+        assert_eq!(
+            private_names(&files, &plan, &named),
+            [PrivateName {
+                path,
+                line: lines,
+                part: RepositoryPart::Name,
+            }]
+        );
+    }
+}

@@ -242,6 +242,8 @@ pub struct ClaudeNode {
     pub task_dir: PathBuf,
     /// The workflow's `mcp_scope`: how far the node's MCP tools reach (the launch seam).
     pub mcp_scope: bongos_workflow_model::McpScope,
+    /// The workflow declares graph edits of scope `own-subtree` (the launch seam).
+    pub own_subtree_edits: bool,
     /// `BONGOS_NODE_RESULT`.
     pub node_result: PathBuf,
     /// The session the try runs in: a new one (`--session-id`) or one it resumes (`--resume`).
@@ -1093,6 +1095,7 @@ impl ClaudeRunner {
             project: node.project.clone(),
             mcp_scope: node.task_dir.clone(),
             scope: node.mcp_scope,
+            own_subtree_edits: node.own_subtree_edits,
             try_dir: node.try_dir.clone(),
         }))
     }

@@ -74,7 +74,9 @@ fn describe(result: &TaskResult) -> String {
 /// a set of PRs; each set adds to it.
 pub fn set_result(tree: &WorkTree, ctx: &Context, id: &str, result: TaskResult) -> Outcome {
     edit_task(tree, ctx, id, |place, file| {
-        require_leaf(place, tree, "result")?;
+        if !crate::groups::is_branch_group(place.task) {
+            require_leaf(place, tree, "result")?;
+        }
         rules::check_set_result(place.slug(), file, &result)?;
         let mut extra = file
             .result

@@ -60,6 +60,7 @@ fn node(session: Session, root: &Path) -> ClaudeNode {
         task_id: "task-53".to_string(),
         task_dir: root.join("task"),
         mcp_scope: definition.mcp_scope,
+        own_subtree_edits: false,
         node_result: root.join("try/node-result.json"),
         session,
         usage_limit_patterns: patterns(),

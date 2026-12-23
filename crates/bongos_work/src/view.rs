@@ -16,7 +16,8 @@ use bongos_work_model::artifacts::{GUARANTEE, task_artifacts};
 use bongos_work_model::commands::kind_name;
 use bongos_work_model::derive::{self, Shape, State};
 use bongos_work_model::graph::{child_order, level_graph, state_label};
-use bongos_work_model::rollup::{Rollup, rollup};
+use bongos_work_model::groups::GroupRecord;
+use bongos_work_model::rollup::{Rollup, group_branch_line, rollup};
 use bongos_work_model::store::{Activity, Task, WorkTree};
 use bongos_work_model::{ResultKind, ResultState, TaskResult, TodoState, Visibility};
 use chrono::{DateTime, TimeDelta, Utc};
@@ -209,6 +210,8 @@ pub struct Inputs<'a> {
     pub live_modes: &'a dyn Fn(&str) -> LiveModes,
     /// The chips sources add after the Linear identifier.
     pub row_chips: &'a dyn Fn(&str) -> Vec<SharedString>,
+    /// The run record of a branch group by id; `None` while task group branches are off.
+    pub group_records: &'a dyn Fn(&str) -> Option<GroupRecord>,
     /// The badges sources add to a leaf row, after the ones the view derives.
     pub row_badges: &'a dyn Fn(&str) -> Vec<Badge>,
     /// One line each for the expanded row of a task, from the task section sources.
@@ -593,6 +596,13 @@ fn add_task(
                     .is_some_and(|key| inputs.expanded.contains(key)),
             );
             details.push(rollup_text(&roll));
+            if let Some(line) = task
+                .id()
+                .and_then(|id| (inputs.group_records)(id))
+                .and_then(|record| group_branch_line(task, tree, &record))
+            {
+                details.push(line);
+            }
             if let Some(linear) = task.file.as_ref().and_then(|file| file.linear.clone()) {
                 details.push(linear);
             }

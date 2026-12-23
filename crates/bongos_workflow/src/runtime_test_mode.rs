@@ -5,6 +5,14 @@
 //! - a `merge` program node merges nothing: its try succeeds with `{ result = "merged",
 //!   bongos_test_mode = true }` and the graph goes on (`merge`); the marker is an engine-owned
 //!   field, so no output schema rejects it and nothing routes on it;
+//! - a `group-update` program node fetches, merges and pushes nothing: its try succeeds with
+//!   `{ result = "up-to-date", bongos_test_mode = true }` (`group-update`);
+//! - a `land-group` program node fetches, merges and pushes nothing: its try succeeds with
+//!   `{ result = "landed", group_branch = "test-mode", bongos_test_mode = true }` (`land-group`);
+//! - a `group-give-back` program node lands and pushes nothing: its try succeeds with
+//!   `{ result = "up-to-date", bongos_test_mode = true }` (`group-give-back`);
+//! - a `group-finish-guard` program node fetches and reads nothing: its try succeeds with
+//!   `{ result = "passed", bongos_test_mode = true }` (`group-finish-guard`);
 //! - a `wait` on `pr_merged`, `ci_green` or `deploy` runs nothing and is satisfied
 //!   (`wait:<condition>`); a `command` wait runs its command unless one of the test-mode rules
 //!   refuses it, when it is recorded under the rule's id and satisfied without running; with no
@@ -30,14 +38,27 @@ use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey, schema};
 use serde_json::{Value, json};
 
 use super::{Finish, Runner, Runtime};
-use crate::builtin_publish::PUBLISH_USE;
+use crate::builtin_group_give_back::GROUP_GIVE_BACK_USE;
+use crate::builtin_group_guard::GROUP_FINISH_GUARD_USE;
+use crate::builtin_group_update::GROUP_UPDATE_USE;
+use crate::builtin_land_group::LAND_GROUP_USE;
+use crate::builtin_publish::{GroupLanding, PUBLISH_USE, finished_group_branch, group_landing};
 use crate::builtin_wait::{SATISFIED, WaitCondition};
 use crate::merge_repos::MERGE_USE;
+use crate::runtime::RunBinding;
 
 /// `what` of a refused merge.
 pub const MERGE: &str = "merge";
 /// `what` of a refused publish.
 pub const PUBLISH: &str = "publish";
+/// `what` of a refused group branch update.
+pub const GROUP_UPDATE: &str = "group-update";
+/// `what` of a refused landing on a group branch.
+pub const LAND_GROUP: &str = "land-group";
+/// `what` of a refused give-back of a group run.
+pub const GROUP_GIVE_BACK: &str = "group-give-back";
+/// `what` of a skipped finish guard of a group run.
+pub const GROUP_FINISH_GUARD: &str = "group-finish-guard";
 /// `what` of a refused network connection of a program node.
 pub const NETWORK: &str = "network";
 /// `what` of refused graph edits.
@@ -138,10 +159,12 @@ impl<R: Runner> Runtime<R> {
                 ))),
                 None => return false,
             },
-            NodeKind::Program if test_mode => match program_refusal(node, rules) {
-                Some(shortcut) => shortcut,
-                None => return false,
-            },
+            NodeKind::Program if test_mode => {
+                match program_refusal(node, rules, run.binding.as_ref()) {
+                    Some(shortcut) => shortcut,
+                    None => return false,
+                }
+            }
             _ => return false,
         };
         let try_number = run.next_try(key);
@@ -181,6 +204,29 @@ impl<R: Runner> Runtime<R> {
     }
 }
 
+/// The result of the refused `publish`: like the real one, a task in a branch group has a `target`
+/// by its landing (the group's or its project's, else direct, as test mode reads no settings), so
+/// a group leaf never reaches the rebase.
+pub(crate) fn publish_result(binding: Option<&RunBinding>, with: &toml::Table) -> Value {
+    let mut result = json!({
+        "pr": "https://example.invalid/test-mode/pull/0",
+        "bongos_test_mode": true
+    });
+    // A group's own finish opens its pull request into the default branch: `pr` alone.
+    if binding.is_some_and(|binding| finished_group_branch(binding, with).is_some()) {
+        return result;
+    }
+    match binding.and_then(|binding| group_landing(binding, false)) {
+        Some(GroupLanding::Direct) => {
+            result["pr"] = json!("");
+            result["target"] = json!("direct");
+        }
+        Some(GroupLanding::PullRequest(_)) => result["target"] = json!("group"),
+        None => {}
+    }
+    result
+}
+
 /// A scripted result of `node`, checked against its output.
 fn scripted_result(node: &Node, key: &NodeKey, value: Value) -> Result<Value, Failure> {
     match schema::validate(&node.schema, &value) {
@@ -197,7 +243,7 @@ fn scripted_result(node: &Node, key: &NodeKey, value: Value) -> Result<Value, Fa
 }
 
 /// What test mode does instead of running the program node `node`: `None` when it runs.
-fn program_refusal(node: &Node, rules: &[Rule]) -> Option<Shortcut> {
+fn program_refusal(node: &Node, rules: &[Rule], binding: Option<&RunBinding>) -> Option<Shortcut> {
     let used = node.use_node.as_ref()?.value.as_str();
     if used == MERGE_USE {
         return Some(Shortcut::Refused {
@@ -210,10 +256,40 @@ fn program_refusal(node: &Node, rules: &[Rule]) -> Option<Shortcut> {
         return Some(Shortcut::Refused {
             what: PUBLISH.to_string(),
             detail: "the branch was not pushed and no pull request was opened".to_string(),
+            result: publish_result(binding, &node.with),
+        });
+    }
+    if used == GROUP_UPDATE_USE {
+        return Some(Shortcut::Refused {
+            what: GROUP_UPDATE.to_string(),
+            detail: "the group branch was not fetched, merged or pushed".to_string(),
+            result: json!({ "result": "up-to-date", "bongos_test_mode": true }),
+        });
+    }
+    if used == LAND_GROUP_USE {
+        return Some(Shortcut::Refused {
+            what: LAND_GROUP.to_string(),
+            detail: "the branch was not merged into the group branch".to_string(),
             result: json!({
-                "pr": "https://example.invalid/test-mode/pull/0",
+                "result": "landed",
+                "group_branch": "test-mode",
                 "bongos_test_mode": true
             }),
+        });
+    }
+    if used == GROUP_GIVE_BACK_USE {
+        return Some(Shortcut::Refused {
+            what: GROUP_GIVE_BACK.to_string(),
+            detail: "the run branch was not landed on the group branch or pushed".to_string(),
+            result: json!({ "result": "up-to-date", "bongos_test_mode": true }),
+        });
+    }
+    if used == GROUP_FINISH_GUARD_USE {
+        return Some(Shortcut::Refused {
+            what: GROUP_FINISH_GUARD.to_string(),
+            detail: "the group branch was not fetched and the steps were not read".to_string(),
+            // `head` is required text: no head was fetched, so it is empty.
+            result: json!({ "result": "passed", "head": "", "bongos_test_mode": true }),
         });
     }
     if used != WAIT_USE {

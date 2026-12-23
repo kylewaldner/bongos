@@ -112,6 +112,7 @@ pub use diffs::{TaskAwareDiff, TaskMove};
 pub use git::{
     CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity, ListedCommit,
     PushFailure, RebaseOutcome, RefSwap, TreeEntry, TreeId, TreeRef, classify_push_failure,
+    is_valid_branch_name,
 };
 pub use github_lanes_settings::{
     DEFAULT_PR_POLL_SECONDS, DEFAULT_SETUP_HANDOFF_STATEMENT_SECONDS,
@@ -130,7 +131,8 @@ pub use landing::{
 };
 pub use landing_checks::{
     AmendingCheck, CheckInput, CheckKindParser, CheckKinds, CheckRegistry, DefinitionFolders,
-    FolderValidator, LandingCheck, LandingChecks, LiveSources, WorkflowResolver, registered_checks,
+    FolderValidator, LandingCheck, LandingChecks, LivePrefetch, LiveSources, WorkflowResolver,
+    registered_checks,
 };
 pub use listing::{AmendedBy, ChangeListing, ListedChange};
 pub use loader::{LoadedProject, StateHandle, load_definition_tree};

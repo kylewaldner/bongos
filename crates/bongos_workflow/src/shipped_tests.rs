@@ -155,7 +155,10 @@ fn the_shipped_set_has_its_definitions_and_every_file_belongs_to_one() {
             "PR risk findings",
             "full PR review",
             "explain and diagram PR",
-            "diagram code"
+            "diagram code",
+            "update group branch",
+            "design group",
+            "ship group"
         ]
     );
     let paths: BTreeSet<_> = FILES.iter().map(|file| file.path).collect();
@@ -983,7 +986,7 @@ fn a_project_layer_rebalance_overrides_the_shipped_one() {
 }
 
 #[test]
-fn only_nine_shipped_workflows_run_programs_or_waits() {
+fn only_thirteen_shipped_workflows_run_programs_or_waits() {
     let mut running = BTreeSet::new();
     for file in FILES
         .iter()
@@ -1006,6 +1009,7 @@ fn only_nine_shipped_workflows_run_programs_or_waits() {
         running,
         [
             "babysit-pr",
+            "design-group",
             "explain-diagram-pr",
             "explain-pr",
             "full-pr-review",
@@ -1013,7 +1017,9 @@ fn only_nine_shipped_workflows_run_programs_or_waits() {
             "implement-pr",
             "pr-risk-findings",
             "rebalance",
+            "ship-group",
             "ship-pr",
+            "update-group",
         ]
         .map(String::from)
         .into_iter()
@@ -1169,4 +1175,67 @@ fn the_shipped_hash_of_each_definition_is_the_hash_of_its_folder() {
     }
     assert!(checked >= 5, "{checked}");
     assert_eq!(shipped_definition_hash("not-shipped"), None);
+}
+
+fn update_group_run() -> FakeRunner {
+    let mut run = runner("update-group");
+    run.script("update", [ok(json!({ "result": "merged", "oid": "abc" }))])
+        .script("resolve", [ok(json!({ "summary": "resolved" }))])
+        .script("give_back", [ok(json!({ "result": "given-back" }))]);
+    run
+}
+
+#[test]
+fn the_shipped_update_group_validates_and_ends_in_its_give_back() {
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let report = validate_definitions(&dirs, Some(crate::shipped::UPDATE_GROUP)).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    assert_eq!(report.warning_count(), 0, "{}", report.render());
+    let definition = definition("update-group");
+    assert!(crate::task_link::has_group_give_back(&definition));
+    let give_back = definition.node("give_back").unwrap();
+    assert_eq!(
+        give_back.use_node.as_ref().unwrap().value,
+        crate::task_link::GROUP_GIVE_BACK_USE
+    );
+    assert_eq!(
+        definition
+            .node("update")
+            .unwrap()
+            .use_node
+            .as_ref()
+            .unwrap()
+            .value,
+        crate::builtin_group_update::GROUP_UPDATE_USE
+    );
+    for (result, order) in [
+        ("merged", vec!["update", "give_back"]),
+        ("up-to-date", vec!["update", "give_back"]),
+        ("conflict", vec!["update", "resolve", "give_back"]),
+    ] {
+        let mut run = update_group_run();
+        run.script("update", [ok(json!({ "result": result }))]);
+        assert_succeeded(&run.run());
+        let started: Vec<_> = run.started.iter().map(|key| key.node.as_str()).collect();
+        assert_eq!(started, order, "{result}");
+    }
+}
+
+#[test]
+fn the_shipped_update_group_fails_when_the_update_is_contended() {
+    let mut run = update_group_run();
+    run.script(
+        "update",
+        [ok(json!({ "result": "halted", "message": "lost 2 races" }))],
+    );
+    assert!(failed_end(&run.run()).contains("lost more races"));
+    assert_eq!(run.starts_of("give_back"), 0);
+}
+
+#[test]
+fn the_update_group_prompt_merges_here_and_never_pushes() {
+    let prompt = contents("update-group", "resolve.md");
+    assert!(prompt.contains("git merge --no-ff origin/"), "{prompt}");
+    assert!(prompt.contains("Do not push"), "{prompt}");
+    assert!(prompt.contains("git commit"), "{prompt}");
 }

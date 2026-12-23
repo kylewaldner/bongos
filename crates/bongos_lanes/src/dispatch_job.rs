@@ -50,8 +50,8 @@ use crate::dispatcher::{
 use crate::hooks::{BeforeJob, JobEnd as HookEnd, JobHookCx, JobHooks, after_job_of};
 use crate::job_trees::{CurrentJobTrees, CurrentRunWork, JobTrees};
 use crate::pick_extension::{
-    JobChange, LaneAfterJob, PickExtension, PickExtensions, extension_job_changed, lane_after_run,
-    lane_after_unstarted, with_parts,
+    JobChange, LaneAfterJob, PickExtension, PickExtensions, extension_before_start,
+    extension_job_changed, lane_after_run, lane_after_unstarted, with_parts,
 };
 use crate::prepare::problems_reason;
 use crate::profile::LaneProfiles;
@@ -218,6 +218,7 @@ impl Dispatcher {
             Some(verify) => Err(verify),
         };
         let weak = self.downgrade();
+        let project = self.0.config.project.clone();
         cx.spawn(async move |cx| {
             let setup = match preparing {
                 Ok(setup) => setup.await,
@@ -237,6 +238,27 @@ impl Dispatcher {
                     }
                     Err(problems) => Err(problems_reason(&problems)),
                 },
+            };
+            // An extension job's extension checks it a last time (and may write its own start)
+            // before the run is asked for; a refusal clears the job as not started.
+            let setup = match setup {
+                Ok(setup) => {
+                    let gate = cx.update(|cx| {
+                        let extensions = PickExtensions::extensions(cx);
+                        extension_before_start(
+                            &extensions,
+                            &project,
+                            &pending.lane,
+                            &pending.job,
+                            cx,
+                        )
+                    });
+                    match gate {
+                        Some(gate) => gate.await.map(|()| setup).map_err(WaitReason::Other),
+                        None => Ok(setup),
+                    }
+                }
+                Err(reason) => Err(reason),
             };
             let staleness = match (&setup, &pending.refresh) {
                 (Ok(setup), Some(refresh)) => {
@@ -739,7 +761,8 @@ impl Dispatcher {
         // The lane's earlier job (one that failed keeps its entries) or a refused start must never
         // lend its work to this job: both entries are forgotten before any is set.
         CurrentRunWork::clear(&pending.lane, cx);
-        match self.parts().engine.start(request, cx) {
+        let started = self.parts().engine.start(request, cx);
+        match started {
             Ok(_) => {
                 if let Some(trees) = trees {
                     self.start_snapshots(pending, run_work(&trees), cx);
@@ -834,11 +857,13 @@ impl Dispatcher {
         true
     }
 
-    /// `setup` with the tree an extension job with no task names: a fresh run worktree of its
-    /// repository from its base, merged into its `merge_into` at success. A job with a task, or
-    /// one that names no tree, keeps `setup`. A repository the project does not have refuses the
-    /// start, and so does an entry that names no repository in a project with several (the lane
-    /// setup would be refused there).
+    /// `setup` with the tree an extension job names: a fresh run worktree of its repository from
+    /// its base, merged into its `merge_into` at success. A job with a task takes it too when the
+    /// tree names a repository, base or merge target (a branch group's job on its group branch,
+    /// which the run engine starts in a run branch cut from the remote group branch); one that
+    /// names no tree keeps `setup`, and so does a job with a task whose tree names nothing. A
+    /// repository the project does not have refuses the start, and so does an entry that names no
+    /// repository in a project with several (the lane setup would be refused there).
     fn extension_tree(
         &self,
         pending: &PendingJob,
@@ -846,13 +871,17 @@ impl Dispatcher {
         cx: &App,
     ) -> Result<JobSetup, Cleared> {
         let AssignedWork::Extension {
-            task: None,
+            task,
             tree: Some(tree),
             ..
         } = &pending.work
         else {
             return Ok(setup);
         };
+        if task.is_some() && tree.repo.is_none() && tree.base.is_none() && tree.merge_into.is_none()
+        {
+            return Ok(setup);
+        }
         match self
             .parts()
             .host

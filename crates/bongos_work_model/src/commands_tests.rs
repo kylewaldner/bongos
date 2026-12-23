@@ -810,3 +810,77 @@ fn set_docs_home_unchanged_leaves_the_project_file_byte_identical() {
     let again = io::serialize_project(&io::parse_project(&text).unwrap()).unwrap();
     assert_eq!(text, again);
 }
+
+fn group_branch(name: &str) -> GroupBranch {
+    GroupBranch {
+        name: name.to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Default::default(),
+    }
+}
+
+#[test]
+fn own_branch_is_accepted_on_a_task_with_no_children() {
+    let t = tree(vec![leaf("g", Status::Open)]);
+    let change = set_group_branch(&t, &ctx(), &id_of(&t, "g"), group_branch("topic/g")).unwrap();
+    let file = change
+        .task_file(Path::new("/w/projects/p/tasks/g"))
+        .unwrap();
+    assert_eq!(file.group_branch.as_ref().unwrap().name, "topic/g");
+}
+
+#[test]
+fn own_branch_drops_the_unstarted_todos_of_a_task_with_no_children() {
+    let mut task = leaf("g", Status::Open);
+    task.file.as_mut().unwrap().todos = default_todos(Kind::PrShip);
+    let t = tree(vec![task]);
+    let change = set_group_branch(&t, &ctx(), &id_of(&t, "g"), group_branch("topic/g")).unwrap();
+    let file = change
+        .task_file(Path::new("/w/projects/p/tasks/g"))
+        .unwrap();
+    assert!(file.todos.is_empty());
+    assert_eq!(file.group_branch.as_ref().unwrap().name, "topic/g");
+    let detail = file.history.last().unwrap().detail.clone().unwrap();
+    assert!(
+        detail.contains("todos removed: implement, review, ship"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn own_branch_is_refused_when_a_todo_has_started() {
+    let mut task = leaf("g", Status::Open);
+    let file = task.file.as_mut().unwrap();
+    file.todos = default_todos(Kind::PrShip);
+    file.todos[0].started = Some(now());
+    let t = tree(vec![task]);
+    let said = refusal(set_group_branch(
+        &t,
+        &ctx(),
+        &id_of(&t, "g"),
+        group_branch("topic/g"),
+    ));
+    assert_eq!(
+        said,
+        "g has todos; remove them first, a task that owns a branch holds steps, not todos"
+    );
+}
+
+#[test]
+fn own_branch_is_refused_when_a_child_has_started() {
+    let mut started = leaf("c", Status::Open);
+    started.file.as_mut().unwrap().branch = Some("topic/c".to_string());
+    let t = tree(vec![group("g", vec![started])]);
+    let said = refusal(set_group_branch(
+        &t,
+        &ctx(),
+        &id_of(&t, "g"),
+        group_branch("topic/g"),
+    ));
+    assert!(said.starts_with("g has a started child c"), "{said}");
+}

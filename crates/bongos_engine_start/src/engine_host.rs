@@ -367,6 +367,7 @@ fn init_engine(
     bongos_hosted_setup::init(cx);
     bongos_graph::init(cx);
     bongos_pools::init(cx);
+    bongos_lanes::group_jobs::init(cx);
     bongos_project_profile::init(cx);
     bongos_unattended::init(cx);
     bongos_supervision::init(cx);

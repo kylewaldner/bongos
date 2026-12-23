@@ -285,6 +285,8 @@ impl Forge for Hub {
             url: format!("https://example.com/{repo}/pull/{number}"),
             state: PrState::Open,
             head_branch: request.head.clone(),
+            base_branch: request.base.clone(),
+            merge_commit: None,
         };
         state.prs.push((repo.to_string(), pr.clone()));
         Ok(pr)

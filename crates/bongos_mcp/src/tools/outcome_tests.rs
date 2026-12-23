@@ -78,6 +78,7 @@ fn step_session() -> SessionIdentity {
             node: "work#1".into(),
             workflow: "w".into(),
             scope: Scope::Task,
+            own_subtree_edits: false,
         },
         project: Some("proj-a".into()),
         task: Some("t-1".into()),

@@ -259,6 +259,7 @@ impl Env {
             project: Some(self.project.clone()),
             mcp_scope: self.project.join(task),
             scope: bongos_workflow_model::McpScope::Task,
+            own_subtree_edits: false,
             try_dir: self.base.join("tries").join(run),
         }
     }
@@ -851,6 +852,7 @@ async fn server_seams_render_configs_and_attribute_writes(cx: &mut TestAppContex
             node: "work#1".into(),
             workflow: "ship".into(),
             scope: bongos_mcp_model::Scope::Task,
+            own_subtree_edits: false,
         }
     );
     assert_eq!(
@@ -973,6 +975,7 @@ fn node_identity_follows_the_workflows_mcp_scope() {
         project: Some(PathBuf::from("/p/files")),
         mcp_scope: PathBuf::from("/p/files/t-1"),
         scope,
+        own_subtree_edits: false,
         try_dir: PathBuf::from("/p/tries"),
     };
     let scope_of = |scope| match node_identity(&info(scope)).kind {

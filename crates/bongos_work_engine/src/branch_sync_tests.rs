@@ -167,7 +167,14 @@ fn a_fresh_task_is_cut_from_the_fetched_default_branch() {
     let second = fixture.commit_on(&fixture.first, "second");
     fixture.set_remote("main", &second);
 
-    let cut = smol::block_on(prepare_start(&fixture.target(), "t1", "main", None)).unwrap();
+    let cut = smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        None,
+        BaseSource::Any,
+    ))
+    .unwrap();
 
     assert_eq!(
         cut,
@@ -186,7 +193,14 @@ fn a_fresh_task_is_cut_from_the_fetched_default_branch() {
 fn with_no_remote_branch_the_task_is_cut_from_the_default_branch_as_before() {
     let fixture = Fixture::new();
     // First use: neither the remote nor the checkout has the task's branch.
-    let cut = smol::block_on(prepare_start(&fixture.target(), "t1", "main", None)).unwrap();
+    let cut = smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        None,
+        BaseSource::Any,
+    ))
+    .unwrap();
     assert_eq!(
         cut,
         Cut::Fresh {
@@ -202,7 +216,14 @@ fn a_stacked_task_is_cut_from_its_fetched_parent() {
     let parent = fixture.commit_on(&fixture.first, "parent work");
     fixture.set_remote("p1", &parent);
 
-    let cut = smol::block_on(prepare_start(&fixture.target(), "t1", "main", Some("p1"))).unwrap();
+    let cut = smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        Some("p1"),
+        BaseSource::Any,
+    ))
+    .unwrap();
 
     assert_eq!(
         cut,
@@ -222,7 +243,14 @@ fn a_pushed_branch_is_continued() {
     let pushed = fixture.commit_on(&fixture.first, "work of another engine");
     fixture.set_remote("t1", &pushed);
 
-    let cut = smol::block_on(prepare_start(&fixture.target(), "t1", "main", None)).unwrap();
+    let cut = smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        None,
+        BaseSource::Any,
+    ))
+    .unwrap();
 
     assert_eq!(cut, Cut::Remote { sha: pushed });
     assert_eq!(fixture.local_tip("t1"), None, "the start makes the branch");
@@ -236,7 +264,14 @@ fn a_stale_local_branch_is_fast_forwarded() {
     fixture.set_local("t1", &older);
     fixture.set_remote("t1", &newer);
 
-    let cut = smol::block_on(prepare_start(&fixture.target(), "t1", "main", None)).unwrap();
+    let cut = smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        None,
+        BaseSource::Any,
+    ))
+    .unwrap();
 
     assert_eq!(cut, Cut::Local);
     assert_eq!(fixture.local_tip("t1"), Some(newer.clone()));
@@ -257,7 +292,14 @@ fn a_stale_local_branch_checked_out_in_a_worktree_refuses_the_start_and_is_not_m
         &["worktree", "add", "-q", &tree_text, "t1"],
     );
 
-    let error = smol::block_on(prepare_start(&fixture.target(), "t1", "main", None)).unwrap_err();
+    let error = smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        None,
+        BaseSource::Any,
+    ))
+    .unwrap_err();
 
     assert_eq!(error.reason, FailureReason::WorktreeUnavailable);
     assert!(error.message.contains(&tree_text), "{error}");
@@ -278,7 +320,14 @@ fn a_local_branch_ahead_of_the_remote_is_kept() {
     fixture.set_local("t1", &newer);
     fixture.set_remote("t1", &older);
 
-    let cut = smol::block_on(prepare_start(&fixture.target(), "t1", "main", None)).unwrap();
+    let cut = smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        None,
+        BaseSource::Any,
+    ))
+    .unwrap();
 
     assert_eq!(cut, Cut::Local);
     assert_eq!(fixture.local_tip("t1"), Some(newer));
@@ -293,7 +342,14 @@ fn diverged_branches_refuse_the_start_and_both_tips_survive() {
     fixture.set_local("t1", &mine);
     fixture.set_remote("t1", &theirs);
 
-    let error = smol::block_on(prepare_start(&fixture.target(), "t1", "main", None)).unwrap_err();
+    let error = smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        None,
+        BaseSource::Any,
+    ))
+    .unwrap_err();
 
     assert_eq!(error.reason, FailureReason::PushRejected);
     assert_eq!(error.reason.class(), FailureClass::Task);
@@ -312,9 +368,99 @@ fn a_failed_fetch_refuses_the_start_as_an_environment_wait() {
         &["remote", "set-url", "origin", &missing],
     );
 
-    let error = smol::block_on(prepare_start(&fixture.target(), "t1", "main", None)).unwrap_err();
+    let error = smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        None,
+        BaseSource::Any,
+    ))
+    .unwrap_err();
 
     assert_eq!(error.reason, FailureReason::RepositoryUnavailable);
+    assert_eq!(error.reason.class(), FailureClass::Environment);
+    assert_eq!(fixture.local_tip("t1"), None, "nothing is cut");
+}
+
+/// [`prepare_start`] of the leaf `t1` of the group whose branch is `group`.
+fn start_group_leaf(fixture: &Fixture, group: &str) -> Result<Cut, SyncError> {
+    smol::block_on(prepare_start(
+        &fixture.target(),
+        "t1",
+        "main",
+        Some(group),
+        BaseSource::RemoteOnly,
+    ))
+}
+
+#[test]
+fn a_group_leaf_cuts_from_the_remote_group_branch_despite_a_stale_local_one() {
+    let fixture = Fixture::new();
+    let stale = fixture.commit_on(&fixture.first, "stale group work");
+    let landed = fixture.commit_on(&fixture.first, "group work on the remote");
+    fixture.set_local("g1", &stale);
+    fixture.set_remote("g1", &landed);
+
+    let cut = start_group_leaf(&fixture, "g1").unwrap();
+
+    assert_eq!(
+        cut,
+        Cut::Fresh {
+            sha: Some(landed.clone())
+        }
+    );
+    assert_eq!(
+        tip(&fixture.checkout, "refs/remotes/origin/g1"),
+        Some(landed)
+    );
+    assert_eq!(
+        fixture.local_tip("g1"),
+        Some(stale),
+        "the local copy is left alone"
+    );
+}
+
+#[test]
+fn a_group_leaf_in_a_clone_without_the_group_branch_cuts_from_the_remote_head() {
+    let fixture = Fixture::new();
+    let landed = fixture.commit_on(&fixture.first, "group work on the remote");
+    fixture.set_remote("g1", &landed);
+    assert_eq!(fixture.local_tip("g1"), None);
+
+    let cut = start_group_leaf(&fixture, "g1").unwrap();
+
+    assert_eq!(cut, Cut::Fresh { sha: Some(landed) });
+    assert_eq!(fixture.local_tip("g1"), None);
+}
+
+#[test]
+fn a_group_leaf_whose_group_branch_is_only_local_is_refused_as_missing() {
+    let fixture = Fixture::new();
+    let local_only = fixture.commit_on(&fixture.first, "never pushed");
+    fixture.set_local("g1", &local_only);
+
+    let error = start_group_leaf(&fixture, "g1").unwrap_err();
+
+    assert_eq!(error.reason, FailureReason::GroupBranchMissing);
+    assert_eq!(error.reason.label(), "group branch missing");
+    assert!(error.message.contains("no group branch g1"), "{error}");
+    assert_eq!(fixture.local_tip("t1"), None, "nothing is cut");
+    assert_eq!(fixture.remote_tip("g1"), None, "nothing is pushed");
+}
+
+#[test]
+fn a_group_leaf_with_an_unreachable_remote_is_refused_without_a_local_fallback() {
+    let fixture = Fixture::new();
+    fixture.set_local("g1", &fixture.first);
+    let missing = format!("file://{}", fixture.base.join("missing.git").display());
+    git(
+        &fixture.checkout,
+        &["remote", "set-url", "origin", &missing],
+    );
+
+    let error = start_group_leaf(&fixture, "g1").unwrap_err();
+
+    assert_eq!(error.reason, FailureReason::RemoteUnreachable);
     assert_eq!(error.reason.class(), FailureClass::Environment);
     assert_eq!(fixture.local_tip("t1"), None, "nothing is cut");
 }

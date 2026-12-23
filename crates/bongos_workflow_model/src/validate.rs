@@ -23,13 +23,28 @@ pub const SHIPPED_PROGRAMS: &[&str] = &[
     "merge",
     "wait",
     "publish",
+    "land-group",
     CHECKS_PROGRAM,
     SLACK_READ_PROGRAM,
     SLACK_POST_PROGRAM,
     REBALANCE_ANALYZE,
     REBALANCE_VERIFY,
     HEAL_CHECK,
+    GROUP_UPDATE,
+    GROUP_GIVE_BACK,
+    GROUP_FINISH_GUARD,
 ];
+
+/// The built-in a branch-owning group's finish runs before its pull request opens: every step of
+/// the group is cancelled or landed in the group branch.
+pub const GROUP_FINISH_GUARD: &str = "group-finish-guard";
+
+/// The built-in that brings a branch-owning group's branch up to date with its default branch.
+pub const GROUP_UPDATE: &str = "group-update";
+
+/// The built-in that gives a group run's branch back to its group branch: a group run's merge
+/// node.
+pub const GROUP_GIVE_BACK: &str = "group-give-back";
 
 /// The `with` keys a `slack-read` node takes.
 const SLACK_READ_WITH_KEYS: &[&str] = &["channel", "count", "thread"];

@@ -167,6 +167,7 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
         task_id: "task-1".to_string(),
         task_dir: root.join("task"),
         mcp_scope: definition.mcp_scope,
+        own_subtree_edits: false,
         node_result: try_dir.join("node-result.json"),
         session: Session::New(SESSION.to_string()),
         usage_limit_patterns: Vec::new(),

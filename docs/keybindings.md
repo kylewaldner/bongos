@@ -353,7 +353,9 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::NewFromLinear` (`w shift-l shift-l`) | `ctrl-c w shift-l shift-l` / `ctrl-c w shift-l shift-l` | `ctrl-k b w shift-l shift-l`, `space w shift-l shift-l` / `cmd-k b w shift-l shift-l`, `space w shift-l shift-l` | `ctrl-k b w shift-l shift-l` / `cmd-k b w shift-l shift-l` |
 | `task::NewOneOff` (`w o`) | `ctrl-c w o` / `ctrl-c w o` | `ctrl-k b w o`, `space w o` / `cmd-k b w o`, `space w o` | `ctrl-k b w o` / `cmd-k b w o` |
 | `task::NewReview` (`w r`) | `ctrl-c w r` / `ctrl-c w r` | `ctrl-k b w r`, `space w r` / `cmd-k b w r`, `space w r` | `ctrl-k b w r` / `cmd-k b w r` |
+| `task::OpenGroupPullRequest` (`w g shift-b p`) | `ctrl-c w g shift-b p` / `ctrl-c w g shift-b p` | `ctrl-k b w g shift-b p`, `space w g shift-b p` / `cmd-k b w g shift-b p`, `space w g shift-b p` | `ctrl-k b w g shift-b p` / `cmd-k b w g shift-b p` |
 | `task::OpenInLinear` (`w shift-l o`) | `ctrl-c w shift-l o` / `ctrl-c w shift-l o` | `ctrl-k b w shift-l o`, `space w shift-l o` / `cmd-k b w shift-l o`, `space w shift-l o` | `ctrl-k b w shift-l o` / `cmd-k b w shift-l o` |
+| `task::OwnBranch` (`w g shift-b o`) | `ctrl-c w g shift-b o` / `ctrl-c w g shift-b o` | `ctrl-k b w g shift-b o`, `space w g shift-b o` / `cmd-k b w g shift-b o`, `space w g shift-b o` | `ctrl-k b w g shift-b o` / `cmd-k b w g shift-b o` |
 | `task::Plan` (`w b`) | `ctrl-c w b` / `ctrl-c w b` | `ctrl-k b w b`, `space w b` / `cmd-k b w b`, `space w b` | `ctrl-k b w b` / `cmd-k b w b` |
 | `task::Propose` (`w shift-b`) | `ctrl-c w shift-b` / `ctrl-c w shift-b` | `ctrl-k b w shift-b`, `space w shift-b` / `cmd-k b w shift-b`, `space w shift-b` | `ctrl-k b w shift-b` / `cmd-k b w shift-b` |
 | `task::RefreshFromLinear` (`w shift-l shift-r`) | `ctrl-c w shift-l shift-r` / `ctrl-c w shift-l shift-r` | `ctrl-k b w shift-l shift-r`, `space w shift-l shift-r` / `cmd-k b w shift-l shift-r`, `space w shift-l shift-r` | `ctrl-k b w shift-l shift-r` / `cmd-k b w shift-l shift-r` |
@@ -361,6 +363,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::RemoveEdge` (`w shift-e`) | `ctrl-c w shift-e` / `ctrl-c w shift-e` | `ctrl-k b w shift-e`, `space w shift-e` / `cmd-k b w shift-e`, `space w shift-e` | `ctrl-k b w shift-e` / `cmd-k b w shift-e` |
 | `task::RunCheck` (`w x r`) | `ctrl-c w x r` / `ctrl-c w x r` | `ctrl-k b w x r`, `space w x r` / `cmd-k b w x r`, `space w x r` | `ctrl-k b w x r` / `cmd-k b w x r` |
 | `task::RunChecks` (`w x x`) | `ctrl-c w x x` / `ctrl-c w x x` | `ctrl-k b w x x`, `space w x x` / `cmd-k b w x x`, `space w x x` | `ctrl-k b w x x` / `cmd-k b w x x` |
+| `task::ShipGroup` (`w g shift-b s`) | `ctrl-c w g shift-b s` / `ctrl-c w g shift-b s` | `ctrl-k b w g shift-b s`, `space w g shift-b s` / `cmd-k b w g shift-b s`, `space w g shift-b s` | `ctrl-k b w g shift-b s` / `cmd-k b w g shift-b s` |
 | `task::ShowBlockers` (`w shift-w`) | `ctrl-c w shift-w` / `ctrl-c w shift-w` | `ctrl-k b w shift-w`, `space w shift-w` / `cmd-k b w shift-w`, `space w shift-w` | `ctrl-k b w shift-w` / `cmd-k b w shift-w` |
 | `task::ShowCheckOutput` (`w x o`) | `ctrl-c w x o` / `ctrl-c w x o` | `ctrl-k b w x o`, `space w x o` / `cmd-k b w x o`, `space w x o` | `ctrl-k b w x o` / `cmd-k b w x o` |
 | `task::ShowChecks` (`w x s`) | `ctrl-c w x s` / `ctrl-c w x s` | `ctrl-k b w x s`, `space w x s` / `cmd-k b w x s`, `space w x s` | `ctrl-k b w x s` / `cmd-k b w x s` |
@@ -370,6 +373,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::Start` (`w s`) | `ctrl-c w s` / `ctrl-c w s` | `ctrl-k b w s`, `space w s` / `cmd-k b w s`, `space w s` | `ctrl-k b w s` / `cmd-k b w s` |
 | `task::Think` (`w t`) | `ctrl-c w t` / `ctrl-c w t` | `ctrl-k b w t`, `space w t` / `cmd-k b w t`, `space w t` | `ctrl-k b w t` / `cmd-k b w t` |
 | `task::UnlinkFromLinear` (`w shift-l u`) | `ctrl-c w shift-l u` / `ctrl-c w shift-l u` | `ctrl-k b w shift-l u`, `space w shift-l u` / `cmd-k b w shift-l u`, `space w shift-l u` | `ctrl-k b w shift-l u` / `cmd-k b w shift-l u` |
+| `task::UpdateGroupBranch` (`w g shift-b u`) | `ctrl-c w g shift-b u` / `ctrl-c w g shift-b u` | `ctrl-k b w g shift-b u`, `space w g shift-b u` / `cmd-k b w g shift-b u`, `space w g shift-b u` | `ctrl-k b w g shift-b u` / `cmd-k b w g shift-b u` |
 
 ## todo
 

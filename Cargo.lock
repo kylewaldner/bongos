@@ -3404,6 +3404,7 @@ version = "0.1.0"
 dependencies = [
  "bongos_chat_engine",
  "bongos_chat_model",
+ "bongos_graph_model",
  "bongos_mcp_model",
  "bongos_notes_model",
  "bongos_work_engine",
@@ -3412,6 +3413,7 @@ dependencies = [
  "bongos_workflow_model",
  "chrono",
  "fs",
+ "futures 0.3.32",
  "gpui",
  "libc",
  "log",
@@ -4688,10 +4690,12 @@ dependencies = [
  "log",
  "parking_lot",
  "paths",
+ "serde",
  "serde_json",
  "settings",
  "smol",
  "tempfile",
+ "toml 0.8.23",
  "util",
  "which 6.0.3",
 ]

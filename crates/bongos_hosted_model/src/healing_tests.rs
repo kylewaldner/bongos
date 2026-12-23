@@ -180,6 +180,8 @@ fn automatic_ends_are_told_from_the_rest() {
         "overrun",
         "lost swap",
         "Runner Lost",
+        "landing contended",
+        "landing_contended",
     ] {
         assert!(StopFacts::is_automatic(reason), "{reason}");
         assert!(is_automatic(reason), "{reason}");

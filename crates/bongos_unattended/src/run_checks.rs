@@ -253,6 +253,28 @@ pub fn judge_progress(start: Option<&str>, end: Option<&str>) -> VerifyStep {
     }
 }
 
+/// Whether one of `prs` (a run's `pr` outcomes) is not yet in the task's result, read from its
+/// state record (the JSON of the record, as the fingerprint reads it; `None` for a task with no
+/// state yet).
+pub fn gives_a_new_pr(prs: &[String], state_record: Option<&str>) -> bool {
+    let record = state_record.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let result = record.as_ref().and_then(|record| record.get("result"));
+    let held: Vec<&str> = result
+        .into_iter()
+        .flat_map(|result| {
+            let url = result.get("url").and_then(serde_json::Value::as_str);
+            let urls = result
+                .get("urls")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str);
+            url.into_iter().chain(urls)
+        })
+        .collect();
+    prs.iter().any(|pr| !held.contains(&pr.as_str()))
+}
+
 /// The tool names of a Task-tool child (the subagent tool has had both).
 use bongos_unattended_model::policy::CHILD_AGENT_TOOLS as CHILD_TOOLS;
 
@@ -520,8 +542,18 @@ impl RunEndCheck for ProgressCheck {
         }
         let start = state.start_fingerprint.clone();
         let end = self.fingerprints.parts(run, cx);
+        let prs = run.claims.prs.clone();
         cx.background_spawn(async move {
-            let end = end.await.map(|parts| parts.digest());
+            let end = end.await;
+            // A pull request the task's result does not hold yet is progress: the result is
+            // written when the run settles, after this check, and the pull request was opened on
+            // the repository host (a group's finish leaves its tree as it was).
+            if let Some(parts) = &end
+                && gives_a_new_pr(&prs, parts.state_record.as_deref())
+            {
+                return VerifyStep::Pass;
+            }
+            let end = end.map(|parts| parts.digest());
             judge_progress(start.as_deref(), end.as_deref())
         })
     }

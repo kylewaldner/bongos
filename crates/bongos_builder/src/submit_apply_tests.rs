@@ -208,6 +208,7 @@ fn step() -> SessionIdentity {
             node: "n1".into(),
             workflow: "ship".into(),
             scope: Default::default(),
+            own_subtree_edits: false,
         },
         project: None,
         task: Some("b".into()),

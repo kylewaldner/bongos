@@ -8,6 +8,13 @@ pub mod branch_sync;
 pub mod changes_engine;
 pub mod code_root;
 pub mod engine;
+pub mod group_branch;
+pub mod group_forward;
+pub mod group_landing;
+pub mod group_live;
+pub mod group_settings;
+pub mod group_store;
+pub mod group_update;
 pub mod move_commands_engine;
 pub mod oneoffs_engine;
 pub mod opening;
@@ -28,6 +35,8 @@ pub mod store;
 pub mod wait_arrival;
 pub mod worktrees_engine;
 
+#[cfg(test)]
+mod group_settings_tests;
 #[cfg(test)]
 mod headless_tests;
 #[cfg(test)]

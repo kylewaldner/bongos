@@ -8,6 +8,10 @@
 pub mod actions;
 pub mod admission;
 pub mod agent_confinement;
+pub mod builtin_group_give_back;
+pub mod builtin_group_guard;
+pub mod builtin_group_update;
+pub mod builtin_land_group;
 pub mod builtin_merge;
 pub mod builtin_nodes;
 pub mod builtin_publish;
@@ -157,6 +161,14 @@ fn init_test_job_roots() {
 #[cfg(test)]
 mod admission_tests;
 #[cfg(test)]
+mod builtin_group_give_back_tests;
+#[cfg(test)]
+mod builtin_group_guard_tests;
+#[cfg(test)]
+mod builtin_group_update_tests;
+#[cfg(test)]
+mod builtin_land_group_tests;
+#[cfg(test)]
 mod builtin_publish_tests;
 #[cfg(test)]
 mod builtin_run_tests;
@@ -216,6 +228,8 @@ mod runtime_tests;
 mod sandbox_scenario_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod ship_group_tests;
 #[cfg(test)]
 mod shipped_review_tests;
 #[cfg(test)]

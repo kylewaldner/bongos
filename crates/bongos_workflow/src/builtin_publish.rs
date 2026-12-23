@@ -10,10 +10,23 @@
 //! on the next try and adopts it, so a pull request is never opened twice. A task whose result is
 //! already a pull request of the same repository gets that one back and opens nothing.
 //!
+//! A task in a branch-owning group (a `task.group_branch.name` input) lands by the group's mode:
+//! `direct` pushes and opens nothing (output `pr` empty, `target` `direct`); `pull-request` opens
+//! the pull request against the group branch (`target` `group`). Outside a group the output is
+//! `pr` alone.
+//!
+//! A run on the branch-owning group itself is published only by a node marked as its finish
+//! (`with.group_finish = true`, which `ship group` sets after its `group-finish-guard`); any other
+//! `publish` on such a group fails. The finish pushes nothing: the group branch lives on the
+//! remote. It adopts the open pull request from the group branch into the default branch
+//! (`task.group_branch.default_branch`, else the repository's), else opens one, and outputs `pr`
+//! alone; with `outcome = "pr"` the group's result becomes that pull request.
+//!
 //! `with` keys, all optional text and all expanded (`{{inputs.x}}`, `{{nodes.n.f}}`) first:
 //! `repo` (`owner/name`, default read from a GitHub `origin`), `base` (default the task's base),
 //! `text` (the delivered pull request text: its first line is the title and the rest the body;
-//! the task's goal is the title when there is none) and `draft` (`true` opens a draft).
+//! the task's goal is the title when there is none) and `draft` (`true` opens a draft). Not
+//! expanded: `group_finish` (boolean, see above).
 //!
 //! The push is the engine's own under GitHub authority (the repository's token goes to git's
 //! credential helper alone, [`branch_sync::push`]); without a declared token it is a plain
@@ -22,6 +35,7 @@
 //! `other`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use bongos_forge::{CallOptions, Forge, ForgeError, PrInfo, PrRequest, PrState, RepoRef, Token};
 use bongos_work::branch_sync::{self, Pushed, SyncTarget};
@@ -52,8 +66,101 @@ struct Publish {
     goal: String,
     text: String,
     draft: bool,
+    /// Set when the pull request is opened against a group branch: the output says so, and the
+    /// definition skips the rebase onto a parent pull request.
+    grouped: bool,
+    /// Whether the branch is pushed first. The finish of a branch-owning group pushes nothing: its
+    /// branch is the group branch, which only lives on the remote (landings, updates and
+    /// give-backs put every commit there).
+    push: bool,
+    /// Set for a group's finish: an open pull request from the group branch is adopted only when
+    /// it is into the default branch.
+    finish: bool,
     target: SyncTarget,
     options: CallOptions,
+}
+
+/// How a task in a branch-owning group lands, read from the `task.group_branch.*` inputs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum GroupLanding {
+    /// The task lands by a merge into the group branch ([`crate::builtin_land_group`]); publish
+    /// pushes nothing and opens nothing.
+    Direct,
+    /// The task's pull request is opened against the group branch, named here.
+    PullRequest(String),
+}
+
+/// The landing of the task in a group: `None` for a task outside one (no `task.group_branch.name`
+/// input with a value). The landing input is the group's own, else its project's `[task_groups]`
+/// default; with neither, `user_pull_request` (the user's `task_groups.landing` setting) decides.
+pub(crate) fn group_landing(binding: &RunBinding, user_pull_request: bool) -> Option<GroupLanding> {
+    let input = |source: &str| {
+        binding
+            .inputs
+            .iter()
+            .find(|input| input.source == source)
+            .and_then(|input| input.value.as_ref())
+            .map(|value| value.to_text().trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
+    let name = input("task.group_branch.name")?;
+    let pull_request = match input("task.group_branch.landing").as_deref() {
+        Some(landing) => landing == "pull-request",
+        None => user_pull_request,
+    };
+    Some(if pull_request {
+        GroupLanding::PullRequest(name)
+    } else {
+        GroupLanding::Direct
+    })
+}
+
+/// The `with` key that marks a `publish` node as a group's finish (`ship group`), which runs the
+/// `group-finish-guard` before it. Only such a node publishes a branch-owning group.
+pub const GROUP_FINISH_KEY: &str = "group_finish";
+
+/// Whether the node's `with` marks it as a group's finish (`group_finish = true`).
+pub(crate) fn is_group_finish(with: &toml::Table) -> bool {
+    with.get(GROUP_FINISH_KEY)
+        .and_then(toml::Value::as_bool)
+        .unwrap_or(false)
+}
+
+/// The group branch the run's own task declares: set when the run is on a branch-owning group.
+/// A leaf of a group declares none of its own (its `task.group_branch.*` inputs are its group's).
+pub(crate) fn own_group_branch(binding: &RunBinding) -> Option<String> {
+    task_file(binding)?
+        .group_branch
+        .as_deref()
+        .map(|group| group.name.trim().to_string())
+        .filter(|name| !name.is_empty())
+}
+
+/// The group branch a group's finish publishes from into the default branch: set only when the
+/// node is marked a group's finish ([`is_group_finish`]) and the run is on a branch-owning group.
+pub(crate) fn finished_group_branch(binding: &RunBinding, with: &toml::Table) -> Option<String> {
+    is_group_finish(with)
+        .then(|| own_group_branch(binding))
+        .flatten()
+}
+
+/// Why `publish` refuses to start: a branch-owning group published by a node that is not its
+/// finish (which would open an unguarded pull request into the default branch), or a node marked
+/// a finish on a task that owns no group branch.
+fn finish_refusal(binding: &RunBinding, with: &toml::Table, key: &NodeKey) -> Option<Failure> {
+    match (own_group_branch(binding).is_some(), is_group_finish(with)) {
+        (true, false) => Some(failure(
+            FailureReason::UnfinishedWork,
+            key,
+            "a branch-owning group is published only by its finish (`ship group`), \
+             which checks that every step landed first",
+        )),
+        (false, true) => Some(invalid(
+            key,
+            "`with.group_finish` is set but the task owns no group branch",
+        )),
+        _ => None,
+    }
 }
 
 /// The `publish` built-in.
@@ -65,6 +172,9 @@ pub struct PublishNode {
     vars: EnvLookup,
     /// The declared repositories with a token, the process's own unless a test says otherwise.
     declared: Option<Vec<RepoAccess>>,
+    /// Whether the user's `task_groups.landing` setting is `pull-request`: the landing of a group
+    /// that, with its project, names none.
+    user_pull_request: Arc<AtomicBool>,
 }
 
 impl PublishNode {
@@ -75,6 +185,34 @@ impl PublishNode {
             git: Git::new("git"),
             vars: Arc::new(|name| std::env::var(name).ok()),
             declared: None,
+            user_pull_request: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    /// The landing of a group that names none, instead of the user's setting.
+    pub fn with_default_pull_request(self, pull_request: bool) -> Self {
+        self.user_pull_request.store(pull_request, Ordering::SeqCst);
+        self
+    }
+
+    /// Keeps the default landing at the user's `task_groups.landing` setting.
+    pub fn follow_landing(&self, cx: &mut gpui::App) {
+        use ::settings::Settings as _;
+        fn read(cx: &gpui::App) -> Option<bool> {
+            bongos_work::group_settings::TaskGroupsSettings::try_get(cx)
+                .map(|settings| settings.landing == bongos_work_model::LandingMode::PullRequest)
+        }
+        let landing = self.user_pull_request.clone();
+        if let Some(value) = read(cx) {
+            landing.store(value, Ordering::SeqCst);
+        }
+        if cx.has_global::<::settings::SettingsStore>() {
+            cx.observe_global::<::settings::SettingsStore>(move |cx| {
+                if let Some(value) = read(cx) {
+                    landing.store(value, Ordering::SeqCst);
+                }
+            })
+            .detach();
         }
     }
 
@@ -145,9 +283,10 @@ impl PublishNode {
                 )
             })
             .and_then(|result| task_text(result.url.as_deref()));
+        let finished = finished_group_branch(binding, node_with(start)?);
         let (Some(worktree), Some(branch)) = (
             binding.checkout.worktree.clone(),
-            binding.checkout.branch.clone(),
+            finished.clone().or_else(|| binding.checkout.branch.clone()),
         ) else {
             return Err(failure(
                 FailureReason::WorktreeUnavailable,
@@ -185,6 +324,15 @@ impl PublishNode {
                 .or_else(|| value.as_str().map(|text| text == "true"))
                 .ok_or_else(|| invalid(key, "`with.draft` must be true or false"))?,
         };
+        // A group's finish opens its pull request into the default branch; a leaf that lands by
+        // pull request opens its own against the group branch.
+        let group_base = match &finished {
+            Some(_) => input("task.group_branch.default_branch"),
+            None => match group_landing(binding, self.user_pull_request.load(Ordering::SeqCst)) {
+                Some(GroupLanding::PullRequest(name)) => Some(name),
+                _ => None,
+            },
+        };
         let (target, options) = match &access {
             // Under GitHub authority: the repository's token reaches git's credential helper and
             // the forge call, nothing else.
@@ -219,7 +367,11 @@ impl PublishNode {
         Ok(Publish {
             branch,
             repo,
+            grouped: finished.is_none() && group_base.is_some(),
+            push: finished.is_none(),
+            finish: finished.is_some(),
             base: option("base")?
+                .or(group_base)
                 .or_else(|| input("task.base"))
                 .or_else(|| task_text(task.as_ref().and_then(|task| task.base.as_deref()))),
             result_pr,
@@ -278,42 +430,53 @@ fn forge_failure(key: &NodeKey, step: &str, error: &ForgeError) -> Failure {
 
 fn run(forge: &dyn Forge, plan: &Publish, key: &NodeKey) -> Result<serde_json::Value, Failure> {
     // The branch first, so a later try finds it on the remote.
-    match futures::executor::block_on(branch_sync::push(&plan.target, &plan.branch)) {
-        Ok(Pushed::Pushed) => {}
-        Ok(Pushed::NoBranch) => {
-            return Err(failure(
-                FailureReason::WorktreeUnavailable,
-                key,
-                format!("there is no branch {} to push", plan.branch),
-            ));
+    if plan.push {
+        match futures::executor::block_on(branch_sync::push(&plan.target, &plan.branch)) {
+            Ok(Pushed::Pushed) => {}
+            Ok(Pushed::NoBranch) => {
+                return Err(failure(
+                    FailureReason::WorktreeUnavailable,
+                    key,
+                    format!("there is no branch {} to push", plan.branch),
+                ));
+            }
+            Err(error) => return Err(failure(error.reason, key, error.message)),
         }
-        Err(error) => return Err(failure(error.reason, key, error.message)),
     }
     if let Some(url) = plan
         .result_pr
         .as_deref()
         .filter(|url| is_pr_of(url, &plan.repo))
     {
-        return Ok(json!({ "pr": url }));
+        return Ok(pr_output(plan, url));
     }
     // Then the branch's own pull request, before any is opened.
     let found = forge
         .pr_find(&plan.options, &plan.repo, &plan.branch)
         .map_err(|error| forge_failure(key, "looking for the branch's pull request", &error))?;
-    let adopted = found.filter(|info: &PrInfo| info.state == PrState::Open);
+    let resolve_base = || match &plan.base {
+        Some(base) => base.clone(),
+        None => forge
+            .repo_view(&plan.options, &plan.repo)
+            .ok()
+            .map(|info| info.default_branch.trim().to_string())
+            .filter(|branch| !branch.is_empty())
+            .unwrap_or_else(|| "main".to_string()),
+    };
+    // A group's finish adopts only a pull request into the default branch: one from the group
+    // branch into anywhere else is not the group's.
+    let finish_base = plan.finish.then(&resolve_base);
+    let adopted = found.filter(|info: &PrInfo| {
+        info.state == PrState::Open
+            && finish_base
+                .as_deref()
+                .is_none_or(|base| info.base_branch == base)
+    });
     let info = match adopted {
         Some(info) => info,
         None => {
             let (title, body) = title_and_body(&plan.text, &plan.goal, &plan.branch);
-            let base = match &plan.base {
-                Some(base) => base.clone(),
-                None => forge
-                    .repo_view(&plan.options, &plan.repo)
-                    .ok()
-                    .map(|info| info.default_branch.trim().to_string())
-                    .filter(|branch| !branch.is_empty())
-                    .unwrap_or_else(|| "main".to_string()),
-            };
+            let base = finish_base.unwrap_or_else(&resolve_base);
             forge
                 .pr_open(
                     &plan.options,
@@ -329,11 +492,38 @@ fn run(forge: &dyn Forge, plan: &Publish, key: &NodeKey) -> Result<serde_json::V
                 .map_err(|error| forge_failure(key, "opening the pull request", &error))?
         }
     };
-    Ok(json!({ "pr": info.url }))
+    Ok(pr_output(plan, &info.url))
+}
+
+/// The node's output for the pull request `url`: with `target = "group"` when it is against a
+/// group branch.
+fn pr_output(plan: &Publish, url: &str) -> serde_json::Value {
+    if plan.grouped {
+        json!({ "pr": url, "target": "group" })
+    } else {
+        json!({ "pr": url })
+    }
 }
 
 impl BuiltinNode for PublishNode {
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
+        // A task that lands directly on its group branch has no pull request: nothing is pushed
+        // or opened, and the definition routes on `target` to its landing node.
+        // A group's own finish always opens its pull request into the default branch.
+        let user_pull_request = self.user_pull_request.load(Ordering::SeqCst);
+        let bound = binding(&start)?;
+        let with = node_with(&start)?;
+        if let Some(refusal) = finish_refusal(bound, with, start.key) {
+            return Err(refusal);
+        }
+        if finished_group_branch(bound, with).is_none()
+            && group_landing(bound, user_pull_request) == Some(GroupLanding::Direct)
+        {
+            let id = (start.run.to_string(), start.key.clone(), start.try_number);
+            return self
+                .tries
+                .spawn(id, |_, _| Ok(json!({ "pr": "", "target": "direct" })));
+        }
         let plan = self.plan(&start)?;
         let forge = self.forge.clone();
         let key = start.key.clone();

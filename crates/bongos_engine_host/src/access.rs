@@ -8,6 +8,9 @@ use std::sync::Arc;
 use anyhow::{Result, anyhow};
 use bongos_checks::host::{CHECKS_NAMESPACE, ChecksForwarderRegistry};
 use bongos_project_repo::{ProjectRepo, StateSink};
+use bongos_work::group_forward::{GROUPS_NAMESPACE, GroupForwarders};
+use futures::channel::{mpsc, oneshot};
+use futures::{FutureExt as _, StreamExt as _};
 use gpui::{App, AppContext as _, Task};
 
 use crate::client::HostClient;
@@ -114,6 +117,47 @@ impl EngineAccess {
     }
 }
 
+impl EngineAccess {
+    /// Points the group run record commands of `project_id` at the writer: a client registers a
+    /// forwarder that sends them as `groups` extension commands, the writer clears it so they run
+    /// here. Answers go back in the order they were asked.
+    fn hook_up_groups(&self, project_id: &str, cx: &mut App) {
+        match self {
+            Self::Local(_) => GroupForwarders::clear(project_id, cx),
+            Self::Remote(client) => {
+                let client = client.clone();
+                let (requests, mut asked) = mpsc::unbounded::<(
+                    serde_json::Value,
+                    oneshot::Sender<Result<serde_json::Value>>,
+                )>();
+                cx.spawn(async move |_| {
+                    while let Some((payload, reply)) = asked.next().await {
+                        reply
+                            .send(client.extension(GROUPS_NAMESPACE, payload).await)
+                            .ok();
+                    }
+                })
+                .detach();
+                GroupForwarders::set(
+                    project_id,
+                    Arc::new(move |payload| {
+                        let (reply, answer) = oneshot::channel();
+                        let sent = requests.unbounded_send((payload, reply));
+                        async move {
+                            sent.map_err(|_| anyhow!("the connection to the engine host is gone"))?;
+                            answer
+                                .await
+                                .map_err(|_| anyhow!("the engine host did not answer"))?
+                        }
+                        .boxed()
+                    }),
+                    cx,
+                );
+            }
+        }
+    }
+}
+
 /// The [`EngineAccess`] of every project open in this process, by project id.
 #[derive(Default)]
 pub struct EngineAccesses(std::collections::BTreeMap<String, EngineAccess>);
@@ -122,9 +166,9 @@ impl gpui::Global for EngineAccesses {}
 
 impl EngineAccesses {
     pub fn set(project_id: impl Into<String>, access: EngineAccess, cx: &mut App) {
-        cx.default_global::<Self>()
-            .0
-            .insert(project_id.into(), access);
+        let project_id = project_id.into();
+        access.hook_up_groups(&project_id, cx);
+        cx.default_global::<Self>().0.insert(project_id, access);
     }
 
     pub fn get(project_id: &str, cx: &App) -> Option<EngineAccess> {

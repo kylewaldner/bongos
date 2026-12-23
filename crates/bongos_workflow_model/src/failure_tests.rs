@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 54] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 56] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -78,6 +78,8 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 54] = [
     (RepositoryUnavailable, "repository unavailable", Environment),
     (PushRejected, "push rejected", Task),
     (ProtectedPath, "protected path touched", Task),
+    (GroupBranchMissing, "group branch missing", Task),
+    (LandingContended, "landing contended", Task),
 ];
 
 /// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.
@@ -137,7 +139,9 @@ fn every_variant_is_named(reason: FailureReason) {
         | MissingSecret
         | RepositoryUnavailable
         | PushRejected
-        | ProtectedPath => {}
+        | ProtectedPath
+        | GroupBranchMissing
+        | LandingContended => {}
     }
 }
 
@@ -192,7 +196,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 54);
+    assert_eq!(FailureReason::ALL.len(), 56);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -229,6 +233,8 @@ fn serde_names_are_stable_and_distinct() {
         (RepositoryUnavailable, "repository_unavailable"),
         (PushRejected, "push_rejected"),
         (ProtectedPath, "protected_path"),
+        (GroupBranchMissing, "group_branch_missing"),
+        (LandingContended, "landing_contended"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
     }
@@ -336,4 +342,15 @@ fn the_hosted_reasons_are_listed_once_with_a_label_and_the_right_class() {
     }
     let distinct: HashSet<FailureReason> = FailureReason::ALL.into_iter().collect();
     assert_eq!(distinct.len(), FailureReason::ALL.len());
+}
+
+#[test]
+fn a_contended_landing_is_a_task_failure_with_its_own_words() {
+    assert_eq!(LandingContended.label(), "landing contended");
+    assert_eq!(LandingContended.class(), Task);
+    assert_eq!(LandingContended.class_for_cap(true), Task);
+    assert_eq!(
+        Failure::new(LandingContended, None, "lost 2 races").class,
+        Task
+    );
 }

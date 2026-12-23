@@ -10,10 +10,11 @@ use std::path::Path;
 use anyhow::Result;
 use bongos_project_repo_model::authority::parse_handoff_trailer;
 use bongos_project_repo_model::checks::{
-    CheckOutcome, DECLARATIONS_VALID_CHECK, FileFacts, HOSTED_PROTECTED_CHECK, LiveFacts,
-    NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK, REFERENCES_CHECK, RELEASE_PIN_CHECK,
-    SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, STARTED_UNCHANGED_CHECK, SizeLimits,
-    StagedTodoMove, Stamp, StartedInput, approval_policy_problems, compile_secret_patterns,
+    CheckOutcome, DECLARATIONS_VALID_CHECK, FileFacts, GROUP_BRANCHES_CHECK, GroupsInput,
+    HOSTED_PROTECTED_CHECK, LiveFacts, NO_CYCLE_CHECK, NO_STATE_CHECK, PROTECTED_CHANGES_CHECK,
+    REFERENCES_CHECK, RELEASE_PIN_CHECK, SCHEMA_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK,
+    STARTED_UNCHANGED_CHECK, SizeLimits, StagedTodoMove, Stamp, StartedInput,
+    approval_policy_problems, compile_secret_patterns, group_branches,
     landing_declaration_problems, no_cycle, no_state, references_in, schema_problems, secrets,
     size_and_kind, started_unchanged,
 };
@@ -457,6 +458,14 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
             }),
             _ => CheckOutcome::no_verdict(UNPARSED),
         },
+        GROUP_BRANCHES_CHECK => match (&facts.master.definitions, parsed) {
+            (Ok(master), Ok(new)) => group_branches(&GroupsInput {
+                master,
+                new,
+                live: input.live,
+            }),
+            _ => CheckOutcome::no_verdict(UNPARSED),
+        },
         SIZE_AND_KIND_CHECK => size_and_kind(
             facts.changed.iter().filter_map(|file| {
                 let bytes = file.bytes.as_deref()?;
@@ -527,7 +536,7 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
 /// The stamp of a built-in's result: the tree, and for check 6 also the started tasks it saw,
 /// so a task started since reruns it: a result judged against an older started set is stale.
 pub(crate) fn builtin_stamp(name: &str, input: &BuiltinInput) -> Stamp {
-    if name != STARTED_UNCHANGED_CHECK {
+    if name != STARTED_UNCHANGED_CHECK && name != GROUP_BRANCHES_CHECK {
         return Stamp::tree(input.facts.new.id.clone());
     }
     let ids = input.facts.task_ids();

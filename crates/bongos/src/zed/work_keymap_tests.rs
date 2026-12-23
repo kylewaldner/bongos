@@ -56,6 +56,10 @@ const WORK_KEYS: &[(&str, &str)] = &[
     ("ctrl-c w g H", "project::HandOverAuthority"),
     ("ctrl-c w g f", "project::RefreshFromRemote"),
     ("ctrl-c w g u", "project::BreakLock"),
+    ("ctrl-c w g B o", "task::OwnBranch"),
+    ("ctrl-c w g B u", "task::UpdateGroupBranch"),
+    ("ctrl-c w g B s", "task::ShipGroup"),
+    ("ctrl-c w g B p", "task::OpenGroupPullRequest"),
     ("ctrl-c w h", "artifact::Hide"),
     ("ctrl-c w u", "artifact::Share"),
     ("ctrl-c w H", "artifact::HideAll"),
@@ -187,6 +191,7 @@ async fn emacs_binds_every_work_key(cx: &mut TestAppContext) {
             "ctrl-c w d",
             "ctrl-c w p",
             "ctrl-c w g",
+            "ctrl-c w g B",
             "ctrl-c w x",
         ] {
             assert!(
@@ -201,6 +206,32 @@ async fn emacs_binds_every_work_key(cx: &mut TestAppContext) {
             resolve(&keymap, "ctrl-c w n", &editor).0.first(),
             Some(&"task::New"),
             "{emacs}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn vim_with_the_emacs_profile_binds_the_group_branch_keys(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for macos in [false, true] {
+        let bindings = cx.update(|cx| {
+            super::profile_key_bindings(
+                settings::BaseKeymap::Emacs,
+                true,
+                macos,
+                settings::MetaModifier::Alt,
+                cx,
+            )
+        });
+        let keymap = Keymap::new(bindings);
+        for (input, action) in WORK_KEYS.iter().filter(|(input, _)| input.contains(" B ")) {
+            let (names, pending) = resolve(&keymap, input, &["Workspace", "Pane"]);
+            assert_eq!(names.first(), Some(action), "macos={macos}: {input}");
+            assert!(!pending, "macos={macos}: {input}");
+        }
+        assert!(
+            resolve(&keymap, "ctrl-c w g B", &["Workspace", "Pane"]).1,
+            "macos={macos}"
         );
     }
 }

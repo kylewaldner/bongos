@@ -76,6 +76,7 @@ use bongos_project_repo_model::authority::{
 use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, Utc};
 use gpui::BackgroundExecutor;
+use util::rel_path::{RelPath, RelPathBuf};
 
 use crate::connection::hold_new_work;
 use crate::flip::record_handoff_ref;
@@ -130,6 +131,9 @@ pub const TRIGGERS_EXPORTER: &str = "triggers.toml";
 pub const LANES_EXPORTER: &str = "lanes.toml";
 /// The namespace of the ledger exporter: `ledger/<file>`, one ledger entry each.
 pub const LEDGER_EXPORTER: &str = "ledger";
+/// The namespace of the group run records' exporter: `groups/<group id>.toml`, one group record
+/// each, its body as the remote keeps it.
+pub const GROUPS_EXPORTER: &str = "groups";
 
 /// The exporters of state that no record kind of the shared state holds, and why each stays on
 /// this machine.
@@ -196,6 +200,7 @@ impl LocalStateSource for ExporterState {
                 TRIGGERS_EXPORTER,
                 LANES_EXPORTER,
                 LEDGER_EXPORTER,
+                GROUPS_EXPORTER,
             ]
             .contains(&namespace.as_str())
             {
@@ -214,6 +219,7 @@ impl LocalStateSource for ExporterState {
                     QUEUES_EXPORTER => queue_record(path, &text).map(|record| vec![record]),
                     TRIGGERS_EXPORTER => trigger_records(path, &text),
                     LANES_EXPORTER => lane_records(path, &text, &self.engine),
+                    GROUPS_EXPORTER => group_record(path, &text).map(|record| vec![record]),
                     _ => ledger_entry(path, &text).map(|entry| {
                         local.ledger.push(entry);
                         Vec::new()
@@ -279,6 +285,27 @@ pub(crate) fn queue_record(path: &str, text: &str) -> Result<(RecordKey, String)
         checked(RecordKey::Queue(name.to_string()))?,
         body_of(&table)?,
     ))
+}
+
+/// The group run record of the groups file `path` (`groups/<group id>.toml`), its body as is:
+/// a group's phases go with it to the remote, so a design that ran is not run again there.
+pub(crate) fn group_record(path: &str, text: &str) -> Result<(RecordKey, String)> {
+    let group = path
+        .strip_prefix(&format!("{GROUPS_EXPORTER}/"))
+        .and_then(|rest| rest.strip_suffix(".toml"))
+        .filter(|group| !group.is_empty() && !group.contains('/'))
+        .ok_or_else(|| anyhow!("{path} is not a file of the groups state"))?;
+    text.parse::<toml::Table>()
+        .context("reading a group run record")?;
+    Ok((
+        checked(RecordKey::Group(group.to_string()))?,
+        text.to_string(),
+    ))
+}
+
+/// The groups file of the group run record of `group`, for an import.
+pub(crate) fn group_file(group: &str) -> Result<RelPathBuf> {
+    Ok(RelPath::unix(&format!("{GROUPS_EXPORTER}/{group}.toml"))?.to_rel_path_buf())
 }
 
 /// The trigger records of the triggers file: one per entry of its `trigger` table, without the

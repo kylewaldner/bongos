@@ -60,7 +60,7 @@ use crate::landing::{ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns, se
 use crate::lifecycle::{
     ClearOutcome, ClearedRun, GateField, GitWorktrees, HaltWorktrees, Lifecycle, Refusal,
     RefusalKind, RunId, RunStatus, RunTree, StartChecks, StartContext, StartRequest, StartSubject,
-    WorkflowEvent, find_cleared,
+    WorkflowEvent, find_cleared, group_run_of,
 };
 use crate::mcp::{self, McpCache};
 use crate::outcomes::{self, Delivered, Reported, RunOutcome};
@@ -2761,6 +2761,10 @@ pub struct LiveRun {
     pub state: RunState,
     /// The definition the attempt runs: its copy in the attempt, at its current revision.
     pub definition: Definition,
+    /// The keys whose graph edits are landing now
+    /// ([`crate::runtime::Runtime::landing_graph_edits`]): each is
+    /// still in `state.running` until its landing ends.
+    pub landing: Vec<NodeKey>,
 }
 
 /// What [`WorkflowEngine::live_run`] reads, shared with the engine: a landing engine's thread may
@@ -2780,11 +2784,13 @@ impl LiveRunIndex {
         let attempt = record.attempts.last()?.clone();
         let state = lifecycle.state(run)?;
         let definition = lifecycle.runtime().definition(run)?.clone();
+        let landing = lifecycle.runtime().landing_graph_edits(run);
         Some(LiveRun {
             record,
             attempt,
             state,
             definition,
+            landing,
         })
     }
 
@@ -3037,7 +3043,8 @@ struct SettleContext {
     run: RunId,
     workflow: String,
     task_id: String,
-    todo: TodoRef,
+    /// `None` for a group run, which completes no todo.
+    todo: Option<TodoRef>,
     task: Option<Task>,
     definition: Definition,
     state: RunState,
@@ -3057,14 +3064,24 @@ pub(crate) const COMPLETION_HOOKS_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(10 * 60);
 
 impl WorkflowEngine {
+    /// Whether `run` has what settling it needs, as a test of which records qualify.
+    #[cfg(test)]
+    pub(crate) fn can_settle(&self, run: &str, cx: &App) -> bool {
+        self.settle_context(run, cx).is_some()
+    }
+
     fn settle_context(&self, run: &str, cx: &App) -> Option<SettleContext> {
         let (workflow, task_id, todo, definition, state, checkout, worktree, attempt_dir) = {
             let lifecycle = self.lifecycle();
             let record = lifecycle.record(run)?;
+            // Only a group run may have no todo; any other run without one is not settled.
+            if record.todo.is_none() && group_run_of(record).is_none() {
+                return None;
+            }
             (
                 record.workflow.clone(),
                 record.task_id.clone(),
-                record.todo.clone()?,
+                record.todo.clone(),
                 lifecycle.runtime().definition(run)?.clone(),
                 lifecycle.state(run)?,
                 lifecycle.task_checkout(run)?.clone(),
@@ -3446,7 +3463,7 @@ impl WorkflowEngine {
             let finale = Finale::read(
                 &context.definition,
                 context.task.as_ref(),
-                &context.todo,
+                context.todo.as_ref(),
                 context.merge_is_ship,
             );
             let mut merged = context
@@ -3522,9 +3539,15 @@ impl WorkflowEngine {
                     }
                 }
                 Next::CompleteTodo => {
+                    // A group run has no todo to complete: it ends succeeded, and neither @todo
+                    // nor @refused opens.
+                    let Some(todo) = context.todo.clone() else {
+                        return Some(Settlement::Succeed);
+                    };
                     let verify = cx.update(|cx| self.verifies_ends(cx));
                     let advancing = context.state.advancing.clone();
-                    let (task_id, todo) = (context.task_id.clone(), context.todo.clone());
+                    let task_id = context.task_id.clone();
+                    let todo_id = task_link::todo_id(context.task.as_ref(), &todo);
                     let command: WriteCommand = match advancing.clone() {
                         // The advance may have happened before a crash or a wait: exactly the
                         // todo `Advancing` named, and only while it is still open.
@@ -3542,7 +3565,6 @@ impl WorkflowEngine {
                         }),
                     };
                     if verify && advancing.is_none() {
-                        let todo_id = task_link::todo_id(context.task.as_ref(), &context.todo);
                         if !cx.update(|_| self.mark_end(run, Event::Advancing { todo_id })) {
                             return None;
                         }
@@ -3727,7 +3749,7 @@ fn merge_request(context: &SettleContext) -> Option<MergeRequest> {
         run_branch: context.worktree.branch.clone(),
         run_id: context.run.clone(),
         workflow: context.workflow.clone(),
-        todo: context.todo.name.clone(),
+        todo: context.todo.as_ref()?.name.clone(),
         style: MergeStyle::default(),
         job: false,
     })

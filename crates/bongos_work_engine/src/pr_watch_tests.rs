@@ -44,6 +44,8 @@ fn info(number: u64, state: PrState) -> PrInfo {
         url: format!("https://github.com/acme/widgets/pull/{number}"),
         state,
         head_branch: "a".to_string(),
+        base_branch: String::new(),
+        merge_commit: None,
     }
 }
 
@@ -88,6 +90,7 @@ fn a_merged_pull_request_becomes_merged_and_frees_the_waiting_task() {
             task: id_of(&tree, "a"),
             url: PR_ONE.to_string(),
             state: ResultState::Merged,
+            merge_commit: None,
         }]
     );
     assert_eq!(state_of(&tree, "a"), Some(ResultState::Merged));
@@ -109,6 +112,7 @@ fn verdicts_laid_over_a_tree_free_the_waiting_task() {
         task: id_of(&tree, "a"),
         url: PR_ONE.to_string(),
         state: ResultState::Merged,
+        merge_commit: None,
     };
     let other = Verdict {
         url: PR_TWO.to_string(),
@@ -242,6 +246,7 @@ fn a_result_changed_since_the_poll_is_not_overwritten() {
         task: id_of(&tree, "a"),
         url: PR_ONE.to_string(),
         state: ResultState::Merged,
+        merge_commit: None,
     };
     // Another pull request now.
     let other = waiting_tree(PR_TWO, ResultState::Open);
@@ -399,4 +404,182 @@ fn pull_request_addresses_are_read_strictly() {
     ] {
         assert!(parse_pr_url(bad).is_none(), "{bad}");
     }
+}
+
+const MERGE_COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+
+/// A tree whose group `g` owns the branch `topic/x` and holds the pull request leaf `a`; a leaf
+/// `loose` with a pull request of its own sits outside any group.
+fn group_tree() -> WorkTree {
+    let mut a = pr_ship("a");
+    file_mut(&mut a).result = Some(result(PR_ONE, ResultState::Open));
+    let mut loose = pr_ship("loose");
+    file_mut(&mut loose).result = Some(result(PR_TWO, ResultState::Open));
+    let mut g = bongos_work_model::fixtures::group("g", vec![a]);
+    file_mut(&mut g).group_branch = Some(Box::new(bongos_work_model::GroupBranch {
+        name: "topic/x".to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Extra::new(),
+    }));
+    tree(vec![g, loose])
+}
+
+fn written(tree: &WorkTree, slug: &str, verdict: Verdict) -> TaskResult {
+    let mut tree = tree.clone();
+    let change = record(verdict)(&tree, &ctx()).expect("the write is accepted");
+    update(&mut tree, &change);
+    find(&tree, slug)
+        .file
+        .as_ref()
+        .and_then(|file| file.result.clone())
+        .expect("a result")
+}
+
+fn verdict(
+    tree: &WorkTree,
+    slug: &str,
+    url: &str,
+    state: ResultState,
+    commit: Option<&str>,
+) -> Verdict {
+    Verdict {
+        task: id_of(tree, slug),
+        url: url.to_string(),
+        state,
+        merge_commit: commit.map(str::to_string),
+    }
+}
+
+#[test]
+fn a_merged_leaf_of_a_branch_group_records_where_it_landed() {
+    let tree = group_tree();
+    let result = written(
+        &tree,
+        "a",
+        verdict(&tree, "a", PR_ONE, ResultState::Merged, Some(MERGE_COMMIT)),
+    );
+    assert_eq!(result.state, Some(ResultState::Merged));
+    assert_eq!(
+        result.landed(),
+        Some(bongos_work_model::Landed {
+            into: "topic/x".to_string(),
+            commit: MERGE_COMMIT.to_string(),
+            at: ctx().at,
+        })
+    );
+}
+
+#[test]
+fn a_merge_without_a_commit_writes_no_landed() {
+    let tree = group_tree();
+    let result = written(
+        &tree,
+        "a",
+        verdict(&tree, "a", PR_ONE, ResultState::Merged, None),
+    );
+    assert_eq!(result.state, Some(ResultState::Merged));
+    assert_eq!(result.landed(), None);
+}
+
+#[test]
+fn a_leaf_outside_a_group_and_a_closed_pull_request_write_no_landed() {
+    let tree = group_tree();
+    let loose = written(
+        &tree,
+        "loose",
+        verdict(
+            &tree,
+            "loose",
+            PR_TWO,
+            ResultState::Merged,
+            Some(MERGE_COMMIT),
+        ),
+    );
+    assert_eq!(loose.state, Some(ResultState::Merged));
+    assert_eq!(loose.landed(), None);
+    let closed = written(
+        &tree,
+        "a",
+        verdict(&tree, "a", PR_ONE, ResultState::Closed, Some(MERGE_COMMIT)),
+    );
+    assert_eq!(closed.state, Some(ResultState::Closed));
+    assert_eq!(closed.landed(), None);
+}
+
+#[test]
+fn the_poll_carries_the_merge_commit_of_a_merged_pull_request() {
+    let tree = waiting_tree(PR_ONE, ResultState::Open);
+    let forge = FakeForge::new();
+    forge.push_pr_view(Ok(PrInfo {
+        merge_commit: Some(MERGE_COMMIT.to_string()),
+        ..info(1, PrState::Merged)
+    }));
+    let verdicts = poll(&watched(&tree), forge.as_ref(), &CallOptions::default());
+    assert_eq!(verdicts.len(), 1);
+    assert_eq!(verdicts[0].merge_commit.as_deref(), Some(MERGE_COMMIT));
+
+    // A closed pull request names no commit, even when the provider carries one.
+    let forge = FakeForge::new();
+    forge.push_pr_view(Ok(PrInfo {
+        merge_commit: Some(MERGE_COMMIT.to_string()),
+        ..info(1, PrState::Closed)
+    }));
+    let verdicts = poll(&watched(&tree), forge.as_ref(), &CallOptions::default());
+    assert_eq!(verdicts[0].merge_commit, None);
+}
+
+/// A tree whose branch group `g` (holding the landed leaf `a`) has its finish's pull request
+/// `PR_ONE` open as its result, and task `b` waits for `g` to merge.
+fn finished_group_tree() -> WorkTree {
+    let mut a = pr_ship("a");
+    file_mut(&mut a).status = bongos_work_model::Status::Done;
+    let mut g = bongos_work_model::fixtures::group("g", vec![a]);
+    file_mut(&mut g).group_branch = Some(Box::new(bongos_work_model::GroupBranch {
+        name: "topic/x".to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Extra::new(),
+    }));
+    file_mut(&mut g).result = Some(result(PR_ONE, ResultState::Open));
+    tree(vec![g, after(pr_ship("b"), "g", UnblockPoint::Merged)])
+}
+
+#[test]
+fn the_merge_of_a_groups_pull_request_makes_the_group_done_and_its_edge_reached() {
+    use bongos_work_model::derive::{State, state};
+    let mut tree = finished_group_tree();
+    assert!(
+        watched(&tree).iter().any(|pr| pr.url == PR_ONE),
+        "the group's pull request is watched"
+    );
+    assert_eq!(state(find(&tree, "g"), &tree), State::InProgress);
+    assert!(blocked(find(&tree, "b"), &tree), "b waits for the group");
+    let forge = FakeForge::new();
+    forge.push_pr_view(Ok(info(1, PrState::Merged)));
+
+    watch_once(&mut tree, &forge);
+
+    assert_eq!(state_of(&tree, "g"), Some(ResultState::Merged));
+    let written = find(&tree, "g")
+        .file
+        .as_ref()
+        .unwrap()
+        .result
+        .clone()
+        .unwrap();
+    assert_eq!(written.landed(), None, "a group lands nowhere");
+    assert_eq!(state(find(&tree, "g"), &tree), State::Done);
+    assert!(
+        !blocked(find(&tree, "b"), &tree),
+        "b is ready once the group merged"
+    );
 }

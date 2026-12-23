@@ -3169,6 +3169,19 @@
       "log_max_bytes": 1048576,
     },
   },
+  "task_groups": {
+    // Whether task groups may own a branch for their children. On by default.
+    "branches": true,
+    // How a step lands on its group branch: "direct" or "pull-request". A project's [task_groups] table
+    // and a group's own `landing` override it.
+    "landing": "direct",
+    // How many times a step's landing is retried before the step halts, naming the group branch.
+    "landing_retries": 3,
+    // How many commits behind its base a group branch may fall before it is updated.
+    "update_when_behind": 50,
+    // Seconds between two refreshes of a group branch's state.
+    "refresh_interval_seconds": 120,
+  },
   "graph_edits": {
     // Whether a workflow step may change the task graph. On by default. A project with no
     // `[graph_edits]` table in a workflow and no lane table runs as it does with it off. While

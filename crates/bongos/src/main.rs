@@ -241,6 +241,34 @@ fn without_consumed_vars(mut start: StartEnv) -> StartEnv {
 
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
 
+/// `task: ship group` starts the finish run of a group through the lanes' direct start, which
+/// leaves the request for the lanes where a dispatcher runs here or the records are not local.
+struct DirectGroupFinish(bongos_lanes::group_finish::DirectFinish);
+
+impl bongos_work::FinishStarter for DirectGroupFinish {
+    fn start(
+        &self,
+        group: String,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<bongos_work::FinishStarted>> {
+        use bongos_lanes::group_finish::FinishStart;
+        use bongos_work::FinishStarted;
+        use futures::FutureExt as _;
+        self.0
+            .start(group)
+            .map(|started| {
+                started.map(|started| match started {
+                    FinishStart::Left => FinishStarted::Left,
+                    FinishStart::Started => FinishStarted::Started,
+                    FinishStart::Unrecorded { run, error } => FinishStarted::Unrecorded {
+                        run,
+                        error: format!("{error:#}"),
+                    },
+                })
+            })
+            .boxed()
+    }
+}
+
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
     // Taken before anything below sets a variable, so the shell environment service can tell
@@ -760,6 +788,21 @@ fn main() {
         bongos_graph_ui::init(cx);
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
+        bongos_lanes::group_jobs::init(cx);
+        bongos_work::install_production_seams(
+            Some(Arc::new(DirectGroupFinish(
+                bongos_lanes::group_finish::DirectFinish::spawn(cx),
+            ))),
+            cx,
+        );
+        bongos_checks::landing_group::install(cx);
+        bongos_lanes::group_jobs::set_records_sink(
+            |records, cx| {
+                bongos_work::GroupRecordCache::set(records, cx);
+                bongos_work::RowChipsRegistry::changed(cx);
+            },
+            cx,
+        );
         bongos_pools_ui::init(cx);
         bongos_project_profile::init(cx);
         bongos_project_profile_ui::init(cx);

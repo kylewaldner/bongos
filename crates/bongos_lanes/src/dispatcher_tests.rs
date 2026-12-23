@@ -43,7 +43,7 @@ pub(crate) struct TestHost {
     writes_on_graph: Cell<usize>,
     live_hosts: RefCell<BTreeSet<String>>,
     /// Job preparations wait until released.
-    gated: Cell<bool>,
+    pub(crate) gated: Cell<bool>,
     gates: RefCell<Vec<oneshot::Sender<Result<JobSetup, WaitReason>>>>,
     /// Job preparations fail with this.
     setup_error: RefCell<Option<WaitReason>>,
@@ -83,6 +83,8 @@ pub(crate) struct TestHost {
     /// Runs at each give-back, before the dispatcher goes on: what a process that died right
     /// after the push answered would leave.
     pub(crate) on_given_back: RefCell<Option<Box<dyn Fn()>>>,
+    /// The checkout of the project's only repository, when a test gives it one.
+    pub(crate) repository: RefCell<Option<std::path::PathBuf>>,
 }
 
 /// A policy that answers every job with one commit decision.
@@ -193,6 +195,16 @@ impl LanesHost for TestHost {
         "this-host".to_string()
     }
 
+    fn project_repository(&self, name: Option<&str>, _cx: &App) -> Option<std::path::PathBuf> {
+        name.is_none()
+            .then(|| self.repository.borrow().clone())
+            .flatten()
+    }
+
+    fn repository_count(&self, _cx: &App) -> usize {
+        usize::from(self.repository.borrow().is_some())
+    }
+
     fn host_live(&self, host: &str) -> bool {
         self.live_hosts.borrow().contains(host)
     }
@@ -288,7 +300,7 @@ impl TestHost {
             .collect()
     }
 
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         for gate in self.gates.borrow_mut().drain(..) {
             gate.send(Ok(JobSetup::default())).ok();
         }
@@ -302,7 +314,7 @@ type Observer = Box<dyn Fn(&WorkflowEvent, &mut App)>;
 pub(crate) struct FakeEngine {
     writer: Arc<StateWriter>,
     /// Every job start, in order, with the lanes state the store held when it was asked.
-    jobs: RefCell<Vec<(StartRequest, LanesState)>>,
+    pub(crate) jobs: RefCell<Vec<(StartRequest, LanesState)>>,
     dispatcher_starts: RefCell<Vec<StartRequest>>,
     status: RefCell<BTreeMap<String, (String, RunStatus)>>,
     /// Runs with a record on disk that the engine did not load (a damaged log, say).
@@ -325,6 +337,8 @@ pub(crate) struct FakeEngine {
     pub(crate) closes: RefCell<Vec<String>>,
     /// The fresh run worktree every job's run gets, when set.
     pub(crate) run_worktree: RefCell<Option<bongos_work_engine::branch_sync::RunWork>>,
+    /// How many tasks each run's landed graph edits created.
+    pub(crate) created: RefCell<BTreeMap<String, u32>>,
 }
 
 impl JobEngine for FakeEngine {
@@ -378,6 +392,11 @@ impl JobEngine for FakeEngine {
         self.limits.get(workflow).copied()
     }
 
+    fn run_created(&self, run: &str) -> Option<u32> {
+        self.knows(run)
+            .then(|| self.created.borrow().get(run).copied().unwrap_or(0))
+    }
+
     fn observe(&self, f: Observer, _cx: &mut App) {
         self.observers.borrow_mut().push(Rc::new(f));
     }
@@ -427,6 +446,13 @@ impl JobEngine for FakeEngine {
 }
 
 impl FakeEngine {
+    /// The engine knows run `run` of `workflow` at `status`, as one an earlier process started.
+    pub(crate) fn know(&self, run: &str, workflow: &str, status: RunStatus) {
+        self.status
+            .borrow_mut()
+            .insert(run.to_string(), (workflow.to_string(), status));
+    }
+
     /// The run's status becomes `status`, and every observer hears it.
     fn set(&self, run: &str, status: RunStatus, cx: &mut App) {
         if let Some(entry) = self.status.borrow_mut().get_mut(run) {
@@ -486,6 +512,7 @@ fn fake_engine(writer: &Arc<StateWriter>, limits: &[(&str, u32)]) -> Rc<FakeEngi
         resumes: RefCell::new(Vec::new()),
         closes: RefCell::new(Vec::new()),
         run_worktree: RefCell::new(None),
+        created: RefCell::new(BTreeMap::new()),
     })
 }
 
@@ -543,6 +570,7 @@ fn harness_of(
         given_back: RefCell::new(Vec::new()),
         given_back_waiters: RefCell::new(Vec::new()),
         on_given_back: RefCell::new(None),
+        repository: RefCell::new(None),
     });
     let engine = fake_engine(&writer, limits);
     let lanes = Lanes::new(LanesParts {

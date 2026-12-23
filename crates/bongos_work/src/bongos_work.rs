@@ -19,6 +19,7 @@ mod convert_commands;
 mod detail;
 mod filters;
 mod focus;
+mod group_branch_commands;
 mod landing_commands;
 mod landing_view;
 mod links;
@@ -74,6 +75,10 @@ pub use detail::{
     show_details_with_sources,
 };
 pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_top, target};
+pub use group_branch_commands::{
+    FinishStarted, FinishStarter, GroupBranchSeams, GroupRecords, RemoteBranches,
+    install_production_seams, install_seams,
+};
 pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
@@ -96,9 +101,9 @@ pub use rebase::RebaseState;
 pub use ref_watch::{REF_WATCH_LATENCY, SLOW_POLL_INTERVAL};
 pub use registry::{
     ActiveRun, ChatStartHook, ChatStartHooks, ChatStarted, DoneHoldRefresher, DoneHoldSource,
-    DoneHolds, LiveModes, LiveModesRegistry, LiveModesSource, NeedsYou, NeedsYouRegistry,
-    NeedsYouSource, RowChipsRegistry, RowChipsSource, RunStart, observe_view_opened,
-    register_project_repo, register_project_repo_following,
+    DoneHolds, GroupRecordCache, LiveModes, LiveModesRegistry, LiveModesSource, NeedsYou,
+    NeedsYouRegistry, NeedsYouSource, RowChipsRegistry, RowChipsSource, RunStart,
+    observe_view_opened, register_project_repo, register_project_repo_following,
 };
 pub use repositories::{default_kind, find_repository, merge_is_ship, resolve_repository};
 #[cfg(test)]
@@ -181,6 +186,10 @@ mod done_hold_tests;
 mod engine_seam_tests;
 #[cfg(test)]
 mod focus_tests;
+#[cfg(test)]
+mod group_branch_commands_tests;
+#[cfg(test)]
+mod group_branch_seams_tests;
 #[cfg(test)]
 mod landing_view_tests;
 #[cfg(test)]

@@ -41,6 +41,7 @@ pub enum State {
 /// it is empty.
 pub fn shape(task: &Task, tree: &WorkTree) -> Shape {
     if !task.children.is_empty()
+        || crate::groups::is_branch_group(task)
         || tree
             .projects
             .iter()
@@ -393,8 +394,15 @@ fn group_state(task: &Task, file: &TaskFile, tree: &WorkTree) -> State {
     if file.status == Status::Done && !held {
         return State::Done;
     }
+    let branch_group = crate::groups::is_branch_group(task);
+    if branch_group && !held && result_merged(file) {
+        return State::Done;
+    }
     let mut live = task.children.iter().filter(|child| !is_cancelled(child));
-    if !held && live.clone().next().is_some() && live.all(|child| state(child, tree) == State::Done)
+    if !branch_group
+        && !held
+        && live.clone().next().is_some()
+        && live.all(|child| state(child, tree) == State::Done)
     {
         return State::Done;
     }
@@ -403,10 +411,11 @@ fn group_state(task: &Task, file: &TaskFile, tree: &WorkTree) -> State {
     {
         return State::Blocked;
     }
-    if task
-        .children
-        .iter()
-        .any(|child| !is_cancelled(child) && has_started(child))
+    if branch_group
+        || task
+            .children
+            .iter()
+            .any(|child| !is_cancelled(child) && has_started(child))
     {
         State::InProgress
     } else {
@@ -454,12 +463,24 @@ pub fn reached(target: &Task, point: UnblockPoint) -> bool {
     if is_cancelled(target) {
         return true;
     }
+    if crate::groups::is_branch_group(target) {
+        return target.file.as_ref().is_some_and(|file| {
+            (file.status == Status::Done && !is_held(target)) || result_merged(file)
+        });
+    }
     if !target.children.is_empty() {
         return target.children.iter().all(|child| reached(child, point));
     }
     let Some(file) = &target.file else {
         return false;
     };
+    if file
+        .result
+        .as_ref()
+        .is_some_and(|result| result.landed().is_some())
+    {
+        return true;
+    }
     let held = is_held(target);
     let stage = if is_pr_kind(file.kind) {
         pr_stage(file, held)

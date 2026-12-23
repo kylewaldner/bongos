@@ -679,6 +679,214 @@ mod remote_swap {
         });
     }
 
+    const BRANCH: &str = "task-group";
+    const BRANCH_REF: &str = "refs/heads/task-group";
+
+    #[test]
+    fn push_branch_cas_moves_branch_with_matching_lease() {
+        let git = git();
+        block_on(async {
+            let remote = bare(&git).await;
+            let (repo, first) = local(&git, "one\n").await;
+            let second = commit_files(&git, repo.path(), &[("a.txt", "two\n")]).await;
+            let url = url(remote.path());
+            assert_eq!(
+                git.push_branch_cas(repo.path(), &url, BRANCH, &first, None, pending())
+                    .await,
+                Ok(())
+            );
+            assert_eq!(
+                remote_ref(&git, remote.path(), BRANCH_REF).await,
+                Some(first.clone())
+            );
+            assert_eq!(
+                git.push_branch_cas(repo.path(), &url, BRANCH, &second, Some(&first), pending())
+                    .await,
+                Ok(())
+            );
+            assert_eq!(
+                remote_ref(&git, remote.path(), BRANCH_REF).await,
+                Some(second)
+            );
+        });
+    }
+
+    #[test]
+    fn push_branch_cas_with_stale_lease_is_stale_and_moves_nothing() {
+        let git = git();
+        block_on(async {
+            let remote = bare(&git).await;
+            let (repo, first) = local(&git, "one\n").await;
+            let second = commit_files(&git, repo.path(), &[("a.txt", "two\n")]).await;
+            let third = commit_files(&git, repo.path(), &[("a.txt", "three\n")]).await;
+            let url = url(remote.path());
+            git.push_branch_cas(repo.path(), &url, BRANCH, &second, None, pending())
+                .await
+                .unwrap();
+            assert_eq!(
+                git.push_branch_cas(repo.path(), &url, BRANCH, &third, Some(&first), pending())
+                    .await,
+                Err(PushFailure::Stale)
+            );
+            assert_eq!(
+                remote_ref(&git, remote.path(), BRANCH_REF).await,
+                Some(second)
+            );
+        });
+    }
+
+    #[test]
+    fn push_branch_cas_with_absent_lease_creates_only_a_missing_branch() {
+        let git = git();
+        block_on(async {
+            let remote = bare(&git).await;
+            let (repo, first) = local(&git, "one\n").await;
+            let second = commit_files(&git, repo.path(), &[("a.txt", "two\n")]).await;
+            let url = url(remote.path());
+            assert_eq!(remote_ref(&git, remote.path(), BRANCH_REF).await, None);
+            assert_eq!(
+                git.push_branch_cas(repo.path(), &url, BRANCH, &first, None, pending())
+                    .await,
+                Ok(())
+            );
+            assert_eq!(
+                remote_ref(&git, remote.path(), BRANCH_REF).await,
+                Some(first.clone())
+            );
+            assert_eq!(
+                git.push_branch_cas(repo.path(), &url, BRANCH, &second, None, pending())
+                    .await,
+                Err(PushFailure::Stale)
+            );
+            assert_eq!(
+                remote_ref(&git, remote.path(), BRANCH_REF).await,
+                Some(first)
+            );
+        });
+    }
+
+    #[test]
+    fn push_branch_cas_refuses_bad_branch_names_and_object_ids_before_git_runs() {
+        let git = git();
+        block_on(async {
+            let (repo, commit) = local(&git, "one\n").await;
+            // An unreachable remote shows that nothing ran: each call would fail otherwise.
+            let gone = TempDir::new().unwrap();
+            let missing = url(&gone.path().join("not-here"));
+            for branch in [
+                "",
+                "-main",
+                "a:b",
+                "a..b",
+                "a b",
+                "a\tb",
+                "a\n",
+                "a\u{7f}b",
+                "a\u{1}b",
+                ".hidden",
+                "a/.hidden",
+                "a@{1}",
+                "a.lock",
+                "a/b.lock/c",
+                "a/",
+                "a.",
+                "a//b",
+                "/a",
+                "a~1",
+                "a^",
+                "a?",
+                "a*",
+                "a[b",
+                "a\\b",
+                "refs/heads/main",
+                "HEAD",
+                "@",
+            ] {
+                let result = git
+                    .push_branch_cas(repo.path(), &missing, branch, &commit, None, pending())
+                    .await;
+                assert!(matches!(result, Err(PushFailure::Other(_))), "{branch:?}");
+                assert!(!crate::is_valid_branch_name(branch), "{branch:?}");
+            }
+            // The names the landing and the handoff push stay valid.
+            for branch in ["main", "master", BRANCH, "work/t-1", "feature/x.y", "a@b"] {
+                assert!(crate::is_valid_branch_name(branch), "{branch:?}");
+            }
+            let upper = commit.to_uppercase();
+            let short = &commit[..12];
+            for oid in ["HEAD", "main", short, upper.as_str(), ""] {
+                let as_new = git
+                    .push_branch_cas(repo.path(), &missing, BRANCH, oid, None, pending())
+                    .await;
+                assert!(matches!(as_new, Err(PushFailure::Other(_))), "{oid:?}");
+                let as_expected = git
+                    .push_branch_cas(repo.path(), &missing, BRANCH, &commit, Some(oid), pending())
+                    .await;
+                assert!(matches!(as_expected, Err(PushFailure::Other(_))), "{oid:?}");
+            }
+            // A good call against the same remote does reach git and is unreachable.
+            assert_eq!(
+                git.push_branch_cas(repo.path(), &missing, BRANCH, &commit, None, pending())
+                    .await,
+                Err(PushFailure::Unreachable)
+            );
+        });
+    }
+
+    #[test]
+    fn push_branch_cas_second_caller_with_the_same_lease_is_stale() {
+        let git = git();
+        block_on(async {
+            let remote = bare(&git).await;
+            let (repo, first) = local(&git, "one\n").await;
+            let second = commit_files(&git, repo.path(), &[("a.txt", "two\n")]).await;
+            let third = commit_files(&git, repo.path(), &[("a.txt", "three\n")]).await;
+            let url = url(remote.path());
+            git.push_branch_cas(repo.path(), &url, BRANCH, &first, None, pending())
+                .await
+                .unwrap();
+            assert_eq!(
+                git.push_branch_cas(repo.path(), &url, BRANCH, &second, Some(&first), pending())
+                    .await,
+                Ok(())
+            );
+            assert_eq!(
+                git.push_branch_cas(repo.path(), &url, BRANCH, &third, Some(&first), pending())
+                    .await,
+                Err(PushFailure::Stale)
+            );
+            assert_eq!(
+                remote_ref(&git, remote.path(), BRANCH_REF).await,
+                Some(second)
+            );
+        });
+    }
+
+    #[test]
+    fn push_branch_cas_to_a_missing_remote_is_unreachable_never_stale() {
+        let git = git();
+        block_on(async {
+            let (repo, commit) = local(&git, "one\n").await;
+            let gone = TempDir::new().unwrap();
+            let missing = url(&gone.path().join("not-here"));
+            for expected in [None, Some(commit.as_str())] {
+                assert_eq!(
+                    git.push_branch_cas(
+                        repo.path(),
+                        &missing,
+                        BRANCH,
+                        &commit,
+                        expected,
+                        pending()
+                    )
+                    .await,
+                    Err(PushFailure::Unreachable)
+                );
+            }
+            assert!(!gone.path().join("not-here").exists());
+        });
+    }
+
     #[test]
     fn push_failures_are_classified_from_sample_output() {
         let stale =

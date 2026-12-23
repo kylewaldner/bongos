@@ -100,6 +100,13 @@ pub enum GraphOp {
         /// The task's todos; a create without any gets the default todos of a new leaf.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         todos: Vec<NewTodo>,
+        /// The task's description, written to the `body` key of its file.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        /// The plan documents the task follows, written to the `plans` key of its file and as a
+        /// line of its body.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        plans: Vec<String>,
     },
     /// Retitle (`goal`), change work kind, resize (`size`) or retag (`areas`).
     Set {

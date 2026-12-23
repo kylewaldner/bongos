@@ -15,7 +15,7 @@
 //! from elsewhere does so in [`PickExtension::refresh`], which each pass starts and never awaits.
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -43,6 +43,10 @@ pub enum ExtensionPick {
     StopLane(String),
     /// The next extension, or the picker, decides.
     Pass,
+    /// The extension could not write what its assignment needs (its own claim of the job): the
+    /// lane's transaction fails with this text and nothing of it is written, the extension's
+    /// earlier writes in it included. The lane is evaluated again at the next pass.
+    Fail(String),
 }
 
 /// A change of an extension job, as [`PickExtension::job_changed`] hears it.
@@ -130,6 +134,43 @@ pub trait PickExtension {
     fn refresh(&self, _project: &str, _cx: &App) -> Task<bool> {
         Task::ready(false)
     }
+
+    /// Runs for an extension job of this extension (of project `project`) once its trees are
+    /// prepared and before its run is started, outside any transaction; `None` for a job it did
+    /// not assign. The first
+    /// extension to answer `Some` decides: an error clears the job as not started (the extension
+    /// hears [`JobChange::NotStarted`] with the text), and the run is started only on `Ok`.
+    fn before_start(
+        &self,
+        _project: &str,
+        _lane: &LaneId,
+        _job: &JobRecord,
+        _cx: &mut App,
+    ) -> Option<Task<Result<(), String>>> {
+        None
+    }
+
+    /// The tasks of project `project` whose remote claim this engine keeps though no lane holds
+    /// them any more, read from `read`: an extension job that ended and whose end the extension
+    /// still owes the remote. While a task is here no pass releases its claim, so no other
+    /// engine takes its work up before the end lands. Synchronous and never touches the network;
+    /// an error keeps every claim of this engine.
+    fn kept_claims(&self, _read: &StateRead, _project: &str) -> Result<BTreeSet<TaskId>> {
+        Ok(BTreeSet::new())
+    }
+}
+
+/// Every extension's [`PickExtension::kept_claims`] of project `project` in `read`.
+pub(crate) fn extension_kept_claims(
+    extensions: &[Arc<dyn PickExtension>],
+    read: &StateRead,
+    project: &str,
+) -> Result<BTreeSet<TaskId>> {
+    let mut kept = BTreeSet::new();
+    for extension in extensions {
+        kept.extend(extension.kept_claims(read, project)?);
+    }
+    Ok(kept)
 }
 
 /// What an extension holds from the lanes ([`PickExtension::holds`]).
@@ -180,10 +221,12 @@ pub(crate) fn merge_holds(options: &mut PickOptions, holds: &BTreeMap<TaskId, Wa
     }
 }
 
-/// The registered pick extensions, asked in the order they were registered.
+/// The registered pick extensions, asked in the order they were registered, those registered
+/// with [`PickExtensions::register_last`] after every other.
 #[derive(Default)]
 pub struct PickExtensions {
     extensions: Vec<Arc<dyn PickExtension>>,
+    last: Vec<Arc<dyn PickExtension>>,
 }
 
 impl Global for PickExtensions {}
@@ -193,12 +236,41 @@ impl PickExtensions {
         cx.default_global::<Self>().extensions.push(extension);
     }
 
-    /// Every registered extension.
+    /// Registers `extension` to be asked after every extension [`PickExtensions::register`]
+    /// registered, also one registered later (a feature that registers its extension only once
+    /// its setting turns on): it takes only a lane all of those passed on.
+    pub fn register_last(extension: Arc<dyn PickExtension>, cx: &mut App) {
+        cx.default_global::<Self>().last.push(extension);
+    }
+
+    /// Every registered extension, in the order they are asked.
     pub fn extensions(cx: &App) -> Vec<Arc<dyn PickExtension>> {
         cx.try_global::<Self>()
-            .map(|extensions| extensions.extensions.clone())
+            .map(|extensions| {
+                extensions
+                    .extensions
+                    .iter()
+                    .chain(&extensions.last)
+                    .cloned()
+                    .collect()
+            })
             .unwrap_or_default()
     }
+}
+
+/// The first answer of `extensions`' [`PickExtension::before_start`] for `job`; `None` when none
+/// answers.
+pub(crate) fn extension_before_start(
+    extensions: &[Arc<dyn PickExtension>],
+    project: &str,
+    lane: &LaneId,
+    job: &JobRecord,
+    cx: &mut App,
+) -> Option<Task<Result<(), String>>> {
+    job.extension.as_ref()?;
+    extensions
+        .iter()
+        .find_map(|extension| extension.before_start(project, lane, job, cx))
 }
 
 /// Where in a pick the extensions are asked.
@@ -249,6 +321,53 @@ thread_local! {
     static PICKS: RefCell<Vec<PickContext>> = const { RefCell::new(Vec::new()) };
     /// The projects of the dispatcher transactions running now, innermost last.
     static PROJECTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    /// The extensions of the picks being made now, innermost last.
+    static EXTENSIONS: RefCell<Vec<Vec<Arc<dyn PickExtension>>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` with `extensions` as the ones [`pick_holds`] merges. The dispatcher sets them around
+/// each lane's pick; a test of an extension sets them around its own calls.
+pub fn with_pick_extensions<R>(
+    extensions: Vec<Arc<dyn PickExtension>>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Pop;
+    impl Drop for Pop {
+        fn drop(&mut self) {
+            EXTENSIONS.with(|extensions| extensions.borrow_mut().pop());
+        }
+    }
+    EXTENSIONS.with(|stack| stack.borrow_mut().push(extensions));
+    let _pop = Pop;
+    f()
+}
+
+/// The holds of every extension of the pick being made now, merged as the picker merges them,
+/// read from `read` (the lane's transaction): the same holds the picker applies to the lane's
+/// pick. Outside a pick, or with no extensions known, nothing is held.
+pub fn pick_holds(read: &StateRead) -> Holds {
+    let Some(context) = pick_context() else {
+        return Holds::default();
+    };
+    let extensions = EXTENSIONS.with(|stack| stack.borrow().last().cloned().unwrap_or_default());
+    extension_holds(&extensions, read, &context.project, &context.graph)
+}
+
+/// The number of tasks run `run`'s landed graph edits created, as the run engine of the
+/// dispatcher transaction running now knows it. `None` outside one, or for a run it does not
+/// know.
+pub fn run_created(run: &str) -> Option<u32> {
+    ENGINES
+        .with(|engines| engines.borrow().last().cloned())
+        .and_then(|engine| engine.run_created(run))
+}
+
+/// Whether run `run` is running its node `node` now, as the run engine of the dispatcher
+/// transaction running now knows it. `false` outside one.
+pub fn run_at_node(run: &str, node: &str) -> bool {
+    ENGINES
+        .with(|engines| engines.borrow().last().cloned())
+        .is_some_and(|engine| engine.running_nodes(run).iter().any(|name| name == node))
 }
 
 /// What a pick extension may read about the pick it is asked in, besides the transaction: the

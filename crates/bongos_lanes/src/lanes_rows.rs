@@ -7,9 +7,11 @@ use std::collections::BTreeMap;
 
 use bongos_hosted_model::note::HostedRun;
 use bongos_lanes_model::{
-    AreaExemption, BranchState, DryRun, LaneId, LaneState, PickOutcome, Progress, TaskId,
+    AreaExemption, BranchState, DryRun, GROUP_JOB_KIND, GroupJob, LaneId, LaneState, PickOutcome,
+    Progress, TaskId,
 };
 use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
+use bongos_work_model::groups::{GroupRecord, Phase};
 
 use crate::remote_claims::LaneClaim;
 
@@ -48,6 +50,21 @@ pub struct RowFacts<'a> {
     pub run_lifecycle: &'a dyn Fn(&str) -> Option<String>,
     /// The line of an area-order exemption ("allowed in area `editor`: ...").
     pub exemption: &'a dyn Fn(&AreaExemption) -> String,
+    /// The run record of a branch group, to tell which of its jobs a lane runs.
+    pub group_record: &'a dyn Fn(&TaskId) -> Option<GroupRecord>,
+}
+
+/// Which job of a group the run `run` is: the design or the finish whose phase records the run,
+/// otherwise the update, whose request has no run in the record.
+pub fn group_job_of(record: &GroupRecord, run: &str) -> GroupJob {
+    let runs = |phase: &Phase| matches!(phase, Phase::Running { run: found } if found.0 == run);
+    if runs(&record.design) {
+        GroupJob::Design
+    } else if runs(&record.finish) {
+        GroupJob::Finish
+    } else {
+        GroupJob::Update
+    }
 }
 
 /// One lane's row.
@@ -59,6 +76,9 @@ pub struct LaneRow {
     pub task: Option<TaskId>,
     pub goal: Option<String>,
     pub workflow: Option<String>,
+    /// The job of a branch group the lane runs ("design", "update" or "finish"); `None` for any
+    /// other job.
+    pub group_job: Option<&'static str>,
     pub run: Option<String>,
     pub run_lifecycle: Option<String>,
     /// When the lane's job started.
@@ -170,6 +190,16 @@ pub fn lanes_view_rows_with(
                 task: lane.task.clone(),
                 goal: lane.task.as_ref().and_then(|task| (facts.goal)(task)),
                 workflow: lane.job.as_ref().map(|job| job.workflow.clone()),
+                group_job: lane.job.as_ref().and_then(|job| {
+                    if job.extension.as_deref() != Some(GROUP_JOB_KIND) {
+                        return None;
+                    }
+                    let record = lane
+                        .task
+                        .as_ref()
+                        .and_then(|task| (facts.group_record)(task));
+                    Some(group_job_of(&record.unwrap_or_default(), &job.run_id).word())
+                }),
                 run: lane.job.as_ref().map(|job| job.run_id.clone()),
                 run_lifecycle: lane
                     .job
@@ -381,6 +411,18 @@ fn branch_rows(
             })
         })
         .collect()
+}
+
+impl LaneRow {
+    /// The job of the row as the Lanes view shows it: the workflow, led by the group job's name
+    /// ("design · group-design") when the lane runs one.
+    pub fn job_text(&self) -> Option<String> {
+        let workflow = self.workflow.as_ref()?;
+        Some(match self.group_job {
+            Some(job) => format!("{job} \u{b7} {workflow}"),
+            None => workflow.clone(),
+        })
+    }
 }
 
 impl HostedRow {

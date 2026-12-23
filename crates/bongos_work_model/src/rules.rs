@@ -16,6 +16,7 @@ use std::collections::HashSet;
 use crate::deps::DepGraph;
 use crate::derive::{self, Shape, State};
 use crate::graph::state_label;
+use crate::groups;
 use crate::store::{Project, Task, WorkTree};
 use crate::types::{
     DocsHome, Kind, ProjectFile, ResultKind, Status, TaskFile, TaskResult, Todo, TodoRole,
@@ -282,6 +283,9 @@ fn join_and(items: &[&str]) -> String {
 /// either, because a group is never stackable.
 pub fn check_add_child(place: &Place, tree: &WorkTree) -> Result<(), Refusal> {
     let task = place.task;
+    if let Some(file) = &task.file {
+        check_group_branch(place, file, true)?;
+    }
     if derive::shape(task, tree) == Shape::Group {
         return Ok(());
     }
@@ -342,9 +346,101 @@ pub fn check_not_stacked(place: &Place, file: &TaskFile) -> Result<(), Refusal> 
     Ok(())
 }
 
+/// The refusal when branch-owning groups would nest: `child` is a group under `group`.
+pub fn group_branch_nested(child: &str, group: &str) -> Refusal {
+    format!("branch-owning groups do not nest: {child} is a group under {group}")
+}
+
+/// The refusal for a todo on a branch-owning group.
+pub fn group_branch_todos(group: &str) -> Refusal {
+    format!("{group} owns a branch and has no todos")
+}
+
+/// The refusal for a branch declared on a task that still has todos.
+pub fn group_branch_started_todos(group: &str) -> Refusal {
+    format!(
+        "{group} has todos; remove them first, a task that owns a branch holds steps, not todos"
+    )
+}
+
+/// The refusal for `stacked on` under a branch-owning group.
+pub const GROUP_BRANCH_STACKED_ON: &str =
+    "stacked on is not used under a branch-owning group; an after edge does the same job there";
+
+/// The refusal for a result of a kind other than a pull request on a branch-owning group.
+pub fn group_branch_result(group: &str) -> Refusal {
+    format!("{group} owns a branch; its result is one pull request")
+}
+
+/// The rules for branch-owning groups, for the task at `place` as it would be with `file` (its
+/// `group_branch` and todos) and, when `gains_child`, with one more child:
+/// - groups that own a branch do not nest, whether the declaring task sits under one, has a
+///   descendant that declares one or is a group, or a task under a branch group gains a child;
+/// - a branch group has no todos.
+///
+/// Nothing is refused when no group declares a `group_branch`.
+pub fn check_group_branch(
+    place: &Place,
+    file: &TaskFile,
+    gains_child: bool,
+) -> Result<(), Refusal> {
+    let above = place
+        .ancestors
+        .iter()
+        .copied()
+        .find(|ancestor| groups::is_branch_group(ancestor));
+    check_group_branch_below(place.task, file, gains_child, above)
+}
+
+/// [`check_group_branch`] for the task at `place` as it would be moved under `parent`: its
+/// ancestors become `parent` and the ancestors of `parent`.
+pub fn check_group_branch_moved(
+    place: &Place,
+    file: &TaskFile,
+    parent: &Place,
+) -> Result<(), Refusal> {
+    let above = std::iter::once(parent.task)
+        .chain(parent.ancestors.iter().copied())
+        .find(|ancestor| groups::is_branch_group(ancestor));
+    check_group_branch_below(place.task, file, false, above)
+}
+
+fn check_group_branch_below(
+    task: &Task,
+    file: &TaskFile,
+    gains_child: bool,
+    above: Option<&Task>,
+) -> Result<(), Refusal> {
+    let slug = task.slug.as_str();
+    if file.group_branch.is_none() {
+        if let (true, Some(above)) = (gains_child || !task.children.is_empty(), above) {
+            return Err(group_branch_nested(slug, &above.slug));
+        }
+        return Ok(());
+    }
+    if let Some(above) = above {
+        return Err(group_branch_nested(slug, &above.slug));
+    }
+    if let Some(inner) =
+        task.walk().into_iter().skip(1).find(|descendant| {
+            !descendant.children.is_empty() || groups::is_branch_group(descendant)
+        })
+    {
+        return Err(group_branch_nested(&inner.slug, slug));
+    }
+    if !file.todos.is_empty() {
+        return Err(group_branch_started_todos(slug));
+    }
+    Ok(())
+}
+
 /// One result per leaf. Setting the same result again (same kind and URL) updates it, which is
-/// how a PR's state moves from open to merged. A `babysit` leaf holds a set of PRs instead.
+/// how a PR's state moves from open to merged. A `babysit` leaf holds a set of PRs instead. A
+/// branch-owning group holds one pull request result.
 pub fn check_set_result(slug: &str, file: &TaskFile, result: &TaskResult) -> Result<(), Refusal> {
+    if file.group_branch.is_some() && result.kind != ResultKind::Pr {
+        return Err(group_branch_result(slug));
+    }
     if file.kind == Kind::Babysit {
         if matches!(result.kind, ResultKind::Pr | ResultKind::Prs) {
             return Ok(());
@@ -378,6 +474,14 @@ pub fn check_edge(
             "edges join siblings only: {slug} and {} have different parents",
             target.slug
         ));
+    }
+    if kind == EdgeKind::StackedOn
+        && place
+            .ancestors
+            .iter()
+            .any(|ancestor| groups::is_branch_group(ancestor))
+    {
+        return Err(GROUP_BRANCH_STACKED_ON.to_string());
     }
     let has_edge = file.after.iter().any(|edge| edge.task == target.slug)
         || file

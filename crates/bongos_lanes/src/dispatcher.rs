@@ -60,8 +60,8 @@ use crate::lane_waits::{WaitTracking, ask_in};
 use crate::locations::table_lane_ids;
 use crate::pick_extension::{
     ExtensionPick, Holds, JobChange, PickContext, PickExtension, PickExtensions, PickPoint,
-    extension_holds, extension_job_changed, extension_pick, instance_use, lane_after_unstarted,
-    merge_holds, with_parts, with_pick_context,
+    extension_holds, extension_job_changed, extension_kept_claims, extension_pick, instance_use,
+    lane_after_unstarted, merge_holds, with_parts, with_pick_context, with_pick_extensions,
 };
 use crate::profile::LaneProfiles;
 use crate::remote_claims::{ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority, Skipped};
@@ -430,6 +430,15 @@ pub trait JobEngine {
     fn run_workflow(&self, _run: &str) -> Option<String> {
         None
     }
+    /// How many tasks the run's landed graph edits created; `None` for a run the engine does not
+    /// know. By default the engine knows of none.
+    fn run_created(&self, _run: &str) -> Option<u32> {
+        None
+    }
+    /// The nodes the run is running now. By default the engine knows of none.
+    fn running_nodes(&self, _run: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// The project the run is in. By default the engine knows of none.
     fn run_project(&self, _run: &str) -> Option<String> {
         None
@@ -524,6 +533,28 @@ impl JobEngine for WorkflowEngine {
         self.lifecycle()
             .record(run)
             .map(|record| record.workflow.clone())
+    }
+
+    fn run_created(&self, run: &str) -> Option<u32> {
+        let lifecycle = self.lifecycle();
+        let events = lifecycle.runtime().events(run)?;
+        let created = events
+            .iter()
+            .map(|event| match event {
+                bongos_workflow_model::record::Event::GraphEditsLanded { created, .. } => {
+                    created.len()
+                }
+                _ => 0,
+            })
+            .sum::<usize>();
+        Some(u32::try_from(created).unwrap_or(u32::MAX))
+    }
+
+    fn running_nodes(&self, run: &str) -> Vec<String> {
+        self.lifecycle()
+            .state(run)
+            .map(|state| state.running.keys().map(|key| key.node.clone()).collect())
+            .unwrap_or_default()
     }
 
     fn run_project(&self, run: &str) -> Option<String> {
@@ -1957,7 +1988,9 @@ impl Dispatcher {
                         JobCommit::Wait(_) | JobCommit::StopFirst(_) => None,
                     },
                 };
-                with_pick_context(context, transact)
+                with_pick_context(context, || {
+                    with_pick_extensions(extensions.clone(), transact)
+                })
             };
             let step = match step {
                 Ok(step) => step,
@@ -1981,6 +2014,19 @@ impl Dispatcher {
                 }
                 LaneStep::Claim(candidates) => {
                     self.drop_unused_claim(lane, cx);
+                    // A lane whose claim a pick extension keeps claims nothing new until that
+                    // claim is released: its lane ref names the kept task until then, so a
+                    // restart recovers the claim into the held set and a pass releases it.
+                    if let Some(kept) = self.kept_claim_of(lane, cx) {
+                        self.rest_lane(
+                            lane,
+                            LaneState::Idle,
+                            WaitReason::Other(format!(
+                                "waits for the claim on {kept} to be released"
+                            )),
+                        );
+                        return Ok(());
+                    }
                     if let Some(remote) = remote {
                         self.claim_on_remote(lane.clone(), candidates, remote, cx);
                     }
@@ -2262,6 +2308,7 @@ impl Dispatcher {
                 self.stop_at_boundary(tx, &state, &updated, now)?;
                 Ok(LaneStep::Nothing)
             }
+            ExtensionPick::Fail(text) => Err(anyhow::anyhow!("a pick extension failed: {text}")),
             ExtensionPick::Pass => Ok(LaneStep::Nothing),
         }
     }
@@ -2450,8 +2497,26 @@ impl Dispatcher {
                 };
                 // A claim its task outlived is never adopted; the next pass releases it.
                 let now = self.parts().host.now();
+                let extensions = PickExtensions::extensions(cx);
+                let project = &self.0.config.project;
                 let adopted = self.parts().writer.transact(|tx| {
                     let state = read_state_in(tx)?;
+                    // A claim a pick extension's job holds (its lane's job is that extension job
+                    // on the task, or the extension keeps the claim for an end it owes) is no
+                    // lane work: an owner adopted for it would make the lane work on the task.
+                    let extension_job = state
+                        .lanes
+                        .get(lane)
+                        .and_then(|record| record.job.as_ref())
+                        .is_some_and(|job| {
+                            job.extension.is_some() && job.subject == RunSubject::Task(task.clone())
+                        });
+                    let kept = !extensions.is_empty()
+                        && extension_kept_claims(&extensions, &tx.as_read(), project)?
+                            .contains(&task);
+                    if extension_job || kept {
+                        return Ok(());
+                    }
                     if let Some(owner) =
                         crate::remote_claims::adopted_owner(&state, &graph, lane, &task, &now)
                     {
@@ -2504,13 +2569,68 @@ impl Dispatcher {
     }
 
     /// The claims the lanes of `state` hold, by the picker's rules (see
-    /// [`crate::remote_claims::held_claims`]).
-    fn lanes_hold(&self, state: &LanesState) -> BTreeSet<(TaskId, LaneId)> {
-        let table = self.0.table.borrow();
-        let counts = self.0.counts.borrow();
-        crate::remote_claims::held_claims(state, |lane| {
-            bongos_lanes_model::lane_in_table(&table, &counts, lane)
-        })
+    /// [`crate::remote_claims::held_claims`]), and every claim of this engine on a task a pick
+    /// extension keeps ([`PickExtension::kept_claims`]). A store that cannot be read for the kept
+    /// claims keeps every claim of this engine.
+    fn lanes_hold(&self, state: &LanesState, cx: &App) -> BTreeSet<(TaskId, LaneId)> {
+        let mut holds = {
+            let table = self.0.table.borrow();
+            let counts = self.0.counts.borrow();
+            crate::remote_claims::held_claims(state, |lane| {
+                bongos_lanes_model::lane_in_table(&table, &counts, lane)
+            })
+        };
+        let extensions = PickExtensions::extensions(cx);
+        if extensions.is_empty() {
+            return holds;
+        }
+        let project = &self.0.config.project;
+        let kept = self
+            .parts()
+            .writer
+            .read(|read| extension_kept_claims(&extensions, read, project));
+        let held = self.0.held.borrow();
+        match kept {
+            Ok(kept) => holds.extend(held.iter().filter(|(task, _)| kept.contains(task)).cloned()),
+            Err(error) => {
+                log::warn!("lanes: reading the claims the pick extensions keep: {error:#}");
+                holds.extend(held.iter().cloned());
+            }
+        }
+        holds
+    }
+
+    /// The task of a claim `lane` holds that a pick extension keeps
+    /// ([`PickExtension::kept_claims`]), such as a group whose job's end is still owed to the
+    /// remote. A store that cannot be read for the kept claims counts any claim of the lane.
+    fn kept_claim_of(&self, lane: &LaneId, cx: &App) -> Option<TaskId> {
+        let held: Vec<TaskId> = self
+            .0
+            .held
+            .borrow()
+            .iter()
+            .filter(|(_, by)| by == lane)
+            .map(|(task, _)| task.clone())
+            .collect();
+        if held.is_empty() {
+            return None;
+        }
+        let extensions = PickExtensions::extensions(cx);
+        if extensions.is_empty() {
+            return None;
+        }
+        let project = &self.0.config.project;
+        match self
+            .parts()
+            .writer
+            .read(|read| extension_kept_claims(&extensions, read, project))
+        {
+            Ok(kept) => held.into_iter().find(|task| kept.contains(task)),
+            Err(error) => {
+                log::warn!("lanes: reading the claims the pick extensions keep: {error:#}");
+                held.into_iter().next()
+            }
+        }
     }
 
     /// Claims the first of `candidates` it can for `lane` on the remote; the lane is evaluated
@@ -2527,7 +2647,7 @@ impl Dispatcher {
         let read = self.parts().writer.read(read_state);
         let replaces_previous = read
             .as_ref()
-            .is_ok_and(|state| !self.lanes_hold(state).iter().any(|(_, by)| by == &lane));
+            .is_ok_and(|state| !self.lanes_hold(state, cx).iter().any(|(_, by)| by == &lane));
         // A leftover previous task the lane has done keeps its done record when replaced.
         let previous_kept = match &read {
             Ok(state) if replaces_previous => {
@@ -2761,14 +2881,15 @@ impl Dispatcher {
     /// take, a prepared task, a stopped task of a lane that no longer exists. Called as each
     /// pass starts, so a claim whose release failed (or was never noticed) is tried again at
     /// every pass. A claim is not released while its lane is claiming or recovering, or has won
-    /// it and not yet written it to the store, or while its release is in flight. Best effort:
+    /// it and not yet written it to the store, while its release is in flight, or while a pick
+    /// extension keeps it ([`PickExtension::kept_claims`]). Best effort:
     /// a release never changes a lane.
     pub(crate) fn release_unheld(&self, state: &LanesState, cx: &mut App) {
         let Some(remote) = self.remote_claims() else {
             return;
         };
         self.recover_unlisted_lanes(state, &remote, cx);
-        let holds = self.lanes_hold(state);
+        let holds = self.lanes_hold(state, cx);
         let due: Vec<(TaskId, LaneId)> = self
             .0
             .held

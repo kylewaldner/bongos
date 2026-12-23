@@ -18,7 +18,7 @@ use crate::{
     WorkflowInfo, WorkflowState, classify,
 };
 
-const PR_FIELDS: &str = "number,url,state,headRefName";
+const PR_FIELDS: &str = "number,url,state,headRefName,baseRefName,mergeCommit";
 const RUN_FIELDS: &str = "databaseId,status,conclusion,attempt,url,createdAt,displayTitle";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -406,6 +406,15 @@ struct RawPr {
     url: String,
     state: String,
     head_ref_name: String,
+    #[serde(default)]
+    base_ref_name: String,
+    #[serde(default)]
+    merge_commit: Option<RawCommit>,
+}
+
+#[derive(Deserialize)]
+struct RawCommit {
+    oid: String,
 }
 
 impl RawPr {
@@ -420,6 +429,8 @@ impl RawPr {
             url: self.url,
             state,
             head_branch: self.head_ref_name,
+            base_branch: self.base_ref_name,
+            merge_commit: self.merge_commit.map(|commit| commit.oid),
         }
     }
 }
