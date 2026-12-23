@@ -1,7 +1,7 @@
 //! Helpers for tests of jump candidates: a workspace window of a fixed size, full editors with
-//! fixed text in panes, and a stand-in for a thing a jump must skip (a results view that acts as
-//! an editor without being one). Panes are split and terminals opened with the window commands'
-//! helpers.
+//! fixed text in panes, and a stand-in for the things a jump must skip (a results view that acts
+//! as an editor without being one). Panes are split
+//! and terminals opened with the window commands' helpers.
 
 use std::any::TypeId;
 
