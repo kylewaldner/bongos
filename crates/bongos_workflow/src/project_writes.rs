@@ -30,6 +30,31 @@ pub struct DocumentWrite {
     pub base_commit: Option<String>,
 }
 
+impl DocumentWrite {
+    /// The id of the change this write lands as: [`change_id`] of its run, node and attempt.
+    pub fn change_id(&self) -> String {
+        change_id(&self.run, &self.node, self.attempt)
+    }
+}
+
+/// The id of the change the document written by `key` of `run` in `attempt` lands as: `doc-` and
+/// 32 hex digits of a hash of the three, so it is stable per run, node and attempt and uses only
+/// letters, digits, `-` and `_` within 64 characters, as the project repository requires.
+pub fn change_id(run: &str, key: &NodeKey, attempt: u32) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut hash = Sha256::new();
+    for part in [run, &key.to_string(), &attempt.to_string()] {
+        hash.update((part.len() as u64).to_le_bytes());
+        hash.update(part.as_bytes());
+    }
+    let digest = hash.finalize();
+    let hex: String = digest[..16]
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    format!("doc-{hex}")
+}
+
 /// A document that landed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DocumentReceipt {

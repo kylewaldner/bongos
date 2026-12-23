@@ -42,6 +42,7 @@ sandbox.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
+sha2.workspace = true
 sysinfo.workspace = true
 tempfile = { workspace = true, optional = true }
 thiserror.workspace = true

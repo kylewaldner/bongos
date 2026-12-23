@@ -34,7 +34,7 @@ use crate::builtin_run::{Tries, binding, failure, invalid, node_with};
 use crate::dispatch_program::expand_with;
 use crate::documents_view::MaterializedView;
 use crate::project_writes::{
-    DocumentReceipt, DocumentRefusal, DocumentWrite, DocumentWriteState, document_sink,
+    DocumentReceipt, DocumentRefusal, DocumentWrite, DocumentWriteState, change_id, document_sink,
     write_document, write_filter,
 };
 use crate::runtime::Finish;
@@ -48,11 +48,6 @@ pub const NO_VIEW: &str = "this run has no documents view: project writes were o
 
 /// Why a run not in a group cannot write to its group folder.
 pub const NOT_IN_GROUP: &str = "this run's task is not in a group";
-
-/// The id of the change the document written by `key` of `run` in `attempt` lands as.
-pub fn change_id(run: &str, key: &NodeKey, attempt: u32) -> String {
-    format!("document-write/{run}/{key}/{attempt}")
-}
 
 /// One document a try asks to land.
 pub struct Landing {
@@ -83,16 +78,16 @@ pub type Submit = Arc<dyn Fn(LandJob) + Send + Sync>;
 
 /// Where the changes interrupted by a crash stood, by `(run, key)`, until their next try.
 #[derive(Clone, Default)]
-pub struct Recovered(Arc<Mutex<Vec<(String, NodeKey, DocumentWriteState)>>>);
+pub struct Recovered(Arc<Mutex<Vec<(String, NodeKey, Result<DocumentWriteState, String>)>>>);
 
 impl Recovered {
-    fn put(&self, run: &str, key: &NodeKey, state: DocumentWriteState) {
+    fn put(&self, run: &str, key: &NodeKey, state: Result<DocumentWriteState, String>) {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         all.retain(|(r, k, _)| !(r == run && k == key));
         all.push((run.to_string(), key.clone(), state));
     }
 
-    fn take(&self, run: &str, key: &NodeKey) -> Option<DocumentWriteState> {
+    fn take(&self, run: &str, key: &NodeKey) -> Option<Result<DocumentWriteState, String>> {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let at = all.iter().position(|(r, k, _)| r == run && k == key)?;
         Some(all.remove(at).2)
@@ -112,10 +107,10 @@ pub fn register(cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(mut job) = receiver.next().await {
             let task = cx.update(|cx| {
-                if let LandJob::Recover { run, attempt, .. } = &mut job {
-                    *attempt = crate::engine::WorkflowEngine::ensure(cx)
-                        .and_then(|engine| engine.attempt_of(run));
-                }
+                fill_attempt(&mut job, |run| {
+                    crate::engine::WorkflowEngine::ensure(cx)
+                        .and_then(|engine| engine.attempt_of(run))
+                });
                 handle(job, &recovered, cx)
             });
             task.await;
@@ -124,19 +119,38 @@ pub fn register(cx: &mut App) {
     .detach();
 }
 
+/// Fills in the attempt of a recovery job from the run's records; a run the records do not know
+/// leaves it unknown, which [`handle`] refuses.
+pub(crate) fn fill_attempt(job: &mut LandJob, attempt_of: impl FnOnce(&str) -> Option<u32>) {
+    if let LandJob::Recover { run, attempt, .. } = job {
+        *attempt = attempt_of(run);
+    }
+}
+
 /// Runs one job: a landing writes the document and replies; a recovery records where the change
 /// stands.
 pub fn handle(job: LandJob, recovered: &Recovered, cx: &mut App) -> Task<()> {
     match job {
         LandJob::Recover { run, key, attempt } => {
+            // Fail closed: a change whose attempt or sink is unknown might have landed, so the
+            // node's next try is refused rather than written again.
             let (Some(attempt), Some(sink)) = (attempt, document_sink(cx)) else {
+                recovered.put(
+                    &run,
+                    &key,
+                    Err(
+                        "where the earlier landing of this document stands cannot be told: \
+                         the run's attempt or the document sink is unknown"
+                            .to_string(),
+                    ),
+                );
                 return Task::ready(());
             };
             let state = sink.state(&change_id(&run, &key, attempt), cx);
             let recovered = recovered.clone();
             cx.spawn(async move |_| {
                 let state = state.await;
-                recovered.put(&run, &key, state);
+                recovered.put(&run, &key, Ok(state));
             })
         }
         LandJob::Land(landing) => {
@@ -150,19 +164,28 @@ pub fn handle(job: LandJob, recovered: &Recovered, cx: &mut App) -> Task<()> {
                 content,
                 reply,
             } = landing;
-            if recovered.take(&run, &key) == Some(DocumentWriteState::Abandoned) {
-                reply
-                    .send(Err(failure(
-                        FailureReason::DocumentConflict,
-                        &key,
-                        format!(
-                            "{path}: the earlier landing of this document was abandoned; \
+            match recovered.take(&run, &key) {
+                Some(Err(reason)) => {
+                    reply
+                        .send(Err(refused(&key, format!("{path}: {reason}"))))
+                        .ok();
+                    return Task::ready(());
+                }
+                Some(Ok(DocumentWriteState::Abandoned)) => {
+                    reply
+                        .send(Err(failure(
+                            FailureReason::DocumentConflict,
+                            &key,
+                            format!(
+                                "{path}: the earlier landing of this document was abandoned; \
                              the change {} is not retried",
-                            change_id(&run, &key, attempt)
-                        ),
-                    )))
-                    .ok();
-                return Task::ready(());
+                                change_id(&run, &key, attempt)
+                            ),
+                        )))
+                        .ok();
+                    return Task::ready(());
+                }
+                Some(Ok(_)) | None => {}
             }
             let write = write_in_view(
                 ViewWrite {
@@ -254,8 +277,18 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
             .ok_or_else(|| NO_VIEW.to_string())
             .and_then(|mut view| view.apply_write(folder, &document, &receipt, &content));
         if let Err(error) = applied {
-            // The document landed; only the run's copy is behind.
-            log::warn!("workflows: the documents view could not follow a write: {error}");
+            // The document landed, but the run's copy is behind: fail the try so the run does not
+            // go on with a stale view. The next try lands the same change id, which the sink
+            // answers with this receipt, and brings the view up again.
+            return Err(refused(
+                &key,
+                format!(
+                    "{}: the document landed at {} but the run's documents view could not follow \
+                     it: {error}",
+                    document.rel(),
+                    receipt.commit
+                ),
+            ));
         }
         Ok(receipt)
     })

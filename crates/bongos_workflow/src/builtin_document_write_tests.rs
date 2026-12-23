@@ -10,19 +10,21 @@ use std::sync::{Arc, Mutex};
 
 use bongos_project_repo_model::documents::{DocumentFolder, TaskFolder};
 use bongos_workflow_model::definition::parse;
-use bongos_workflow_model::{Failure, FailureReason, NodeKey, RunState};
+use bongos_workflow_model::{Failure, FailureReason, Limits, NodeKey, RunState};
 use gpui::{App, Task, TestAppContext};
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::builtin_document_write::{DocumentWriteNode, LandJob, Recovered, change_id, handle};
-use crate::builtin_nodes::{BuiltinNode, BuiltinStart};
+use crate::builtin_document_write::DOCUMENT_WRITE_USE;
+use crate::builtin_document_write::{DocumentWriteNode, LandJob, Recovered, fill_attempt, handle};
+use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::documents_view::{MaterializedView, materialize, remove_view};
 use crate::project_writes::{
     DocumentReceipt, DocumentRefusal, DocumentSink, DocumentWrite, DocumentWriteState,
-    DocumentsSource, FolderFile, clear_document_sink, set_document_sink,
+    DocumentsSource, FolderFile, change_id, clear_document_sink, set_document_sink,
 };
-use crate::runtime::{RunBinding, RunSetup};
+use crate::runtime::fake::FakeRunner;
+use crate::runtime::{RunBinding, RunSetup, RunSpec, Runtime};
 use crate::worktrees::{RunWorktree, TaskCheckout};
 
 const RUN: &str = "01890a5d-ac96-774b-bcce-b30200000099";
@@ -55,7 +57,7 @@ impl DocumentSink for FakeSink {
         request: DocumentWrite,
         _: &mut App,
     ) -> Task<Result<DocumentReceipt, DocumentRefusal>> {
-        let id = change_id(&request.run, &request.node, request.attempt);
+        let id = request.change_id();
         self.requests.lock().unwrap().push(request.clone());
         if *self.conflict.lock().unwrap() {
             return Task::ready(Err(DocumentRefusal::Conflict {
@@ -99,6 +101,7 @@ struct World {
     tree: PathBuf,
     node: DocumentWriteNode,
     jobs: Receiver<LandJob>,
+    job_sender: Sender<LandJob>,
     sink: Arc<FakeSink>,
     recovered: Recovered,
 }
@@ -106,6 +109,10 @@ struct World {
 impl World {
     /// A run whose task is `tasks/a/tasks/b` (in the group `tasks/a`), or `tasks/a` with no group.
     fn new(cx: &mut TestAppContext, task_folder: &str) -> Self {
+        Self::with_children(cx, task_folder, false)
+    }
+
+    fn with_children(cx: &mut TestAppContext, task_folder: &str, has_children: bool) -> Self {
         let temp = TempDir::new().unwrap();
         let base = std::fs::canonicalize(temp.path()).unwrap();
         let run_dir = base.join("run");
@@ -117,10 +124,11 @@ impl World {
             std::slice::from_ref(&tree),
             &EmptySource,
             &TaskFolder::new(task_folder).unwrap(),
-            false,
+            has_children,
         )
         .expect("a view");
         let (sender, jobs) = std::sync::mpsc::channel::<LandJob>();
+        let job_sender = sender.clone();
         let sender: Mutex<Sender<LandJob>> = Mutex::new(sender);
         let node = DocumentWriteNode::new(Arc::new(move |job| {
             sender.lock().unwrap().send(job).ok();
@@ -135,6 +143,7 @@ impl World {
             tree,
             node,
             jobs,
+            job_sender,
             sink,
             recovered: Recovered::default(),
         }
@@ -381,10 +390,83 @@ async fn with_no_sink_the_node_fails_project_writes_are_off(cx: &mut TestAppCont
     assert_eq!(failure.detail, "project writes are off");
 }
 
+const DOC_NODE: &str = r#"
+schema = 1
+name = "t"
+start = "doc"
+
+[nodes.doc]
+kind = "program"
+use = "document-write"
+with = { path = "a.md", text = "one" }
+output = { document = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+/// A crash: a run whose `doc` try was running when the process died, loaded by a new runtime
+/// that has the real built-in. Returns the recovery job the reload submitted.
+fn reload_after_crash(world: &World) -> LandJob {
+    let temp = TempDir::new().unwrap();
+    let spec = || RunSpec {
+        id: RUN.to_string(),
+        definition: parse(DOC_NODE).unwrap(),
+        attempt_dir: temp.path().join(format!("runs/{RUN}/attempts/1")),
+        loop_bound: 5,
+    };
+    let before = BuiltinNodes::default();
+    before.insert(
+        DOCUMENT_WRITE_USE,
+        Arc::new(crate::start_gate_tests::FakePost::default()),
+    );
+    let mut first = Runtime::new(Limits::default(), FakeRunner::new());
+    first.set_builtins(before);
+    first.add(spec()).unwrap();
+    first.tick();
+    assert!(!first.state(RUN).unwrap().running.is_empty());
+    drop(first);
+
+    let after = BuiltinNodes::default();
+    let submit = world.submit_into_jobs();
+    after.insert(DOCUMENT_WRITE_USE, Arc::new(DocumentWriteNode::new(submit)));
+    let mut relaunched = Runtime::new(Limits::default(), FakeRunner::new());
+    relaunched.set_builtins(after);
+    relaunched.load(spec()).unwrap();
+    let state = relaunched.state(RUN).unwrap();
+    assert!(state.interrupted.contains_key(&NodeKey::new("doc", 1)));
+    world
+        .jobs
+        .try_recv()
+        .expect("the reload submitted a recovery job")
+}
+
+impl World {
+    /// A submit function feeding the same job channel as the world's own node.
+    fn submit_into_jobs(&self) -> crate::builtin_document_write::Submit {
+        let sender = Mutex::new(self.job_sender.clone());
+        Arc::new(move |job| {
+            sender.lock().unwrap().send(job).ok();
+        })
+    }
+
+    /// Runs the recovery job the way the app's loop does: the attempt comes from the run's
+    /// records, then the job is handled.
+    fn recover(&self, mut job: LandJob, attempt: Option<u32>, cx: &mut TestAppContext) {
+        assert!(matches!(job, LandJob::Recover { .. }));
+        fill_attempt(&mut job, |run| {
+            assert_eq!(run, RUN);
+            attempt
+        });
+        let recovered = self.recovered.clone();
+        cx.update(|cx| handle(job, &recovered, cx).detach());
+        cx.run_until_parked();
+    }
+}
+
 #[gpui::test]
-async fn after_a_restart_a_landed_change_finishes_once_and_an_abandoned_one_fails(
-    cx: &mut TestAppContext,
-) {
+async fn after_a_restart_a_landed_change_finishes_once(cx: &mut TestAppContext) {
     let world = World::new(cx, "tasks/a/tasks/b");
     let key = NodeKey::new("doc", 1);
     let id = change_id(RUN, &key, 1);
@@ -405,68 +487,128 @@ async fn after_a_restart_a_landed_change_finishes_once_and_an_abandoned_one_fail
         .states
         .lock()
         .unwrap()
-        .insert(id.clone(), DocumentWriteState::Landed);
-    world.node.recover(RUN, std::slice::from_ref(&key));
-    let job = world.jobs.recv().expect("a recovery job");
-    let LandJob::Recover {
-        run, key: asked, ..
-    } = job
-    else {
-        panic!("expected a recovery job");
-    };
-    assert_eq!((run.as_str(), &asked), (RUN, &key));
-    let recovered = world.recovered.clone();
-    cx.update(|cx| {
-        handle(
-            LandJob::Recover {
-                run,
-                key: asked,
-                attempt: Some(1),
-            },
-            &recovered,
-            cx,
-        )
-        .detach()
-    });
-    cx.run_until_parked();
+        .insert(id, DocumentWriteState::Landed);
+    let job = reload_after_crash(&world);
+    assert!(
+        matches!(&job, LandJob::Recover { run, key: asked, .. } if run == RUN && asked == &key)
+    );
+    world.recover(job, Some(1), cx);
     world.start(r#"path = "a.md", text = "one""#).unwrap();
     let result = world.land(cx).expect("finishes");
     assert_eq!(result["document"]["commit"], "c7");
     // Exactly one change landed, and exactly one finish was reported.
     assert_eq!(world.sink.landed.lock().unwrap().len(), 1);
     assert!(world.node.poll().is_empty());
+}
 
-    // An abandoned change fails the node and is not written again.
-    let other = World::new(cx, "tasks/a/tasks/b");
-    other
+#[gpui::test]
+async fn after_a_restart_an_open_change_is_written_once_by_its_id(cx: &mut TestAppContext) {
+    let world = World::new(cx, "tasks/a/tasks/b");
+    let key = NodeKey::new("doc", 1);
+    world
         .sink
         .states
         .lock()
         .unwrap()
-        .insert(id, DocumentWriteState::Abandoned);
-    other.node.recover(RUN, std::slice::from_ref(&key));
-    let recovered = other.recovered.clone();
-    let LandJob::Recover {
-        run, key: asked, ..
-    } = other.jobs.recv().unwrap()
-    else {
-        panic!("expected a recovery job");
-    };
-    cx.update(|cx| {
-        handle(
-            LandJob::Recover {
-                run,
-                key: asked,
-                attempt: Some(1),
-            },
-            &recovered,
-            cx,
-        )
-        .detach()
-    });
-    cx.run_until_parked();
-    other.start(r#"path = "a.md", text = "one""#).unwrap();
-    let failure = other.land(cx).expect_err("abandoned");
+        .insert(change_id(RUN, &key, 1), DocumentWriteState::Open);
+    let job = reload_after_crash(&world);
+    world.recover(job, Some(1), cx);
+    world.start(r#"path = "a.md", text = "one""#).unwrap();
+    world.land(cx).expect("finishes");
+    assert_eq!(world.sink.landed.lock().unwrap().len(), 1);
+    assert_eq!(world.sink.requests.lock().unwrap().len(), 1);
+    assert_eq!(
+        world.sink.requests.lock().unwrap()[0].change_id(),
+        change_id(RUN, &key, 1)
+    );
+}
+
+#[gpui::test]
+async fn after_a_restart_an_abandoned_change_fails_and_is_not_written_again(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx, "tasks/a/tasks/b");
+    let key = NodeKey::new("doc", 1);
+    world
+        .sink
+        .states
+        .lock()
+        .unwrap()
+        .insert(change_id(RUN, &key, 1), DocumentWriteState::Abandoned);
+    let job = reload_after_crash(&world);
+    world.recover(job, Some(1), cx);
+    world.start(r#"path = "a.md", text = "one""#).unwrap();
+    let failure = world.land(cx).expect_err("abandoned");
     assert_eq!(failure.reason, FailureReason::DocumentConflict);
+    assert!(world.sink.requests.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+async fn recovery_fails_closed_when_the_attempt_or_the_sink_is_unknown(cx: &mut TestAppContext) {
+    // No attempt in the run's records: the node is refused, nothing is written.
+    let world = World::new(cx, "tasks/a/tasks/b");
+    let job = reload_after_crash(&world);
+    world.recover(job, None, cx);
+    world.start(r#"path = "a.md", text = "one""#).unwrap();
+    let failure = world.land(cx).expect_err("refused");
+    assert_eq!(failure.reason, FailureReason::DocumentRefused);
+    assert!(failure.detail.contains("cannot be told"), "{failure:?}");
+    assert!(world.sink.requests.lock().unwrap().is_empty());
+
+    // No sink during the recovery: the same refusal, even if one is set by the next try.
+    let other = World::new(cx, "tasks/a/tasks/b");
+    let job = reload_after_crash(&other);
+    cx.update(|cx| clear_document_sink(cx));
+    other.recover(job, Some(1), cx);
+    let set = other.sink.clone();
+    cx.update(|cx| set_document_sink(set as Arc<dyn DocumentSink>, cx));
+    other.start(r#"path = "a.md", text = "one""#).unwrap();
+    let failure = other.land(cx).expect_err("refused");
+    assert_eq!(failure.reason, FailureReason::DocumentRefused);
     assert!(other.sink.requests.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+async fn the_group_folder_of_a_task_with_children_is_its_own_folder(cx: &mut TestAppContext) {
+    let world = World::with_children(cx, "tasks/a", true);
+    world
+        .start(r#"path = "shared.md", text = "shared", folder = "group""#)
+        .unwrap();
+    let result = world.land(cx).expect("lands");
+    assert_eq!(
+        result["document"]["path"],
+        "definitions/tasks/a/documents/shared.md"
+    );
+    assert_eq!(
+        world.sink.requests.lock().unwrap()[0].folder,
+        DocumentFolder::Group
+    );
+}
+
+/// The project repository's rule for a change id (`check_change_id`): letters, digits, `-` and
+/// `_`, 1 to 64 bytes.
+fn is_valid_change_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+#[test]
+fn the_change_id_is_valid_and_stable_per_run_node_and_attempt() {
+    let key = NodeKey::new("doc", 1);
+    let id = change_id(RUN, &key, 1);
+    assert!(is_valid_change_id(&id), "{id}");
+    assert_eq!(id, change_id(RUN, &key, 1));
+    assert_ne!(id, change_id(RUN, &key, 2));
+    assert_ne!(id, change_id(RUN, &NodeKey::new("doc", 2), 1));
+    assert_ne!(id, change_id(RUN, &NodeKey::new("other", 1), 1));
+    assert_ne!(
+        id,
+        change_id("01890a5d-ac96-774b-bcce-b30200000098", &key, 1)
+    );
+    // A long or odd run id and node name still give a valid id.
+    let odd = change_id(&"x/../ ".repeat(40), &NodeKey::new("a b/c", 9), u32::MAX);
+    assert!(is_valid_change_id(&odd), "{odd}");
 }
