@@ -12,7 +12,7 @@ use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::authority::RetryPolicy;
 use gpui::{App, TestAppContext};
 
-use crate::flaky_queue::{FLAKY_KIND, NOT_YET_AVAILABLE, PoolsFlakyQueue};
+use crate::flaky_queue::{FLAKY_KIND, PoolsFlakyQueue};
 use crate::queue_links_tests::bench;
 use crate::queues::{Queues, QueuesParts, RemoteQueues};
 use crate::queues_tests::{NOW, book, clock, items};
@@ -317,24 +317,229 @@ async fn two_remote_filings_of_one_signature_give_one_item(cx: &mut TestAppConte
     );
 }
 
-// Reopening a landed fix is not available yet.
+// Reopening a landed fix opens its done item again with one attempt counted and the failure
+// recorded, and calls the `changed` callbacks.
 #[gpui::test]
-async fn reopen_counted_is_not_yet_available(cx: &mut TestAppContext) {
+async fn reopen_counted_reopens_a_done_item_with_one_attempt(cx: &mut TestAppContext) {
+    let bench = bench();
+    let queue = local(&bench.writer, FLAKY_FIXES, cx);
+    let calls = Rc::new(Cell::new(0));
+    queue.changed(Box::new({
+        let calls = calls.clone();
+        move |_cx| calls.set(calls.get() + 1)
+    }));
+    queue
+        .file("fixes", &sighting("sig-a", "run-1"))
+        .await
+        .unwrap();
+    set_state(&bench.writer, 1, ItemState::Done, 1);
+
+    let reopened = queue
+        .reopen_counted("fixes", "fixes#1", "flaked again")
+        .await
+        .unwrap();
+
+    assert_eq!(
+        reopened,
+        ItemRef {
+            attempts: 2,
+            ..open_ref("fixes#1", 1)
+        }
+    );
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1);
+    let failure = stored[0].failures.last().unwrap();
+    assert_eq!(
+        (
+            failure.attempt,
+            failure.run.as_str(),
+            failure.reason.as_str()
+        ),
+        (2, "checks-flaky", "flaked again")
+    );
+    assert_eq!(calls.get(), 2);
+}
+
+// An item that is not done is refused and left as it is; a missing item is refused naming it.
+#[gpui::test]
+async fn reopen_counted_refuses_an_item_not_done_or_missing(cx: &mut TestAppContext) {
     let bench = bench();
     let queue = local(&bench.writer, FLAKY_FIXES, cx);
     queue
         .file("fixes", &sighting("sig-a", "run-1"))
         .await
         .unwrap();
+    let before = items(&bench.writer);
 
     let error = queue
         .reopen_counted("fixes", "fixes#1", "flaked again")
         .await
         .unwrap_err();
+    assert!(
+        error.contains("fixes#1") && error.contains("open"),
+        "{error}"
+    );
+    let error = queue
+        .reopen_counted("fixes", "fixes#9", "flaked again")
+        .await
+        .unwrap_err();
+    assert!(error.contains("fixes#9"), "{error}");
 
-    assert_eq!(error, NOT_YET_AVAILABLE);
-    assert_eq!(error, "not yet available");
-    assert_eq!(items(&bench.writer)[0].state, ItemState::Open);
+    assert_eq!(items(&bench.writer), before);
+}
+
+// A sighting of a Done item's signature reopens that item with an attempt counted and folds into
+// it: one item, one more attempt, one more sighting, no new sequence.
+#[gpui::test]
+async fn a_sighting_of_a_done_item_reopens_it_and_folds(cx: &mut TestAppContext) {
+    let bench = bench();
+    let queue = local(&bench.writer, FLAKY_FIXES, cx);
+    queue
+        .file("fixes", &sighting("sig-a", "run-1"))
+        .await
+        .unwrap();
+    set_state(&bench.writer, 1, ItemState::Done, 0);
+    let seq_before = seq_of(&bench.writer);
+
+    let filed = queue
+        .file("fixes", &sighting("sig-a", "run-2"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        filed,
+        ItemRef {
+            attempts: 1,
+            ..open_ref("fixes#1", 2)
+        }
+    );
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1, "no second item");
+    assert_eq!(stored[0].failures.len(), 1);
+    assert_eq!(seq_of(&bench.writer), seq_before);
+}
+
+// The same on a remote authority: the reopen and the fold land in the one remote item.
+#[gpui::test]
+async fn a_remote_sighting_of_a_done_item_reopens_it_and_folds(cx: &mut TestAppContext) {
+    let bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    let queue = remote_queue(&bench.writer, &remote, "desk", &Clock::new(), cx);
+    queue
+        .file("fixes", &sighting("sig-a", "run-1"))
+        .await
+        .unwrap();
+    let mut done = record(&remote);
+    done.items[0].item.state = ItemState::Done;
+    remote.put(
+        queue_key("fixes").unwrap(),
+        &toml::to_string(&done).unwrap(),
+    );
+
+    let filed = queue
+        .file("fixes", &sighting("sig-a", "run-2"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        filed,
+        ItemRef {
+            attempts: 1,
+            ..open_ref("fixes#1", 2)
+        }
+    );
+    let record = record(&remote);
+    assert_eq!(record.items.len(), 1, "no second item");
+    assert_eq!(record.items[0].item.failures.len(), 1);
+    assert!(items(&bench.writer).is_empty(), "nothing went local");
+}
+
+// The reopen and the fold are two writes. After a crash between them (the reopen landed, the fold
+// did not) the item is open, so the next filing only folds: no second reopen, no second attempt.
+#[gpui::test]
+async fn after_a_crash_between_the_reopen_and_the_fold_the_next_filing_folds(
+    cx: &mut TestAppContext,
+) {
+    let bench = bench();
+    let queue = local(&bench.writer, FLAKY_FIXES, cx);
+    queue
+        .file("fixes", &sighting("sig-a", "run-1"))
+        .await
+        .unwrap();
+    set_state(&bench.writer, 1, ItemState::Done, 0);
+    local_queues(&bench.writer, FLAKY_FIXES)
+        .reopen_counted("fixes", 1, "flaky test seen failing again", "checks-flaky")
+        .await
+        .unwrap();
+
+    let filed = queue
+        .file("fixes", &sighting("sig-a", "run-2"))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        filed,
+        ItemRef {
+            attempts: 1,
+            ..open_ref("fixes#1", 2)
+        }
+    );
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].failures.len(), 1, "one attempt counted");
+}
+
+// Two engines filing a Done item's signature at once count one attempt: the laptop's reopen swap
+// is held until the desk has reopened and folded, so it is lost; on the new read the item is
+// open, the laptop's reopen is refused and its sighting only folds.
+#[gpui::test]
+async fn two_remote_filings_on_a_done_item_count_one_attempt(cx: &mut TestAppContext) {
+    let desk_bench = bench();
+    let laptop_bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    let clock_of = Clock::new();
+    let desk = remote_queue(&desk_bench.writer, &remote, "desk", &clock_of, cx);
+    let laptop = remote_queue(&laptop_bench.writer, &remote, "laptop", &clock_of, cx);
+    desk.file("fixes", &sighting("sig-a", "run-1"))
+        .await
+        .unwrap();
+    let mut done = record(&remote);
+    done.items[0].item.state = ItemState::Done;
+    remote.put(
+        queue_key("fixes").unwrap(),
+        &toml::to_string(&done).unwrap(),
+    );
+
+    let open = remote.gate_next_swap(&cx.background_executor);
+    let racing = laptop.file("fixes", &sighting("sig-a", "run-laptop"));
+    cx.run_until_parked();
+    let from_desk = desk
+        .file("fixes", &sighting("sig-a", "run-desk"))
+        .await
+        .unwrap();
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    let from_laptop = racing.await.unwrap();
+
+    assert_eq!(remote.lost_swaps(), 1);
+    assert_eq!(
+        from_desk,
+        ItemRef {
+            attempts: 1,
+            ..open_ref("fixes#1", 2)
+        }
+    );
+    assert_eq!(
+        from_laptop,
+        ItemRef {
+            attempts: 1,
+            ..open_ref("fixes#1", 3)
+        }
+    );
+    let record = record(&remote);
+    assert_eq!(record.items.len(), 1);
+    assert_eq!(record.items[0].item.attempts, 1);
+    assert_eq!(record.items[0].item.failures.len(), 1);
 }
 
 /// Sets the state and attempts of item `seq` of `fixes` straight in the store.
@@ -399,29 +604,6 @@ async fn item_and_done_items_map_the_states(cx: &mut TestAppContext) {
     assert_eq!(done[0].0.id, "fixes#1");
     assert_eq!(done[0].0.state, FlakyItemState::Done);
     assert_eq!(done[0].1, "sig-1");
-}
-
-// A sighting of a Done item's signature is not folded into it and does not reopen it: until the
-// reopen step, the push files a new item and the Done item stays as it is.
-#[gpui::test]
-async fn a_sighting_of_a_done_item_leaves_it_done(cx: &mut TestAppContext) {
-    let bench = bench();
-    let queue = local(&bench.writer, FLAKY_FIXES, cx);
-    queue
-        .file("fixes", &sighting("sig-a", "run-1"))
-        .await
-        .unwrap();
-    set_state(&bench.writer, 1, ItemState::Done, 0);
-
-    let filed = queue
-        .file("fixes", &sighting("sig-a", "run-2"))
-        .await
-        .unwrap();
-
-    assert_eq!(filed, open_ref("fixes#2", 1));
-    let stored = items(&bench.writer);
-    assert_eq!(stored[0].state, ItemState::Done);
-    assert_eq!(stored[0].healing.as_ref().unwrap().count, 1);
 }
 
 // `close` closes an open item; an item the queues do not close (a Done one) is refused unchanged.
