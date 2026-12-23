@@ -44,6 +44,7 @@ pub mod prereq_waits;
 pub mod process;
 pub mod project_sources;
 mod project_unattended;
+pub mod project_writes;
 pub mod remote;
 pub mod repo_access;
 pub mod repo_trees;
@@ -210,6 +211,8 @@ mod policy_runtime_tests;
 mod prereq_waits_tests;
 #[cfg(test)]
 mod program_tests;
+#[cfg(test)]
+mod project_writes_tests;
 #[cfg(test)]
 mod repo_access_tests;
 #[cfg(test)]
