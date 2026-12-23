@@ -539,15 +539,12 @@ impl GroupJobs {
 
     fn pick(&self, tx: &mut StateTx, lane: &LaneId, slot: GroupSlot) -> ExtensionPick {
         let Some(context) = pick_context() else {
-            gdbg("no pick context".into());
             return ExtensionPick::Pass;
         };
         let Some(facts) = self.facts(&context.project) else {
-            gdbg(format!("no facts for {}", context.project));
             return ExtensionPick::Pass;
         };
         if facts.groups.is_empty() {
-            gdbg("no groups".into());
             return ExtensionPick::Pass;
         }
         match self.try_pick(tx, lane, slot, &context, &facts) {
@@ -577,10 +574,7 @@ impl GroupJobs {
         }
         let holds = match pick_holds(&tx.as_read()) {
             Holds::Ready(holds) => holds,
-            Holds::NotReady(_) => {
-                gdbg("holds not ready".into());
-                return Ok(ExtensionPick::Pass);
-            }
+            Holds::NotReady(_) => return Ok(ExtensionPick::Pass),
         };
         let state = read_state_in(tx)?;
         let jobs = entries(&tx.as_read())?;
@@ -603,12 +597,6 @@ impl GroupJobs {
             .iter()
             .map(|waiting| wait_line(&waiting.group, waiting.job, &waiting.reason))
             .collect();
-        gdbg(format!(
-            "{lane} groups {} waits {:?} candidates {}",
-            facts_of.len(),
-            lines,
-            found.before_pick().len()
-        ));
         let candidates = match slot {
             GroupSlot::BeforePick => found.before_pick(),
             GroupSlot::AfterPick => found.after_pick(),
@@ -1963,10 +1951,3 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 #[path = "group_jobs_tests.rs"]
 pub(crate) mod tests;
-
-fn gdbg(message: String) {
-    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-    if N.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 60 {
-        log::info!("GDBG {message}");
-    }
-}
