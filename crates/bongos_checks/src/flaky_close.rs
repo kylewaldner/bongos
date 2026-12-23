@@ -294,10 +294,12 @@ impl Closer {
             };
             match &closed {
                 Closing::CannotVerify => {
-                    self.write_note(&master.queue, &item.id, CANNOT_VERIFY, queue).await;
+                    self.write_note(&master.queue, &item.id, CANNOT_VERIFY, queue)
+                        .await;
                 }
                 Closing::NoEvidence => {
-                    self.write_note(&master.queue, &item.id, NO_EVIDENCE, queue).await;
+                    self.write_note(&master.queue, &item.id, NO_EVIDENCE, queue)
+                        .await;
                 }
                 Closing::Failed(error) => {
                     log::info!("checks: closing {} is retried later: {error}", item.id);
@@ -317,7 +319,9 @@ impl Closer {
         }
         match queue.note(queue_name, id, note).await {
             Ok(_) => {
-                self.notes.borrow_mut().insert(id.to_string(), note.to_string());
+                self.notes
+                    .borrow_mut()
+                    .insert(id.to_string(), note.to_string());
                 log::warn!("checks: {id}: {note}");
             }
             // Not remembered: the next pass writes it again.

@@ -417,7 +417,7 @@ impl ApprovalHook for GraphEditsScope {
         // A change no run made by a writer named to the hook is not a graph edit: another hook
         // judges it. Any other change that names no run waits.
         let Some(run_id) = author.run.as_deref() else {
-            if self.runless.iter().any(|name| *name == author.name) {
+            if self.runless.contains(&author.name) {
                 return ApprovalOpinion::NoOpinion;
             }
             return needs(UNKNOWN_RUN);
