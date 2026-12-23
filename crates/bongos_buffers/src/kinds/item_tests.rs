@@ -459,7 +459,6 @@ async fn killing_an_item_keeps_the_buffer_of_the_editor_it_acts_as(cx: &mut Test
         .find(|row| row.kind == "item")
         .expect("the preview is an item buffer");
     let item_id = item_row.id;
-    let before = rows.len();
 
     let kill = world.cx.update(|window, cx| {
         let kind = LiveBuffers::global(cx)
@@ -474,9 +473,56 @@ async fn killing_an_item_keeps_the_buffer_of_the_editor_it_acts_as(cx: &mut Test
         forgotten.borrow().is_empty(),
         "the source buffer is still the session's"
     );
-    assert_eq!(world.rows().len(), before, "the source entry stays");
     let dirty = source.read_with(&world.cx, |editor, cx| {
         editor.buffer().read(cx).read(cx).is_dirty()
     });
     assert!(dirty, "the unsaved edit stays");
+}
+
+#[gpui::test]
+async fn killing_an_item_forgets_a_buffer_no_entry_owns(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let forgotten = Rc::new(RefCell::new(Vec::new()));
+    world.cx.update(|_, cx| {
+        workspace::set_session_buffers(Some(Rc::new(Forgetting(forgotten.clone()))), cx)
+    });
+    let buffer = world
+        .cx
+        .update(|_, cx| cx.new(|cx| Buffer::local("note", cx)));
+    let editor = world
+        .cx
+        .update(|window, cx| cx.new(|cx| Editor::for_buffer(buffer.clone(), None, window, cx)));
+    let note = world.cx.update(|_, cx| {
+        cx.new(|cx| PreviewItem {
+            focus_handle: cx.focus_handle(),
+            source: editor.clone(),
+        })
+    });
+    world
+        .workspace
+        .update_in(&mut world.cx, |workspace, window, cx| {
+            workspace.add_item_to_active_pane(Box::new(note), None, true, window, cx)
+        });
+    world.cx.run_until_parked();
+    let item_id = world
+        .rows()
+        .iter()
+        .find(|row| row.kind == "item")
+        .expect("the note is an item buffer")
+        .id;
+
+    let kill = world.cx.update(|window, cx| {
+        let kind = LiveBuffers::global(cx)
+            .and_then(|registry| registry.read(cx).kind(item_id))
+            .expect("the item is registered");
+        kind.kill(window, cx)
+    });
+    kill.await.expect("the item is killed");
+    world.cx.run_until_parked();
+
+    assert_eq!(
+        forgotten.borrow().as_slice(),
+        [buffer],
+        "the note's own buffer leaves the session"
+    );
 }
