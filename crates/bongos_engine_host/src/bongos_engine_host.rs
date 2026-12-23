@@ -12,6 +12,7 @@ mod checks;
 mod client;
 mod commands;
 mod ensure;
+mod groups;
 mod handover;
 mod host_file;
 mod host_process;
@@ -40,6 +41,7 @@ pub use ensure::{
     Attach, ENGINE_HOST_FLAG, EnsureHost, HostSpawner, POLL_INTERVAL, ProgramSpawner, SpawnedHost,
     ensure_host,
 };
+pub use groups::register_groups;
 pub use handover::{
     CANCELLED, DrainChoice, DrainPrompt, EngineRuns, HandoverRequest, HandoverRuns, HandoverTimes,
     HandoverWatch, MOVING_REFUSAL, QueueSink, StartTimeoutPassed, TAKE_BACK_WARN_EVERY,
@@ -71,11 +73,12 @@ pub use window::{WindowHosting, WriterHosts, install_window};
 pub use workflow::{install_workflow_remote, register_workflow};
 pub use writer_host::{WriterHost, WriterOptions};
 
-/// Registers the commands this feature serves in the writer (task checks' `checks`, the
+/// Registers the commands this feature serves in the writer (task checks' `checks`, the group run records' `groups`, the
 /// workflow engine's commands, the handoff of a project's authority) and routes this process's
 /// workflow commands to a writer elsewhere.
 pub fn init(cx: &mut gpui::App) {
     register_checks(cx);
+    register_groups(cx);
     register_authority_handoff(cx);
     register_workflow(cx);
     install_workflow_remote(cx);

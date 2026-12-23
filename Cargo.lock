@@ -4690,6 +4690,7 @@ dependencies = [
  "log",
  "parking_lot",
  "paths",
+ "serde",
  "serde_json",
  "settings",
  "smol",

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use bongos_work_engine::group_settings::TaskGroupsSettings;
 use bongos_work_model::commands::default_todos;
-use bongos_work_model::groups::{GroupJob, GroupRecord, Phase, Transition};
+use bongos_work_model::groups::{GroupJob, GroupOp, GroupRecord, Phase, Transition};
 use bongos_work_model::{Extra, GroupBranch, Kind, LandingMode, Status, TaskFile, serialize_task};
 use command_palette_hooks::CommandPaletteFilter;
 use futures::FutureExt as _;
@@ -18,8 +18,11 @@ use settings::{Settings as _, SettingsStore};
 
 use crate::command_tests::{Harness, Input, dispatch, harness, leaf_toml, wait_until};
 use crate::commands::LastWorkToast;
+use bongos_work_engine::group_forward::{GroupCall, GroupForwarder, GroupReply, GroupRequest};
+use bongos_work_engine::group_store::record_body;
+
 use crate::group_branch_commands::{
-    FinishStarted, FinishStarter, GroupBranchSeams, GroupRecords, GroupTransition, OFF,
+    FinishStarted, FinishStarter, ForwardedRecords, GroupBranchSeams, GroupRecords, OFF,
     RemoteBranches, action_types, install_seams,
 };
 use crate::store_tests::write;
@@ -63,11 +66,7 @@ impl GroupRecords for Records {
         async move { Ok(record) }.boxed()
     }
 
-    fn apply(
-        &self,
-        group: String,
-        mut transition: GroupTransition,
-    ) -> BoxFuture<'static, Result<Transition>> {
+    fn apply(&self, group: String, op: GroupOp) -> BoxFuture<'static, Result<Transition>> {
         let records = self.0.clone();
         async move {
             {
@@ -80,7 +79,7 @@ impl GroupRecords for Records {
             }
             let mut all = records.0.lock();
             let record = all.get(&group).cloned().unwrap_or_default();
-            let decided = transition(&record);
+            let decided = op.decide(&record);
             if let Ok(next) = &decided {
                 all.insert(group, next.clone());
             }
@@ -88,6 +87,88 @@ impl GroupRecords for Records {
         }
         .boxed()
     }
+}
+
+/// A forwarder that plays the writer: it reads the request as a client sent it and answers from
+/// the records of `records`, the way the host does.
+fn writer_forwarder(records: Arc<FakeRecords>) -> GroupForwarder {
+    Arc::new(move |payload| {
+        let records = records.clone();
+        async move {
+            let request: GroupRequest = serde_json::from_value(payload)?;
+            let record = records.get(&request.group);
+            let reply = match request.call {
+                GroupCall::Read => GroupReply::Record {
+                    body: record_body(&record)?,
+                },
+                GroupCall::Apply { op } => {
+                    let decided = op.decide(&record);
+                    if let Ok(next) = &decided {
+                        records.put(&request.group, next.clone());
+                    }
+                    GroupReply::Applied {
+                        result: match decided {
+                            Ok(next) => Ok(record_body(&next)?),
+                            Err(refusal) => Err(refusal),
+                        },
+                    }
+                }
+            };
+            reply.to_value()
+        }
+        .boxed()
+    })
+}
+
+fn forwarded(records: &Arc<FakeRecords>) -> ForwardedRecords {
+    ForwardedRecords {
+        project: "p".to_string(),
+        forwarder: writer_forwarder(records.clone()),
+    }
+}
+
+#[test]
+fn forwarded_records_read_and_write_through_the_writer() {
+    let records = Arc::new(FakeRecords::default());
+    let client = forwarded(&records);
+    futures::executor::block_on(async {
+        let wrote = client
+            .apply("g".to_string(), GroupOp::RetakeOrFinish)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(wrote.finish_requested);
+        assert_eq!(records.get("g"), wrote);
+        assert_eq!(client.read("g".to_string()).await.unwrap(), wrote);
+    });
+}
+
+#[test]
+fn forwarded_records_answer_a_refusal_and_a_lost_connection() {
+    let records = Arc::new(FakeRecords::default());
+    let client = forwarded(&records);
+    futures::executor::block_on(async {
+        let refused = client
+            .apply(
+                "g".to_string(),
+                GroupOp::Retake {
+                    job: GroupJob::Design,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(refused.is_err());
+        let down = ForwardedRecords {
+            project: "p".to_string(),
+            forwarder: Arc::new(|_| async { anyhow::bail!("the host is down") }.boxed()),
+        };
+        assert!(down.read("g".to_string()).await.is_err());
+        assert!(
+            down.apply("g".to_string(), GroupOp::WithdrawFinish)
+                .await
+                .is_err()
+        );
+    });
 }
 
 #[derive(Default)]
@@ -294,7 +375,7 @@ async fn own_branch_writes_the_table(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn own_branch_refuses_a_leaf(cx: &mut TestAppContext) {
+async fn own_branch_refuses_a_leaf_that_still_has_todos(cx: &mut TestAppContext) {
     let (harness, cx) = harness(cx, true, true).await;
     let fakes = install(cx, &[]);
     set_branches(cx, true);
@@ -302,7 +383,7 @@ async fn own_branch_refuses_a_leaf(cx: &mut TestAppContext) {
     harness
         .run(cx, "task::OwnBranch", &[Input::Pick("backfill")])
         .await;
-    assert!(last_toast(cx).contains("leaf"), "{}", last_toast(cx));
+    assert!(last_toast(cx).contains("no todos"), "{}", last_toast(cx));
     assert!(harness.prompt(cx).is_none(), "no question was asked");
     assert!(fakes.remote.asked.lock().is_empty());
     assert_eq!(harness.writes(cx), before);
@@ -352,7 +433,7 @@ async fn own_branch_refuses_a_group_with_a_started_child(cx: &mut TestAppContext
         .run(cx, "task::OwnBranch", &[Input::Pick("phase")])
         .await;
     let toast = last_toast(cx);
-    assert!(toast.contains("beta is started"), "{toast}");
+    assert!(toast.contains("phase has a started child beta"), "{toast}");
     assert!(harness.prompt(cx).is_none());
     assert_eq!(harness.writes(cx), before);
 }

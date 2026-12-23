@@ -547,3 +547,77 @@ mod record {
         );
     }
 }
+
+mod ops {
+    use crate::groups::{GroupJob, GroupOp, GroupRecord, GroupRefusal, GroupRunId, Phase};
+
+    fn failed_finish() -> GroupRecord {
+        GroupRecord {
+            finish: Phase::Failed {
+                reason: "boom".to_string(),
+                fix: None,
+            },
+            ..GroupRecord::default()
+        }
+    }
+
+    #[test]
+    fn every_op_and_refusal_survives_a_json_round_trip() {
+        let ops = [
+            GroupOp::update_requested_now(),
+            GroupOp::Retake {
+                job: GroupJob::Design,
+            },
+            GroupOp::RetakeOrFinish,
+            GroupOp::WithdrawFinish,
+        ];
+        for op in ops {
+            let back: GroupOp = serde_json::from_value(serde_json::to_value(&op).unwrap()).unwrap();
+            assert_eq!(back, op);
+        }
+        let refusals = [
+            GroupRefusal::NotFailed {
+                job: GroupJob::Finish,
+            },
+            GroupRefusal::OtherRun {
+                job: GroupJob::Design,
+                running: GroupRunId("a".to_string()),
+                ended: GroupRunId("b".to_string()),
+            },
+        ];
+        for refusal in refusals {
+            let back: GroupRefusal =
+                serde_json::from_value(serde_json::to_value(&refusal).unwrap()).unwrap();
+            assert_eq!(back, refusal);
+        }
+    }
+
+    #[test]
+    fn retake_or_finish_decides_on_the_record_it_is_given() {
+        let finish = GroupOp::RetakeOrFinish;
+        let retaken = finish.decide(&failed_finish()).unwrap();
+        assert_eq!(retaken.finish, Phase::NotRun);
+        assert!(retaken.finish_requested);
+        let requested = finish.decide(&GroupRecord::default()).unwrap();
+        assert!(requested.finish_requested);
+    }
+
+    #[test]
+    fn withdraw_finish_clears_the_request_and_an_update_op_stamps_its_time() {
+        let record = GroupRecord {
+            finish_requested: true,
+            ..GroupRecord::default()
+        };
+        assert!(
+            !GroupOp::WithdrawFinish
+                .decide(&record)
+                .unwrap()
+                .finish_requested
+        );
+        let at = "2026-11-08T12:00:00Z".to_string();
+        let asked = GroupOp::UpdateRequested { at }
+            .decide(&GroupRecord::default())
+            .unwrap();
+        assert_eq!(asked.update.unwrap().at.to_string(), "2026-11-08T12:00:00Z");
+    }
+}

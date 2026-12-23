@@ -6,7 +6,9 @@ use std::sync::Arc;
 use anyhow::Result;
 use bongos_project_repo::{Location, StateApplyHooks, StateStore};
 use bongos_work_engine::group_store::GroupStore;
-use bongos_work_model::groups::{self, GroupJob, GroupRecord, GroupRunId, Phase, Transition};
+use bongos_work_model::groups::{
+    self, GroupJob, GroupOp, GroupRecord, GroupRunId, Phase, Transition,
+};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::TestAppContext;
@@ -52,7 +54,7 @@ async fn the_store_records_read_the_default_and_keep_what_a_transition_writes(
     assert!(matches!(before.phase(GroupJob::Finish), Phase::NotRun));
 
     let applied = records
-        .apply(GROUP.to_string(), Box::new(groups::finish_requested))
+        .apply(GROUP.to_string(), GroupOp::RetakeOrFinish)
         .await
         .unwrap();
     assert!(applied.is_ok());
@@ -64,10 +66,7 @@ async fn the_store_records_read_the_default_and_keep_what_a_transition_writes(
             .finish_requested
     );
 
-    let started = records
-        .apply(GROUP.to_string(), Box::new(start_r1))
-        .await
-        .unwrap();
+    let started = records.0.apply(GROUP, start_r1).await.unwrap();
     assert!(started.is_ok());
     assert!(matches!(
         records
@@ -80,7 +79,7 @@ async fn the_store_records_read_the_default_and_keep_what_a_transition_writes(
 
     // A refusal is the answer, not an error, and writes nothing.
     let refused = records
-        .apply(GROUP.to_string(), Box::new(groups::finish_requested))
+        .apply(GROUP.to_string(), GroupOp::RetakeOrFinish)
         .await
         .unwrap();
     assert!(refused.is_err());

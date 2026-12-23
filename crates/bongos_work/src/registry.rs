@@ -110,6 +110,13 @@ impl GroupRecordCache {
         cx.set_global(GroupRecordsGlobal(records));
     }
 
+    /// Replaces the record of one group, keeping the others. It does not redraw.
+    pub fn put(group_id: &str, record: GroupRecord, cx: &mut App) {
+        cx.default_global::<GroupRecordsGlobal>()
+            .0
+            .insert(group_id.to_string(), record);
+    }
+
     /// The record of the group `group_id`; the default for a group with none.
     pub fn get(group_id: &str, cx: &App) -> GroupRecord {
         cx.try_global::<GroupRecordsGlobal>()

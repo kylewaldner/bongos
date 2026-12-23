@@ -10,10 +10,9 @@
 # groups "Own demo" and "Taken name", and fake workflows that are Python program nodes and the
 # shipped `merge`, `land-group`, `group-give-back` and `group-finish-guard` nodes. A fake `gh` on
 # PATH keeps pull requests in files. `task_groups.branches` is not set: it is on by default. The
-# window writes the group records, so every stage that asks a group command runs with no lanes
-# host: a window beside a host is its client, does not hold the local project's state and cannot
-# yet forward a group record write to the host (a known limitation, in the README); the host
-# stages drive the `bongos` command line with no display.
+# window writes the group records itself when no lanes host runs; beside a host it forwards the
+# group record commands to it (the update stage runs that way, the finish stage runs with no host so
+# the window starts the finish directly); the host stages drive the `bongos` command line with no display.
 #   1. own branch: `C-c w g B o` on "Own demo" writes its `[group_branch]` table (the name the
 #      template gives, landing direct) to master; on "Taken name" it refuses "branch name
 #      taken-name is taken" (the real `git ls-remote` of origin) and writes nothing; `C-c w g B p`
@@ -29,10 +28,10 @@
 #      (Step five, Step seven, Step eight) run and land too.
 #   5. a failed step holds only its dependent: Step two fails; Step six, which comes after it, waits
 #      (the dry run says so) and nothing else is held.
-#   6. an update: the host stops, the code remote's main moves, `C-c w g B u` asks an update
-#      in the window, the host starts and an update job merges main into the group branch with a
-#      merge commit on top of the old head (never a rewrite).
-#   7. the finish: with the host stopped again, `C-c w g B s` is refused while Step two is open,
+#   6. an update: the host keeps running, the code remote's main moves, `C-c w g B u` asks an update
+#      in the window (forwarded to the host) and an update job merges main into the group branch
+#      with a merge commit on top of the old head (never a rewrite).
+#   7. the finish: with the host stopped, `C-c w g B s` is refused while Step two is open,
 #      Step two and Step six are dropped, and it then starts the finish run directly (no
 #      dispatcher): the run updates, checks that every step landed, and opens one pull request
 #      from `search-steps` into main through the fake gh; the group's result is that pull request.
@@ -855,7 +854,6 @@ grep -qE "$SIX_ID.*$TWO_ID|$SIX_ID waits" "$CLI_OUT" || fail "the dry run does n
 say "smoke: Step two failed; Step six alone waits on it: $(grep -F "$SIX_ID" "$CLI_OUT" | head -n1)"
 git -C "$CODE_BARE" ls-tree -r --name-only "$GROUP_BRANCH" | grep '^steps/' | sort | tr '\n' ' ' >"$RUN/branch-steps-102.txt"
 say "smoke: the group branch holds $(cat "$RUN/branch-steps-102.txt")"
-stop_host
 
 # ---------------------------------------------------------------------------------------------
 step "an update: a window asks it, the host merges main into the group branch with a merge commit"
@@ -876,7 +874,6 @@ bkeys u
 choose "Search steps"
 poll 60 "the update request" toast_said "update requested for the branch of search-steps" || fail "no update request: $(grep -F 'work toast' "$LOG_FILE" | tail -n5)"
 quit_app
-start_host
 updated() { git -C "$CODE_BARE" merge-base --is-ancestor "$UPSTREAM_SHA" "refs/heads/$GROUP_BRANCH"; }
 poll 180 "the update job to merge main into $GROUP_BRANCH" updated || fail "main was not merged into $GROUP_BRANCH: $(cat "$CLI_OUT") $(git -C "$CODE_BARE" log --oneline --graph "$GROUP_BRANCH" | head -n12)"
 git -C "$CODE_BARE" merge-base --is-ancestor "$OLD_HEAD" "refs/heads/$GROUP_BRANCH" || fail "the update rewrote $GROUP_BRANCH: the old head $OLD_HEAD is gone"

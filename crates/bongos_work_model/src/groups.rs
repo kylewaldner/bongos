@@ -166,7 +166,8 @@ impl GroupRecord {
 }
 
 /// Why a transition of a [`GroupRecord`] was refused; the record is left as it was.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
+#[serde(tag = "refusal", rename_all = "kebab-case")]
 pub enum GroupRefusal {
     #[error("the group's {} is already running (run {run})", .job.word())]
     AlreadyRunning { job: GroupJob, run: GroupRunId },
@@ -354,6 +355,54 @@ pub fn retake(record: &GroupRecord, job: GroupJob) -> Transition {
         next.finish_requested = true;
     }
     Ok(next)
+}
+
+/// A change of a group's run record a command asks for, as a value that can cross to the process
+/// that writes the records. The writer decides it on the record it finds ([`GroupOp::decide`]),
+/// so a decision that depends on the record is never made on a stale copy.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "kebab-case")]
+pub enum GroupOp {
+    /// Asks for an update of the group branch, made at `at` (a TOML datetime).
+    UpdateRequested { at: String },
+    /// Takes the failed `job` back.
+    Retake { job: GroupJob },
+    /// Retakes a failed finish, else requests the finish.
+    RetakeOrFinish,
+    /// Clears `finish_requested`, for a finish run that started outside the record.
+    WithdrawFinish,
+}
+
+impl GroupOp {
+    /// An update request made now.
+    pub fn update_requested_now() -> Self {
+        GroupOp::UpdateRequested {
+            at: crate::types::now().to_string(),
+        }
+    }
+
+    /// The transition of `record` this op asks for.
+    pub fn decide(&self, record: &GroupRecord) -> Transition {
+        match self {
+            GroupOp::UpdateRequested { at } => {
+                let at = at.parse().unwrap_or_else(|_| crate::types::now());
+                update_requested(record, UpdateRequest { at })
+            }
+            GroupOp::Retake { job } => retake(record, *job),
+            GroupOp::RetakeOrFinish => {
+                if matches!(record.finish, Phase::Failed { .. }) {
+                    retake(record, GroupJob::Finish)
+                } else {
+                    finish_requested(record)
+                }
+            }
+            GroupOp::WithdrawFinish => {
+                let mut next = record.clone();
+                next.finish_requested = false;
+                Ok(next)
+            }
+        }
+    }
 }
 
 /// The group defaults a project's `[task_groups]` table declares; every field is optional.

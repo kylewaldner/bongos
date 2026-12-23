@@ -15,11 +15,14 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result};
 use bongos_project_repo::{AuthoritySettings, Git, is_valid_branch_name};
 use bongos_work_engine::group_branch::GroupRepo;
+use bongos_work_engine::group_forward::{
+    GroupCall, GroupForwarder, GroupForwarders, GroupReply, GroupRequest,
+};
 use bongos_work_engine::group_settings::TaskGroupsSettings;
 use bongos_work_engine::group_store::GroupStore;
 use bongos_work_model::commands as model;
 use bongos_work_model::groups::{
-    self, GroupJob, GroupRecord, Phase, ProjectGroupDefaults, Transition, UpdateRequest,
+    self, GroupJob, GroupOp, GroupRecord, Phase, ProjectGroupDefaults, Transition,
     UserGroupDefaults,
 };
 use bongos_work_model::store::{Task, WorkTree};
@@ -33,6 +36,7 @@ use workspace::Workspace;
 use crate::actions::task;
 use crate::commands::{keyboard_context, ready, show_toast, submit, with_task};
 use crate::modals;
+use crate::registry::{GroupRecordCache, RowChipsRegistry};
 use crate::settings::DEFAULT_BRANCH_TEMPLATE;
 use crate::task_at_point;
 use crate::worktrees_engine::branch_name;
@@ -56,19 +60,13 @@ pub fn branches_enabled(cx: &App) -> bool {
     TaskGroupsSettings::try_get(cx).is_some_and(|settings| settings.branches)
 }
 
-/// A change of a group's run record, decided on the record as it is found.
-pub type GroupTransition = Box<dyn FnMut(&GroupRecord) -> Transition + Send>;
-
 /// Where the run records of groups are read and written.
 pub trait GroupRecords: Send + Sync {
     /// The record of `group`; the default when it has none.
     fn read(&self, group: String) -> BoxFuture<'static, Result<GroupRecord>>;
-    /// Applies `transition` to the record of `group` and writes what it answers.
-    fn apply(
-        &self,
-        group: String,
-        transition: GroupTransition,
-    ) -> BoxFuture<'static, Result<Transition>>;
+    /// Applies `op` to the record of `group`, decided on the record as it is found, and writes
+    /// what it answers.
+    fn apply(&self, group: String, op: GroupOp) -> BoxFuture<'static, Result<Transition>>;
 }
 
 pub(crate) struct StoreRecords(pub(crate) Arc<GroupStore>);
@@ -79,14 +77,49 @@ impl GroupRecords for StoreRecords {
         async move { store.read(&group).await }.boxed()
     }
 
-    fn apply(
-        &self,
-        group: String,
-        transition: GroupTransition,
-    ) -> BoxFuture<'static, Result<Transition>> {
+    fn apply(&self, group: String, op: GroupOp) -> BoxFuture<'static, Result<Transition>> {
         let store = self.0.clone();
-        async move { store.apply(&group, transition).await }.boxed()
+        async move { store.apply(&group, |record| op.decide(record)).await }.boxed()
     }
+}
+
+/// The records of a project whose state writer is in another process: every read and write is a
+/// `groups` command to it. It fails while the process is down.
+pub(crate) struct ForwardedRecords {
+    pub(crate) project: String,
+    pub(crate) forwarder: GroupForwarder,
+}
+
+impl ForwardedRecords {
+    fn ask(&self, group: String, call: GroupCall) -> BoxFuture<'static, Result<GroupReply>> {
+        let request = GroupRequest {
+            project: self.project.clone(),
+            group,
+            call,
+        };
+        let sent = serde_json::to_value(&request).context("writing a groups command");
+        let forward = self.forwarder.clone();
+        async move { GroupReply::from_value(forward(sent?).await?) }.boxed()
+    }
+}
+
+impl GroupRecords for ForwardedRecords {
+    fn read(&self, group: String) -> BoxFuture<'static, Result<GroupRecord>> {
+        let asking = self.ask(group, GroupCall::Read);
+        async move { asking.await?.into_record() }.boxed()
+    }
+
+    fn apply(&self, group: String, op: GroupOp) -> BoxFuture<'static, Result<Transition>> {
+        let asking = self.ask(group, GroupCall::Apply { op });
+        async move { asking.await?.into_transition() }.boxed()
+    }
+}
+
+/// Where a command reaches the records of a group: the records, and whether they are asked of a
+/// writer in another process (then this process starts no finish run itself).
+struct Reach {
+    records: Arc<dyn GroupRecords>,
+    forwarded: bool,
 }
 
 /// Asks whether the remote of a group's code repository already has a branch.
@@ -167,10 +200,14 @@ pub(crate) fn seams(cx: &App) -> GroupBranchSeams {
         .unwrap_or_default()
 }
 
-/// The records of the group `id`: the installed ones, else its project's group store.
-fn records_for(tree: &WorkTree, id: &str, cx: &App) -> Result<Arc<dyn GroupRecords>, String> {
+/// The records of the group `id`: the installed ones, else its project's group store, else (a
+/// local project whose writer is in another process) that process.
+fn records_for(tree: &WorkTree, id: &str, cx: &App) -> Result<Reach, String> {
     if let Some(records) = seams(cx).records {
-        return Ok(records);
+        return Ok(Reach {
+            records,
+            forwarded: false,
+        });
     }
     let task = tree
         .task_by_id(id)
@@ -182,6 +219,15 @@ fn records_for(tree: &WorkTree, id: &str, cx: &App) -> Result<Arc<dyn GroupRecor
     let local = repo
         .authority_record()
         .is_ok_and(|record| record.system == bongos_project_repo_model::authority::LOCAL);
+    if local && let Some(forwarder) = GroupForwarders::get(&repo.location().id, cx) {
+        return Ok(Reach {
+            records: Arc::new(ForwardedRecords {
+                project: repo.location().id.clone(),
+                forwarder,
+            }),
+            forwarded: true,
+        });
+    }
     if repo.opened_authority().is_none() && !local {
         let settings = AuthoritySettings::get_global(cx).clone();
         let engine = bongos_work_engine::this_engine().map_err(|error| format!("{error:#}"))?;
@@ -190,7 +236,10 @@ fn records_for(tree: &WorkTree, id: &str, cx: &App) -> Result<Arc<dyn GroupRecor
     }
     let store = GroupStore::for_project(&repo, cx.background_executor().clone())
         .map_err(|error| format!("{error:#}"))?;
-    Ok(Arc::new(StoreRecords(Arc::new(store))))
+    Ok(Reach {
+        records: Arc::new(StoreRecords(Arc::new(store))),
+        forwarded: false,
+    })
 }
 
 pub fn register(workspace: &mut Workspace) {
@@ -437,20 +486,19 @@ fn update_group_branch(
         "No group owns a branch",
         is_group_branch,
         Box::new(|id, workspace, _, cx| {
-            let Some((tree, records)) = records_of(&id, workspace, cx) else {
+            let Some((tree, reach)) = records_of(&id, workspace, cx) else {
                 return;
             };
             let slug = slug_of(&tree, &id);
-            let request = UpdateRequest {
-                at: bongos_work_model::now(),
-            };
-            let applying = records.apply(
-                id,
-                Box::new(move |record| groups::update_requested(record, request.clone())),
-            );
+            let applying = reach
+                .records
+                .apply(id.clone(), GroupOp::update_requested_now());
             cx.spawn(async move |workspace, cx| {
                 let message = match applying.await {
-                    Ok(Ok(_)) => format!("update requested for the branch of {slug}"),
+                    Ok(Ok(record)) => {
+                        publish(&id, record, cx);
+                        format!("update requested for the branch of {slug}")
+                    }
                     Ok(Err(refusal)) => refusal.to_string(),
                     Err(error) => format!("{error:#}"),
                 };
@@ -465,15 +513,24 @@ fn records_of(
     id: &str,
     workspace: &mut Workspace,
     cx: &mut Context<Workspace>,
-) -> Option<(Arc<WorkTree>, Arc<dyn GroupRecords>)> {
+) -> Option<(Arc<WorkTree>, Reach)> {
     let tree = ready(workspace, cx)?;
     match records_for(&tree, id, cx) {
-        Ok(records) => Some((tree, records)),
+        Ok(reach) => Some((tree, reach)),
         Err(message) => {
             show_toast(workspace, message, cx);
             None
         }
     }
+}
+
+/// Shows `record` as the record of the group `id` on its row, so a write that went to another
+/// process is on screen without waiting for the next refresh.
+fn publish(id: &str, record: GroupRecord, cx: &mut gpui::AsyncApp) {
+    cx.update(|cx| {
+        GroupRecordCache::put(id, record, cx);
+        RowChipsRegistry::changed(cx);
+    });
 }
 
 fn slug_of(tree: &WorkTree, id: &str) -> String {
@@ -504,7 +561,7 @@ fn ship_group(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         "No group owns a branch",
         is_group_branch,
         Box::new(|id, workspace, _, cx| {
-            let Some((tree, records)) = records_of(&id, workspace, cx) else {
+            let Some((tree, reach)) = records_of(&id, workspace, cx) else {
                 return;
             };
             let Some(group) = tree.task_by_id(&id) else {
@@ -512,10 +569,17 @@ fn ship_group(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
             };
             let slug = group.slug.clone();
             let open = open_child(group).map(|child| child.slug.clone());
-            let starter = seams(cx).starter;
-            let reading = records.read(id.clone());
+            // A finish run is started where the records are written: a window that asks another
+            // process for them leaves the request there.
+            let starter = if reach.forwarded {
+                None
+            } else {
+                seams(cx).starter
+            };
+            let reading = reach.records.read(id.clone());
+            let records = reach.records;
             cx.spawn(async move |workspace, cx| {
-                let message = ship(&id, &slug, open, reading, records, starter).await;
+                let message = ship(&id, &slug, open, reading, records, starter, cx).await;
                 say(&workspace, message, cx);
             })
             .detach();
@@ -535,6 +599,7 @@ async fn ship(
     reading: BoxFuture<'static, Result<GroupRecord>>,
     records: Arc<dyn GroupRecords>,
     starter: Option<Arc<dyn FinishStarter>>,
+    cx: &mut gpui::AsyncApp,
 ) -> String {
     let record = match reading.await {
         Ok(record) => record,
@@ -544,11 +609,16 @@ async fn ship(
         let retaken = records
             .apply(
                 id.to_string(),
-                Box::new(|record| groups::retake(record, GroupJob::Design)),
+                GroupOp::Retake {
+                    job: GroupJob::Design,
+                },
             )
             .await;
         return match retaken {
-            Ok(Ok(_)) => format!("retaking the failed design of {slug}"),
+            Ok(Ok(record)) => {
+                publish(id, record, cx);
+                format!("retaking the failed design of {slug}")
+            }
             Ok(Err(refusal)) => refusal.to_string(),
             Err(error) => format!("{error:#}"),
         };
@@ -557,20 +627,9 @@ async fn ship(
         return format!("{child} is open");
     }
     let retaking = failed(&record, GroupJob::Finish);
-    let applied = records
-        .apply(
-            id.to_string(),
-            Box::new(|record| {
-                if failed(record, GroupJob::Finish) {
-                    groups::retake(record, GroupJob::Finish)
-                } else {
-                    groups::finish_requested(record)
-                }
-            }),
-        )
-        .await;
+    let applied = records.apply(id.to_string(), GroupOp::RetakeOrFinish).await;
     match applied {
-        Ok(Ok(_)) => {}
+        Ok(Ok(record)) => publish(id, record, cx),
         Ok(Err(refusal)) => return refusal.to_string(),
         Err(error) => return format!("{error:#}"),
     }
@@ -588,14 +647,15 @@ async fn ship(
         Ok(FinishStarted::Unrecorded { run, error }) => {
             // The run goes on, but the record still asks for a finish: take the request back so
             // no lane starts a second one.
-            let withdrawn = records
-                .apply(id.to_string(), Box::new(withdraw_finish_request))
-                .await;
+            let withdrawn = records.apply(id.to_string(), GroupOp::WithdrawFinish).await;
             said.push_str(&format!(
                 "finish run {run} started, but its record was not written ({error})"
             ));
             match withdrawn {
-                Ok(Ok(_)) => said.push_str("; the request was taken back"),
+                Ok(Ok(record)) => {
+                    publish(id, record, cx);
+                    said.push_str("; the request was taken back")
+                }
                 Ok(Err(refusal)) => said.push_str(&format!(
                     "; the request could not be taken back ({refusal}), so a lane may start \
                      the finish again"
@@ -611,13 +671,6 @@ async fn ship(
         )),
     }
     said
-}
-
-/// Clears `finish_requested` of a record whose finish run started outside it.
-fn withdraw_finish_request(record: &GroupRecord) -> groups::Transition {
-    let mut next = record.clone();
-    next.finish_requested = false;
-    Ok(next)
 }
 
 /// What a group is doing, for the sentence that says why it has no pull request.
@@ -663,11 +716,11 @@ fn open_group_pull_request(
                 return cx.open_url(&url);
             }
             let slug = group.slug.clone();
-            let records = match records_for(&tree, &id, cx) {
-                Ok(records) => records,
+            let reach = match records_for(&tree, &id, cx) {
+                Ok(reach) => reach,
                 Err(message) => return show_toast(workspace, message, cx),
             };
-            let reading = records.read(id);
+            let reading = reach.records.read(id);
             cx.spawn(async move |workspace, cx| {
                 let message = match reading.await {
                     Ok(record) => format!("no pull request yet: {slug} is {}", phase_word(&record)),
