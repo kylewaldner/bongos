@@ -591,7 +591,7 @@ pub(crate) fn sign(key: &KeyPair, statement: &ProtectedChangeStatement) -> Strin
         .to_line()
 }
 
-fn input(fixture: &Fixture) -> SetUpInput {
+pub(crate) fn input(fixture: &Fixture) -> SetUpInput {
     SetUpInput {
         local_authority: false,
         plan: fixture.build(),
