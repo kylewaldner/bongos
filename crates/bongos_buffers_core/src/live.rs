@@ -405,7 +405,10 @@ pub fn unviewable_dirty_names(cx: &App) -> Vec<SharedString> {
         .filter(|entry| entry.kind.kill_check(cx) == KillCheck::Modified)
         .collect();
     entries.sort_by_key(|entry| std::cmp::Reverse(entry.recency));
-    entries.into_iter().map(|entry| entry.kind.name(cx)).collect()
+    entries
+        .into_iter()
+        .map(|entry| entry.kind.name(cx))
+        .collect()
 }
 
 /// Subscribes to registry changes.

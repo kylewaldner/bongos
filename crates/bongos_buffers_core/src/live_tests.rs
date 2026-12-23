@@ -1060,7 +1060,13 @@ async fn the_quit_asks_once_about_a_modified_buffer_no_window_can_show(cx: &mut 
     let shown = TestKind::new("shown", ShowRule::Twice);
     shown.modified.set(true);
     let shown_id = register(&shown, cx);
-    show(shown_id, &workspace, &active_pane(&workspace, cx), window, cx);
+    show(
+        shown_id,
+        &workspace,
+        &active_pane(&workspace, cx),
+        window,
+        cx,
+    );
     assert_eq!(
         cx.update(|cx| live::unviewable_dirty_names(cx)),
         vec![SharedString::from("unshowable")],

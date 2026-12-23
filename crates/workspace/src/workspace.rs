@@ -3394,7 +3394,9 @@ impl Workspace {
                         )
                     })?;
                     match answer.await {
-                        Ok(0) => cx.update(|_, cx| PendingHiddenDiscards::note_unviewable_answered(cx))?,
+                        Ok(0) => {
+                            cx.update(|_, cx| PendingHiddenDiscards::note_unviewable_answered(cx))?
+                        }
                         _ => return Ok(false),
                     }
                 }
