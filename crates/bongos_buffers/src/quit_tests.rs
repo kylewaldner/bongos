@@ -852,4 +852,102 @@ mod hidden_buffers {
         assert_eq!(on_disk(&app_state, "a.kt").await, format!("// x\n{A}"));
         assert_eq!(on_disk(&app_state, "b.kt").await, format!("// x\n{B}"));
     }
+
+    /// A pane the tab of a dirty file closes in never asks, and the buffer stays with its edits:
+    /// a fresh profile (no setting touched) closes tabs by hiding.
+    #[gpui::test]
+    async fn closing_the_tab_of_a_dirty_file_never_prompts_and_the_buffer_stays(
+        cx: &mut TestAppContext,
+    ) {
+        let app_state = setup(cx).await;
+        let mut win = open_window(&app_state, cx).await;
+        let editor = win.open_edited("a.kt").await;
+
+        let closing = win.close_tab(&editor);
+        assert!(
+            !win.cx.has_pending_prompt(),
+            "closing a dirty tab asks nothing"
+        );
+        closing.await.expect("the tab closes");
+        win.cx.run_until_parked();
+
+        assert!(!win.cx.has_pending_prompt());
+        let pane_items = win.workspace.read_with(&win.cx, |workspace, cx| {
+            workspace.active_pane().read(cx).items_len()
+        });
+        assert_eq!(pane_items, 0, "the tab is gone");
+        let rows = win.rows();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].dirty && rows[0].shown_in.is_empty());
+        assert!(is_dirty(&editor, &mut win.cx), "the edits stay");
+        assert_eq!(on_disk(&app_state, "a.kt").await, A, "nothing was saved");
+    }
+
+    /// Closing a tab only hides; quitting is what asks about the unsaved file.
+    #[gpui::test]
+    async fn quit_still_prompts_for_a_dirty_file_whose_tab_was_closed(cx: &mut TestAppContext) {
+        let app_state = setup(cx).await;
+        let mut win = open_window(&app_state, cx).await;
+        let editor = win.open_edited("a.kt").await;
+        win.hide(&editor).await;
+        assert!(!win.cx.has_pending_prompt());
+
+        let quit = win.close(CloseIntent::Quit);
+        assert_eq!(win.prompt().as_deref(), Some(HIDDEN_A));
+        win.cx.simulate_prompt_answer("Cancel");
+        assert!(
+            !quit.await.expect("the quit runs"),
+            "cancelling keeps the app"
+        );
+        win.cx.run_until_parked();
+        assert!(!win.cx.has_pending_prompt());
+        assert!(is_dirty(&editor, &mut win.cx));
+    }
+
+    /// A close and a kill of one buffer in one turn: the kill wins, and the buffer is asked about
+    /// once (by the kill), never by a save prompt of the close.
+    #[gpui::test]
+    async fn a_close_and_a_kill_of_one_buffer_in_one_turn_ask_once(cx: &mut TestAppContext) {
+        let app_state = setup(cx).await;
+        let mut win = open_window(&app_state, cx).await;
+        let editor = win.open_edited("a.kt").await;
+        let id = win
+            .cx
+            .update(|_, cx| live::id_for_item(&editor, cx).expect("the file is listed"));
+        let workspace = win.workspace.clone();
+
+        let pane = workspace.read_with(&win.cx, |workspace, _| workspace.active_pane().clone());
+        let (closing, killing) = win.cx.update(|window, cx| {
+            let closing = pane.update(cx, |pane, cx| {
+                pane.close_item_by_id(editor.item_id(), SaveIntent::Close, window, cx)
+            });
+            let killing = live::kill(id, &workspace, window, cx);
+            (closing, killing)
+        });
+        win.cx.run_until_parked();
+        assert!(!win.cx.has_pending_prompt(), "the close never prompts");
+        let question = workspace.read_with(&win.cx, |workspace, cx| {
+            workspace
+                .active_modal::<bongos_minibuffer::ReadKeyView>(cx)
+                .map(|view| view.read(cx).prompt_text().to_string())
+        });
+        assert!(
+            question.is_some_and(|text| text.contains("has unsaved changes")),
+            "the kill asks once"
+        );
+        win.cx.simulate_keystrokes("d");
+        win.cx.run_until_parked();
+        closing.await.expect("the close runs");
+        killing.await.expect("the kill runs");
+        win.cx.run_until_parked();
+
+        assert!(!win.cx.has_pending_prompt(), "nothing is asked twice");
+        let asked_again = workspace.read_with(&win.cx, |workspace, cx| {
+            workspace
+                .active_modal::<bongos_minibuffer::ReadKeyView>(cx)
+                .is_some()
+        });
+        assert!(!asked_again);
+        assert!(win.rows().is_empty(), "the kill won: the buffer is gone");
+    }
 }

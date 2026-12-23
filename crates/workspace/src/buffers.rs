@@ -1,7 +1,8 @@
 //! Hooks that let a buffer layer decide how pane items are closed.
 //!
-//! Every hook is optional. With no hook set, panes close and save items
-//! exactly as they always have.
+//! Panes never prompt when an item is closed: a closed tab is only hidden, and the buffer layer's
+//! registry keeps the item and its unsaved changes. Quitting, and closing the last window, ask
+//! about unsaved changes. Every hook is optional.
 
 use std::{any::TypeId, collections::HashMap, rc::Rc};
 
@@ -20,22 +21,22 @@ struct GlobalHiddenDirtyHook(HiddenDirtyHook);
 
 impl Global for GlobalHiddenDirtyHook {}
 
-/// Installs the hook asked whether closing an item from a pane should only
-/// hide it: when the hook answers true, the pane drops its handle to the item
-/// with no save prompt, and the item lives on for whoever else holds it.
+/// Installs the hook that says which items the buffer layer keeps alive after
+/// a pane drops them (closing a tab hides, whatever the answer), so closing a
+/// window leaves their unsaved changes to the buffer layer instead of asking.
 /// Replaces any hook set before.
 pub fn set_hide_hook(hook: impl Fn(&dyn ItemHandle, &mut App) -> bool + 'static, cx: &mut App) {
     cx.set_global(GlobalHideHook(Rc::new(hook)));
 }
 
-/// Removes the hide hook, restoring the normal close behavior.
+/// Removes the hide hook.
 pub fn clear_hide_hook(cx: &mut App) {
     if cx.has_global::<GlobalHideHook>() {
         cx.remove_global::<GlobalHideHook>();
     }
 }
 
-/// Whether closing `item` from a pane should hide it instead of closing it.
+/// Whether the buffer layer keeps `item` alive when its pane drops it.
 /// False when no hide hook is set.
 pub fn should_hide(item: &dyn ItemHandle, cx: &mut App) -> bool {
     let Some(hook) = cx.try_global::<GlobalHideHook>().map(|hook| hook.0.clone()) else {
