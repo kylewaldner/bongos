@@ -23,7 +23,7 @@ use bongos_work_model::groups::{
     GroupRecord, GroupRunId, Phase, ProjectGroupDefaults, UserGroupDefaults,
 };
 use bongos_workflow::{RunStatus, RunTree, StartSubject};
-use gpui::{App, Task, TestAppContext};
+use gpui::{App, AppContext as _, Task, TestAppContext};
 
 use super::{
     FALLBACK_DEFAULTS, GroupBacking, GroupDecl, GroupJobs, GroupJobsHost, JOBS_NAMESPACE,
@@ -68,6 +68,8 @@ pub(crate) struct TestGroups {
     pub(crate) fail_fetch: AtomicBool,
     /// Every count fails.
     pub(crate) fail_count: AtomicBool,
+    /// Every fetch never answers.
+    pub(crate) hang_fetch: AtomicBool,
 }
 
 impl TestGroups {
@@ -162,8 +164,11 @@ impl GroupJobsHost for TestGroups {
             .unwrap_or(crate::group_facts::DEFAULT_REFRESH_INTERVAL_SECONDS)
     }
 
-    fn fetch(&self, repository: &BranchRepository, _cx: &App) -> Task<Result<()>> {
+    fn fetch(&self, repository: &BranchRepository, cx: &App) -> Task<Result<()>> {
         self.fetches.lock().unwrap().push(repository.path.clone());
+        if self.hang_fetch.load(Ordering::SeqCst) {
+            return cx.background_spawn(futures::future::pending());
+        }
         if self.fail_fetch.load(Ordering::SeqCst) {
             return Task::ready(Err(anyhow::anyhow!("the remote did not answer")));
         }

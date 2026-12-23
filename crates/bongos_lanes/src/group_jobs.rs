@@ -72,7 +72,7 @@ use bongos_workflow_model::record::{EndState, Lifecycle};
 use gpui::{App, AppContext as _, Task};
 use serde::{Deserialize, Serialize};
 
-use crate::group_facts::{BehindCache, BranchRepository};
+use crate::group_facts::{self, BehindCache, BranchRepository};
 use crate::pick_extension::{
     ExtensionPick, Holds, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
     instance_room, pick_context, pick_holds, run_at_node, run_created, run_failure,
@@ -375,6 +375,9 @@ struct JobsState {
     done_failed: BTreeMap<(String, TaskId), String>,
     /// How far each group branch is behind, by repository checkout.
     behind: BehindCache,
+    /// The projects whose behind counts changed since their last refresh resolved: a behind
+    /// refresh runs on its own, and the next refresh of the project says the change.
+    behind_changed: BTreeSet<String>,
     /// The tests make every local phase write of a pick fail.
     #[cfg(test)]
     fail_phase_writes: bool,
@@ -412,6 +415,33 @@ impl GroupJobs {
     #[cfg(test)]
     pub(crate) fn behind_fact(&self, path: &PathBuf, branch: &str) -> Option<BehindFact> {
         self.lock().behind.fact(path, branch)
+    }
+
+    /// Whether the behind counts of `project` changed since this was last asked.
+    pub(crate) fn take_behind_changed(&self, project: &str) -> bool {
+        self.lock().behind_changed.remove(project)
+    }
+
+    /// Clears the behind fact of group `group`'s branch, after one of its update jobs ended.
+    fn forget_behind(&self, group: &TaskId) {
+        let mut state = self.lock();
+        let found: Vec<(PathBuf, String)> = state
+            .projects
+            .values()
+            .flat_map(|facts| {
+                facts
+                    .groups
+                    .iter()
+                    .filter(|decl| decl.id == *group)
+                    .filter_map(|decl| {
+                        let path = facts.repositories.get(&decl.branch.repository)?;
+                        Some((path.clone(), decl.branch.name.trim().to_string()))
+                    })
+            })
+            .collect();
+        for (path, branch) in found {
+            state.behind.clear(&path, &branch);
+        }
     }
 
     fn facts(&self, project: &str) -> Option<ProjectFacts> {
@@ -679,6 +709,15 @@ impl GroupJobs {
         // Where the records live as the pick saw it; with no entry no phase is written.
         let remote = entry.as_ref().is_some_and(|entry| entry.remote);
         let short = short_run(run);
+        // The count from before the update is stale once it ends: the next comes from a fetch.
+        if matches!(kind, Some(GroupJob::Update))
+            && matches!(
+                change,
+                JobChange::Lifecycle(Lifecycle::Ended(_) | Lifecycle::Cancelled)
+            )
+        {
+            self.forget_behind(&group);
+        }
         let (write, after, done) = match change {
             JobChange::Lifecycle(Lifecycle::Ended(EndState::Succeeded)) => {
                 let created = match kind {
@@ -913,21 +952,27 @@ impl GroupJobs {
         }
     }
 
-    /// The refresh of `project`: its records (see the module documentation) and the behind
-    /// counts of its group branches (see [`crate::group_facts`]).
+    /// The refresh of `project`: its records (see the module documentation), and the behind
+    /// counts of its group branches (see [`crate::group_facts`]) started on their own, so a fetch
+    /// never holds the records back. It resolves `true` when the records changed or when behind
+    /// counts landed since the last refresh resolved; the dispatcher passes again either way.
     fn refresh_project(&self, project: &str, cx: &App) -> Task<bool> {
         let records = self.refresh_records(project, cx);
-        let behind = self.refresh_behind(project, cx);
+        self.refresh_behind(project, cx);
+        let jobs = self.clone();
+        let project = project.to_string();
         cx.background_spawn(async move {
             let records = records.await;
-            let behind = behind.await;
+            let behind = jobs.take_behind_changed(&project);
             records || behind
         })
     }
 
-    /// Counts how far each group branch of `project` is behind, in each repository whose interval
-    /// passed: one fetch per repository, then one count per group branch in it.
-    fn refresh_behind(&self, project: &str, cx: &App) -> Task<bool> {
+    /// Starts counting how far each group branch of `project` is behind, in each repository whose
+    /// interval passed and that has no refresh in flight: one fetch per repository, then one count
+    /// per group branch in it, each repository on its own detached task. A count that changed
+    /// marks the project for its next refresh.
+    fn refresh_behind(&self, project: &str, cx: &App) {
         let groups = self
             .facts(project)
             .map(|facts| facts.groups)
@@ -944,7 +989,7 @@ impl GroupJobs {
         }
         let interval = Duration::from_secs(self.host.refresh_interval_seconds(cx).max(1));
         let now = cx.background_executor().now();
-        let mut due: BTreeMap<PathBuf, (BranchRepository, BTreeSet<String>)> = BTreeMap::new();
+        let mut due: BTreeMap<PathBuf, (BranchRepository, u64, BTreeSet<String>)> = BTreeMap::new();
         {
             let mut state = self.lock();
             if let Some(facts) = state.projects.get_mut(project) {
@@ -953,57 +998,76 @@ impl GroupJobs {
                     .map(|(name, found)| (name.clone(), found.path.clone()))
                     .collect();
             }
+            // The facts of a branch no group of any project declares any more are dropped.
+            let mut declared: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
+            for facts in state.projects.values() {
+                for decl in &facts.groups {
+                    if let Some(path) = facts.repositories.get(&decl.branch.repository) {
+                        declared
+                            .entry(path.clone())
+                            .or_default()
+                            .insert(decl.branch.name.trim().to_string());
+                    }
+                }
+            }
+            state.behind.retain(&declared);
             for decl in &groups {
                 let Some(found) = repositories.get(&decl.branch.repository) else {
                     continue;
                 };
                 let branch = decl.branch.name.trim().to_string();
-                if let Some((_, branches)) = due.get_mut(&found.path) {
+                if let Some((_, _, branches)) = due.get_mut(&found.path) {
                     branches.insert(branch);
-                } else if state.behind.take_due(&found.path, now, interval) {
+                } else if let Some(ticket) = state.behind.take_due(&found.path, now, interval) {
                     due.insert(
                         found.path.clone(),
-                        (found.clone(), BTreeSet::from([branch])),
+                        (found.clone(), ticket, BTreeSet::from([branch])),
                     );
                 }
             }
         }
-        if due.is_empty() {
-            return Task::ready(false);
-        }
-        let jobs = self.clone();
-        let host = self.host.clone();
-        let project = project.to_string();
-        cx.spawn(async move |cx| {
-            let mut changed = false;
-            for (path, (found, branches)) in due {
-                let fetched = cx.update(|cx| host.fetch(&found, cx)).await;
-                if let Err(error) = fetched {
-                    log::warn!(
+        for (path, (found, ticket, branches)) in due {
+            let jobs = self.clone();
+            let host = self.host.clone();
+            let project = project.to_string();
+            cx.spawn(async move |cx| {
+                let executor = cx.background_executor().clone();
+                let mut changed = false;
+                let fetch = cx.update(|cx| host.fetch(&found, cx));
+                match group_facts::bounded(fetch, &executor, "git fetch").await {
+                    Err(error) => log::warn!(
                         "group jobs: fetching {} for the groups of {project}: {error:#}",
                         path.display()
-                    );
-                    continue;
-                }
-                for branch in branches {
-                    let counted = cx.update(|cx| host.behind(&found, &branch, cx)).await;
-                    match counted {
-                        Ok(count) => {
-                            let fact = BehindFact {
-                                count,
-                                at: bongos_work_model::now(),
-                            };
-                            changed |= jobs.lock().behind.record(&path, &branch, fact);
+                    ),
+                    Ok(()) => {
+                        for branch in branches {
+                            let count = cx.update(|cx| host.behind(&found, &branch, cx));
+                            match group_facts::bounded(count, &executor, "git rev-list").await {
+                                Ok(count) => {
+                                    let fact = BehindFact {
+                                        count,
+                                        at: bongos_work_model::now(),
+                                    };
+                                    changed |=
+                                        jobs.lock().behind.record(&path, &branch, ticket, fact);
+                                }
+                                Err(error) => log::warn!(
+                                    "group jobs: counting how far {branch} of {} is behind: \
+                                     {error:#}",
+                                    path.display()
+                                ),
+                            }
                         }
-                        Err(error) => log::warn!(
-                            "group jobs: counting how far {branch} of {} is behind: {error:#}",
-                            path.display()
-                        ),
                     }
                 }
-            }
-            changed
-        })
+                let mut state = jobs.lock();
+                state.behind.finish(&path);
+                if changed {
+                    state.behind_changed.insert(project);
+                }
+            })
+            .detach();
+        }
     }
 
     /// The refresh of `project`'s group records; see the module documentation.
