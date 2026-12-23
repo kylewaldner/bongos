@@ -812,7 +812,9 @@ impl<'c, 'a> Work<'c, 'a> {
         let b = self.resolve(to)?;
         let parent = self.edge_ends(&a, &b, kind)?;
         if kind == EdgeKind::StackedOn && self.branch_group_from(&a, false).is_some() {
-            return Err(EditRefusal::GroupBranch(GROUP_BRANCH_STACKED_ON.to_string()));
+            return Err(EditRefusal::GroupBranch(
+                GROUP_BRANCH_STACKED_ON.to_string(),
+            ));
         }
         self.not_held(&a)?;
         self.require_not_started(&a, StartedChange::Reordered)?;

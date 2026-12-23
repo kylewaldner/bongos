@@ -87,7 +87,10 @@ fn a_group_with_no_record_has_not_started_its_finish() {
     let root = TempDir::new().unwrap();
     let store = store(&root);
     assert!(!live(&store).group_finish_started(GROUP));
-    assert_eq!(land(&store, &tree(&["a"]), &tree(&["a", "b"])), CheckOutcome::Pass);
+    assert_eq!(
+        land(&store, &tree(&["a"]), &tree(&["a", "b"])),
+        CheckOutcome::Pass
+    );
 }
 
 #[test]
@@ -104,7 +107,10 @@ fn a_child_created_after_the_finish_started_is_refused_at_landing() {
         Some(group_finish_has_started("g").as_str())
     );
     // Nothing is added: the same children land.
-    assert_eq!(land(&store, &tree(&["a"]), &tree(&["a"])), CheckOutcome::Pass);
+    assert_eq!(
+        land(&store, &tree(&["a"]), &tree(&["a"])),
+        CheckOutcome::Pass
+    );
 }
 
 #[test]

@@ -882,7 +882,11 @@ fn a_move_that_nests_branch_groups_is_refused() {
     let refused = run_on(&tree, json!([{ "op": "move", "task": "x", "parent": "a" }])).unwrap_err();
     assert!(matches!(refused, crate::apply::EditRefusal::GroupBranch(_)));
     // A leaf moved into the branch group is fine.
-    run_on(&tree, json!([{ "op": "move", "task": "x", "parent": "run" }])).unwrap();
+    run_on(
+        &tree,
+        json!([{ "op": "move", "task": "x", "parent": "run" }]),
+    )
+    .unwrap();
 }
 
 #[test]
