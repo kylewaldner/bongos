@@ -2971,6 +2971,7 @@ dependencies = [
  "gpui",
  "paths",
  "serde_json",
+ "settings",
  "smol",
  "tempfile",
  "toml 0.8.23",

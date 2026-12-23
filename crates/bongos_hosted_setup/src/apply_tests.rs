@@ -35,7 +35,7 @@ use crate::plan::{
 };
 
 pub(crate) const PROJECT: &str = "owner/project";
-const HOST: &str = "owner/actions-host";
+pub(crate) const HOST: &str = "owner/actions-host";
 pub(crate) const PROJECT_ID: &str = "project-1";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
 const TOKEN: &str = "ghp_Zx9SECRETvalue0123456789";
@@ -81,7 +81,7 @@ fn git_output(dir: &Path, args: &[&str]) -> std::process::Output {
     smol::block_on(command.output()).expect("git runs")
 }
 
-fn git(dir: &Path, args: &[&str]) -> String {
+pub(crate) fn git(dir: &Path, args: &[&str]) -> String {
     let output = git_output(dir, args);
     assert!(
         output.status.success(),
@@ -113,7 +113,7 @@ pub(crate) struct Hub {
 
 impl Hub {
     /// The bare repositories `repos` (`(slug, default branch)`), each with one commit.
-    fn new(repos: &[(&str, &str)]) -> Arc<Self> {
+    pub(crate) fn new(repos: &[(&str, &str)]) -> Arc<Self> {
         let root = tempfile::tempdir().unwrap();
         let base = root.path().join("remotes");
         let seed = root.path().join("seed");
@@ -142,7 +142,7 @@ impl Hub {
         })
     }
 
-    fn bare(&self, repo: &str) -> PathBuf {
+    pub(crate) fn bare(&self, repo: &str) -> PathBuf {
         self.base.join(format!("{repo}.git"))
     }
 
@@ -159,6 +159,24 @@ impl Hub {
         match state.failures.get(method) {
             Some(error) => Err(error.clone()),
             None => Ok(()),
+        }
+    }
+
+    /// A fake merge of the open pull requests of `repo`: its default branch moves to the pushed
+    /// branch and the pull requests read as merged.
+    pub(crate) fn merge(&self, repo: &str) {
+        let branch = self.default_of(repo);
+        git(
+            &self.bare(repo),
+            &[
+                "update-ref",
+                &format!("refs/heads/{branch}"),
+                &format!("refs/heads/{BRANCH}"),
+            ],
+        );
+        let mut state = self.state.lock().unwrap();
+        for (_, pr) in state.prs.iter_mut().filter(|(r, _)| r == repo) {
+            pr.state = PrState::Merged;
         }
     }
 
@@ -185,7 +203,7 @@ impl Hub {
     }
 
     /// The bongos workflow files on the default branch of `repo`.
-    fn list(&self, repo: &RepoRef) -> Result<Vec<String>, String> {
+    pub(crate) fn list(&self, repo: &RepoRef) -> Result<Vec<String>, String> {
         let bare = self.bare(repo.as_str());
         let branch = self.default_of(repo.as_str());
         let output = git_output(
@@ -600,11 +618,11 @@ impl World {
     }
 
     /// Another repository hosts the workflows, through a pull request.
-    fn separate() -> Self {
+    pub(crate) fn separate() -> Self {
         Self::with(&private_with_host(), &[(PROJECT, "main"), (HOST, "trunk")])
     }
 
-    fn with(fixture: &Fixture, repos: &[(&str, &str)]) -> Self {
+    pub(crate) fn with(fixture: &Fixture, repos: &[(&str, &str)]) -> Self {
         World {
             hub: Hub::new(repos),
             input: input(fixture),
@@ -630,12 +648,12 @@ impl World {
         .expect("a plan")
     }
 
-    fn plan(&self, verb: PlanVerb) -> PlanOutput {
+    pub(crate) fn plan(&self, verb: PlanVerb) -> PlanOutput {
         self.plan_with_nonce(verb, "nonce-1")
     }
 
     /// A line the person signs for the plan of `verb` made now.
-    fn line(&self, verb: PlanVerb) -> String {
+    pub(crate) fn line(&self, verb: PlanVerb) -> String {
         sign(&self.keys.person, &self.plan(verb).statement)
     }
 
@@ -691,7 +709,7 @@ impl World {
     }
 }
 
-fn has_line(output: &ApplyOutput, prefix: &str) -> bool {
+pub(crate) fn has_line(output: &ApplyOutput, prefix: &str) -> bool {
     output.stdout.iter().any(|line| line.starts_with(prefix))
 }
 

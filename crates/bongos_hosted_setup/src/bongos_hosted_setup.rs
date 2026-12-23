@@ -5,8 +5,10 @@
 pub mod apply;
 pub mod git_writes;
 pub mod plan;
+pub mod set_up;
 pub mod switch;
 pub mod switch_mode;
+pub mod verify;
 
 #[cfg(test)]
 mod apply_tests;
@@ -15,8 +17,12 @@ mod git_writes_tests;
 #[cfg(test)]
 mod plan_tests;
 #[cfg(test)]
+mod set_up_tests;
+#[cfg(test)]
 mod switch_mode_tests;
 #[cfg(test)]
 mod switch_tests;
+#[cfg(test)]
+mod verify_tests;
 
 pub use plan::init;

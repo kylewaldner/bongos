@@ -81,7 +81,8 @@ impl JobClock for RealClock {
     }
 }
 
-/// A nonce no other verify shares: 128 bits from the operating system's random source.
+/// A nonce no other verify shares: 128 bits from the thread random generator, which is a CSPRNG
+/// seeded from the operating system.
 pub fn new_nonce() -> String {
     format!("{:032x}", rand::random::<u128>())
 }
@@ -107,6 +108,32 @@ pub struct WaitOptions<'a> {
     pub no_wait: bool,
 }
 
+/// How a wait after set up ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VerifyKind {
+    /// The record of this nonce came; `passed` is what it says.
+    Verified { passed: bool },
+    /// Dispatched, and no record of the nonce yet (the limit ran out, or `no_wait`).
+    Pending,
+    /// The files never landed on the host's default branch; nothing was dispatched.
+    NotStarted,
+    /// The dispatch kept failing, so nothing is running.
+    DispatchFailed,
+    /// A read of the host failed, and kept failing.
+    Failed,
+}
+
+/// The ending of a wait after set up, with the lines it shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifyOutcome {
+    pub kind: VerifyKind,
+    pub lines: Vec<String>,
+}
+
+/// How many times a read of the host (its default branch, its files) is tried in all when it
+/// fails transiently (offline, rate limited); any other failure ends the wait at once.
+pub const READ_ATTEMPTS: u32 = 3;
+
 /// After set up: waits for every host file to be on the host's default branch as generated, then
 /// dispatches the verify workflow with `options.nonce` and waits for its record. `read_record`
 /// reads `hosted/verify`; `clock` times both waits. The text of the verify buffer. Blocks.
@@ -119,13 +146,15 @@ pub fn after_set_up(
     clock: &dyn JobClock,
     options: &WaitOptions<'_>,
 ) -> String {
-    let lines = lines(forge, call, host, files, read_record, clock, options);
-    let mut text = lines.join("\n");
+    let outcome = wait_outcome(forge, call, host, files, read_record, clock, options, 1);
+    let mut text = outcome.lines.join("\n");
     text.push('\n');
     text
 }
 
-fn lines(
+/// [`after_set_up`] with the way the wait ended, for a caller that exits by it. Unlike the text
+/// form, a transient failure of a read of the host is tried [`READ_ATTEMPTS`] times in all.
+pub fn after_set_up_outcome(
     forge: &dyn Forge,
     call: &CallOptions,
     host: &RepoRef,
@@ -133,29 +162,80 @@ fn lines(
     read_record: &mut dyn FnMut() -> Result<Option<String>, String>,
     clock: &dyn JobClock,
     options: &WaitOptions<'_>,
-) -> Vec<String> {
+) -> VerifyOutcome {
+    wait_outcome(
+        forge,
+        call,
+        host,
+        files,
+        read_record,
+        clock,
+        options,
+        READ_ATTEMPTS,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wait_outcome(
+    forge: &dyn Forge,
+    call: &CallOptions,
+    host: &RepoRef,
+    files: &[GeneratedFile],
+    read_record: &mut dyn FnMut() -> Result<Option<String>, String>,
+    clock: &dyn JobClock,
+    options: &WaitOptions<'_>,
+    read_attempts: u32,
+) -> VerifyOutcome {
     let WaitOptions {
         times,
         nonce,
         no_wait,
     } = options;
-    let git_ref = match forge.repo_view(call, host) {
-        Ok(info) => info.default_branch,
-        Err(error) => {
-            return vec![format!(
-                "verify: FAILED, reading the default branch of {host}: {error}"
-            )];
+    let ended = |kind, lines| VerifyOutcome { kind, lines };
+    let mut attempt = 1;
+    let git_ref = loop {
+        match forge.repo_view(call, host) {
+            Ok(info) => break info.default_branch,
+            Err(error) if is_transient(&error) && attempt < read_attempts => {
+                clock.sleep(BACKOFF * attempt);
+                attempt += 1;
+            }
+            Err(error) => {
+                return ended(
+                    VerifyKind::Failed,
+                    vec![format!(
+                        "verify: FAILED, reading the default branch of {host}: {error}"
+                    )],
+                );
+            }
         }
     };
     if !no_wait {
-        let mut on_host = || files_on_host(forge, call, host, &git_ref, files);
-        match wait_for_files(&mut on_host, clock, times.files_poll, times.files_limit) {
-            FilesWait::OnHost => {}
-            FilesWait::TimedOut => return vec![files_not_landed_line(host)],
-            FilesWait::Failed(error) => {
-                return vec![format!(
-                    "verify: FAILED, reading the files on {host}: {error}"
-                )];
+        let mut attempt = 1;
+        let started = clock.now();
+        loop {
+            // One deadline for all the tries: a retry waits only for what is left of the limit.
+            let remaining = times
+                .files_limit
+                .saturating_sub(clock.now().saturating_sub(started));
+            let mut on_host = || files_on_host(forge, call, host, &git_ref, files);
+            match wait_for_files(&mut on_host, clock, times.files_poll, remaining) {
+                FilesWait::OnHost => break,
+                FilesWait::TimedOut => {
+                    return ended(VerifyKind::NotStarted, vec![files_not_landed_line(host)]);
+                }
+                FilesWait::Failed(error) if is_transient(&error) && attempt < read_attempts => {
+                    clock.sleep(BACKOFF * attempt);
+                    attempt += 1;
+                }
+                FilesWait::Failed(error) => {
+                    return ended(
+                        VerifyKind::Failed,
+                        vec![format!(
+                            "verify: FAILED, reading the files on {host}: {error}"
+                        )],
+                    );
+                }
             }
         }
     }
@@ -168,9 +248,12 @@ fn lines(
                 attempt += 1;
             }
             Err(error) => {
-                return vec![format!(
-                    "verify: PENDING, bongos-verify.yml could not be dispatched on {host}: {error}"
-                )];
+                return ended(
+                    VerifyKind::DispatchFailed,
+                    vec![format!(
+                        "verify: PENDING, bongos-verify.yml could not be dispatched on {host}: {error}"
+                    )],
+                );
             }
         }
     }
@@ -179,7 +262,7 @@ fn lines(
     )];
     if *no_wait {
         lines.push(pending_line(nonce));
-        return lines;
+        return ended(VerifyKind::Pending, lines);
     }
     let wait = wait_for_verify(
         read_record,
@@ -189,11 +272,19 @@ fn lines(
         times.verify_limit,
     );
     match &wait {
-        VerifyWait::TimedOut => lines.push(pending_line(nonce)),
+        VerifyWait::TimedOut => {
+            lines.push(pending_line(nonce));
+            ended(VerifyKind::Pending, lines)
+        }
         VerifyWait::Done(record) => {
             lines.extend(wait_lines(&wait));
             lines.push(format!("files verified: {}", record.hashes.len()));
+            ended(
+                VerifyKind::Verified {
+                    passed: record.passed,
+                },
+                lines,
+            )
         }
     }
-    lines
 }

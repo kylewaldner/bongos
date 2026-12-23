@@ -14,7 +14,9 @@ use bongos_hosted::setup_listing::listing;
 use bongos_hosted_model::generate::GenerateOptions;
 use bongos_hosted_model::plan::fixtures::host_is_project;
 
-use crate::plan::{PlanOutput, PlanRefusal, PlanRequest, PlanVerb, compute_plan};
+use crate::plan::{
+    PlanOutput, PlanRefusal, PlanRequest, PlanVerb, attach_verify_line, compute_plan,
+};
 
 const PROJECT: &str = "owner/project";
 const TOKEN: &str = "ghp_Zx9SECRETvalue0123456789";
@@ -97,6 +99,13 @@ fn git(dir: &Path, args: &[&str]) {
         .current_dir(dir)
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_SYSTEM", "/dev/null")
+        // `git commit` forks `git maintenance run --auto --detach` into the background, which
+        // takes lock files inside `.git` after git has exited and would race the snapshots.
+        .env("GIT_CONFIG_COUNT", "2")
+        .env("GIT_CONFIG_KEY_0", "maintenance.auto")
+        .env("GIT_CONFIG_VALUE_0", "false")
+        .env("GIT_CONFIG_KEY_1", "gc.auto")
+        .env("GIT_CONFIG_VALUE_1", "0")
         .env("GIT_AUTHOR_NAME", "t")
         .env("GIT_AUTHOR_EMAIL", "t@example.com")
         .env("GIT_COMMITTER_NAME", "t")
@@ -226,4 +235,30 @@ fn the_output_is_scrubbed() {
     let text = output.render();
     assert!(!text.contains(TOKEN), "{text}");
     assert!(text.contains(SECRET), "{text}");
+}
+
+#[test]
+fn the_verify_key_is_outside_the_statement_and_scrubbed() {
+    let env = |name: &str| (name == "APP_TOKEN").then(|| TOKEN.to_string());
+    let input = input(false);
+    let mut output = plan_with(PlanVerb::SetUp, &input, &forge(), &env).expect("a plan");
+    let before = (
+        output.document["statement"].clone(),
+        output.statement.clone(),
+    );
+    assert!(output.document.get("verify").is_none());
+
+    attach_verify_line(&mut output, &format!("verify: unknown, denied for {TOKEN}"));
+
+    assert_eq!(
+        before,
+        (
+            output.document["statement"].clone(),
+            output.statement.clone()
+        )
+    );
+    let line = output.document["verify"].as_str().expect("a line");
+    assert!(line.starts_with("verify: unknown, denied for "), "{line}");
+    assert!(!output.render().contains(TOKEN));
+    assert!(line.contains(SECRET), "{line}");
 }
