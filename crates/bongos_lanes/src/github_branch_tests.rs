@@ -318,5 +318,12 @@ fn request() -> FanRequest {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     }
 }

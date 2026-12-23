@@ -5,13 +5,16 @@
 //! so the first result of an index stands. The id ([`request_id`]) is a hash of the run, its
 //! attempt, the fan key, the node and the head commit, so no node or task text reaches a public
 //! host. The code under test lives on the code repository under `refs/bongos/fan/<id>/`.
+//! A fan whose indexes run different nodes lists them in `nodes`, which the id then hashes too;
+//! a branch may also write an evidence record ([`evidence_key`]) its result names.
 //!
 //! Every transition ([`request`], [`mark_dispatched`], [`retry`], [`take_local`],
 //! [`cancel_all`]) takes the request the caller read and returns the record to swap at that
 //! version. Two transitions computed from one version cannot both land: the second swap fails
 //! on the version, and computed again from the new record it is refused here.
 //!
-//! [`branch_dropped`] is the one rule for the profile variables a branch node does not receive.
+//! [`branch_dropped`] is the one rule for the profile variables a branch node does not receive;
+//! only an agent branch ([`BranchKind`]) keeps the agent credential.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -56,12 +59,31 @@ pub fn request_id(
     node: &str,
     head_commit: &str,
 ) -> String {
+    request_id_with_nodes(run_id, attempt, fan_key, node, head_commit, &[])
+}
+
+/// [`request_id`] of a fan whose indexes run the nodes `nodes`. An empty list hashes nothing
+/// more, so the id is [`request_id`]'s; a list is hashed after the head, its length first.
+pub fn request_id_with_nodes(
+    run_id: &str,
+    attempt: u32,
+    fan_key: &str,
+    node: &str,
+    head_commit: &str,
+    nodes: &[String],
+) -> String {
     let mut encoded = Vec::new();
     push_part(&mut encoded, run_id.as_bytes());
     push_part(&mut encoded, attempt.to_string().as_bytes());
     push_part(&mut encoded, fan_key.as_bytes());
     push_part(&mut encoded, node.as_bytes());
     push_part(&mut encoded, head_commit.as_bytes());
+    if !nodes.is_empty() {
+        push_part(&mut encoded, nodes.len().to_string().as_bytes());
+        for node in nodes {
+            push_part(&mut encoded, node.as_bytes());
+        }
+    }
     let hash = sha256_hex(&encoded);
     format!("f{}", &hash[..ID_HEX])
 }
@@ -116,6 +138,12 @@ pub fn request_record(id: &str) -> RecordKey {
 /// The record of the result of `index` of the request `id`: `hosted/fan-<id>-<index>`.
 pub fn result_record(id: &str, index: u32) -> RecordKey {
     RecordKey::Hosted(format!("{FAN_RECORD_PREFIX}{id}-{index}"))
+}
+
+/// The key of the evidence record the branch job of `index` writes in `round`:
+/// `hosted/fan-<id>-<index>-r<round>-evidence`.
+pub fn evidence_key(id: &str, index: u32, round: u32) -> String {
+    format!("hosted/{FAN_RECORD_PREFIX}{id}-{index}-r{round}-evidence")
 }
 
 /// What a fan record's name under `hosted/` stands for.
@@ -280,12 +308,44 @@ pub struct FanRequest {
     /// is unknown or the healer is refused until the rules added to such a run are read.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub started_by: String,
+    /// The node of each index, in branch order; empty when every index runs `node`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<String>,
+    /// The task the run works on, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    /// The results of the run's nodes the branches read, by node, each as JSON.
+    #[serde(
+        default,
+        skip_serializing_if = "BTreeMap::is_empty",
+        with = "json_text"
+    )]
+    pub results: BTreeMap<String, Value>,
+    /// The branch the run's checkout is on.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub branch: String,
+    /// The branch of the run's worktree.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub run_branch: String,
+    /// The task's base branch.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub base_branch: String,
+    /// The frozen text of each builtin node, by node.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub frozen: BTreeMap<String, String>,
 }
 
 impl FanRequest {
-    /// This request's [`request_id`].
+    /// This request's [`request_id_with_nodes`].
     pub fn id(&self) -> String {
-        request_id(&self.run, self.attempt, &self.fan, &self.node, &self.head)
+        request_id_with_nodes(
+            &self.run,
+            self.attempt,
+            &self.fan,
+            &self.node,
+            &self.head,
+            &self.nodes,
+        )
     }
 
     /// Reads a TOML body.
@@ -337,6 +397,9 @@ pub struct FanResult {
     /// Why it failed, when it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failure: Option<Failure>,
+    /// The key of the evidence record ([`evidence_key`]), when the branch wrote one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence: Option<String>,
 }
 
 mod json_text_option {
@@ -401,6 +464,8 @@ fn differing_field(existing: &FanRequest, new: &FanRequest) -> Option<&'static s
         ("fan", existing.fan == new.fan),
         ("node", existing.node == new.node),
         ("head", existing.head == new.head),
+        ("nodes", existing.nodes == new.nodes),
+        ("task", existing.task == new.task),
         ("branch_list", existing.branch_list == new.branch_list),
         (
             "definition_commit",
@@ -577,15 +642,31 @@ pub struct BranchVariables {
     pub dropped: Vec<Variable>,
 }
 
+/// What a branch job runs, which decides whether it needs the agent credential.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchKind {
+    /// An agent node: it keeps the agent credential.
+    Agent,
+    /// A program node.
+    Program,
+    /// A checks node.
+    Checks,
+}
+
 /// The rule for what a branch node does not receive: every variable bound to a declared code
 /// repository's token (or read token) or to an engine-only secret of `settings` (the project
-/// token, the wake token and the Actions credential) is dropped; the rest are kept, in order.
+/// token, the wake token and the Actions credential) is dropped, and so is the agent credential
+/// for any `kind` but [`BranchKind::Agent`]; the rest are kept, in order.
 pub fn branch_dropped(
     settings: &HostedSettings,
     repositories: &[DeclaredRepository],
     variables: &[Variable],
+    kind: BranchKind,
 ) -> BranchVariables {
     let mut withheld = engine_only_names(&settings.tokens);
+    if kind != BranchKind::Agent {
+        withheld.extend(settings.tokens.agent.as_deref());
+    }
     for repository in repositories {
         withheld.extend(repository.token.as_deref());
         withheld.extend(repository.read_token.as_deref());

@@ -238,6 +238,13 @@ fn request() -> FanRequest {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     }
 }
 
@@ -365,6 +372,7 @@ fn of_two_jobs_racing_for_one_index_the_first_push_stands() {
         cost_usd: 0.0,
         elapsed_ms: 0,
         failure: None,
+        evidence: None,
     };
     *fake.outcome.borrow_mut() = NodeOutcome::Unavailable("needs a pool".into());
     let racing = Racing {

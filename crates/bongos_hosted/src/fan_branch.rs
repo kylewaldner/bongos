@@ -24,8 +24,8 @@ use std::collections::BTreeSet;
 
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::fan::{
-    self, Failure, FanRequest, FanResult, IndexState, branch_ref, head_ref, request_record,
-    result_record,
+    self, BranchKind, Failure, FanRequest, FanResult, IndexState, branch_ref, head_ref,
+    request_record, result_record,
 };
 use bongos_project_profile_model::format::Variable;
 use bongos_project_repo_model::DeclaredRepository;
@@ -185,7 +185,7 @@ pub fn branch_env(
     edits: Vec<EnvEdit>,
 ) -> (Vec<EnvEdit>, BTreeSet<String>) {
     let variables: Vec<Variable> = edits.iter().filter_map(variable_of).collect();
-    let split = fan::branch_dropped(settings, repositories, &variables);
+    let split = fan::branch_dropped(settings, repositories, &variables, BranchKind::Agent);
     let dropped: BTreeSet<String> = split.dropped.into_iter().map(|v| v.name).collect();
     let kept = edits
         .into_iter()
@@ -355,6 +355,7 @@ fn empty_result(id: &str, index: u32, round: u32) -> FanResult {
         cost_usd: 0.0,
         elapsed_ms: 0,
         failure: None,
+        evidence: None,
     }
 }
 

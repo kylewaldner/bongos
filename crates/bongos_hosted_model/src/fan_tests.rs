@@ -35,6 +35,13 @@ fn fixture(run: &str, head: &str, items: Vec<serde_json::Value>) -> FanRequest {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     }
 }
 
@@ -58,6 +65,7 @@ fn result(req: &FanRequest, index: u32) -> FanResult {
         cost_usd: 0.25,
         elapsed_ms: 1200,
         failure: None,
+        evidence: None,
     }
 }
 
@@ -452,13 +460,24 @@ fn fan_branch_dropped_drops_repository_and_engine_only_tokens() {
         variable("NPM_TOKEN", Some("NPM_TOKEN")),
         variable("CI", None),
     ];
-    let split = branch_dropped(&settings, &repositories, &variables);
+    let split = branch_dropped(&settings, &repositories, &variables, BranchKind::Agent);
     let names = |list: &[Variable]| list.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     assert_eq!(
         names(&split.dropped),
         ["GH_TOKEN", "READ", "PROJECT", "WAKE", "ACTIONS"]
     );
     assert_eq!(names(&split.kept), ["AGENT", "NPM_TOKEN", "CI"]);
+
+    // A branch that runs no agent does not receive the agent credential either.
+    for kind in [BranchKind::Program, BranchKind::Checks] {
+        let split = branch_dropped(&settings, &repositories, &variables, kind);
+        assert_eq!(
+            names(&split.dropped),
+            ["GH_TOKEN", "READ", "PROJECT", "WAKE", "ACTIONS", "AGENT"],
+            "{kind:?}"
+        );
+        assert_eq!(names(&split.kept), ["NPM_TOKEN", "CI"], "{kind:?}");
+    }
 
     // The job's own token has no secret name, so nothing is dropped for it.
     let job = HostedSettings {
@@ -468,7 +487,173 @@ fn fan_branch_dropped_drops_repository_and_engine_only_tokens() {
         },
         ..HostedSettings::default()
     };
-    let split = branch_dropped(&job, &[], &[variable("JOB", Some("job"))]);
+    let split = branch_dropped(
+        &job,
+        &[],
+        &[variable("JOB", Some("job"))],
+        BranchKind::Agent,
+    );
     assert!(split.dropped.is_empty());
     assert_eq!(split.kept.len(), 1);
+}
+
+#[test]
+fn fan_branch_dropped_keeps_other_profile_secrets_for_every_kind() {
+    let settings = HostedSettings {
+        tokens: Tokens {
+            project: Some("PROJECT_TOKEN".into()),
+            agent: Some("AGENT_TOKEN".into()),
+            ..Tokens::default()
+        },
+        ..HostedSettings::default()
+    };
+    let repositories = [repository("app", "APP_TOKEN", None)];
+    let variables = [
+        variable("NPM_TOKEN", Some("NPM_TOKEN")),
+        variable("CI", None),
+    ];
+    for kind in [BranchKind::Agent, BranchKind::Program, BranchKind::Checks] {
+        let split = branch_dropped(&settings, &repositories, &variables, kind);
+        assert!(split.dropped.is_empty(), "{kind:?}");
+        assert_eq!(split.kept, variables.to_vec(), "{kind:?}");
+    }
+    // With no agent credential named, a program branch drops nothing more.
+    let none = HostedSettings::default();
+    let split = branch_dropped(
+        &none,
+        &[],
+        &[variable("AGENT", Some("AGENT_TOKEN"))],
+        BranchKind::Program,
+    );
+    assert!(split.dropped.is_empty());
+}
+
+/// The id encoding before per-index nodes, kept here to pin that old ids do not change.
+fn old_request_id(run: &str, attempt: u32, fan: &str, node: &str, head: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut encoded = Vec::new();
+    for part in [run, &attempt.to_string(), fan, node, head] {
+        encoded.extend_from_slice(&(part.len() as u64).to_be_bytes());
+        encoded.extend_from_slice(part.as_bytes());
+    }
+    let hash = format!("{:x}", Sha256::digest(&encoded));
+    format!("f{}", &hash[..20])
+}
+
+#[test]
+fn fan_request_without_nodes_keeps_its_id_and_round_trips() {
+    let req = three();
+    assert!(req.nodes.is_empty());
+    let old = old_request_id(&req.run, req.attempt, &req.fan, &req.node, &req.head);
+    assert_eq!(req.id(), old);
+    assert_eq!(
+        request_id(&req.run, req.attempt, &req.fan, &req.node, &req.head),
+        old
+    );
+    assert_eq!(
+        request_id_with_nodes(&req.run, req.attempt, &req.fan, &req.node, &req.head, &[]),
+        old
+    );
+    let body = req.to_toml_string();
+    for field in [
+        "nodes",
+        "task",
+        "results",
+        "branch",
+        "run_branch",
+        "base_branch",
+        "frozen",
+    ] {
+        assert!(
+            !body
+                .lines()
+                .any(|line| line.starts_with(&format!("{field} ="))
+                    || line.starts_with(&format!("[{field}]"))),
+            "{field} in {body}"
+        );
+    }
+    assert_eq!(FanRequest::parse(&body), Ok(req));
+}
+
+#[test]
+fn fan_request_with_nodes_gets_another_id() {
+    let base = three();
+    let mut with_nodes = three();
+    with_nodes.nodes = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    assert_ne!(with_nodes.id(), base.id());
+    assert!(is_request_id(&with_nodes.id()));
+    let mut other = three();
+    other.nodes = vec!["ab".to_string(), "".to_string(), "c".to_string()];
+    assert_ne!(other.id(), with_nodes.id());
+}
+
+#[test]
+fn fan_old_records_without_the_new_fields_parse() {
+    let req = three();
+    let body = req.to_toml_string();
+    // An old body: what the request serialized to before the new fields, which it still is.
+    let old = FanRequest::parse(&body).unwrap();
+    assert!(old.nodes.is_empty() && old.task.is_none() && old.results.is_empty());
+    assert!(old.branch.is_empty() && old.run_branch.is_empty() && old.base_branch.is_empty());
+    assert!(old.frozen.is_empty());
+
+    let result_body = "request = \"f0123456789abcdef0123\"\nindex = 0\nround = 1\n\
+                       cost_usd = 0.5\nelapsed_ms = 10\n";
+    let parsed = FanResult::parse(result_body).unwrap();
+    assert_eq!(parsed.evidence, None);
+    assert_eq!(parsed.round, 1);
+}
+
+#[test]
+fn fan_request_differing_in_nodes_or_task_is_refused() {
+    let stored = three();
+    let id = stored.id();
+    let mut other_nodes = three();
+    other_nodes.nodes = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    let other_id = other_nodes.id();
+    assert_eq!(
+        request(Some(&stored), other_nodes).unwrap_err().0,
+        format!("request {other_id} exists with another nodes")
+    );
+    let mut other_task = three();
+    other_task.task = Some("task-7".to_string());
+    assert_eq!(
+        request(Some(&stored), other_task).unwrap_err().0,
+        format!("request {id} exists with another task")
+    );
+}
+
+#[test]
+fn fan_request_with_every_new_field_and_result_with_evidence_round_trip() {
+    let mut req = three();
+    req.nodes = vec!["lint".to_string(), "test".to_string(), "build".to_string()];
+    req.task = Some("task-12".to_string());
+    req.results = BTreeMap::from([
+        ("plan".to_string(), json!({"steps": [1, 2], "note": null})),
+        ("review".to_string(), json!("ok")),
+    ]);
+    req.branch = "feature/x".to_string();
+    req.run_branch = "run/x".to_string();
+    req.base_branch = "main".to_string();
+    req.frozen = BTreeMap::from([("lint".to_string(), "cargo clippy".to_string())]);
+    let body = req.to_toml_string();
+    assert!(!body.is_empty());
+    assert_eq!(FanRequest::parse(&body), Ok(req.clone()));
+
+    let key = evidence_key(&req.id(), 2, 3);
+    let done = FanResult {
+        evidence: Some(key),
+        ..result(&req, 2)
+    };
+    assert_eq!(FanResult::parse(&done.to_toml_string()), Ok(done));
+}
+
+#[test]
+fn fan_evidence_key_is_not_a_fan_record_name() {
+    let id = three().id();
+    let key = evidence_key(&id, 4, 2);
+    assert_eq!(key, format!("hosted/fan-{id}-4-r2-evidence"));
+    let name = key.strip_prefix("hosted/").unwrap();
+    assert_eq!(parse_record_name(name), None);
+    assert!(RecordKey::Hosted(name.to_string()).validated().is_ok());
 }
