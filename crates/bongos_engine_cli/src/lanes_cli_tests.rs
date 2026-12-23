@@ -2698,3 +2698,22 @@ fn github_help_lists_the_evidence_command() {
     let outcome = Fake::new().run("github --help");
     assert!(outcome.stdout.contains("evidence"), "{outcome:?}");
 }
+
+#[test]
+fn github_requirements_prints_the_report_and_exits_with_the_code_the_writer_names() {
+    let report = "[fail: missing] token APP_TOKEN\nCheck by hand\n  workflow host billing\n";
+    let failing = Fake::new()
+        .with_writer(host_writer())
+        .replying(move |_| Ok(json!({ "message": report, "exit": 1 })));
+    let outcome = failing.run("github requirements");
+    assert_eq!(outcome.code, 1);
+    assert_eq!(outcome.stdout, report);
+    assert!(outcome.stderr.is_empty(), "{}", outcome.stderr);
+
+    let passing = Fake::new()
+        .with_writer(host_writer())
+        .replying(move |_| Ok(json!({ "message": "Check by hand\n" })));
+    let outcome = passing.run("github requirements");
+    assert_eq!(outcome.code, EXIT_DONE);
+    assert_eq!(outcome.stdout, "Check by hand\n");
+}
