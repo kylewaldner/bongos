@@ -253,7 +253,7 @@ fn a_just_created_group_branch_is_up_to_date_and_untouched() {
 
     assert_eq!(outcome, UpdateOutcome::UpToDate);
     assert_eq!(outcome.failure_reason(), None);
-    assert_eq!(fixture.remote_tip(GROUP), Some(fixture.first.clone()));
+    assert_eq!(fixture.remote_tip(GROUP), Some(fixture.first));
 }
 
 #[test]
@@ -426,7 +426,7 @@ fn an_unreachable_remote_pushes_nothing_and_is_an_environment_failure() {
     let reason = outcome.failure_reason().unwrap();
     assert_eq!(reason, FailureReason::RemoteUnreachable);
     assert_eq!(reason.class(), FailureClass::Environment);
-    assert_eq!(fixture.remote_tip(GROUP), Some(fixture.first.clone()));
+    assert_eq!(fixture.remote_tip(GROUP), Some(fixture.first));
 }
 
 #[cfg(unix)]

@@ -166,7 +166,7 @@ impl World {
             run_dir: run_dir.clone(),
             attempt_dir: run_dir.clone(),
             worktree: RunWorktree {
-                run_dir: run_dir.clone(),
+                run_dir,
                 path: self.checkout.clone(),
                 branch: "run".to_string(),
                 git_dir: self.checkout.join(".git"),
