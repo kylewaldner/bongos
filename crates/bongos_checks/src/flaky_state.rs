@@ -91,11 +91,18 @@ pub struct PendingRow {
 }
 
 /// The repeat runs of a closing item.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClosingRow {
     pub record_ids: Vec<String>,
     /// The attempts of the item when the repeats started.
     pub attempts: u32,
+    /// The fix queue item the repeats close.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<String>,
+    /// The change the entry's removal was sent as a pull request in, while that request is
+    /// open; the closer waits for it instead of sending another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sent: Option<String>,
 }
 
 fn encode<T: Serialize>(namespace: &str, key: &str, row: &T) -> Result<toml::Value> {

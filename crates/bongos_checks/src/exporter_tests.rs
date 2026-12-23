@@ -278,6 +278,7 @@ fn checks_flaky_rows_round_trip_and_pending_rows_stay_local() {
                 &ClosingRow {
                     record_ids: vec!["r9".to_string()],
                     attempts: 1,
+                    ..ClosingRow::default()
                 },
             )?;
             put_pending(tx, "sig-a", &pending_row)
