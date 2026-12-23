@@ -25,8 +25,11 @@
 //! the statement's definitions commit. Agents count as unconfined here (chat agents are never
 //! confined), so with the shipped defaults only a key in `[approval] paired_key_ids` passes, and
 //! `weaker = "refuse"` refuses every line. Only then is the verified proof made the person at the
-//! keyboard ([`PersonAtKeyboard::from_proof`]) and the handoff run as the window runs it; the
-//! answer reports the direction, the handoff number, the remote and the proof's mode line.
+//! keyboard, named as the proof's approver ([`WorkContext::proven`]), and the handoff run as the
+//! window runs it, except that the definitions change lands with the line as the person's land
+//! approval (`ProjectRepo::land_handoff_with_proof`): this host has no approval signer, and the
+//! landing check verifies the line against the change. The answer reports the direction, the
+//! handoff number, the remote and the proof's mode line.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -45,7 +48,8 @@ use bongos_project_repo::{
     ApprovalPolicy, AuthoritySettings, GithubLanesSettings, MAIN_BRANCH, ProjectRepo,
 };
 use bongos_project_repo_model::authority::EngineId;
-use bongos_work_model::{PersonAtKeyboard, ProjectFile};
+use bongos_work_model::ProjectFile;
+use bongos_work_model::commands::Context as WorkContext;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use gpui::{App, AppContext as _, Global, Task};
@@ -422,14 +426,12 @@ pub fn run(
         .map_err(|refusal| anyhow!(PersonCommandRefusal::from(refusal).to_string()))?;
         let proof = mode_line(verified.mode(), verified.approver());
 
+        // The person is the proof's approver, and the definitions change lands with the line:
+        // this host has no approval signer, and the line is the person's signature.
         let last = Arc::new(Mutex::new(None));
         let handoffs = Recorded {
-            inner: RealHandoffs::new(
-                config,
-                system,
-                now,
-                Some(PersonAtKeyboard::from_proof(verified)),
-            ),
+            inner: RealHandoffs::new(config, system, now, None)
+                .with_proof(WorkContext::proven(verified), line.to_string()),
             last: last.clone(),
         };
         match commands::execute(&handoffs, true).await {

@@ -259,3 +259,46 @@ fn a_plan_with_no_marker_gives_its_statement() {
     assert_eq!(plan, switch_plan());
     assert_eq!(statement, switch_statement());
 }
+
+/// A hand over plan document as the engine host's `statement` answers it.
+fn hand_over_plan() -> (ProtectedChangeStatement, Value) {
+    let entries = PlanEntries::Handoff {
+        direction: "to-github".into(),
+        next_handoff: 2,
+        remote: "origin".into(),
+    };
+    let statement = ProtectedChangeStatement {
+        verb: ProofVerb::HandOver,
+        plan_digest: entries.digest(),
+        handoff: Some(2),
+        ..switch_statement()
+    };
+    let mut shown = statement_json(&statement);
+    shown["handoff"] = json!(2);
+    let plan = json!({
+        "direction": "to-github",
+        "remote": "origin",
+        "statement": shown,
+    });
+    (statement, plan)
+}
+
+#[test]
+fn a_hand_over_document_gives_back_its_statement_and_entries() {
+    let (statement, plan) = hand_over_plan();
+    assert_eq!(statement_of(&plan), Ok(statement.clone()));
+    assert_eq!(
+        entries_of(&plan, &statement),
+        Ok(PlanEntries::Handoff {
+            direction: "to-github".into(),
+            next_handoff: 2,
+            remote: "origin".into(),
+        })
+    );
+    let mut other = plan.clone();
+    other["remote"] = json!("elsewhere");
+    assert!(entries_of(&other, &statement).is_err());
+    let mut other = plan;
+    other["statement"]["handoff"] = json!(3);
+    assert!(statement_of(&other).is_err());
+}

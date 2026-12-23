@@ -580,6 +580,10 @@ pub struct HandoffRequest {
     pub now: DateTime<Utc>,
     /// Only plan: write nothing, take no lock, hold nothing.
     pub dry_run: bool,
+    /// The verified hand-over proof line that proves the person when they signed it elsewhere
+    /// (the engine host's `run`); the definitions change then lands with it instead of an
+    /// approval signed here.
+    pub proof_line: Option<String>,
 }
 
 /// What a handoff came to.
@@ -1335,17 +1339,20 @@ async fn land_definitions(
             .await?;
         let mut meta = ChangeMeta::new(change.subject, author);
         meta.body = by;
-        let result = repo
-            .land_handoff_as_person(
-                &copy.change_id,
-                LandRequest {
-                    meta,
-                    mode: LandMode::Land,
-                },
-                request.ctx,
-                now,
-            )
-            .await?;
+        let land = LandRequest {
+            meta,
+            mode: LandMode::Land,
+        };
+        let result = match request.proof_line {
+            Some(line) => {
+                repo.land_handoff_with_proof(&copy.change_id, land, request.ctx, line, now)
+                    .await?
+            }
+            None => {
+                repo.land_handoff_as_person(&copy.change_id, land, request.ctx, now)
+                    .await?
+            }
+        };
         match result {
             LandingResult::Landed { commit } => Ok(commit),
             other => bail!("the definitions change of the handoff did not land: {other:?}"),

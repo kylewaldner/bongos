@@ -747,7 +747,7 @@ fn only_the_lanes_words_are_taken() {
     assert!(is_lanes_word(Some("run")));
     assert!(is_lanes_word(Some("host")));
     for word in [
-        "trigger", "queue", "pool", "profile", "wait", "decision", "ledger", "github",
+        "trigger", "queue", "pool", "profile", "wait", "decision", "ledger", "github", "project",
     ] {
         assert!(is_lanes_word(Some(word)), "{word}");
     }
@@ -2156,8 +2156,8 @@ fn the_github_verbs_of_the_word_are_the_hosted_verbs() {
 }
 
 #[test]
-fn there_are_eleven_words_and_the_usage_lists_each() {
-    assert_eq!(WORDS.len(), 11);
+fn there_are_twelve_words_and_the_usage_lists_each() {
+    assert_eq!(WORDS.len(), 12);
     let usage = usage();
     for word in WORDS {
         assert!(is_lanes_word(Some(word)), "{word}");
