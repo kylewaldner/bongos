@@ -1,0 +1,224 @@
+//! The shipped `group-finish-guard` program node: the last check of a branch-owning group's finish
+//! before its pull request opens. It reads the group's steps fresh (master's verified commit as the
+//! project's store has it now, never the work view's snapshot) and fetches the group branch, and
+//! passes only when every step is cancelled or has its `landed.commit` reachable from the fetched
+//! group head. Leaves land into the group branch by a merge (`land-group`) or by their own pull
+//! request into it, which the pull request watch records as landed at its merge commit; the guard
+//! reads the same `landed` fact in both modes.
+//!
+//! It fails the try, so nothing after it runs and nothing is published:
+//! - "<step> is not in <group branch>" for a step that is neither cancelled nor landed in the
+//!   fetched head (a step still open, one landed in another branch, one merged with no merge
+//!   commit);
+//! - "no landed steps" when the group has no step or every step is cancelled: such a group ships
+//!   nothing;
+//! - a fresh read of the steps that fails, or a fetch of the group branch that fails, as an
+//!   unreachable service or remote.
+//!
+//! Its output is `result = "passed"` with the fetched group head as `head`.
+//!
+//! `with` keys, all optional and all expanded first, as `group-update` takes them:
+//! `group_branch` and `remote` ([`crate::builtin_group_update`]).
+
+use std::sync::Arc;
+
+use bongos_project_repo::Git;
+use bongos_work::group_branch::{GroupBranchError, GroupRepo};
+use bongos_work_model::derive::{self, State};
+use bongos_work_model::store::WorkTree;
+use bongos_workflow_model::{Failure, FailureReason, NodeKey};
+use serde_json::{Value, json};
+
+use crate::builtin_group_update::{DEFAULT_RETRIES, GroupTarget};
+use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
+use crate::builtin_run::{Tries, binding, failure};
+use crate::runtime::{Finish, RunBinding};
+
+/// The `use` name of the node.
+pub const GROUP_FINISH_GUARD_USE: &str = bongos_workflow_model::validate::GROUP_FINISH_GUARD;
+
+/// The text of the guard of a group with no step left to ship.
+pub const NO_LANDED_STEPS: &str = "no landed steps";
+
+/// The text of the guard of a step the fetched group branch does not hold.
+pub fn not_in_branch(step: &str, group_branch: &str) -> String {
+    format!("{step} is not in {group_branch}")
+}
+
+/// One step of a group as the guard reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardStep {
+    /// The step's name in texts: its slug.
+    pub name: String,
+    pub cancelled: bool,
+    /// The commit its landing recorded, if it landed.
+    pub landed: Option<String>,
+}
+
+/// The steps of the group a run's binding names, read fresh, or why they cannot be read. Called
+/// from the try's own thread, so it may block.
+pub type GroupSteps = Arc<dyn Fn(&RunBinding) -> Result<Vec<GuardStep>, String> + Send + Sync>;
+
+/// Registers the `group-finish-guard` built-in in the global registry. The steps are read from the
+/// open project repository whose files folder holds the run's task, at its verified commit.
+pub fn register(cx: &mut gpui::App) {
+    let open = bongos_work::OpenProjectRepos::global(cx);
+    let steps: GroupSteps = Arc::new(move |binding: &RunBinding| {
+        let repo = open
+            .list()
+            .into_iter()
+            .map(|loaded| loaded.repo().clone())
+            .find(|repo| binding.task_dir.starts_with(&repo.location().files))
+            .ok_or_else(|| "the run's task is in no open project repository".to_string())?;
+        let tree = futures::executor::block_on(async {
+            let commit = repo.shown_commit().await?;
+            repo.load_work_tree_at(&bongos_project_repo::TreeRef::Commit(commit))
+                .await
+        })
+        .map_err(|error| format!("{error:#}"))?;
+        group_steps(&tree, &binding.task_id)
+    });
+    let git = match Git::locate() {
+        Ok(git) => git,
+        Err(error) => {
+            log::warn!("workflows: no git for the group-finish-guard built-in: {error}");
+            return;
+        }
+    };
+    BuiltinNodes::register(
+        GROUP_FINISH_GUARD_USE,
+        Arc::new(GroupGuardNode::new(git, steps)),
+        cx,
+    );
+}
+
+/// The steps of group `group` (its id) in `tree`, in order.
+pub fn group_steps(tree: &WorkTree, group: &str) -> Result<Vec<GuardStep>, String> {
+    let task = tree
+        .task_by_id(group)
+        .ok_or_else(|| format!("the group {group} is not in the project"))?;
+    Ok(derive::child_order(task)
+        .into_iter()
+        .map(|child| GuardStep {
+            name: child.slug.clone(),
+            cancelled: derive::state(child, tree) == State::Cancelled,
+            landed: child
+                .file
+                .as_ref()
+                .and_then(|file| file.result.as_ref())
+                .and_then(|result| result.landed())
+                .map(|landed| landed.commit),
+        })
+        .collect())
+}
+
+/// Why `steps` may not ship from `group_branch`, `contains` telling whether a commit is in its
+/// fetched head; `None` when every step is cancelled or landed there and one at least landed.
+pub fn refusal(
+    steps: &[GuardStep],
+    group_branch: &str,
+    contains: impl Fn(&str) -> bool,
+) -> Option<String> {
+    let live: Vec<&GuardStep> = steps.iter().filter(|step| !step.cancelled).collect();
+    if live.is_empty() {
+        return Some(NO_LANDED_STEPS.to_string());
+    }
+    live.into_iter()
+        .find(|step| !step.landed.as_deref().is_some_and(&contains))
+        .map(|step| not_in_branch(&step.name, group_branch))
+}
+
+/// What a try needs, read at its start.
+struct Plan {
+    binding: RunBinding,
+    repo: GroupRepo,
+    group_branch: String,
+}
+
+/// The `group-finish-guard` built-in.
+pub struct GroupGuardNode {
+    git: Git,
+    steps: GroupSteps,
+    tries: Tries,
+}
+
+impl GroupGuardNode {
+    pub fn new(git: Git, steps: GroupSteps) -> Self {
+        Self {
+            git,
+            steps,
+            tries: Tries::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_finished(&self, count: usize) -> Vec<Finish> {
+        self.tries.wait_for(count)
+    }
+
+    fn plan(&self, start: &BuiltinStart<'_>) -> Result<Plan, Failure> {
+        let binding = binding(start)?;
+        let target = GroupTarget::read(start, DEFAULT_RETRIES)?;
+        // Git runs from the trusted checkout `start_group` set, never the run's tree.
+        let directory = binding.checkout.worktree.clone().ok_or_else(|| {
+            failure(
+                FailureReason::WorktreeUnavailable,
+                start.key,
+                "the group run has no trusted checkout to fetch its branch in",
+            )
+        })?;
+        Ok(Plan {
+            binding: binding.clone(),
+            repo: GroupRepo::new(self.git.clone(), directory, target.remote),
+            group_branch: target.group_branch,
+        })
+    }
+}
+
+fn run(plan: &Plan, steps: &GroupSteps, key: &NodeKey) -> Result<Value, Failure> {
+    let steps = steps(&plan.binding).map_err(|error| {
+        failure(
+            FailureReason::ServiceUnavailable,
+            key,
+            format!("the group's steps cannot be read fresh: {error}"),
+        )
+    })?;
+    let head =
+        futures::executor::block_on(plan.repo.fetch_head(&plan.group_branch)).map_err(|error| {
+            let reason = match error {
+                GroupBranchError::RemoteUnreachable(_) => FailureReason::RemoteUnreachable,
+                GroupBranchError::Denied(_) => FailureReason::PermissionDenied,
+                GroupBranchError::InvalidName { .. }
+                | GroupBranchError::DefaultBranchMissing(_)
+                | GroupBranchError::Failed(_) => FailureReason::GroupBranchMissing,
+            };
+            failure(
+                reason,
+                key,
+                format!("fetching the group branch {}: {error}", plan.group_branch),
+            )
+        })?;
+    let contains = |commit: &str| futures::executor::block_on(plan.repo.contains(commit, &head));
+    match refusal(&steps, &plan.group_branch, contains) {
+        Some(text) => Err(failure(FailureReason::UnfinishedWork, key, text)),
+        None => Ok(json!({ "result": "passed", "head": head })),
+    }
+}
+
+impl BuiltinNode for GroupGuardNode {
+    fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
+        let plan = self.plan(&start)?;
+        let steps = self.steps.clone();
+        let key = start.key.clone();
+        let id = (start.run.to_string(), key.clone(), start.try_number);
+        self.tries.spawn(id, move |_, _| run(&plan, &steps, &key))
+    }
+
+    fn poll(&self) -> Vec<Finish> {
+        self.tries.poll()
+    }
+
+    fn stop(&self, tries: &[(String, NodeKey)]) {
+        self.tries.stop(tries);
+    }
+}
