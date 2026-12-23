@@ -133,6 +133,23 @@ fn ensure_now(repo: &GroupRepo, name: &str) -> Result<String, GroupBranchError> 
 }
 
 #[test]
+fn branch_exists_asks_the_remote_by_ls_remote() {
+    let fixture = Fixture::new();
+    let repo = fixture.repo();
+    assert!(smol::block_on(repo.branch_exists("main")).unwrap());
+    assert!(!smol::block_on(repo.branch_exists(GROUP)).unwrap());
+    // A branch another engine pushed after the clone is seen without a fetch.
+    fixture.set_remote(GROUP, &fixture.first);
+    assert!(smol::block_on(repo.branch_exists(GROUP)).unwrap());
+    // A prefix of a branch name is not the branch.
+    assert!(!smol::block_on(repo.branch_exists("group")).unwrap());
+    assert!(matches!(
+        smol::block_on(repo.branch_exists("bad..name")),
+        Err(GroupBranchError::InvalidName { .. })
+    ));
+}
+
+#[test]
 fn a_missing_group_branch_is_made_at_the_fetched_default_head() {
     let fixture = Fixture::new();
     // The remote's main moved on after the checkout was cloned.

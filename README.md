@@ -1081,6 +1081,40 @@ A task can wait on a leaf or a step of another task, not only on a sibling.
 - **Setting.** `work.cross_task_edges` is on by default. Set it to `false` to allow edges between
   siblings only.
 
+## Task group branches
+
+A group of tasks can own a git branch. Every step under it is cut from that branch and lands back
+into it, so the group's work stays together until one pull request takes all of it into the default
+branch.
+
+- **Declaring it.** `task: own branch` (`C-c w g B o`) gives a group its branch: it asks for the
+  branch name (the repository's branch template on the group's name) and for how steps land,
+  `direct` (a merge commit pushed to the group branch) or `pull-request`. It refuses a name the
+  remote already has. A group's `task.toml` can also name a design workflow, which creates the
+  group's steps and their edges in one change, and a finish workflow.
+- **Updating.** `task: update group branch` (`C-c w g B u`) asks a lane to merge the default branch
+  into the group branch. A merge commit does it, so no step's branch is ever rewritten, and a
+  conflict goes to the update workflow's agent.
+- **Finishing.** `task: ship group` (`C-c w g B s`) runs the group's finish once every step has landed
+  or been cancelled: it updates the group branch, checks that each step is in it and opens the one
+  pull request into the default branch. It names a step that is still open. When no lanes run in
+  this window and the group's records are local, it starts the finish itself; otherwise it leaves
+  the request and the next free lane takes it.
+- **Landing checks.** A step's landing into the group branch runs the `run = { check = ... }`
+  entries of the project's `[[landing.checks]]` only. Other kinds (a script, a schema) are skipped,
+  and the log names them.
+- **Limitation: a window beside a lanes host.** While a lanes host runs the project, a window is its
+  client and does not hold the project's state, so `task: update group branch`, `task: ship group`
+  and `task: open group pull request` cannot read or write the group's records there when the
+  project's authority is local. Stop the host before running them. A project on a remote authority
+  is not affected.
+- **The pull request.** `task: open group pull request` (`C-c w g B p`) opens the group's pull
+  request, or says why there is none yet.
+- **Setting.** `task_groups.branches` is on by default; `false` turns every one of these commands
+  off. `task_groups.landing`, `landing_retries`, `update_when_behind` and `refresh_interval_seconds`
+  set the defaults that a project's `[task_groups]` table and a group's own `[group_branch]` table
+  can override.
+
 ## Pools, queues and triggers
 
 Pools make jobs and runs wait for a shared thing (the build tree, one compile slot, a GPU), queues

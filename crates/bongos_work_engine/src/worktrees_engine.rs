@@ -926,6 +926,14 @@ pub fn start_planned<T: 'static>(
         let tree = store.read(cx).snapshot()?;
         group_branch_when_on(&tree, &request.id, &request.repository.name, cx)
     });
+    // A leaf of a branch group is cut from the group branch as the remote has it, whichever
+    // authority the project is under: the group branch lives only in the code remote.
+    let sync = match sync {
+        None if group_branch.is_some() && request.repository.has_path() => {
+            Some(branch_sync::target(&request.repository))
+        }
+        other => other,
+    };
     let request = Request {
         sync,
         group_branch,

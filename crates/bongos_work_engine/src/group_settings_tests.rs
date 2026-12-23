@@ -13,7 +13,7 @@ fn defaults_come_from_default_json(cx: &mut TestAppContext) {
         let store = SettingsStore::test(cx);
         cx.set_global(store);
         let settings = TaskGroupsSettings::get_global(cx).clone();
-        assert!(!settings.branches);
+        assert!(settings.branches);
         assert_eq!(settings.landing, LandingMode::Direct);
         assert_eq!(settings.landing_retries, 3);
         assert_eq!(settings.update_when_behind, 50);

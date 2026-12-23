@@ -1464,3 +1464,16 @@ async fn clear_finished_lists_and_keeps_saved_work_unless_confirmed(cx: &mut Tes
         assert!(branch_exists(git, &fixture.repository, TASK_BRANCH).await);
     }
 }
+
+#[test]
+fn the_project_git_keeps_the_binary_and_an_isolated_configuration() {
+    let plain = Git::new("/opt/git/bin/git").project_git();
+    assert_eq!(plain.binary(), Path::new("/opt/git/bin/git"));
+    assert!(!plain.is_isolated());
+    let isolated = Git::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .project_git();
+    assert_eq!(isolated.binary(), Path::new("git"));
+    assert!(isolated.is_isolated());
+}

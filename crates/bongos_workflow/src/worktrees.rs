@@ -12,7 +12,7 @@ use std::process::Output;
 use std::time::{Duration, SystemTime};
 
 use bongos_confine::safe_git::{SafeGit, linked_git_dir_from_record};
-use bongos_work::group_branch::GroupBranchError;
+use bongos_work::group_branch::{GroupBranchError, GroupRepo, ensure as ensure_group_branch};
 use bongos_work_model::TaskFile;
 use bongos_workflow_model::record::{EndState, Lifecycle};
 
@@ -50,6 +50,18 @@ impl Git {
         self
     }
 
+    /// The project repository's git runner on the same binary, for the calls that go through it
+    /// (the group branch's [`ensure_group_branch`]). It carries no environment of its own, so an
+    /// isolated configuration (`GIT_CONFIG_GLOBAL` or `GIT_CONFIG_NOSYSTEM`, as tests set) is
+    /// carried as its isolation; other variables are not needed by those calls.
+    pub fn project_git(&self) -> bongos_project_repo::Git {
+        let git = bongos_project_repo::Git::at(self.binary.clone());
+        let isolated = self.envs.iter().any(|(key, _)| {
+            key == "GIT_CONFIG_GLOBAL" || key == "GIT_CONFIG_NOSYSTEM" || key == "GIT_CONFIG_SYSTEM"
+        });
+        if isolated { git.isolated() } else { git }
+    }
+
     /// Runs git with `args` in `directory` and returns its whole output, whatever the exit status.
     /// Replace refs are ignored (`GIT_NO_REPLACE_OBJECTS`): a program node may write `refs/`.
     pub async fn output(&self, directory: &Path, args: &[&str]) -> Result<Output, GitError> {
@@ -58,6 +70,8 @@ impl Git {
             .env("GIT_NO_REPLACE_OBJECTS", "1")
             .args(args.iter().map(OsString::from))
             .envs(self.envs.iter().map(|(key, value)| (key, value)))
+            // A call dropped on a timeout (a behind fetch) must not orphan its git children.
+            .kill_on_drop(true)
             .output()
             .await
             .map_err(|error| GitError {
@@ -316,6 +330,22 @@ pub enum WorktreeError {
 /// another remote (`with.remote`) is not honored at start, only by those nodes.
 pub const GROUP_REMOTE: &str = "origin";
 
+/// The default branch of the remote of `repo` as the checkout last learned it (`origin/HEAD`),
+/// else `main`.
+async fn remote_default_branch(git: &Git, repo: &Path) -> String {
+    let head = format!("refs/remotes/{GROUP_REMOTE}/HEAD");
+    git.run(repo, &["symbolic-ref", "--quiet", "--short", &head])
+        .await
+        .ok()
+        .and_then(|name| {
+            name.trim()
+                .strip_prefix(&format!("{GROUP_REMOTE}/"))
+                .map(str::to_string)
+        })
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| "main".to_string())
+}
+
 /// Creates the run worktree of attempt `attempt` of the group run `run_id` of the branch group
 /// `slug`, in the repository checkout `repo`: a new branch ([`run_branch_name`] of the group
 /// branch) cut from the group branch as `origin` has it, freshly fetched (the remote-only cut of a
@@ -345,6 +375,13 @@ pub async fn create_group_run(
     let repository = repository_root(git, repo).await?;
     let runs = runs_dir(&repository, settings.worktrees_dir.as_deref());
     check_free_space(&runs, settings.min_free_disk_mb, free_space)?;
+    // The group branch is made on the remote, from the default branch, when no job or leaf has
+    // needed it before; a branch the remote has is adopted as it is.
+    let default_branch = remote_default_branch(git, repo).await;
+    let group_repo = GroupRepo::new(git.project_git(), repo, GROUP_REMOTE);
+    ensure_group_branch(&group_repo, group_branch, &default_branch)
+        .await
+        .map_err(WorktreeError::Remote)?;
     let head_ref = format!("refs/heads/{group_branch}");
     let listed = git
         .run(repo, &["ls-remote", "--heads", GROUP_REMOTE, &head_ref])

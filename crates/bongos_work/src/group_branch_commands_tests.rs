@@ -19,8 +19,8 @@ use settings::{Settings as _, SettingsStore};
 use crate::command_tests::{Harness, Input, dispatch, harness, leaf_toml, wait_until};
 use crate::commands::LastWorkToast;
 use crate::group_branch_commands::{
-    FinishStarter, GroupBranchSeams, GroupRecords, GroupTransition, OFF, RemoteBranches,
-    action_types, install_seams,
+    FinishStarted, FinishStarter, GroupBranchSeams, GroupRecords, GroupTransition, OFF,
+    RemoteBranches, action_types, install_seams,
 };
 use crate::store_tests::write;
 use bongos_work_model::layout;
@@ -33,9 +33,19 @@ const NAMES: [&str; 4] = [
 ];
 
 #[derive(Default)]
-struct FakeRecords(Mutex<BTreeMap<String, GroupRecord>>);
+struct FakeRecords(
+    Mutex<BTreeMap<String, GroupRecord>>,
+    /// The writes made so far, and the first that fails (`None`: none fails).
+    Mutex<(usize, Option<usize>)>,
+);
 
 impl FakeRecords {
+    /// Makes the `nth` write from now on (0 is the next) and every later one fail.
+    fn fail_from(&self, nth: usize) {
+        let mut writes = self.1.lock();
+        writes.1 = Some(writes.0 + nth);
+    }
+
     fn get(&self, group: &str) -> GroupRecord {
         self.0.lock().get(group).cloned().unwrap_or_default()
     }
@@ -60,6 +70,14 @@ impl GroupRecords for Records {
     ) -> BoxFuture<'static, Result<Transition>> {
         let records = self.0.clone();
         async move {
+            {
+                let mut writes = records.1.lock();
+                let failing = writes.1.is_some_and(|from| writes.0 >= from);
+                writes.0 += 1;
+                if failing {
+                    anyhow::bail!("the store is gone");
+                }
+            }
             let mut all = records.0.lock();
             let record = all.get(&group).cloned().unwrap_or_default();
             let decided = transition(&record);
@@ -90,12 +108,33 @@ impl RemoteBranches for Arc<FakeRemote> {
     }
 }
 
-struct Starter(Mutex<Vec<String>>);
+/// What a fake starter answers.
+#[derive(Clone, Copy)]
+enum Answer {
+    Started,
+    Left,
+    Unrecorded,
+    Fails,
+}
+
+struct Starter(Mutex<Vec<String>>, Answer);
 
 impl FinishStarter for Arc<Starter> {
-    fn start(&self, group: String) -> BoxFuture<'static, Result<bool>> {
+    fn start(&self, group: String) -> BoxFuture<'static, Result<FinishStarted>> {
         self.0.lock().push(group);
-        async { Ok(true) }.boxed()
+        let answer = self.1;
+        async move {
+            match answer {
+                Answer::Started => Ok(FinishStarted::Started),
+                Answer::Left => Ok(FinishStarted::Left),
+                Answer::Unrecorded => Ok(FinishStarted::Unrecorded {
+                    run: "run-7".to_string(),
+                    error: "no store".to_string(),
+                }),
+                Answer::Fails => Err(anyhow::anyhow!("no workflow engine runs")),
+            }
+        }
+        .boxed()
     }
 }
 
@@ -392,11 +431,16 @@ async fn ship_group_refuses_naming_the_open_child_then_sets_the_request(cx: &mut
     assert!(fakes.records.get("g2").finish_requested);
 }
 
-#[gpui::test]
-async fn ship_group_starts_the_finish_through_an_installed_starter(cx: &mut TestAppContext) {
+/// Ships `phase` (its children done) with a starter that answers `answer`, the record's writes
+/// failing from the `fail_from`th on; the toast, the record and the groups the starter was asked.
+async fn ship_with_starter(
+    cx: &mut TestAppContext,
+    answer: Answer,
+    fail_from: Option<usize>,
+) -> (String, GroupRecord, Vec<String>) {
     let (harness, cx) = harness(cx, true, true).await;
     let fakes = install(cx, &[]);
-    let starter = Arc::new(Starter(Mutex::new(Vec::new())));
+    let starter = Arc::new(Starter(Mutex::new(Vec::new()), answer));
     cx.update(|_, cx| {
         install_seams(
             GroupBranchSeams {
@@ -419,12 +463,79 @@ async fn ship_group_starts_the_finish_through_an_installed_starter(cx: &mut Test
         )
         .await;
     }
+    if let Some(nth) = fail_from {
+        fakes.records.fail_from(nth);
+    }
     harness
         .run(cx, "task::ShipGroup", &[Input::Pick("phase")])
         .await;
-    assert_eq!(last_toast(cx), "finish started");
-    assert_eq!(*starter.0.lock(), ["g2"]);
-    assert!(fakes.records.get("g2").finish_requested);
+    let asked = starter.0.lock().clone();
+    (last_toast(cx), fakes.records.get("g2"), asked)
+}
+
+#[gpui::test]
+async fn ship_group_starts_the_finish_through_an_installed_starter(cx: &mut TestAppContext) {
+    let (toast, record, asked) = ship_with_starter(cx, Answer::Started, None).await;
+    assert_eq!(toast, "finish started");
+    assert_eq!(asked, ["g2"]);
+    // The fake starter writes no record: the real one's write of the started run clears it.
+    assert!(record.finish_requested);
+}
+
+#[gpui::test]
+async fn ship_group_leaves_the_request_when_the_starter_does_not_start_here(
+    cx: &mut TestAppContext,
+) {
+    let (toast, record, asked) = ship_with_starter(cx, Answer::Left, None).await;
+    assert_eq!(toast, "finish requested; the next free lane takes it");
+    assert_eq!(asked, ["g2"]);
+    assert!(record.finish_requested);
+}
+
+#[gpui::test]
+async fn ship_group_keeps_the_request_when_no_run_started(cx: &mut TestAppContext) {
+    let (toast, record, _) = ship_with_starter(cx, Answer::Fails, None).await;
+    assert_eq!(
+        toast,
+        "finish requested; the next free lane takes it (no workflow engine runs)"
+    );
+    assert!(record.finish_requested);
+}
+
+#[gpui::test]
+async fn ship_group_takes_the_request_back_when_the_started_run_is_unrecorded(
+    cx: &mut TestAppContext,
+) {
+    let (toast, record, _) = ship_with_starter(cx, Answer::Unrecorded, None).await;
+    assert_eq!(
+        toast,
+        "finish run run-7 started, but its record was not written (no store); the request was \
+         taken back"
+    );
+    assert!(
+        !record.finish_requested,
+        "no lane may start a second finish"
+    );
+}
+
+#[gpui::test]
+async fn ship_group_says_when_the_request_cannot_be_taken_back(cx: &mut TestAppContext) {
+    // The request is written; taking it back fails.
+    let (toast, record, _) = ship_with_starter(cx, Answer::Unrecorded, Some(1)).await;
+    assert!(
+        toast.starts_with("finish run run-7 started, but its record was not written (no store)")
+            && toast.ends_with("so a lane may start the finish again"),
+        "{toast}"
+    );
+    assert!(record.finish_requested);
+}
+
+#[gpui::test]
+async fn ship_group_reports_a_failed_request_write_and_starts_nothing(cx: &mut TestAppContext) {
+    let (toast, record, asked) = ship_with_starter(cx, Answer::Started, Some(0)).await;
+    assert_eq!(toast, "the store is gone");
+    assert!(asked.is_empty(), "no finish starts without its request");
+    assert!(!record.finish_requested);
 }
 
 fn failed(reason: &str) -> Phase {

@@ -2015,7 +2015,7 @@ pub struct TaskGroupsSettingsContent {
     /// Whether task groups may own a branch. While it is off, `[group_branch]` tables are not
     /// acted on.
     ///
-    /// Default: false
+    /// Default: true
     pub branches: Option<bool>,
     /// How a group branch lands: straight into the default branch, or through a pull request.
     /// A project's `[task_groups]` table and a group's own `landing` override it.

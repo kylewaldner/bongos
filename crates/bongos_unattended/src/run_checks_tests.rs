@@ -681,4 +681,24 @@ async fn run_checks_a_claimed_merge_is_progress_though_the_tree_is_unchanged(
     run.claims.merged_prs = vec!["https://github.com/o/r/pull/1".to_string()];
     let step = cx.update(|cx| check.check(&run, &state, cx)).await;
     assert!(matches!(step, VerifyStep::Pass), "{step:?}");
+    // A pull request opened for a task whose result does not hold it yet is progress too (a
+    // group's finish opens one and leaves its tree as it was).
+    run.claims.merged_prs.clear();
+    run.claims.prs = vec!["https://github.com/o/r/pull/2".to_string()];
+    let step = cx.update(|cx| check.check(&run, &state, cx)).await;
+    assert!(matches!(step, VerifyStep::Pass), "{step:?}");
+}
+
+#[test]
+fn run_checks_a_pull_request_the_result_already_holds_is_not_new() {
+    let prs = ["https://github.com/o/r/pull/1".to_string()];
+    assert!(gives_a_new_pr(&prs, None));
+    assert!(gives_a_new_pr(&prs, Some(r#"{"status":"open"}"#)));
+    let held = r#"{"result":{"kind":"pr","url":"https://github.com/o/r/pull/1"}}"#;
+    assert!(!gives_a_new_pr(&prs, Some(held)));
+    let other = r#"{"result":{"kind":"pr","url":"https://github.com/o/r/pull/10"}}"#;
+    assert!(gives_a_new_pr(&prs, Some(other)));
+    let set = r#"{"result":{"kind":"prs","urls":["https://github.com/o/r/pull/1"]}}"#;
+    assert!(!gives_a_new_pr(&prs, Some(set)));
+    assert!(!gives_a_new_pr(&[], None));
 }

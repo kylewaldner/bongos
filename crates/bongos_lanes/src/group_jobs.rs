@@ -90,7 +90,7 @@ pub const JOBS_NAMESPACE: &str = "group-jobs";
 pub const LAND_GROUP_NODE: &str = "land-group";
 
 /// The shipped workflow of a group's update.
-pub const UPDATE_WORKFLOW: &str = "update-group";
+pub const UPDATE_WORKFLOW: &str = bongos_workflow::shipped::UPDATE_GROUP;
 
 /// Who group jobs write as in the work store.
 const AUTHOR: &str = "group jobs";
@@ -231,7 +231,11 @@ struct JobEntry {
     group: String,
     job: String,
     /// The update request an update took at its pick, put back when it never starts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "request_text"
+    )]
     request: Option<groups::UpdateRequest>,
     /// The group's records live on a remote authority, as the pick saw it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -240,6 +244,43 @@ struct JobEntry {
     /// in order, until each lands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ends: Vec<PhaseWrite>,
+}
+
+/// The update request of a [`JobEntry`] with its time as text: the lanes' store hands a time
+/// back as text, which a TOML datetime field refuses to read.
+mod request_text {
+    use bongos_work_model::groups::UpdateRequest;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Text {
+        at: String,
+    }
+
+    pub fn serialize<S: Serializer>(
+        request: &Option<UpdateRequest>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        request
+            .as_ref()
+            .map(|request| Text {
+                at: request.at.to_string(),
+            })
+            .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<UpdateRequest>, D::Error> {
+        Option::<Text>::deserialize(deserializer)?
+            .map(|text| {
+                text.at
+                    .parse()
+                    .map(|at| UpdateRequest { at })
+                    .map_err(serde::de::Error::custom)
+            })
+            .transpose()
+    }
 }
 
 impl JobEntry {
@@ -1505,6 +1546,61 @@ fn recheck(decls: &[GroupDecl], group: &TaskId, job: GroupJob) -> Result<(), Str
     }
 }
 
+/// The request that starts the finish run of group `group` directly (see [`group_job_request`]),
+/// read from `tree`; `None` when the group declares no finish workflow. An error says why the
+/// finish cannot start: the group is gone, a child is open, or its repository is not checked out.
+pub(crate) fn finish_request(
+    tree: &WorkTree,
+    group: &str,
+    cx: &App,
+) -> Result<Option<StartRequest>> {
+    for project in &tree.projects {
+        let key = project
+            .task
+            .id()
+            .map(str::to_string)
+            .unwrap_or_else(|| project.slug.clone());
+        let decls = group_decls(tree, &key);
+        let Some(decl) = decls.iter().find(|decl| decl.id.0 == group) else {
+            continue;
+        };
+        recheck(&decls, &decl.id, GroupJob::Finish).map_err(|reason| anyhow!(reason))?;
+        let Some(workflow) = decl.branch.finish_workflow.clone() else {
+            return Ok(None);
+        };
+        let repository = AppGroupHost
+            .branch_repository(&key, decl.branch.repository.as_deref(), cx)
+            .ok_or_else(|| anyhow!("the code repository of {group} is not checked out"))?;
+        return Ok(Some(group_job_request(
+            &decl.id,
+            &workflow,
+            repository.path,
+            decl.branch.name.trim(),
+        )));
+    }
+    Err(anyhow!("{group} is gone"))
+}
+
+/// Whether `task: ship group` may start the finish of group `group` itself: no dispatcher runs
+/// in this process (one would take the request) and the group's records are in its project's own
+/// state, which no lane elsewhere reads. Otherwise the request is left for the lanes.
+pub(crate) fn finish_is_direct(tree: &WorkTree, group: &str, cx: &App) -> bool {
+    if crate::host::any_dispatcher_here(cx) {
+        return false;
+    }
+    tree.projects.iter().any(|project| {
+        let key = project
+            .task
+            .id()
+            .map(str::to_string)
+            .unwrap_or_else(|| project.slug.clone());
+        group_decls(tree, &key)
+            .iter()
+            .any(|decl| decl.id.0 == group)
+            && matches!(AppGroupHost.backing(&key, cx), Some(GroupBacking::Local(_)))
+    })
+}
+
 /// The units in flight on the lanes, which the area rule weighs a group against.
 fn busy_units(state: &LanesState, graph: &PickGraph) -> Vec<BusyUnit> {
     state
@@ -1593,13 +1689,6 @@ impl PickExtension for GroupJobs {
 
     /// The group jobs the lanes run, and each due group job's wait as the last pick saw it.
     fn explain(&self, project: &str, state: &LanesState, _table: &LaneTable) -> Vec<String> {
-        // No group is declared while group branches are off, or in a project with none.
-        if self
-            .facts(project)
-            .is_none_or(|facts| facts.groups.is_empty())
-        {
-            return Vec::new();
-        }
         let mut lines: Vec<String> = state
             .lanes
             .iter()
@@ -1715,7 +1804,16 @@ impl GroupJobsHost for AppGroupHost {
 
     fn backing(&self, project: &str, cx: &App) -> Option<GroupBacking> {
         let repo = Self::repo(project, cx)?;
-        let system = repo.opened_authority()?;
+        let Some(system) = repo.opened_authority() else {
+            // A project under the local authority opens no authority system: its group records
+            // are in its own state store.
+            return repo
+                .authority_record()
+                .is_ok_and(|record| record.system == bongos_project_repo_model::authority::LOCAL)
+                .then(|| repo.state().and_then(|state| state.writer()).cloned())
+                .flatten()
+                .map(GroupBacking::Local);
+        };
         match system.shared() {
             SharedWrites::Remote(state) => {
                 let store = GroupStore::for_project(&repo, cx.background_executor().clone())

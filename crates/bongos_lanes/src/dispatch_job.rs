@@ -761,7 +761,8 @@ impl Dispatcher {
         // The lane's earlier job (one that failed keeps its entries) or a refused start must never
         // lend its work to this job: both entries are forgotten before any is set.
         CurrentRunWork::clear(&pending.lane, cx);
-        match self.parts().engine.start(request, cx) {
+        let started = self.parts().engine.start(request, cx);
+        match started {
             Ok(_) => {
                 if let Some(trees) = trees {
                     self.start_snapshots(pending, run_work(&trees), cx);

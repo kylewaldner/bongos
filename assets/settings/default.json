@@ -3153,8 +3153,8 @@
     },
   },
   "task_groups": {
-    // Whether task groups may own a branch for their children. Off by default.
-    "branches": false,
+    // Whether task groups may own a branch for their children. On by default.
+    "branches": true,
     // How a group branch lands: "direct" or "pull-request". A project's [task_groups] table
     // and a group's own `landing` override it.
     "landing": "direct",

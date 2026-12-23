@@ -1,6 +1,6 @@
 //! The handlers of `task: own branch`, `task: update group branch`, `task: ship group` and
 //! `task: open group pull request`. The four actions are hidden from the command palette and
-//! refuse while `task_groups.branches` is off, and they have no key bindings.
+//! refuse while `task_groups.branches` is off, and they sit under `C-c w g B`.
 //!
 //! The run record of a group (its phases and requests) is read and written through
 //! [`GroupRecords`], the question whether the remote already has a branch name is asked through
@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use bongos_project_repo::{Git, is_valid_branch_name};
+use bongos_project_repo::{AuthoritySettings, Git, is_valid_branch_name};
 use bongos_work_engine::group_branch::GroupRepo;
 use bongos_work_engine::group_settings::TaskGroupsSettings;
 use bongos_work_engine::group_store::GroupStore;
@@ -71,7 +71,7 @@ pub trait GroupRecords: Send + Sync {
     ) -> BoxFuture<'static, Result<Transition>>;
 }
 
-struct StoreRecords(Arc<GroupStore>);
+pub(crate) struct StoreRecords(pub(crate) Arc<GroupStore>);
 
 impl GroupRecords for StoreRecords {
     fn read(&self, group: String) -> BoxFuture<'static, Result<GroupRecord>> {
@@ -96,7 +96,7 @@ pub trait RemoteBranches: Send + Sync {
 }
 
 /// `git ls-remote` of the `origin` of the checkout.
-struct GitRemote;
+pub(crate) struct GitRemote;
 
 impl RemoteBranches for GitRemote {
     fn exists(&self, checkout: Option<PathBuf>, name: String) -> BoxFuture<'static, Result<bool>> {
@@ -111,11 +111,24 @@ impl RemoteBranches for GitRemote {
     }
 }
 
+/// What a [`FinishStarter`] did with a requested finish.
+#[derive(Debug)]
+pub enum FinishStarted {
+    /// It left the request for the lanes (a dispatcher runs here, the records are not local, or
+    /// the group has no finish workflow).
+    Left,
+    /// It started the finish run and recorded it.
+    Started,
+    /// It started the finish run `run` but could not write it into the record (`error`), which
+    /// still holds the request.
+    Unrecorded { run: String, error: String },
+}
+
 /// Starts a finish run of a group directly, where no dispatcher is running to take the request.
 pub trait FinishStarter: Send + Sync {
-    /// Starts the finish run of `group` (a task id); whether it started one. `false` leaves the
-    /// request for the next free lane.
-    fn start(&self, group: String) -> BoxFuture<'static, Result<bool>>;
+    /// Starts the finish run of `group` (a task id) when no dispatcher runs here and its records
+    /// are local; an error means no run started.
+    fn start(&self, group: String) -> BoxFuture<'static, Result<FinishStarted>>;
 }
 
 /// What the four commands reach their records, remote and runs through. A missing part is the
@@ -134,7 +147,21 @@ pub fn install_seams(seams: GroupBranchSeams, cx: &mut App) {
     cx.set_global(seams);
 }
 
-fn seams(cx: &App) -> GroupBranchSeams {
+/// Installs what production runs the commands on: the real `git ls-remote` of the group's code
+/// repository, `starter` where one can start a finish run, and the group store of the group's
+/// project (a record seam is per project, so none is installed and each command opens its own).
+pub fn install_production_seams(starter: Option<Arc<dyn FinishStarter>>, cx: &mut App) {
+    install_seams(
+        GroupBranchSeams {
+            records: None,
+            remote: Some(Arc::new(GitRemote)),
+            starter,
+        },
+        cx,
+    );
+}
+
+pub(crate) fn seams(cx: &App) -> GroupBranchSeams {
     cx.try_global::<GroupBranchSeams>()
         .cloned()
         .unwrap_or_default()
@@ -150,6 +177,17 @@ fn records_for(tree: &WorkTree, id: &str, cx: &App) -> Result<Arc<dyn GroupRecor
         .ok_or_else(|| "that task is gone".to_string())?;
     let repo = bongos_work_engine::project_repos::project_repo_of(task, cx)
         .ok_or_else(|| "the group's project is not in a repository that is open".to_string())?;
+    // A window opens the project's authority system only when something asks for it; the group
+    // store reads which one holds the records. A local project opens none.
+    let local = repo
+        .authority_record()
+        .is_ok_and(|record| record.system == bongos_project_repo_model::authority::LOCAL);
+    if repo.opened_authority().is_none() && !local {
+        let settings = AuthoritySettings::get_global(cx).clone();
+        let engine = bongos_work_engine::this_engine().map_err(|error| format!("{error:#}"))?;
+        repo.authority(engine, &settings)
+            .map_err(|error| format!("{error:#}"))?;
+    }
     let store = GroupStore::for_project(&repo, cx.background_executor().clone())
         .map_err(|error| format!("{error:#}"))?;
     Ok(Arc::new(StoreRecords(Arc::new(store))))
@@ -542,16 +580,44 @@ async fn ship(
     }
     let started = match starter {
         Some(starter) => starter.start(id.to_string()).await,
-        None => Ok(false),
+        None => Ok(FinishStarted::Left),
     };
     match started {
-        Ok(true) => said.push_str("finish started"),
-        Ok(false) => said.push_str("finish requested; the next free lane takes it"),
+        Ok(FinishStarted::Started) => said.push_str("finish started"),
+        Ok(FinishStarted::Left) => said.push_str("finish requested; the next free lane takes it"),
+        Ok(FinishStarted::Unrecorded { run, error }) => {
+            // The run goes on, but the record still asks for a finish: take the request back so
+            // no lane starts a second one.
+            let withdrawn = records
+                .apply(id.to_string(), Box::new(withdraw_finish_request))
+                .await;
+            said.push_str(&format!(
+                "finish run {run} started, but its record was not written ({error})"
+            ));
+            match withdrawn {
+                Ok(Ok(_)) => said.push_str("; the request was taken back"),
+                Ok(Err(refusal)) => said.push_str(&format!(
+                    "; the request could not be taken back ({refusal}), so a lane may start \
+                     the finish again"
+                )),
+                Err(error) => said.push_str(&format!(
+                    "; the request could not be taken back ({error:#}), so a lane may start \
+                     the finish again"
+                )),
+            }
+        }
         Err(error) => said.push_str(&format!(
             "finish requested; the next free lane takes it ({error:#})"
         )),
     }
     said
+}
+
+/// Clears `finish_requested` of a record whose finish run started outside it.
+fn withdraw_finish_request(record: &GroupRecord) -> groups::Transition {
+    let mut next = record.clone();
+    next.finish_requested = false;
+    Ok(next)
 }
 
 /// What a group is doing, for the sentence that says why it has no pull request.

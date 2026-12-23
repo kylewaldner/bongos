@@ -76,7 +76,8 @@ pub use detail::{
 };
 pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_top, target};
 pub use group_branch_commands::{
-    FinishStarter, GroupBranchSeams, GroupRecords, GroupTransition, RemoteBranches, install_seams,
+    FinishStarted, FinishStarter, GroupBranchSeams, GroupRecords, GroupTransition, RemoteBranches,
+    install_production_seams, install_seams,
 };
 pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
@@ -187,6 +188,8 @@ mod engine_seam_tests;
 mod focus_tests;
 #[cfg(test)]
 mod group_branch_commands_tests;
+#[cfg(test)]
+mod group_branch_seams_tests;
 #[cfg(test)]
 mod landing_view_tests;
 #[cfg(test)]
