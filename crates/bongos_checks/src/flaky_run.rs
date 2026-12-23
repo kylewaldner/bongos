@@ -5,6 +5,10 @@
 //! satisfied only when the outcome clears every failing test
 //! ([`bongos_checks_model::evidence::row_status`]).
 //!
+//! Past the rate threshold, a registered test is not accepted and not rerun
+//! ([`crate::flaky_history`] keeps the history rows it reads). The same transaction that writes
+//! the outcome appends the run's entries to the flake history.
+//!
 //! Nothing runs unless `task_checks.flaky_registry` is on, the check's flaky policy is enabled,
 //! the check writes a result file, the record is a finished, not parameterized fail naming its
 //! failing tests and holding no outcome yet, and the run's pin holds a valid registry. The
@@ -63,6 +67,7 @@ use bongos_project_repo::StateWriter;
 use futures::future::{Either, select};
 
 use crate::evidence_store::{record_key, scan_records_in, store_record};
+use crate::flaky_history::{Included, append_outcomes_in, history_for, outcomes_of};
 use crate::pin::{Pin, PinPathError};
 use crate::pools::CheckClock;
 use crate::process::StopHandle;
@@ -92,6 +97,8 @@ pub(crate) struct FailedRow<'a> {
     pub clock: &'a dyn CheckClock,
     /// Whether this process is the hosted runner, whose base phase has a budget.
     pub hosted: bool,
+    /// The tests the run included; only those get a flake history entry.
+    pub included: &'a Included,
 }
 
 /// How a classification ended.
@@ -128,8 +135,15 @@ where
     let Some(registry) = registry_at(failed.pin) else {
         return Classified::NotApplicable;
     };
-    // The flake history that feeds the rate threshold is not kept yet.
-    let history = FlakeHistory::new();
+    // The history of the failing registered tests feeds the rate threshold; an unreadable
+    // history counts as empty, so it never hides a failure.
+    let signatures: Vec<String> = record
+        .failing
+        .iter()
+        .filter(|key| registry.lookup(&record.check, key).is_some())
+        .map(|key| flaky::signature(&record.check, key))
+        .collect();
+    let history = history_for(failed.writer, signatures.iter().map(String::as_str));
     let tips = match tip_phase(&failed, &registry, &policy, &history, &mut rerun).await {
         Some(tips) => tips,
         None => return Classified::Stopped,
@@ -176,7 +190,14 @@ where
     if failed.stop.is_stopped() {
         return Classified::Stopped;
     }
-    match write_outcome(failed.writer, record, &outcome) {
+    let appends = outcomes_of(&record.check, &registry, failed.included, Some(&outcome));
+    match write_outcome(
+        failed.writer,
+        record,
+        &outcome,
+        &appends,
+        policy.rate_window,
+    ) {
         Ok(true) => Classified::Written(outcome),
         Ok(false) => Classified::NotApplicable,
         Err(error) => {
@@ -528,12 +549,15 @@ pub(crate) fn cap_first_time(
     }
 }
 
-/// Writes `outcome` onto the stored `record` in one transaction. False when the stored record is
-/// gone, is no longer a finished fail, or already holds an outcome.
+/// Writes `outcome` onto the stored `record`, and the flake history `appends` (signature,
+/// flaked), in one transaction. False, with nothing written, when the stored record is gone, is
+/// no longer a finished fail, or already holds an outcome.
 fn write_outcome(
     writer: &StateWriter,
     record: &EvidenceRecord,
     outcome: &FlakyOutcome,
+    appends: &[(String, bool)],
+    window: u32,
 ) -> anyhow::Result<bool> {
     writer.transact(|tx| {
         let stored = scan_records_in(tx, &record_key(record))?
@@ -544,6 +568,7 @@ fn write_outcome(
         };
         stored.flaky = Some(outcome.clone());
         store_record(tx, &stored)?;
+        append_outcomes_in(tx, appends, window)?;
         Ok(true)
     })
 }

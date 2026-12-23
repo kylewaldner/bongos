@@ -29,7 +29,8 @@
 //! A check that fails is classified against the flaky test registry at the run's pin before the
 //! next check runs ([`crate::flaky_run`]): its failing tests run again alone inside this run, and
 //! the outcome is written onto its record. With `task_checks.flaky_registry` off, or no registry
-//! at the pin, nothing of that runs.
+//! at the pin, nothing of that runs. A finished check, failed or passed, also appends one entry to
+//! the flake history of each registered test it included ([`crate::flaky_history`]).
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -60,6 +61,7 @@ use crate::base_tree::{LentTreeError, TempTree, check_out_lent_tree, sweep_scrat
 use crate::changed_files::merge_base;
 use crate::command_logic::dump_text;
 use crate::evidence_store::{scan_records, task_prefix};
+use crate::flaky_history::{Included, PassedRow, included_of, record_passed};
 use crate::flaky_run::{self, Classified, FailedRow};
 use crate::flaky_seams::HostedRunner;
 use crate::live::{Flush, LiveRow, LiveRows};
@@ -1286,11 +1288,26 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
         plan.leases.borrow_mut().clear();
         // Before the next row, so before the row's `or_accepted` check runs or is read.
         let mut classifying_stopped = false;
-        if verdict == Verdict::Fail
-            && let Some(record) = &ended
+        if let Some(record) = &ended
+            && plan.request.params.is_none()
+            && plan.settings.flaky_registry
         {
-            classifying_stopped = classify_failed_row(&plan, row, &pin, record, this, cx).await
-                == Classified::Stopped;
+            let included = included_of(&plan.task.output_dir, record);
+            if verdict == Verdict::Fail {
+                classifying_stopped =
+                    classify_failed_row(&plan, row, &pin, record, &included, this, cx).await
+                        == Classified::Stopped;
+            } else if verdict == Verdict::Pass {
+                // The flake history keeps a not-flaked entry for each registered test it ran.
+                record_passed(PassedRow {
+                    enabled: true,
+                    decl: &row.decl,
+                    pin: &pin,
+                    writer: &plan.writer,
+                    record,
+                    included: &included,
+                });
+            }
         }
         this.update(cx, |engine, cx| {
             engine.finished(&task_id, &name, state, &verdict, cx)
@@ -1346,6 +1363,7 @@ async fn classify_failed_row(
     row: &Row,
     pin: &Arc<Pin>,
     record: &EvidenceRecord,
+    included: &Included,
     this: &WeakEntity<ChecksEngine>,
     cx: &mut AsyncApp,
 ) -> Classified {
@@ -1362,6 +1380,7 @@ async fn classify_failed_row(
         stop: &plan.stop,
         clock: plan.clock.as_ref(),
         hosted: cx.update(|cx| HostedRunner::get(cx)),
+        included,
     };
     let classified = flaky_run::classify_failed(failed, |params, started_by, stop| {
         let this = this.clone();
