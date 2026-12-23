@@ -5,7 +5,9 @@
 //! one swap of the queue's record on a remote authority, where the fold is decided again on the
 //! new read after a lost swap. So two sightings of one signature (on this runner or two) become one
 //! item with two sightings. The item is a free ticket: it links nothing. A write that fails files
-//! nothing and answers why, so the caller keeps the sighting pending.
+//! nothing and answers why, so the caller keeps the sighting pending. A sighting whose signature's
+//! item is done (its fix landed) reopens that item with an attempt counted
+//! ([`Queues::reopen_counted`]), then folds into it, so it never opens a second item.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -17,7 +19,7 @@ use bongos_pools_model::{Item, ItemState};
 use gpui::{App, AsyncApp, Task};
 
 use crate::queue_links::Links;
-use crate::queues::Queues;
+use crate::queues::{NotDone, Queues};
 use crate::self_healing::DEDUPE_REQUIRED;
 
 /// Who the fix queue's flaky items are pushed and closed by.
@@ -26,8 +28,6 @@ const FILED_BY: &str = "checks-flaky";
 const DEDUPE_FIELD: &str = "signature";
 /// The `kind` field of a flaky test's item.
 pub const FLAKY_KIND: &str = "flaky-test";
-/// The answer of [`FlakyQueue::reopen_counted`] until reopening a landed fix is available.
-pub const NOT_YET_AVAILABLE: &str = "not yet available";
 
 /// The queues the fix queue `queue` is kept in, looked up in the app when a call runs.
 pub type FlakyQueuesFor = Rc<dyn Fn(&str, &App) -> Result<Queues, String>>;
@@ -116,8 +116,17 @@ impl FlakyQueue for PoolsFlakyQueue {
         })
     }
 
-    fn reopen_counted(&self, _queue: &str, _id: &str, _why: &str) -> Task<Result<ItemRef, String>> {
-        Task::ready(Err(NOT_YET_AVAILABLE.to_string()))
+    fn reopen_counted(&self, queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>> {
+        let id = id.to_string();
+        let why = why.to_string();
+        self.spawn(queue, true, move |queues, queue| async move {
+            let seq = seq_of(&queue, &id)?;
+            let reopened = queues
+                .reopen_counted(&queue, seq, &why, FILED_BY)
+                .await
+                .map_err(|error| format!("reopening {id}: {error:#}"))?;
+            Ok(item_ref(&reopened))
+        })
     }
 
     fn close(&self, queue: &str, id: &str, why: &str) -> Task<Result<ItemRef, String>> {
@@ -187,8 +196,20 @@ pub async fn file_sighting(
     if declared.as_deref() != Some(DEDUPE_FIELD) {
         return Err(DEDUPE_REQUIRED.to_string());
     }
-    // An item of this signature that is `Done` is not live, so the push does not fold into it;
-    // reopening it with an attempt counted, then folding, arrives with the reopen step.
+    // An item of this signature that is `Done` is not live, so a push would not fold into it: it
+    // is reopened with an attempt counted first, then the push folds into it. These are two
+    // writes; after a crash between them the item is open and the next filing only folds.
+    if let Some(seq) = done_item_of(queues, queue, &sighting.signature).await? {
+        let why = format!("flaky test {} seen failing again", sighting.key);
+        match queues.reopen_counted(queue, seq, &why, FILED_BY).await {
+            Ok(_) => {}
+            // Another filing reopened it since the read: the push folds into it as it is.
+            Err(error) if error.downcast_ref::<NotDone>().is_some() => {
+                log::debug!("flaky: {error:#}; the sighting folds into it");
+            }
+            Err(error) => return Err(format!("reopening {queue}#{seq}: {error:#}")),
+        }
+    }
     let pushed = queues
         .push_shared_folding(
             queue,
@@ -200,6 +221,31 @@ pub async fn file_sighting(
         .await
         .map_err(|refused| refused.to_string())?;
     Ok(item_ref(&pushed.item))
+}
+
+/// The done item of `queue` a sighting of `signature` reopens: the newest done item of that
+/// signature, while no live item of it is there (a sighting folds into that one).
+async fn done_item_of(
+    queues: &Queues,
+    queue: &str,
+    signature: &str,
+) -> Result<Option<u64>, String> {
+    let items = read_queue(queues, queue).await?;
+    let of_signature =
+        |item: &&Item| item.fields.get(DEDUPE_FIELD).map(String::as_str) == Some(signature);
+    if items
+        .iter()
+        .filter(of_signature)
+        .any(bongos_pools_model::links::is_live)
+    {
+        return Ok(None);
+    }
+    Ok(items
+        .iter()
+        .filter(of_signature)
+        .filter(|item| item.state == ItemState::Done)
+        .map(|item| item.seq)
+        .max())
 }
 
 /// The items of `queue`, in push order: read fresh from the remote authority when the queues are

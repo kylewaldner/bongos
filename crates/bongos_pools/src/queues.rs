@@ -1187,6 +1187,63 @@ fn count_failure(
     }
 }
 
+/// Why [`Queues::reopen_counted`] refused an item: it is not done. Nothing was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NotDone {
+    pub queue: String,
+    pub seq: u64,
+    pub state: ItemState,
+}
+
+impl fmt::Display for NotDone {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "item {} of {} is {}; only a done item is reopened with an attempt counted",
+            self.seq,
+            self.queue,
+            state_name(self.state)
+        )
+    }
+}
+
+impl std::error::Error for NotDone {}
+
+/// Opens `item`, which must be done, again with one more attempt and a failure recorded (`why`,
+/// by `by`, at `now`), as a failed run's settle counts one ([`count_failure`]); exhausted instead
+/// once its attempts reach `max_attempts`. An item that is not done is refused with [`NotDone`]
+/// and left as it is.
+pub(crate) fn reopen_counted_in(
+    item: &mut Item,
+    why: &str,
+    by: &str,
+    limits: QueueLimits,
+    max_attempts: u32,
+    now: String,
+) -> Result<()> {
+    if item.state != ItemState::Done {
+        return Err(anyhow::Error::new(NotDone {
+            queue: item.queue.clone(),
+            seq: item.seq,
+            state: item.state,
+        }));
+    }
+    count_failure(
+        item,
+        by,
+        why.to_string(),
+        limits,
+        max_attempts,
+        by.to_string(),
+        now,
+    );
+    if item.state == ItemState::Open {
+        item.ended = None;
+    }
+    item.refused = None;
+    Ok(())
+}
+
 /// What a push came to: the item written, and whether the push was folded into a live item of a
 /// queue that declares `dedupe` (then `item` is that item, with the push's stop added) instead of
 /// adding a new one.
@@ -1565,6 +1622,8 @@ pub struct Queues {
     tasks: Option<TasksSource>,
     /// The stops an item folded into by a dedupe push keeps.
     stops_kept: usize,
+    /// The attempts at an item of a queue that sets no `max_attempts`, and the failures kept.
+    limits: QueueLimits,
 }
 
 impl Queues {
@@ -1575,7 +1634,24 @@ impl Queues {
             links_on: false,
             tasks: None,
             stops_kept: bongos_pools_model::STOPS_KEPT,
+            limits: QueueLimits::default(),
         }
+    }
+
+    /// Queues whose attempts and failures kept follow `limits` ([`QueueLimits::default`] by
+    /// default) where a queue sets no `max_attempts`.
+    pub fn with_limits(mut self, limits: QueueLimits) -> Queues {
+        self.limits = limits;
+        self
+    }
+
+    /// The attempts at an item of `queue`: its `max_attempts`, else the limits'.
+    fn max_attempts_of(&self, queue: &str) -> u32 {
+        self.parts
+            .book
+            .queue(&self.parts.project, queue)
+            .and_then(|decl| decl.max_attempts)
+            .unwrap_or(self.limits.max_attempts)
     }
 
     /// Queues whose dedupe pushes keep the newest `kept` stops on the item folded into
@@ -2004,6 +2080,67 @@ impl Queues {
             put_item(tx, &item)?;
             Ok(Some(item))
         })
+    }
+
+    /// Opens item `seq` of `queue`, which is done, again with one more attempt and a failure
+    /// recorded (`why`, by `by`), or exhausts it once its attempts reach the queue's
+    /// `max_attempts`, the exhaustion notice then owed. Locally this is one transaction; under a
+    /// remote authority one swap of the queue's record ([`RemoteQueueStore::reopen_counted`]),
+    /// decided again on a new read after a lost swap, after which this store owes the notice of
+    /// an exhausted item and its copy, when it has one, agrees. An item that is not done is
+    /// refused with [`NotDone`], a missing one with its number, and nothing is written.
+    pub async fn reopen_counted(&self, queue: &str, seq: u64, why: &str, by: &str) -> Result<Item> {
+        let now = (self.parts.now)();
+        let max_attempts = self.max_attempts_of(queue);
+        let limits = self.limits;
+        if let Some(remote) = &self.remote {
+            let item = remote
+                .reopen_counted(queue, seq, why, by, limits, max_attempts, &now)
+                .await?;
+            if item.state == ItemState::Exhausted
+                && let Err(error) = self.parts.writer.transact(|tx| {
+                    let key = bongos_pools_model::item_key(queue, seq);
+                    if tx.kv(QUEUES_NAMESPACE).get(&key)?.is_some() {
+                        put_item(tx, &item)?;
+                    }
+                    let holds = held_task_names(&item, self.task_graph().as_deref());
+                    exhaust_in(tx, &item, &holds, None, true, &now)?;
+                    Ok(())
+                })
+            {
+                log::warn!(
+                    "queues: the exhaustion notice of item {seq} of {queue} was not written: {error:#}"
+                );
+            }
+            log::info!(
+                "queues: {by} reopened item {seq} of {queue} of {} on the remote with attempt {}: {why}",
+                self.parts.project,
+                item.attempts
+            );
+            return Ok(item);
+        }
+        let graph = self.task_graph();
+        let item = self.parts.writer.transact(|tx| {
+            let key = bongos_pools_model::item_key(queue, seq);
+            let value = tx
+                .kv(QUEUES_NAMESPACE)
+                .get(&key)?
+                .with_context(|| format!("queue {queue} has no item {seq}"))?;
+            let mut item = parse_item(&key, value)
+                .with_context(|| format!("item {seq} of {queue} cannot be read"))?;
+            reopen_counted_in(&mut item, why, by, limits, max_attempts, now.clone())?;
+            if item.state == ItemState::Exhausted {
+                let holds = held_task_names(&item, graph.as_deref());
+                exhaust_in(tx, &item, &holds, None, false, &now)?;
+            }
+            put_item(tx, &item)?;
+            Ok(item)
+        })?;
+        log::info!(
+            "queues: {by} reopened item {seq} of {queue} with attempt {}: {why}",
+            item.attempts
+        );
+        Ok(item)
     }
 
     /// The items of `queue` a heal on `engine` claims now, oldest first (under a remote

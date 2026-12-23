@@ -1408,3 +1408,235 @@ async fn a_needs_you_item_already_written_is_not_written_again_and_its_mark_clea
     );
     assert!(record(&state.remote).unwrap().needs_you.is_empty());
 }
+
+/// The time a reopen is stamped with.
+const REOPENED_AT: &str = "2026-03-01T10:00:00Z";
+
+/// Enqueues `id` and makes it `state` with `attempts` by hand; a done or closed one has its end.
+async fn put_in_state(desk: &RemoteQueueStore, id: &str, state: ItemState, attempts: u32) -> Item {
+    desk.enqueue(QUEUE, id, fields(id), "kim").await.unwrap();
+    desk.change_items(QUEUE, "setting up", |items| {
+        let item = items.iter_mut().find(|item| item.id == id).unwrap();
+        item.state = state;
+        item.attempts = attempts;
+        item.ended = matches!(state, ItemState::Done | ItemState::Closed).then(|| {
+            bongos_pools_model::Ended {
+                by: "queues".to_string(),
+                at: REOPENED_AT.to_string(),
+                why: "run r-1 succeeded".to_string(),
+            }
+        });
+        Ok(Some(item.clone()))
+    })
+    .await
+    .unwrap()
+    .unwrap()
+}
+
+async fn reopen(desk: &RemoteQueueStore, seq: u64, max_attempts: u32) -> anyhow::Result<Item> {
+    desk.reopen_counted(
+        QUEUE,
+        seq,
+        "flaked again",
+        "checks-flaky",
+        crate::queues::QueueLimits::default(),
+        max_attempts,
+        REOPENED_AT,
+    )
+    .await
+}
+
+// A remote reopen of a done item counts exactly one attempt and records the failure, in one swap.
+#[gpui::test]
+async fn a_remote_reopen_counts_one_attempt_in_one_swap(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = store(&remote, "desk", &Clock::new());
+    let done = put_in_state(&desk, "id-1", ItemState::Done, 1).await;
+    let swaps = remote.swaps();
+
+    let reopened = reopen(&desk, done.seq, 3).await.unwrap();
+
+    assert_eq!(remote.swaps(), swaps + 1, "one swap");
+    assert_eq!(
+        (reopened.state, reopened.attempts, reopened.ended.clone()),
+        (ItemState::Open, 2, None)
+    );
+    assert_eq!(
+        reopened.failures,
+        vec![bongos_pools_model::Failure {
+            attempt: 2,
+            run: "checks-flaky".to_string(),
+            reason: "flaked again".to_string(),
+            at: REOPENED_AT.to_string(),
+        }]
+    );
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items.len(), 1);
+    assert_eq!(record.items[0].item, reopened);
+    assert_eq!(record.items[0].holder, None);
+}
+
+// The remote reopen whose attempt reaches `max_attempts` exhausts the item in its one swap.
+#[gpui::test]
+async fn a_remote_reopen_on_the_last_attempt_exhausts_the_item(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = store(&remote, "desk", &Clock::new());
+    let done = put_in_state(&desk, "id-1", ItemState::Done, 2).await;
+
+    let exhausted = reopen(&desk, done.seq, 3).await.unwrap();
+
+    assert_eq!(
+        (exhausted.state, exhausted.attempts),
+        (ItemState::Exhausted, 3)
+    );
+    assert_eq!(
+        exhausted.ended.as_ref().map(|ended| ended.why.as_str()),
+        Some("attempt 3 of 3 failed")
+    );
+    assert_eq!(record(&remote).unwrap().items[0].item, exhausted);
+}
+
+// Through the queues of a project on the remote, the exhausting reopen is one swap and the
+// exhaustion notice is owed in this engine's store.
+#[gpui::test]
+async fn a_remote_reopen_through_the_queues_owes_the_exhaustion_notice(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = Arc::new(store(&remote, "desk", &Clock::new()));
+    let done = put_in_state(&desk, "id-1", ItemState::Done, 0).await;
+    let bench = crate::queue_links_tests::bench();
+    let queues = crate::queues::Queues::new(crate::queues::QueuesParts {
+        project: "p".to_string(),
+        writer: bench.writer.clone(),
+        book: crate::queues_tests::book(
+            "p",
+            "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { title = { type = \"text\" } }\nmax_attempts = 1\n",
+        ),
+        secret_patterns: Vec::new(),
+        now: crate::queues_tests::clock(),
+    })
+    .with_remote(Some(desk.clone()));
+    let swaps = remote.swaps();
+
+    let exhausted = queues
+        .reopen_counted(QUEUE, done.seq, "flaked again", "checks-flaky")
+        .await
+        .unwrap();
+
+    assert_eq!(remote.swaps(), swaps + 1, "one swap");
+    assert_eq!(
+        (exhausted.state, exhausted.attempts),
+        (ItemState::Exhausted, 1)
+    );
+    assert_eq!(record(&remote).unwrap().items[0].item, exhausted);
+    let owed = bench
+        .writer
+        .read(|read| {
+            read.kv(bongos_pools_model::QUEUES_NAMESPACE)
+                .get(&format!("{}id-1", crate::queues::EXHAUSTED_PREFIX))
+        })
+        .unwrap()
+        .expect("the notice is owed");
+    assert_eq!(owed.get("item").and_then(toml::Value::as_integer), Some(1));
+    assert!(
+        crate::queues_tests::items(&bench.writer).is_empty(),
+        "no copy is made"
+    );
+}
+
+// An item that is not done (open, claimed, exhausted, closed) is refused on the remote and
+// nothing is written; a missing item is refused naming it.
+#[gpui::test]
+async fn a_remote_reopen_refuses_an_item_that_is_not_done(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = store(&remote, "desk", &Clock::new());
+    let states = [
+        ItemState::Open,
+        ItemState::Claimed,
+        ItemState::Exhausted,
+        ItemState::Closed,
+    ];
+    let mut seqs = Vec::new();
+    for (index, state) in states.into_iter().enumerate() {
+        seqs.push(
+            put_in_state(&desk, &format!("id-{index}"), state, 1)
+                .await
+                .seq,
+        );
+    }
+    let before = record(&remote).unwrap();
+    let swaps = remote.swaps();
+
+    for (seq, state) in seqs.into_iter().zip(states) {
+        let error = reopen(&desk, seq, 3).await.unwrap_err();
+        let refused = error
+            .downcast_ref::<crate::queues::NotDone>()
+            .unwrap_or_else(|| panic!("{state:?}: {error:#}"));
+        assert_eq!(refused.state, state);
+    }
+    let error = reopen(&desk, 99, 3).await.unwrap_err();
+    assert_eq!(format!("{error:#}"), "queue fixes has no item 99");
+
+    assert_eq!(remote.swaps(), swaps, "nothing was swapped");
+    assert_eq!(record(&remote).unwrap(), before);
+}
+
+// A remote reopen whose swap fails changes nothing and says why.
+#[gpui::test]
+async fn a_failed_remote_reopen_swap_changes_nothing(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let desk = store(&remote, "desk", &Clock::new());
+    let done = put_in_state(&desk, "id-1", ItemState::Done, 1).await;
+    let before = record(&remote).unwrap();
+    let cut = remote.clone();
+    remote.before_next_swap(move || cut.set_unreachable(true));
+
+    let error = reopen(&desk, done.seq, 3).await.unwrap_err();
+
+    assert!(
+        matches!(
+            error.downcast_ref::<StateError>(),
+            Some(StateError::RemoteUnreachable(_))
+        ),
+        "{error:#}"
+    );
+    assert!(
+        format!("{error:#}").contains("reopening an item of queue fixes"),
+        "{error:#}"
+    );
+    remote.set_unreachable(false);
+    assert_eq!(record(&remote).unwrap(), before, "nothing changed");
+}
+
+// Two engines reopening one done item at once count one attempt: the laptop's swap is held until
+// the desk's has landed, so it is lost, and on the new read the item is open and it is refused.
+#[gpui::test]
+async fn two_remote_reopens_of_one_done_item_count_one_attempt(cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    let clock = Clock::new();
+    let desk = store(&remote, "desk", &clock);
+    let laptop = Arc::new(store(&remote, "laptop", &clock));
+    let done = put_in_state(&desk, "id-1", ItemState::Done, 0).await;
+
+    let open = remote.gate_next_swap(&cx.background_executor);
+    let racing = cx.foreground_executor().spawn({
+        let laptop = laptop.clone();
+        async move { reopen(&laptop, done.seq, 3).await }
+    });
+    cx.run_until_parked();
+    let reopened = reopen(&desk, done.seq, 3).await.unwrap();
+    open.send(()).unwrap();
+    cx.run_until_parked();
+    let refused = racing.await.unwrap_err();
+
+    assert_eq!(remote.lost_swaps(), 1);
+    assert_eq!(
+        refused
+            .downcast_ref::<crate::queues::NotDone>()
+            .map(|refused| refused.state),
+        Some(ItemState::Open)
+    );
+    assert_eq!(reopened.attempts, 1);
+    let record = record(&remote).unwrap();
+    assert_eq!(record.items[0].item, reopened);
+    assert_eq!(record.items[0].item.failures.len(), 1);
+}
