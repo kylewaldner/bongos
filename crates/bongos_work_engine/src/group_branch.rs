@@ -22,13 +22,14 @@ pub type Timeout = Arc<dyn Fn() -> BoxFuture<'static, ()> + Send + Sync>;
 /// branch through, and how long a remote operation may take.
 #[derive(Clone)]
 pub struct GroupRepo {
-    git: Git,
-    directory: PathBuf,
-    remote: String,
-    timeout: Timeout,
-    /// Runs between the fetch and the push of a new branch, for tests that lose the race.
+    pub(crate) git: Git,
+    pub(crate) directory: PathBuf,
+    pub(crate) remote: String,
+    pub(crate) timeout: Timeout,
+    /// Runs between the fetch and the push (of a new branch, or of a landing), for tests that
+    /// lose the race.
     #[cfg(test)]
-    before_push: Option<Arc<dyn Fn() + Send + Sync>>,
+    pub(crate) before_push: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl fmt::Debug for GroupRepo {
@@ -91,7 +92,7 @@ impl GroupRepo {
     }
 
     /// Fetches `branch` of the remote into its remote-tracking ref here; the commit it is at.
-    async fn fetch(&self, branch: &str) -> Result<String, GroupBranchError> {
+    pub(crate) async fn fetch(&self, branch: &str) -> Result<String, GroupBranchError> {
         let tracking = format!("refs/remotes/{}/{branch}", self.remote);
         let refspec = format!("+{}:{tracking}", head_ref(branch));
         self.git
