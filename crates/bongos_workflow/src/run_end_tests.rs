@@ -588,7 +588,13 @@ fn a_restarted_attempts_first_node_never_sees_the_previous_attempts_view(cx: &mu
     assert_eq!(*probe.seen.lock().unwrap(), [false]);
     let run_dir = linked.engine.lifecycle().binding(&run).unwrap().run_dir;
     std::fs::create_dir_all(&run_dir).unwrap();
-    std::fs::write(run_dir.join(crate::documents_view::VIEW_RECORD), "{}").unwrap();
+    // A record that parses, so the probe would see it if it ran before the old view is removed.
+    std::fs::write(
+        run_dir.join(crate::documents_view::VIEW_RECORD),
+        r#"{"view":{"commit":"stale"},"task_path":"definitions/probed/documents"}"#,
+    )
+    .unwrap();
+    assert!(crate::documents_view::MaterializedView::load(&run_dir).is_some());
 
     cx.update(|cx| linked.engine.restart(&run, cx)).unwrap();
     linked.drive(cx);
