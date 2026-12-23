@@ -19,7 +19,7 @@ use workspace::{AppState, MultiWorkspace, Pane, SplitDirection, Workspace};
 struct Scene {
     workspace: Entity<Workspace>,
     project: Entity<Project>,
-    /// Stands in for the chat: a focusable view that is in no pane, as the chat's own window is.
+    /// Stands in for the chat: the only item of a dedicated pane, which a note never opens in.
     chat: Entity<TestItem>,
     task_dir: PathBuf,
     cx: VisualTestContext,
@@ -28,7 +28,7 @@ struct Scene {
 
 const NOTES_ON: &str = r#"{ "notes": { "enabled": true } }"#;
 
-/// A window with a chat stand-in focused outside the center and one center pane. The task has a
+/// A window with a chat stand-in focused in its dedicated pane, the one center pane. The task has a
 /// default note when `with_note`.
 async fn scene(cx: &mut TestAppContext, settings: &str, with_note: bool) -> Scene {
     let temp = TempDir::new().unwrap();
@@ -57,7 +57,14 @@ async fn scene(cx: &mut TestAppContext, settings: &str, with_note: bool) -> Scen
         .unwrap();
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     let chat = cx.new(TestItem::new);
-    cx.update(|window, cx| window.focus(&chat.focus_handle(cx), cx));
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        let pane = workspace.active_pane().clone();
+        pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(chat.clone()), true, true, None, window, cx);
+            pane.set_dedicated(true, cx);
+        });
+        window.focus(&chat.focus_handle(cx), cx);
+    });
     cx.run_until_parked();
     Scene {
         workspace,

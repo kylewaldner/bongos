@@ -18,9 +18,7 @@ use settings::{MinibufferStyleContent, Settings as _, SettingsStore};
 use theme::ActiveTheme as _;
 use workspace::{
     AppState, DialogSize, ItemHandle, ModalPreview, ModalView, MultiWorkspace, Pane,
-    SplitDirection, Workspace, WorkspaceHandle as _,
-    item::test::TestItem,
-    pane,
+    SplitDirection, Workspace, WorkspaceHandle as _, item::test::TestItem, pane,
 };
 use zed_actions::minibuffer;
 

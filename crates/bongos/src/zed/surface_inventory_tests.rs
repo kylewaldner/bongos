@@ -379,9 +379,10 @@ fn every_item_impl_is_listed() {
 
 /// Files of the `bongos_*` crates that still use the dock API, `(path, reason)`. The window
 /// commands' own test helpers build dock panels to test zoom and dedication of dock panes.
-const DOCK_API_ALLOWED: &[(&str, &str)] = &[
-    ("crates/bongos_window/", "the window commands' dock-pane tests"),
-];
+const DOCK_API_ALLOWED: &[(&str, &str)] = &[(
+    "crates/bongos_window/",
+    "the window commands' dock-pane tests",
+)];
 
 /// Dock API uses in a `bongos_*` source, test code included; comments are ignored.
 fn dock_api_uses(text: &str) -> Vec<&'static str> {
