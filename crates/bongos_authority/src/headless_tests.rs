@@ -1,17 +1,27 @@
-//! The engine host's handoff `statement`, against a local bare remote, with the slots on a fixed
-//! clock.
+//! The engine host's handoff `statement` and `run`, against a local bare remote, with the slots
+//! on a fixed clock.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-use bongos_approvals_model::plan_handoff_digest;
+use bongos_approvals_model::{
+    FixedApprovers, FixedKey, ProtectedChangeStatement, generate_pkcs8, key_id,
+    plan_handoff_digest, public_key, sign_protected_change_with,
+};
+use bongos_project_repo::{Identity, PushFailure};
+use bongos_project_repo_model::authority::{GITHUB, LOCAL, RecordKey};
 use gpui::TestAppContext;
 use serde_json::Value;
 
 use crate::commands::Direction;
+use crate::handoff::HandoffConfig;
 use crate::handoff_tests::{Local, Remote, seed_main};
-use crate::headless::{StatementRequest, StatementSlots, statement};
+use crate::handoff_to_local_tests::open_github;
+use crate::headless::{
+    LoadTrust, NO_STATEMENT, Outstanding, StatementRequest, StatementSlots, Trust, run, statement,
+};
+use crate::landing_tests::{TestTimer, fixture_definitions};
 use bongos_approvals_model::ProofMethod;
 
 const PROJECT: &str = "project-1";
@@ -332,4 +342,523 @@ async fn the_other_direction_is_refused(cx: &mut TestAppContext) {
         "{error}"
     );
     assert_eq!(slots.outstanding_count(), 0);
+}
+
+/// The approvers chain of the machine: a root, the person's key (listed in the project's
+/// `paired_key_ids`) and a key a job minted into the chain (not listed). Private keys stay in the
+/// test; the run is given the public chain and the pinned root only.
+struct Keys {
+    person: Vec<u8>,
+    minted: Vec<u8>,
+    trusted: FixedApprovers,
+    root_id: String,
+}
+
+impl Keys {
+    fn new() -> Self {
+        let root = generate_pkcs8().unwrap();
+        let person = generate_pkcs8().unwrap();
+        let minted = generate_pkcs8().unwrap();
+        let trusted = FixedApprovers::new(vec![
+            FixedKey::trusted("root", public_key(&root).unwrap()),
+            FixedKey::trusted("alice", public_key(&person).unwrap()),
+            FixedKey::trusted("mallory", public_key(&minted).unwrap()),
+        ]);
+        Keys {
+            root_id: key_id(&public_key(&root).unwrap()),
+            person,
+            minted,
+            trusted,
+        }
+    }
+
+    fn id(key: &[u8]) -> String {
+        key_id(&public_key(key).unwrap())
+    }
+
+    fn trust(&self) -> LoadTrust {
+        let approvers = Arc::new(self.trusted.clone());
+        let pinned_root = Some(self.root_id.clone());
+        Box::new(move |_repo| {
+            Ok(Trust {
+                approvers,
+                pinned_root,
+            })
+        })
+    }
+}
+
+fn sign(key: &[u8], statement: &ProtectedChangeStatement) -> String {
+    sign_protected_change_with(key, statement.clone())
+        .unwrap()
+        .to_line()
+}
+
+/// Pushes the project's first main with `paired` in `[approval] paired_key_ids`; the remote holds
+/// no state yet.
+async fn seed_main_paired(remote: &Remote, paired: &str) {
+    let seed = remote.root.path().join("seed");
+    for (path, text) in fixture_definitions() {
+        let text = if path == "project.toml" {
+            format!("{text}\n[approval]\npaired_key_ids = [\"{paired}\"]\n")
+        } else {
+            text
+        };
+        let path = seed.join("definitions").join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    remote.git.init_repo(&seed, "main").await.unwrap();
+    remote
+        .git
+        .commit_all(&seed, "create", &Identity::default())
+        .await
+        .unwrap();
+    remote
+        .git
+        .run(
+            &seed,
+            &["push", "-q", &remote.url(), "main:refs/heads/main"],
+        )
+        .await
+        .unwrap();
+}
+
+/// One engine's project under the local authority, the person's key paired, and its slots.
+struct World {
+    remote: Remote,
+    local: Local,
+    keys: Keys,
+    slots: Arc<StatementSlots>,
+}
+
+impl World {
+    async fn new() -> World {
+        let keys = Keys::new();
+        let remote = Remote::new();
+        seed_main_paired(&remote, &Keys::id(&keys.person)).await;
+        let local = Local::open(&remote, "engine-a").await;
+        let slots = slots_of(&local);
+        World {
+            remote,
+            local,
+            keys,
+            slots,
+        }
+    }
+
+    fn config(&self, cx: &TestAppContext) -> HandoffConfig {
+        self.local.config(&self.remote, cx)
+    }
+
+    /// Asks for the statement of a handoff from `system` on `connection` and answers what the
+    /// connection now holds.
+    async fn statement(
+        &self,
+        system: &str,
+        connection: u64,
+        cx: &TestAppContext,
+    ) -> (Value, Outstanding) {
+        let direction = Direction::from_system(system).unwrap();
+        let answer = statement(
+            self.config(cx),
+            system.to_string(),
+            StatementRequest {
+                direction,
+                dry_run: false,
+                method: ProofMethod::Paired,
+            },
+            self.slots.clone(),
+            connection,
+            LIFETIME,
+        )
+        .await
+        .unwrap();
+        let kept = self.slots.outstanding(PROJECT, connection).expect("kept");
+        (answer, kept)
+    }
+
+    async fn run_with(
+        &self,
+        config: HandoffConfig,
+        system: &str,
+        connection: u64,
+        line: &str,
+    ) -> anyhow::Result<Value> {
+        run(
+            config,
+            system.to_string(),
+            line.to_string(),
+            self.slots.clone(),
+            connection,
+            self.keys.trust(),
+        )
+        .await
+    }
+
+    async fn run(
+        &self,
+        system: &str,
+        connection: u64,
+        line: &str,
+        cx: &TestAppContext,
+    ) -> anyhow::Result<Value> {
+        self.run_with(self.config(cx), system, connection, line)
+            .await
+    }
+
+    /// Local is in force at handoff 0 and nothing of the handoff reached the remote.
+    fn assert_local_unchanged(&self, main: Option<String>) {
+        let authority = self.local.authority();
+        assert_eq!((authority.system.as_str(), authority.handoff), (LOCAL, 0));
+        assert!(
+            self.remote.bongos_refs().is_empty(),
+            "{:?}",
+            self.remote.bongos_refs()
+        );
+        assert_eq!(self.remote.main(), main);
+    }
+}
+
+// (1) First use: a verified line hands the project over to github; the remote state is created
+// at handoff N+1 and the authority record now names github. The answer reports the direction,
+// the handoff, the remote and the proof's mode line.
+#[gpui::test]
+async fn a_verified_line_hands_over_to_github(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let (answer, kept) = world.statement(LOCAL, 1, cx).await;
+    let plan = answer["plan"].as_str().unwrap();
+    assert!(
+        plan.contains("The remote holds no state yet: it is created at handoff 1"),
+        "{plan}"
+    );
+    assert!(world.remote.bongos_refs().is_empty());
+
+    let answer = world
+        .run(LOCAL, 1, &sign(&world.keys.person, &kept.statement), cx)
+        .await
+        .unwrap();
+
+    assert_eq!(answer["handed_over"], Value::Bool(true));
+    assert_eq!(answer["direction"], "to-github");
+    assert_eq!(answer["handoff"], 1);
+    assert_eq!(answer["remote"], world.remote.url());
+    assert_eq!(
+        answer["proof"],
+        "proof: weaker (paired from another machine)"
+    );
+    let landed = answer["landed"].as_str().unwrap();
+    assert_eq!(world.remote.main().as_deref(), Some(landed));
+    let meta = world.remote.record(&RecordKey::Meta).unwrap();
+    assert_eq!(meta.handoff, 1);
+    let authority = world.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (GITHUB, 1));
+    assert_eq!(authority.remote, Some(world.remote.url()));
+    assert_eq!(world.remote.lock_holder(), None);
+    assert_eq!(world.slots.outstanding_count(), 0);
+}
+
+// (2) A line is used once: run again, it finds no statement and asks for a new one; a new
+// statement on the same connection refuses the old line too (it names the used nonce).
+#[gpui::test]
+async fn a_reused_line_refuses(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let main = world.remote.main();
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    let line = sign(&world.keys.person, &kept.statement);
+    // The first use is refused for another reason (a mismatched pin), and still uses the nonce.
+    let wrong_pin = run(
+        world.config(cx),
+        LOCAL.to_string(),
+        line.clone(),
+        world.slots.clone(),
+        1,
+        Box::new(|_| {
+            Ok(Trust {
+                approvers: Arc::new(FixedApprovers::default()),
+                pinned_root: None,
+            })
+        }),
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(
+        wrong_pin.contains("no pinned approvers root"),
+        "{wrong_pin}"
+    );
+
+    let again = world
+        .run(LOCAL, 1, &line, cx)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert_eq!(again, NO_STATEMENT);
+
+    world.statement(LOCAL, 1, cx).await;
+    let stale = world
+        .run(LOCAL, 1, &line, cx)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(stale.contains("another nonce"), "{stale}");
+    assert_eq!(world.slots.outstanding_count(), 0);
+    world.assert_local_unchanged(main);
+}
+
+// (3) A line that names the statement's nonce but signs another plan (another digest) refuses.
+#[gpui::test]
+async fn a_line_for_another_plan_refuses(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let main = world.remote.main();
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    let other = ProtectedChangeStatement {
+        plan_digest: plan_handoff_digest("to-github", 1, "https://example.invalid/other.git"),
+        ..kept.statement.clone()
+    };
+
+    let error = world
+        .run(LOCAL, 1, &sign(&world.keys.person, &other), cx)
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert!(
+        error.contains("the signed statement differs from this change"),
+        "{error}"
+    );
+    assert_eq!(
+        world.slots.outstanding(PROJECT, 1),
+        None,
+        "the nonce is used"
+    );
+    world.assert_local_unchanged(main);
+}
+
+// (4) A line run on another connection finds no statement there; the asking connection keeps its
+// own.
+#[gpui::test]
+async fn a_line_on_another_connection_refuses(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let main = world.remote.main();
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+
+    let error = world
+        .run(LOCAL, 2, &sign(&world.keys.person, &kept.statement), cx)
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(error, NO_STATEMENT);
+    assert_eq!(world.slots.outstanding(PROJECT, 1), Some(kept));
+    world.assert_local_unchanged(main);
+}
+
+// (5) Agents are unconfined: a chained key that is not in `paired_key_ids` refuses, and the
+// authority is unchanged.
+#[gpui::test]
+async fn an_unpaired_chained_key_refuses_while_agents_are_unconfined(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let main = world.remote.main();
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+
+    let error = world
+        .run(LOCAL, 1, &sign(&world.keys.minted, &kept.statement), cx)
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(
+        error,
+        format!(
+            "Refused: agents are unconfined and key {} is not in this project's paired keys \
+             ([approval] paired_key_ids).",
+            Keys::id(&world.keys.minted)
+        )
+    );
+    world.assert_local_unchanged(main);
+}
+
+// (6) A project handed over to github is handed back to local by a run, at handoff N+1 = 2.
+#[gpui::test]
+async fn a_run_hands_over_back_to_local(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    world
+        .run(LOCAL, 1, &sign(&world.keys.person, &kept.statement), cx)
+        .await
+        .unwrap();
+    open_github(
+        &world.local,
+        &world.remote,
+        TestTimer::new(cx.executor(), false),
+        cx,
+    )
+    .await;
+
+    let (answer, kept) = world.statement(GITHUB, 1, cx).await;
+    assert_eq!(answer["direction"], "to-local");
+    assert_eq!(kept.statement.handoff, Some(2));
+    let answer = world
+        .run(GITHUB, 1, &sign(&world.keys.person, &kept.statement), cx)
+        .await
+        .unwrap();
+
+    assert_eq!(answer["direction"], "to-local");
+    assert_eq!(answer["handoff"], 2);
+    let authority = world.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (LOCAL, 2));
+    assert_eq!(authority.remote, None);
+    let landed = answer["landed"].as_str().unwrap();
+    assert_eq!(world.remote.main().as_deref(), Some(landed));
+    assert_eq!(world.remote.lock_holder(), None);
+}
+
+// The remote cannot be reached during the export: local stays in force, the nonce is used, and
+// a run with a new statement hands over.
+#[gpui::test]
+async fn an_unreachable_export_keeps_local_and_a_new_statement_runs(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let main = world.remote.main();
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    let mut config = world.config(cx);
+    config.faults.export = Some(PushFailure::Unreachable);
+
+    let error = world
+        .run_with(config, LOCAL, 1, &sign(&world.keys.person, &kept.statement))
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert!(error.contains("cannot be reached"), "{error}");
+    assert!(
+        error.starts_with("proof: weaker (paired from another machine)"),
+        "{error}"
+    );
+    assert!(error.contains("ask for a new one"), "{error}");
+    assert_eq!(world.slots.outstanding(PROJECT, 1), None);
+    world.assert_local_unchanged(main);
+
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    world
+        .run(LOCAL, 1, &sign(&world.keys.person, &kept.statement), cx)
+        .await
+        .unwrap();
+    assert_eq!(world.local.authority().system, GITHUB);
+}
+
+// The process dies between two writes of the handoff (after the export, before the landing): the
+// statement is used and local is still in force, and a new statement with a run resumes the
+// handoff at the same number and leaves the remote state consistent.
+#[gpui::test]
+async fn a_crash_between_two_writes_is_resumed_by_a_new_statement_and_run(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    let mut config = world.config(cx);
+    config.faults.crash_after_export = true;
+
+    let crashed = world
+        .run_with(config, LOCAL, 1, &sign(&world.keys.person, &kept.statement))
+        .await;
+
+    assert!(crashed.is_err(), "{crashed:?}");
+    assert_eq!(world.slots.outstanding(PROJECT, 1), None);
+    let authority = world.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (LOCAL, 0));
+
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    assert_eq!(kept.statement.handoff, Some(1));
+    let answer = world
+        .run(LOCAL, 1, &sign(&world.keys.person, &kept.statement), cx)
+        .await
+        .unwrap();
+
+    assert_eq!(answer["handoff"], 1);
+    let landed = answer["landed"].as_str().unwrap();
+    assert_eq!(world.remote.main().as_deref(), Some(landed));
+    assert_eq!(world.remote.record(&RecordKey::Meta).unwrap().handoff, 1);
+    let authority = world.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (GITHUB, 1));
+    assert_eq!(world.remote.lock_holder(), None);
+    assert_eq!(world.slots.outstanding_count(), 0);
+}
+
+// Two connections run their own lines at once: the handoff lands once, the other is refused,
+// and neither nonce can be used again.
+#[gpui::test]
+async fn concurrent_runs_land_once_and_use_each_nonce_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let (_, first) = world.statement(LOCAL, 1, cx).await;
+    let (_, second) = world.statement(LOCAL, 2, cx).await;
+    let first = sign(&world.keys.person, &first.statement);
+    let second = sign(&world.keys.person, &second.statement);
+
+    let (a, b) = futures::join!(
+        world.run(LOCAL, 1, &first, cx),
+        world.run(LOCAL, 2, &second, cx),
+    );
+
+    let landed = match (a, b) {
+        (Ok(answer), Err(_)) | (Err(_), Ok(answer)) => {
+            answer["landed"].as_str().unwrap().to_string()
+        }
+        (a, b) => panic!("expected exactly one handoff, got {a:?} and {b:?}"),
+    };
+    assert_eq!(world.remote.main().as_deref(), Some(landed.as_str()));
+    let authority = world.local.authority();
+    assert_eq!((authority.system.as_str(), authority.handoff), (GITHUB, 1));
+    assert_eq!(world.remote.lock_holder(), None);
+    for (connection, line) in [(1, &first), (2, &second)] {
+        let error = world
+            .run(GITHUB, connection, line, cx)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert_eq!(error, NO_STATEMENT);
+    }
+}
+
+// This engine's leftover handoff lock is taken again by a run.
+#[gpui::test]
+async fn a_run_retakes_this_engines_leftover_lock(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    world.remote.put_lock("engine-a", 1);
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+
+    world
+        .run(LOCAL, 1, &sign(&world.keys.person, &kept.statement), cx)
+        .await
+        .unwrap();
+
+    assert_eq!(world.remote.lock_holder(), None);
+    assert_eq!(world.local.authority().system, GITHUB);
+}
+
+// An expired statement is not run.
+#[gpui::test]
+async fn an_expired_statement_refuses(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new().await;
+    let main = world.remote.main();
+    let (_, kept) = world.statement(LOCAL, 1, cx).await;
+    world.local.clock.0.fetch_add(LIFETIME, Ordering::SeqCst);
+
+    let error = world
+        .run(LOCAL, 1, &sign(&world.keys.person, &kept.statement), cx)
+        .await
+        .unwrap_err()
+        .to_string();
+
+    assert_eq!(error, NO_STATEMENT);
+    world.assert_local_unchanged(main);
 }

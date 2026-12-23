@@ -2243,6 +2243,7 @@ name = "bongos_authority"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals",
  "bongos_approvals_model",
  "bongos_lanes_model",
  "bongos_project_repo",
@@ -2254,6 +2255,7 @@ dependencies = [
  "gpui",
  "log",
  "parking_lot",
+ "paths",
  "ring",
  "serde",
  "serde_json",

@@ -14,16 +14,18 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_approvals.workspace = true
 bongos_approvals_model.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
-bongos_work_model.workspace = true
+bongos_work_model = { workspace = true, features = ["person-proof"] }
 bongos_workflow_model.workspace = true
 chrono.workspace = true
 futures.workspace = true
 gpui.workspace = true
 log.workspace = true
 parking_lot.workspace = true
+paths.workspace = true
 ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
