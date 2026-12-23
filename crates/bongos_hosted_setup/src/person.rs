@@ -3,7 +3,7 @@
 //!
 //! The plan document of the read mode carries what the command needs beside the statement: the
 //! entries the statement's `plan_digest` is of (`plan_files` for a set up or a regeneration, the
-//! key and value of a switch). [`acquire_for_plan`] rebuilds the statement from the document
+//! key and value of a switch, the direction, handoff number and remote of a hand over). [`acquire_for_plan`] rebuilds the statement from the document
 //! (refusing one whose fields do not give its signing bytes), then acquires the proof with
 //! [`acquire`]. The `[approval]` rule and the pinned approvers root the proof is acquired under
 //! never come from the document: the command reads them from the project itself
@@ -136,7 +136,7 @@ pub fn statement_of(plan: &Value) -> Result<ProtectedChangeStatement, String> {
         definitions_commit: text(shown, "definitions_commit")?.to_string(),
         plan_digest: text(shown, "plan_digest")?.to_string(),
         before_digest: text(shown, "before_digest")?.to_string(),
-        handoff: None,
+        handoff: shown["handoff"].as_u64(),
         nonce: text(shown, "nonce")?.to_string(),
         method,
     };
@@ -164,7 +164,15 @@ pub fn entries_of(
     plan: &Value,
     statement: &ProtectedChangeStatement,
 ) -> Result<PlanEntries, String> {
-    let entries = if statement.verb == ProofVerb::Switch {
+    let entries = if statement.verb == ProofVerb::HandOver {
+        PlanEntries::Handoff {
+            direction: text(plan, "direction")?.to_string(),
+            next_handoff: statement
+                .handoff
+                .ok_or("the plan's statement names no handoff number")?,
+            remote: text(plan, "remote")?.to_string(),
+        }
+    } else if statement.verb == ProofVerb::Switch {
         PlanEntries::Switch {
             key: text(plan, "key")?.to_string(),
             on: text(plan, "value")? == "on",
