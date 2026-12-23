@@ -55,6 +55,8 @@ pub enum ProofVerb {
     Enable,
     Disable,
     Regenerate,
+    /// A handoff of the project's authority, run by the engine host.
+    HandOver,
     /// `github: switch`, one key of `[switches]` turned on or off.
     Switch,
 }
@@ -66,6 +68,7 @@ impl ProofVerb {
             ProofVerb::Enable => "enable",
             ProofVerb::Disable => "disable",
             ProofVerb::Regenerate => "regenerate",
+            ProofVerb::HandOver => "hand-over",
             ProofVerb::Switch => "switch",
         }
     }
@@ -76,6 +79,7 @@ impl ProofVerb {
             "enable" => ProofVerb::Enable,
             "disable" => ProofVerb::Disable,
             "regenerate" => ProofVerb::Regenerate,
+            "hand-over" => ProofVerb::HandOver,
             "switch" => ProofVerb::Switch,
             _ => return None,
         })
