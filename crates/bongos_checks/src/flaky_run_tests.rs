@@ -336,6 +336,27 @@ fn a_registered_test_failing_alone_fails_the_check() {
 }
 
 #[test]
+fn an_unregistered_test_failing_alone_at_the_tip_is_a_regression() {
+    let fx = fixture(Some(REGISTRY));
+    let decl = decl();
+    let failed = failed(&fx, &["billing::invoice"]);
+    let (classified, asked) = classify(&fx, true, &decl, &failed, &StopHandle::default(), |_| {
+        fail("billing::invoice")
+    });
+    let outcome = written(classified);
+    assert_eq!(
+        *verdict_of(&outcome, "billing::invoice"),
+        TestVerdict::Regression {
+            rerun: "rerun-1".to_string()
+        }
+    );
+    // Decided at its first tip rerun; no base rerun is asked for.
+    assert_eq!(asked.len(), 1);
+    assert!(outcome.blocks_accepting());
+    assert_eq!(status(&fx, &decl), RowStatus::Failing);
+}
+
+#[test]
 fn a_working_copy_registry_edit_changes_nothing() {
     let fx = fixture(Some(REGISTRY));
     let decl = decl();

@@ -274,7 +274,11 @@ impl Plan {
             tree: self.tree.clone(),
             writer: self.writer.clone(),
             stop: self.stop.clone(),
-            settings: self.settings.clone(),
+            // One try per rerun: a rerun with no verdict is inconclusive, not paused and retried.
+            settings: TaskChecksSettings {
+                no_verdict_reruns: 0,
+                ..self.settings.clone()
+            },
             pools: self.pools.clone(),
             trees: self.trees.clone(),
             clock: self.clock.clone(),
