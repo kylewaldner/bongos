@@ -90,7 +90,7 @@ pub const JOBS_NAMESPACE: &str = "group-jobs";
 pub const LAND_GROUP_NODE: &str = "land-group";
 
 /// The shipped workflow of a group's update.
-pub const UPDATE_WORKFLOW: &str = "update-group";
+pub const UPDATE_WORKFLOW: &str = bongos_workflow::shipped::UPDATE_GROUP;
 
 /// Who group jobs write as in the work store.
 const AUTHOR: &str = "group jobs";
@@ -231,7 +231,11 @@ struct JobEntry {
     group: String,
     job: String,
     /// The update request an update took at its pick, put back when it never starts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "request_text"
+    )]
     request: Option<groups::UpdateRequest>,
     /// The group's records live on a remote authority, as the pick saw it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -240,6 +244,43 @@ struct JobEntry {
     /// in order, until each lands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     ends: Vec<PhaseWrite>,
+}
+
+/// The update request of a [`JobEntry`] with its time as text: the lanes' store hands a time
+/// back as text, which a TOML datetime field refuses to read.
+mod request_text {
+    use bongos_work_model::groups::UpdateRequest;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    struct Text {
+        at: String,
+    }
+
+    pub fn serialize<S: Serializer>(
+        request: &Option<UpdateRequest>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        request
+            .as_ref()
+            .map(|request| Text {
+                at: request.at.to_string(),
+            })
+            .serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<UpdateRequest>, D::Error> {
+        Option::<Text>::deserialize(deserializer)?
+            .map(|text| {
+                text.at
+                    .parse()
+                    .map(|at| UpdateRequest { at })
+                    .map_err(serde::de::Error::custom)
+            })
+            .transpose()
+    }
 }
 
 impl JobEntry {
@@ -498,12 +539,15 @@ impl GroupJobs {
 
     fn pick(&self, tx: &mut StateTx, lane: &LaneId, slot: GroupSlot) -> ExtensionPick {
         let Some(context) = pick_context() else {
+            gdbg("no pick context".into());
             return ExtensionPick::Pass;
         };
         let Some(facts) = self.facts(&context.project) else {
+            gdbg(format!("no facts for {}", context.project));
             return ExtensionPick::Pass;
         };
         if facts.groups.is_empty() {
+            gdbg("no groups".into());
             return ExtensionPick::Pass;
         }
         match self.try_pick(tx, lane, slot, &context, &facts) {
@@ -533,7 +577,10 @@ impl GroupJobs {
         }
         let holds = match pick_holds(&tx.as_read()) {
             Holds::Ready(holds) => holds,
-            Holds::NotReady(_) => return Ok(ExtensionPick::Pass),
+            Holds::NotReady(_) => {
+                gdbg("holds not ready".into());
+                return Ok(ExtensionPick::Pass);
+            }
         };
         let state = read_state_in(tx)?;
         let jobs = entries(&tx.as_read())?;
@@ -556,6 +603,7 @@ impl GroupJobs {
             .iter()
             .map(|waiting| wait_line(&waiting.group, waiting.job, &waiting.reason))
             .collect();
+        gdbg(format!("{lane} groups {} waits {:?} candidates {}", facts_of.len(), lines, found.before_pick().len()));
         let candidates = match slot {
             GroupSlot::BeforePick => found.before_pick(),
             GroupSlot::AfterPick => found.after_pick(),
@@ -1743,7 +1791,16 @@ impl GroupJobsHost for AppGroupHost {
 
     fn backing(&self, project: &str, cx: &App) -> Option<GroupBacking> {
         let repo = Self::repo(project, cx)?;
-        let system = repo.opened_authority()?;
+        let Some(system) = repo.opened_authority() else {
+            // A project under the local authority opens no authority system: its group records
+            // are in its own state store.
+            return repo
+                .authority_record()
+                .is_ok_and(|record| record.system == bongos_project_repo_model::authority::LOCAL)
+                .then(|| repo.state().and_then(|state| state.writer()).cloned())
+                .flatten()
+                .map(GroupBacking::Local);
+        };
         match system.shared() {
             SharedWrites::Remote(state) => {
                 let store = GroupStore::for_project(&repo, cx.background_executor().clone())
@@ -1901,3 +1958,10 @@ pub fn init(cx: &mut App) {
 #[cfg(test)]
 #[path = "group_jobs_tests.rs"]
 pub(crate) mod tests;
+
+fn gdbg(message: String) {
+    static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    if N.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 60 {
+        log::info!("GDBG {message}");
+    }
+}

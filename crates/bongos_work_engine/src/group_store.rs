@@ -101,24 +101,38 @@ impl GroupStore {
 
     /// The store of `repo`, by the authority system opened for it.
     pub fn for_project(repo: &ProjectRepo, executor: BackgroundExecutor) -> Result<Self> {
-        let system = repo
-            .opened_authority()
-            .ok_or_else(|| anyhow!("no authority system is open for {}", repo.location().id))?;
+        let Some(system) = repo.opened_authority() else {
+            // A project under the local authority opens no authority system: its records are in
+            // its own state store.
+            let local = repo
+                .authority_record()
+                .is_ok_and(|record| record.system == bongos_project_repo_model::authority::LOCAL);
+            if local {
+                return Self::local_of(repo);
+            }
+            return Err(anyhow!(
+                "no authority system is open for {}",
+                repo.location().id
+            ));
+        };
         match system.shared() {
             SharedWrites::Remote(state) => Ok(GroupStore::remote(
                 state,
                 repo.retry_policy(&RetryPolicy::default()),
                 Arc::new(ExecutorRetryWaiter(executor)),
             )),
-            SharedWrites::InTransaction => {
-                let writer = repo
-                    .state()
-                    .and_then(|state| state.writer())
-                    .cloned()
-                    .ok_or_else(|| anyhow!("this project is open in another bongos process"))?;
-                Ok(GroupStore::local(writer))
-            }
+            SharedWrites::InTransaction => Self::local_of(repo),
         }
+    }
+
+    /// The store of the project's own state, when this process holds its writer.
+    fn local_of(repo: &ProjectRepo) -> Result<Self> {
+        let writer = repo
+            .state()
+            .and_then(|state| state.writer())
+            .cloned()
+            .ok_or_else(|| anyhow!("this project is open in another bongos process"))?;
+        Ok(GroupStore::local(writer))
     }
 
     /// The record of the group `group`; the default when it has none.

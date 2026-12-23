@@ -13,7 +13,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result};
-use bongos_project_repo::{Git, is_valid_branch_name};
+use bongos_project_repo::{AuthoritySettings, Git, is_valid_branch_name};
 use bongos_work_engine::group_branch::GroupRepo;
 use bongos_work_engine::group_settings::TaskGroupsSettings;
 use bongos_work_engine::group_store::GroupStore;
@@ -164,6 +164,17 @@ fn records_for(tree: &WorkTree, id: &str, cx: &App) -> Result<Arc<dyn GroupRecor
         .ok_or_else(|| "that task is gone".to_string())?;
     let repo = bongos_work_engine::project_repos::project_repo_of(task, cx)
         .ok_or_else(|| "the group's project is not in a repository that is open".to_string())?;
+    // A window opens the project's authority system only when something asks for it; the group
+    // store reads which one holds the records. A local project opens none.
+    let local = repo
+        .authority_record()
+        .is_ok_and(|record| record.system == bongos_project_repo_model::authority::LOCAL);
+    if repo.opened_authority().is_none() && !local {
+        let settings = AuthoritySettings::get_global(cx).clone();
+        let engine = bongos_work_engine::this_engine().map_err(|error| format!("{error:#}"))?;
+        repo.authority(engine, &settings)
+            .map_err(|error| format!("{error:#}"))?;
+    }
     let store = GroupStore::for_project(&repo, cx.background_executor().clone())
         .map_err(|error| format!("{error:#}"))?;
     Ok(Arc::new(StoreRecords(Arc::new(store))))
