@@ -896,7 +896,7 @@ pub(crate) fn still_deciding(this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
 
 /// The pinned definitions of `repo`'s verified commit (or, before one is recorded, of the
 /// commit shown), reused while that commit stays.
-async fn pinned(
+pub(crate) async fn pinned(
     this: &WeakEntity<ChecksEngine>,
     repo: &ProjectRepo,
     cx: &mut AsyncApp,

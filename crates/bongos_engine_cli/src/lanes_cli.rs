@@ -1,6 +1,7 @@
 //! The command line of the lanes: `bongos lanes ...`, `bongos run` and `bongos host ...`, and the
 //! words of the features built on them: `bongos trigger`, `bongos queue`, `bongos pool`,
-//! `bongos profile`, `bongos wait`, `bongos decision`, `bongos ledger` and `bongos github`.
+//! `bongos profile`, `bongos wait`, `bongos decision`, `bongos ledger`, `bongos github` and
+//! `bongos checks`.
 //!
 //! Each command reaches the process that holds the project's state writer, whatever it is (a
 //! window or an engine host process), over the project's socket. With no writer, `lanes start`,
@@ -29,6 +30,8 @@ use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROFILES_DIR, STATE_DIR
 use clap::{CommandFactory as _, Parser, Subcommand, ValueEnum};
 use serde_json::{Value, json};
 
+#[path = "checks_cli.rs"]
+mod checks_cli;
 #[path = "github_branch.rs"]
 mod github_branch;
 #[path = "github_dispatch.rs"]
@@ -37,9 +40,9 @@ mod github_dispatch;
 mod github_job;
 
 /// The first words that make `bongos` run this module instead of opening paths.
-pub const WORDS: [&str; 11] = [
+pub const WORDS: [&str; 12] = [
     "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
-    "github",
+    "github", "checks",
 ];
 
 /// What the engine host answers a request with when the writer moves to another process.
@@ -168,6 +171,11 @@ enum Word {
     Github {
         #[command(subcommand)]
         verb: GithubWord,
+    },
+    /// Task checks: the flaky test registry.
+    Checks {
+        #[command(subcommand)]
+        verb: checks_cli::ChecksWord,
     },
 }
 
@@ -878,6 +886,9 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return github_dispatch::finish(&project, args, env);
     }
+    if let Word::Checks { verb } = &parsed.word {
+        return run_command(&project, verb.command(Some(&project.id)), env);
+    }
     let command = command_of(&parsed.word, env);
     run_command(&project, command, env)
 }
@@ -931,6 +942,10 @@ fn setting_off(word: &Word, env: &dyn Env, runner: Option<&Value>) -> Option<&'s
         })
     {
         return Some(GITHUB_OFF);
+    }
+    // The writer says when `task_checks.flaky_registry` is off.
+    if matches!(word, Word::Checks { .. }) {
+        return None;
     }
     if matches!(word, Word::Profile { .. }) {
         return if !on("work", true, &|| env.work_enabled()) {
@@ -1398,6 +1413,7 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
             }
             command
         }
+        Word::Checks { verb } => verb.command(None),
         Word::Decision { verb } => match verb {
             DecisionWord::Accept { id } => extension("decision", "accept", json!({ "id": id })),
             DecisionWord::Overturn { id, option } => extension(

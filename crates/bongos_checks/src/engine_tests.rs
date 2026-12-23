@@ -73,6 +73,15 @@ impl TaskSource for FakeSource {
     fn task(&self, task_id: &str, _: &gpui::App) -> Option<TaskChecks> {
         self.tasks.borrow().get(task_id).cloned()
     }
+
+    fn projects(&self, _: &gpui::App) -> Vec<ProjectRepo> {
+        self.tasks
+            .borrow()
+            .values()
+            .map(|task| task.project.clone())
+            .take(1)
+            .collect()
+    }
 }
 
 /// The workflow engine's answers, set by the test; it is only ever asked.
