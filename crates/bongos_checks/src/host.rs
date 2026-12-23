@@ -154,11 +154,35 @@ fn verb(payload: serde_json::Value, cx: &mut App) -> Task<Result<serde_json::Val
     if !TaskChecksSettings::get_global(cx).flaky_registry {
         return Task::ready(Ok(json!({ "message": FLAKY_OFF })));
     }
+    let listing = flaky_listing(verb.project.as_deref(), cx);
+    cx.spawn(async move |_| {
+        let rows = listing.await?.rows;
+        let message = if verb.json {
+            render_json(&rows)?
+        } else {
+            render_text(&rows)
+        };
+        Ok(json!({ "message": message }))
+    })
+}
+
+/// What the flaky list shows: its rows, and for each row's signature the record id of the latest
+/// sighting the registry names as evidence.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FlakyListing {
+    pub rows: Vec<FlakyRow>,
+    pub evidence: BTreeMap<String, String>,
+}
+
+/// The flaky list of the only open project (or the one named by `project`): the registry at
+/// master's verified commit, the item states through the queue seam and the histories of this
+/// process's state. The one source of the command line and the list buffer.
+pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyListing>> {
     let Some(engine) = ChecksEngine::global(cx) else {
         return Task::ready(Err(anyhow!("task checks are not running in this process")));
     };
     let mut repos = engine.read(cx).source.projects(cx);
-    if let Some(id) = &verb.project {
+    if let Some(id) = project {
         repos.retain(|repo| repo.location().id == *id);
     }
     let repo = match repos.len() {
@@ -194,13 +218,16 @@ fn verb(payload: serde_json::Value, cx: &mut App) -> Task<Result<serde_json::Val
             Some(writer) => history_for(&writer, signatures.iter().map(String::as_str)),
             None => Default::default(),
         };
+        let evidence = registry
+            .tests
+            .iter()
+            .filter_map(|entry| {
+                let latest = entry.evidence.last()?.clone();
+                Some((flaky::signature(&entry.check, &entry.key), latest))
+            })
+            .collect();
         let rows = flaky::rows(&registry, &items, &histories);
-        let message = if verb.json {
-            render_json(&rows)?
-        } else {
-            render_text(&rows)
-        };
-        Ok(json!({ "message": message }))
+        Ok(FlakyListing { rows, evidence })
     })
 }
 

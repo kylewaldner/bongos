@@ -3,10 +3,13 @@
 //! knows none of them; [`init`] registers them against it.
 
 mod actions;
+pub mod flaky_view;
 pub mod holds;
 mod section_source;
 
-pub use actions::{ChecksToast, action_types, init_palette, register, task};
+pub use actions::{
+    ChecksToast, action_types, checks, flaky_action_types, init_palette, register, task,
+};
 pub use holds::ChecksChips;
 
 /// The views' init: registers the Checks section source and the chip of held tasks. Call after
@@ -21,6 +24,8 @@ pub fn init(cx: &mut gpui::App) {
 
 #[cfg(test)]
 mod actions_tests;
+#[cfg(test)]
+mod flaky_view_tests;
 #[cfg(test)]
 mod holds_tests;
 #[cfg(test)]
