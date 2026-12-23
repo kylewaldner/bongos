@@ -1,0 +1,238 @@
+//! The seams through which a workflow writes to the project: documents landed in a task's
+//! folder, and items pushed onto a queue.
+//!
+//! The sinks are set as globals while `workflows.project_writes` is true. With no sink set, every
+//! write is refused "project writes are off" and nothing is written. The filter scrubs what lands:
+//! secrets in document content, and the text a write puts in logs and results.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use bongos_project_repo_model::documents::{DocumentFolder, DocumentPath, TaskFolder};
+use bongos_workflow_model::NodeKey;
+use gpui::{App, Global, Task};
+use serde::{Deserialize, Serialize};
+
+/// Why a write is refused while no sink is set.
+pub const PROJECT_WRITES_OFF: &str = "project writes are off";
+
+/// One document a node writes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentWrite {
+    pub run: String,
+    pub node: NodeKey,
+    pub attempt: u32,
+    pub path: DocumentPath,
+    pub folder: DocumentFolder,
+    pub task_folder: TaskFolder,
+    pub content: String,
+    /// The commit the run read the document at; `None` for a new document.
+    pub base_commit: Option<String>,
+}
+
+/// A document that landed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DocumentReceipt {
+    pub path: String,
+    pub commit: String,
+    /// Whether the write replaced an existing document.
+    pub replaced: bool,
+}
+
+/// Why a document was not written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DocumentRefusal {
+    Off,
+    /// The path is not a valid document path.
+    Path(String),
+    TooLarge,
+    Symlink,
+    /// The document changed since the run read it.
+    Conflict {
+        path: String,
+    },
+    Other(String),
+}
+
+impl std::fmt::Display for DocumentRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str(PROJECT_WRITES_OFF),
+            Self::Path(reason) => write!(f, "invalid document path: {reason}"),
+            Self::TooLarge => f.write_str("document too large"),
+            Self::Symlink => f.write_str("document path is a symlink"),
+            Self::Conflict { path } => write!(f, "document changed since it was read: {path}"),
+            Self::Other(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for DocumentRefusal {}
+
+/// Where a document change stands, for recovery after a crash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DocumentWriteState {
+    Open,
+    Landed,
+    Abandoned,
+    Unknown,
+}
+
+/// Lands documents through the project repository.
+pub trait DocumentSink {
+    fn write(
+        &self,
+        request: DocumentWrite,
+        cx: &mut App,
+    ) -> Task<Result<DocumentReceipt, DocumentRefusal>>;
+
+    /// Where the change `change_id` stands.
+    fn state(&self, change_id: &str, cx: &mut App) -> Task<DocumentWriteState>;
+}
+
+/// One item a node pushes onto a queue.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StepPush {
+    pub queue: String,
+    pub fields: BTreeMap<String, String>,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    pub unattended: bool,
+    pub by: String,
+}
+
+/// What a push did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepPushReceipt {
+    /// A new item.
+    Added { item: String },
+    /// Folded into an item already on the queue.
+    Folded { item: String },
+}
+
+/// Why an item was not pushed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StepPushRefusal {
+    Off,
+    Refused { reason: String },
+}
+
+impl StepPushRefusal {
+    pub fn reason(&self) -> String {
+        self.to_string()
+    }
+}
+
+impl std::fmt::Display for StepPushRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str(PROJECT_WRITES_OFF),
+            Self::Refused { reason } => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for StepPushRefusal {}
+
+/// Pushes items onto queues.
+pub trait QueuePushSink {
+    fn push(
+        &self,
+        request: StepPush,
+        cx: &mut App,
+    ) -> Task<Result<StepPushReceipt, StepPushRefusal>>;
+}
+
+/// Scrubs what a write lands or logs.
+pub trait HostedWriteFilter {
+    /// `content` with its secrets removed, before it lands.
+    fn document_content(&self, content: String) -> String;
+    /// `text` with its secrets removed, for a log or a result.
+    fn text(&self, text: &str) -> String;
+    /// The label of the document at `index` in text a person reads: `<document N>`.
+    fn document_label(&self, index: usize) -> String {
+        format!("<document {index}>")
+    }
+}
+
+#[derive(Default)]
+struct ProjectWrites {
+    documents: Option<Arc<dyn DocumentSink>>,
+    queue: Option<Arc<dyn QueuePushSink>>,
+    filter: Option<Arc<dyn HostedWriteFilter>>,
+}
+
+impl Global for ProjectWrites {}
+
+/// Lands documents through `sink` from now on.
+pub fn set_document_sink(sink: Arc<dyn DocumentSink>, cx: &mut App) {
+    cx.default_global::<ProjectWrites>().documents = Some(sink);
+}
+
+/// No sink: a document write is refused [`PROJECT_WRITES_OFF`].
+pub fn clear_document_sink(cx: &mut App) {
+    if cx.has_global::<ProjectWrites>() {
+        cx.global_mut::<ProjectWrites>().documents = None;
+    }
+}
+
+pub fn document_sink(cx: &App) -> Option<Arc<dyn DocumentSink>> {
+    cx.try_global::<ProjectWrites>()
+        .and_then(|writes| writes.documents.clone())
+}
+
+/// Pushes queue items through `sink` from now on.
+pub fn set_queue_push_sink(sink: Arc<dyn QueuePushSink>, cx: &mut App) {
+    cx.default_global::<ProjectWrites>().queue = Some(sink);
+}
+
+/// No sink: a queue push is refused [`PROJECT_WRITES_OFF`].
+pub fn clear_queue_push_sink(cx: &mut App) {
+    if cx.has_global::<ProjectWrites>() {
+        cx.global_mut::<ProjectWrites>().queue = None;
+    }
+}
+
+pub fn queue_push_sink(cx: &App) -> Option<Arc<dyn QueuePushSink>> {
+    cx.try_global::<ProjectWrites>()
+        .and_then(|writes| writes.queue.clone())
+}
+
+/// Scrubs what writes land and log through `filter` from now on.
+pub fn set_write_filter(filter: Arc<dyn HostedWriteFilter>, cx: &mut App) {
+    cx.default_global::<ProjectWrites>().filter = Some(filter);
+}
+
+pub fn clear_write_filter(cx: &mut App) {
+    if cx.has_global::<ProjectWrites>() {
+        cx.global_mut::<ProjectWrites>().filter = None;
+    }
+}
+
+pub fn write_filter(cx: &App) -> Option<Arc<dyn HostedWriteFilter>> {
+    cx.try_global::<ProjectWrites>()
+        .and_then(|writes| writes.filter.clone())
+}
+
+/// Writes a document through the sink, or refuses it while none is set.
+pub fn write_document(
+    request: DocumentWrite,
+    cx: &mut App,
+) -> Task<Result<DocumentReceipt, DocumentRefusal>> {
+    match document_sink(cx) {
+        Some(sink) => sink.write(request, cx),
+        None => Task::ready(Err(DocumentRefusal::Off)),
+    }
+}
+
+/// Pushes a queue item through the sink, or refuses it while none is set.
+pub fn push_queue_item(
+    request: StepPush,
+    cx: &mut App,
+) -> Task<Result<StepPushReceipt, StepPushRefusal>> {
+    match queue_push_sink(cx) {
+        Some(sink) => sink.push(request, cx),
+        None => Task::ready(Err(StepPushRefusal::Off)),
+    }
+}

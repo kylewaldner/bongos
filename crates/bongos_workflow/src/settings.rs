@@ -57,6 +57,8 @@ pub struct WorkflowsSettings {
     /// The secret patterns the tool-call policy hook stops on: `project_repository.secret_patterns`
     /// and `unattended_runs.unattended.secret_patterns`, each named by its list.
     pub policy_secret_patterns: Vec<PatternList>,
+    /// `workflows.project_writes`: whether workflows may write documents and push queue items.
+    pub project_writes: bool,
 }
 
 impl WorkflowsSettings {
@@ -100,6 +102,7 @@ impl Default for WorkflowsSettings {
                 codex_state_paths: vec!["~/.codex".to_string()],
             },
             env_waits: true,
+            project_writes: false,
             usage_limit_patterns: ["usage limit", "rate limit", "limit reached", "resets at"]
                 .iter()
                 .map(|pattern| pattern.to_string())
@@ -144,6 +147,7 @@ impl Settings for WorkflowsSettings {
             .unwrap_or_default();
         let unattended_patterns = limits.secret_patterns.clone().unwrap_or_default();
         Self {
+            project_writes: workflows.project_writes.unwrap_or(false),
             policy_secret_patterns: vec![
                 PatternList::new(secrets::PROJECT_LIST, &project_patterns),
                 PatternList::new(secrets::UNATTENDED_LIST, &unattended_patterns),
