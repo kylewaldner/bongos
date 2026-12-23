@@ -1955,6 +1955,22 @@ impl<'a> Validator<'a> {
                     && route.fan_out.is_none()
                 {
                     for target in targets {
+                        let is_join = graph
+                            .index
+                            .get(target.as_str())
+                            .is_some_and(|&at| nodes[at].join.is_some());
+                        if is_join || self.definition.ends.iter().any(|end| end.name == *target) {
+                            // A join or an end gets no branch key, so the scheduler would run
+                            // the route as a plain fan.
+                            self.error(
+                                Some(&source_node.name),
+                                route.line,
+                                format!(
+                                    "spread: target '{target}' is a join/end, not a branch"
+                                ),
+                            );
+                            continue;
+                        }
                         self.check_spread_branch(graph, source_node, route, target);
                     }
                 }

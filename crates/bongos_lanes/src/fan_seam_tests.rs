@@ -829,6 +829,7 @@ fn a_request_still_being_ended_is_not_placed_again() {
         definition_commit: None,
         fan: NodeKey::new("split", 1),
         node: "each".to_string(),
+        nodes: vec!["each".to_string(); 3],
         items: vec![json!("a"), json!("b"), json!("c")],
         keys: (0..3).map(each).collect(),
         inputs: BTreeMap::new(),
