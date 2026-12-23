@@ -34,18 +34,18 @@ use crate::plan::{
     workflows_of_listing,
 };
 
-const PROJECT: &str = "owner/project";
+pub(crate) const PROJECT: &str = "owner/project";
 const HOST: &str = "owner/actions-host";
-const PROJECT_ID: &str = "project-1";
+pub(crate) const PROJECT_ID: &str = "project-1";
 const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
-const TOKEN: &str = "ghp_Zx9SECRETvalue0123456789";
+pub(crate) const TOKEN: &str = "ghp_Zx9SECRETvalue0123456789";
 
-fn now() -> DateTime<Utc> {
+pub(crate) fn now() -> DateTime<Utc> {
     DateTime::from_timestamp(1_800_000_000, 0).expect("a valid timestamp")
 }
 
 /// A clock that never moves on its own and never waits.
-struct FakeClock(Mutex<Duration>);
+pub(crate) struct FakeClock(Mutex<Duration>);
 
 impl Clock for FakeClock {
     fn now(&self) -> Duration {
@@ -57,7 +57,7 @@ impl Clock for FakeClock {
     }
 }
 
-fn clock() -> FakeClock {
+pub(crate) fn clock() -> FakeClock {
     FakeClock(Mutex::new(Duration::ZERO))
 }
 
@@ -103,12 +103,12 @@ struct State {
 /// The forge over a folder of bare repositories `<owner>/<name>.git`: files are read from them,
 /// a workflow exists when its file is on the default branch, pull requests are in memory, and
 /// the calls the requirements make are answered by a [`FakeForge`].
-struct Hub {
+pub(crate) struct Hub {
     _root: tempfile::TempDir,
     base: PathBuf,
     defaults: BTreeMap<String, String>,
     state: Mutex<State>,
-    fake: Arc<FakeForge>,
+    pub(crate) fake: Arc<FakeForge>,
 }
 
 impl Hub {
@@ -162,17 +162,17 @@ impl Hub {
         }
     }
 
-    fn fail(&self, method: &'static str, error: ForgeError) {
+    pub(crate) fn fail(&self, method: &'static str, error: ForgeError) {
         self.state.lock().unwrap().failures.insert(method, error);
     }
 
-    fn count(&self, method: &str) -> usize {
+    pub(crate) fn count(&self, method: &str) -> usize {
         let state = self.state.lock().unwrap();
         state.calls.iter().filter(|call| *call == method).count()
     }
 
     /// The text of `path` at `git_ref` of `repo`, `None` when it has none.
-    fn show(&self, repo: &str, git_ref: &str, path: &str) -> Option<String> {
+    pub(crate) fn show(&self, repo: &str, git_ref: &str, path: &str) -> Option<String> {
         let bare = self.bare(repo);
         if !bare.exists() {
             return None;
@@ -199,7 +199,7 @@ impl Hub {
     }
 
     /// Commits `files` (`(path, text)`) onto the default branch of `repo`, as a person would.
-    fn commit(&self, repo: &str, files: &[(&str, &str)]) {
+    pub(crate) fn commit(&self, repo: &str, files: &[(&str, &str)]) {
         let work = tempfile::tempdir().unwrap();
         let branch = self.default_of(repo);
         let bare = self.bare(repo);
@@ -226,7 +226,7 @@ impl Hub {
     }
 
     /// Every ref of every repository with its commit, and the open pull requests.
-    fn snapshot(&self) -> (Vec<String>, usize) {
+    pub(crate) fn snapshot(&self) -> (Vec<String>, usize) {
         let mut refs = Vec::new();
         for repo in self.defaults.keys() {
             let listed = git(
@@ -238,7 +238,7 @@ impl Hub {
         (refs, self.state.lock().unwrap().prs.len())
     }
 
-    fn writes(&self) -> GitWrites {
+    pub(crate) fn writes(&self) -> GitWrites {
         GitWrites {
             remote_base: self.base.to_str().unwrap().to_string(),
             project: RepoRef::parse(PROJECT),
@@ -483,9 +483,9 @@ impl Forge for Hub {
 
 /// The real git writes, with `land` failing while `fail_land` is set (a crash between the
 /// host's push and the project's landing).
-struct TestWrites {
-    inner: GitWrites,
-    fail_land: bool,
+pub(crate) struct TestWrites {
+    pub(crate) inner: GitWrites,
+    pub(crate) fail_land: bool,
 }
 
 impl Writes for TestWrites {
@@ -532,11 +532,11 @@ impl Writes for TestWrites {
 
 /// The approvers chain: a pinned root, the person's key (made in a [`FakeKeyStore`] and listed in
 /// `paired_key_ids`), and a key a job minted into the chain (not listed).
-struct Keys {
-    root: KeyPair,
-    person: KeyPair,
-    minted: KeyPair,
-    trusted: FixedApprovers,
+pub(crate) struct Keys {
+    pub(crate) root: KeyPair,
+    pub(crate) person: KeyPair,
+    pub(crate) minted: KeyPair,
+    pub(crate) trusted: FixedApprovers,
 }
 
 impl Keys {
@@ -559,7 +559,7 @@ impl Keys {
     }
 
     /// The shipped `[approval]` defaults with the person's key paired.
-    fn approval(&self) -> ApprovalPolicy {
+    pub(crate) fn approval(&self) -> ApprovalPolicy {
         ApprovalPolicy {
             paired_key_ids: vec![self.person.key_id().to_string()],
             ..ApprovalPolicy::default()
@@ -567,7 +567,7 @@ impl Keys {
     }
 }
 
-fn sign(key: &KeyPair, statement: &ProtectedChangeStatement) -> String {
+pub(crate) fn sign(key: &KeyPair, statement: &ProtectedChangeStatement) -> String {
     sign_protected_change_with(key.pkcs8(), statement.clone())
         .unwrap()
         .to_line()
@@ -586,16 +586,16 @@ fn input(fixture: &Fixture) -> SetUpInput {
 }
 
 /// One project: its repositories, its input and its keys.
-struct World {
-    hub: Arc<Hub>,
-    input: SetUpInput,
-    keys: Keys,
-    env: Box<dyn Fn(&str) -> Option<String>>,
+pub(crate) struct World {
+    pub(crate) hub: Arc<Hub>,
+    pub(crate) input: SetUpInput,
+    pub(crate) keys: Keys,
+    pub(crate) env: Box<dyn Fn(&str) -> Option<String>>,
 }
 
 impl World {
     /// The project repository hosts the workflows.
-    fn in_project() -> Self {
+    pub(crate) fn in_project() -> Self {
         Self::with(&host_is_project(), &[(PROJECT, "main")])
     }
 
