@@ -1,0 +1,435 @@
+//! The shipped `document-write` program node: lands one document in the project repository, in
+//! the run's task folder or its group folder, through the document sink
+//! ([`crate::project_writes`]).
+//!
+//! `with` keys, all expanded (`{{inputs.x}}`, `{{nodes.n.f}}`, `{{documents.task}}`) first: `path`
+//! (relative to the folder's `documents/`, confined by [`DocumentPath::parse`]), `folder` (`task`,
+//! the default, or `group`) and exactly one of `text` (the content) or `from` (a file of the run's
+//! tree, which must stay inside it: no `..`, no symlink out).
+//!
+//! The document is never written into the run's tree or a code worktree: it lands through the
+//! sink and the run's documents view is brought up to the receipt. The result carries
+//! `document.path`, `document.commit` and `document.replaced`. A refusal fails the try with
+//! `DocumentRefused` and a document that changed since the run read it with `DocumentConflict`;
+//! the path and the reason are in the detail. With no sink set (`workflows.project_writes` off)
+//! the try fails "project writes are off".
+//!
+//! The landing has a change id derived from the run, the node and the attempt ([`change_id`]),
+//! which the sink uses to land a document once. After a crash [`BuiltinNode::recover`] asks the
+//! sink where that change stands; the next try then finishes a landed or open change through the
+//! same write, or fails when the change was abandoned.
+
+use std::path::{Component, Path};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use bongos_project_repo_model::documents::{DocumentFolder, DocumentPath};
+use bongos_workflow_model::{Failure, FailureReason, NodeKey};
+use futures::StreamExt as _;
+use futures::channel::oneshot;
+use gpui::{App, Task};
+use serde_json::{Value, json};
+
+use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
+use crate::builtin_run::{Tries, binding, failure, invalid, node_with};
+use crate::dispatch_program::expand_with;
+use crate::documents_view::MaterializedView;
+use crate::project_writes::{
+    DocumentReceipt, DocumentRefusal, DocumentWrite, DocumentWriteState, document_sink,
+    write_document, write_filter,
+};
+use crate::runtime::Finish;
+
+/// The `use` name of the node.
+pub const DOCUMENT_WRITE_USE: &str = bongos_workflow_model::validate::DOCUMENT_WRITE;
+
+/// Why a run with no documents view cannot write.
+pub const NO_VIEW: &str = "this run has no documents view: project writes were off when it \
+     started, or its view could not be read";
+
+/// Why a run not in a group cannot write to its group folder.
+pub const NOT_IN_GROUP: &str = "this run's task is not in a group";
+
+/// The id of the change the document written by `key` of `run` in `attempt` lands as.
+pub fn change_id(run: &str, key: &NodeKey, attempt: u32) -> String {
+    format!("document-write/{run}/{key}/{attempt}")
+}
+
+/// One document a try asks to land.
+pub struct Landing {
+    pub run: String,
+    pub key: NodeKey,
+    pub attempt: u32,
+    pub run_dir: std::path::PathBuf,
+    pub path: String,
+    pub folder: DocumentFolder,
+    pub content: String,
+    pub reply: oneshot::Sender<Result<DocumentReceipt, Failure>>,
+}
+
+/// What the built-in asks the app to do, in order.
+pub enum LandJob {
+    Land(Landing),
+    /// Ask the sink where the change of `key` stands after a relaunch. The `attempt` is filled in
+    /// by whoever knows the run's records.
+    Recover {
+        run: String,
+        key: NodeKey,
+        attempt: Option<u32>,
+    },
+}
+
+/// Hands a job to whoever runs it on the app's thread.
+pub type Submit = Arc<dyn Fn(LandJob) + Send + Sync>;
+
+/// Where the changes interrupted by a crash stood, by `(run, key)`, until their next try.
+#[derive(Clone, Default)]
+pub struct Recovered(Arc<Mutex<Vec<(String, NodeKey, DocumentWriteState)>>>);
+
+impl Recovered {
+    fn put(&self, run: &str, key: &NodeKey, state: DocumentWriteState) {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        all.retain(|(r, k, _)| !(r == run && k == key));
+        all.push((run.to_string(), key.clone(), state));
+    }
+
+    fn take(&self, run: &str, key: &NodeKey) -> Option<DocumentWriteState> {
+        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let at = all.iter().position(|(r, k, _)| r == run && k == key)?;
+        Some(all.remove(at).2)
+    }
+}
+
+/// Registers the `document-write` built-in. Its jobs run on the app's thread, in order, one at a
+/// time; the engine reads the run's records for a recovery.
+pub fn register(cx: &mut App) {
+    let (sender, mut receiver) = futures::channel::mpsc::unbounded::<LandJob>();
+    let submit: Submit = Arc::new(move |job| {
+        sender.unbounded_send(job).ok();
+    });
+    let recovered = Recovered::default();
+    let node = DocumentWriteNode::new(submit);
+    BuiltinNodes::register(DOCUMENT_WRITE_USE, Arc::new(node), cx);
+    cx.spawn(async move |cx| {
+        while let Some(mut job) = receiver.next().await {
+            let task = cx.update(|cx| {
+                if let LandJob::Recover { run, attempt, .. } = &mut job {
+                    *attempt = crate::engine::WorkflowEngine::ensure(cx)
+                        .and_then(|engine| engine.attempt_of(run));
+                }
+                handle(job, &recovered, cx)
+            });
+            task.await;
+        }
+    })
+    .detach();
+}
+
+/// Runs one job: a landing writes the document and replies; a recovery records where the change
+/// stands.
+pub fn handle(job: LandJob, recovered: &Recovered, cx: &mut App) -> Task<()> {
+    match job {
+        LandJob::Recover { run, key, attempt } => {
+            let (Some(attempt), Some(sink)) = (attempt, document_sink(cx)) else {
+                return Task::ready(());
+            };
+            let state = sink.state(&change_id(&run, &key, attempt), cx);
+            let recovered = recovered.clone();
+            cx.spawn(async move |_| {
+                let state = state.await;
+                recovered.put(&run, &key, state);
+            })
+        }
+        LandJob::Land(landing) => {
+            let Landing {
+                run,
+                key,
+                attempt,
+                run_dir,
+                path,
+                folder,
+                content,
+                reply,
+            } = landing;
+            if recovered.take(&run, &key) == Some(DocumentWriteState::Abandoned) {
+                reply
+                    .send(Err(failure(
+                        FailureReason::DocumentConflict,
+                        &key,
+                        format!(
+                            "{path}: the earlier landing of this document was abandoned; \
+                             the change {} is not retried",
+                            change_id(&run, &key, attempt)
+                        ),
+                    )))
+                    .ok();
+                return Task::ready(());
+            }
+            let write = write_in_view(
+                ViewWrite {
+                    run_dir,
+                    run,
+                    key,
+                    attempt,
+                    path,
+                    folder,
+                    content,
+                },
+                cx,
+            );
+            cx.spawn(async move |_| {
+                reply.send(write.await).ok();
+            })
+        }
+    }
+}
+
+/// A document written into a run's view.
+pub struct ViewWrite {
+    pub run_dir: std::path::PathBuf,
+    pub run: String,
+    pub key: NodeKey,
+    pub attempt: u32,
+    pub path: String,
+    pub folder: DocumentFolder,
+    pub content: String,
+}
+
+fn refused(key: &NodeKey, detail: impl Into<String>) -> Failure {
+    failure(FailureReason::DocumentRefused, key, detail)
+}
+
+/// Validates the write against the run's documents view, lands it through the sink with the
+/// view's commit as its base and brings the view up to the receipt.
+pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentReceipt, Failure>> {
+    let ViewWrite {
+        run_dir,
+        run,
+        key,
+        attempt,
+        path,
+        folder,
+        content,
+    } = write;
+    let prepared = (|| {
+        let view = MaterializedView::load(&run_dir).ok_or_else(|| refused(&key, NO_VIEW))?;
+        let task_folder = view
+            .task_folder()
+            .ok_or_else(|| refused(&key, NO_VIEW))?;
+        let target = match folder {
+            DocumentFolder::Task => task_folder.clone(),
+            DocumentFolder::Group => view
+                .group_folder()
+                .ok_or_else(|| refused(&key, format!("{path}: {NOT_IN_GROUP}")))?,
+        };
+        let document = DocumentPath::parse(&target, &path)
+            .map_err(|error| refused(&key, error.to_string()))?;
+        let content = match write_filter(cx) {
+            Some(filter) => filter.document_content(content),
+            None => content,
+        };
+        Ok::<_, Failure>((view, task_folder, document, content))
+    })();
+    let (view, task_folder, document, content) = match prepared {
+        Ok(prepared) => prepared,
+        Err(failure) => return Task::ready(Err(failure)),
+    };
+    let request = DocumentWrite {
+        run,
+        node: key.clone(),
+        attempt,
+        path: document.clone(),
+        folder,
+        task_folder,
+        content: content.clone(),
+        base_commit: Some(view.view().commit.clone()),
+    };
+    let landing = write_document(request, cx);
+    cx.spawn(async move |_| {
+        let receipt = landing.await.map_err(|refusal| match refusal {
+            DocumentRefusal::Off => refused(&key, refusal.to_string()),
+            DocumentRefusal::Conflict { .. } => {
+                failure(FailureReason::DocumentConflict, &key, refusal.to_string())
+            }
+            other => refused(&key, format!("{}: {other}", document.rel())),
+        })?;
+        let applied = MaterializedView::load(&run_dir)
+            .ok_or_else(|| NO_VIEW.to_string())
+            .and_then(|mut view| view.apply_write(folder, &document, &receipt, &content));
+        if let Err(error) = applied {
+            // The document landed; only the run's copy is behind.
+            log::warn!("workflows: the documents view could not follow a write: {error}");
+        }
+        Ok(receipt)
+    })
+}
+
+/// The file `from` of `tree`, which must be a file inside it: no `..`, no symlink out.
+fn read_from(tree: &Path, from: &str) -> Result<String, String> {
+    let relative = Path::new(from);
+    if from.is_empty()
+        || relative.is_absolute()
+        || relative
+            .components()
+            .any(|part| !matches!(part, Component::Normal(_)))
+    {
+        return Err(format!(
+            "{from}: `from` must be a path inside the run's tree, with no `..`"
+        ));
+    }
+    let root = tree
+        .canonicalize()
+        .map_err(|error| format!("{from}: the run's tree cannot be read: {error}"))?;
+    let file = root
+        .join(relative)
+        .canonicalize()
+        .map_err(|error| format!("{from}: cannot be read: {error}"))?;
+    if !file.starts_with(&root) {
+        return Err(format!("{from}: is outside the run's tree"));
+    }
+    if !file.is_file() {
+        return Err(format!("{from}: is not a file"));
+    }
+    std::fs::read_to_string(&file).map_err(|error| format!("{from}: cannot be read: {error}"))
+}
+
+/// The attempt a run's attempt directory (`attempts/<n>`) is.
+pub fn attempt_of_dir(attempt_dir: &Path) -> u32 {
+    attempt_dir
+        .file_name()
+        .and_then(|name| name.to_str())
+        .and_then(|name| name.parse().ok())
+        .unwrap_or(1)
+}
+
+/// The `document-write` built-in.
+pub struct DocumentWriteNode {
+    submit: Submit,
+    tries: Tries,
+}
+
+impl DocumentWriteNode {
+    pub fn new(submit: Submit) -> Self {
+        Self {
+            submit,
+            tries: Tries::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn wait_finished(&self, count: usize) -> Vec<Finish> {
+        self.tries.wait_for(count)
+    }
+}
+
+struct Plan {
+    path: String,
+    folder: DocumentFolder,
+    content: String,
+}
+
+impl DocumentWriteNode {
+    fn plan(start: &BuiltinStart<'_>) -> Result<Plan, Failure> {
+        let key = start.key;
+        let binding = binding(start)?;
+        let mut scope = crate::task_link::prompt_scope(&binding.inputs);
+        crate::dispatch_agent::add_results(&mut scope, start.state);
+        crate::documents_view::add_run_view_to_scope(&mut scope, &binding.run_dir);
+        let with = expand_with(node_with(start)?, &scope, true)
+            .map_err(|error| invalid(key, format!("`with` cannot be expanded: {error}")))?;
+        let text = |name: &str| -> Result<Option<String>, Failure> {
+            match with.get(name) {
+                None => Ok(None),
+                Some(value) => value
+                    .as_str()
+                    .map(|text| Some(text.to_string()))
+                    .ok_or_else(|| invalid(key, format!("`with.{name}` must be text"))),
+            }
+        };
+        let path = text("path")?
+            .filter(|path| !path.trim().is_empty())
+            .ok_or_else(|| invalid(key, "`with.path` is required"))?;
+        let folder = match text("folder")?.as_deref().map(str::trim) {
+            None | Some("task") => DocumentFolder::Task,
+            Some("group") => DocumentFolder::Group,
+            Some(other) => {
+                return Err(invalid(
+                    key,
+                    format!("`with.folder` must be `task` or `group`, not {other:?}"),
+                ));
+            }
+        };
+        let content = match (text("text")?, text("from")?) {
+            (Some(text), None) => text,
+            (None, Some(from)) => read_from(&binding.worktree.path, from.trim())
+                .map_err(|detail| refused(key, detail))?,
+            _ => {
+                return Err(invalid(
+                    key,
+                    "a document-write node takes exactly one of `with.text` and `with.from`",
+                ));
+            }
+        };
+        Ok(Plan {
+            path,
+            folder,
+            content,
+        })
+    }
+}
+
+impl BuiltinNode for DocumentWriteNode {
+    fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
+        let plan = Self::plan(&start)?;
+        let binding = binding(&start)?;
+        let (run, key) = (start.run.to_string(), start.key.clone());
+        let attempt = attempt_of_dir(&binding.attempt_dir);
+        let run_dir = binding.run_dir.clone();
+        let submit = self.submit.clone();
+        let id = (run.clone(), key.clone(), start.try_number);
+        self.tries.spawn(id, move |_, _| {
+            let (reply, answer) = oneshot::channel();
+            submit(LandJob::Land(Landing {
+                run,
+                key: key.clone(),
+                attempt,
+                run_dir,
+                path: plan.path,
+                folder: plan.folder,
+                content: plan.content,
+                reply,
+            }));
+            let receipt = futures::executor::block_on(answer).map_err(|_| {
+                failure(
+                    FailureReason::ServiceUnavailable,
+                    &key,
+                    "the document could not be handed to the app",
+                )
+            })??;
+            Ok::<Value, Failure>(json!({
+                "document": {
+                    "path": receipt.path,
+                    "commit": receipt.commit,
+                    "replaced": receipt.replaced,
+                }
+            }))
+        })
+    }
+
+    fn poll(&self) -> Vec<Finish> {
+        self.tries.poll()
+    }
+
+    fn stop(&self, tries: &[(String, NodeKey)]) {
+        self.tries.stop(tries);
+    }
+
+    fn recover(&self, run: &str, keys: &[NodeKey]) {
+        for key in keys {
+            (self.submit)(LandJob::Recover {
+                run: run.to_string(),
+                key: key.clone(),
+                attempt: None,
+            });
+        }
+    }
+}

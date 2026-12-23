@@ -51,6 +51,15 @@ fn repo_path(folder: &TaskFolder) -> String {
     format!("{DEFINITIONS_DIR}/{folder}/{DOCUMENTS_DIR}")
 }
 
+fn folder_of_repo_path(path: &str) -> Option<TaskFolder> {
+    let inner = path
+        .strip_prefix(DEFINITIONS_DIR)?
+        .strip_prefix('/')?
+        .strip_suffix(DOCUMENTS_DIR)?
+        .strip_suffix('/')?;
+    TaskFolder::new(inner)
+}
+
 fn failure(detail: String) -> Failure {
     Failure::new(FailureReason::WorktreeUnavailable, None, detail)
 }
@@ -298,6 +307,19 @@ impl MaterializedView {
             .group_path
             .as_ref()
             .map(|_| self.run_dir.join(VIEW_DIR).join("group"))
+    }
+
+    /// The run's task folder, as the view was built for it.
+    pub fn task_folder(&self) -> Option<TaskFolder> {
+        folder_of_repo_path(&self.record.task_path)
+    }
+
+    /// The group folder; `None` for a run whose task is in no group.
+    pub fn group_folder(&self) -> Option<TaskFolder> {
+        self.record
+            .group_path
+            .as_deref()
+            .and_then(folder_of_repo_path)
     }
 
     /// The directories steps may read: both folders, never writable.
