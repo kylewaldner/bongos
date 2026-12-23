@@ -761,7 +761,7 @@ fn main() {
         bongos_lanes::group_jobs::init(cx);
         bongos_lanes::group_jobs::set_records_sink(
             |records, cx| {
-                bongos_work::GroupRecords::set(records, cx);
+                bongos_work::GroupRecordCache::set(records, cx);
                 bongos_work::RowChipsRegistry::changed(cx);
             },
             cx,

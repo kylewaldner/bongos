@@ -102,9 +102,9 @@ struct GroupRecordsGlobal(std::collections::BTreeMap<String, GroupRecord>);
 impl Global for GroupRecordsGlobal {}
 
 /// The run records of the branch groups. A namespace for the global.
-pub struct GroupRecords;
+pub struct GroupRecordCache;
 
-impl GroupRecords {
+impl GroupRecordCache {
     /// Replaces the records shown on rows. It does not redraw; the next rebuild reads them.
     pub fn set(records: std::collections::BTreeMap<String, GroupRecord>, cx: &mut App) {
         cx.set_global(GroupRecordsGlobal(records));

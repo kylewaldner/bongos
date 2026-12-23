@@ -294,7 +294,7 @@ impl LanesSource for StoreLanes {
     }
 
     fn group_record(&self, group: &TaskId, cx: &App) -> Option<GroupRecord> {
-        Some(bongos_work::GroupRecords::get(&group.0, cx))
+        Some(bongos_work::GroupRecordCache::get(&group.0, cx))
     }
 
     fn run_lifecycle(&self, run: &str, cx: &App) -> Option<String> {

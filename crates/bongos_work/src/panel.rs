@@ -32,7 +32,7 @@ use crate::commands::{ready, show_toast};
 use crate::detail::TaskSectionsRegistry;
 use crate::filters::{Filters, Saved, ViewMode};
 use crate::focus::focus_task;
-use crate::registry::{GroupRecords, LiveModesRegistry, RowChipsRegistry};
+use crate::registry::{GroupRecordCache, LiveModesRegistry, RowChipsRegistry};
 use crate::view::{self, Inputs, Key, Level, Line, LineKind, RollupMarks};
 use crate::{WorkSettings, WorkStore, WriteError};
 use bongos_setup_model::RepositoryHealth;
@@ -137,7 +137,8 @@ impl WorkPanel {
                     let changed = |id: &str| store.changed_files(id);
                     let chips = |id: &str| RowChipsRegistry::chips(id, app);
                     let branches_on = TaskGroupsSettings::get_global(app).branches;
-                    let group_records = |id: &str| branches_on.then(|| GroupRecords::get(id, app));
+                    let group_records =
+                        |id: &str| branches_on.then(|| GroupRecordCache::get(id, app));
                     let badges = |id: &str| RowChipsRegistry::badges(id, app);
                     let summaries = |id: &str| TaskSectionsRegistry::summaries(id, app);
                     let repositories: BTreeMap<String, RepositoryHealth> = store
