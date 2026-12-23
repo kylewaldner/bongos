@@ -4752,6 +4752,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "sha2",
  "smol",
  "sysinfo 0.37.2",
  "tempfile",
