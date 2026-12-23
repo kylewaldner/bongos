@@ -30,7 +30,7 @@ pub struct GithubLanesSetup {
 impl Default for GithubLanesSetup {
     fn default() -> Self {
         Self {
-            headless: false,
+            headless: true,
             api_attempts: DEFAULT_SETUP_API_ATTEMPTS,
             api_timeout_seconds: DEFAULT_SETUP_API_TIMEOUT_SECONDS,
             files_wait_seconds: DEFAULT_SETUP_FILES_WAIT_SECONDS,
@@ -80,7 +80,7 @@ impl Settings for GithubLanesSettings {
             setup: {
                 let setup = settings.setup.unwrap_or_default();
                 GithubLanesSetup {
-                    headless: setup.headless.unwrap_or(false),
+                    headless: setup.headless.unwrap_or(true),
                     api_attempts: setup.api_attempts.unwrap_or(DEFAULT_SETUP_API_ATTEMPTS),
                     api_timeout_seconds: setup
                         .api_timeout_seconds
@@ -133,7 +133,7 @@ mod tests {
         let from_empty = settings_from(r#"{ "github_lanes": { "enabled": true } }"#).setup;
         assert_eq!(from_default_json, GithubLanesSetup::default());
         assert_eq!(from_empty, GithubLanesSetup::default());
-        assert!(!from_empty.headless);
+        assert!(from_empty.headless);
         assert_eq!(from_empty.api_attempts, 3);
         assert_eq!(from_empty.api_timeout_seconds, 30);
         assert_eq!(from_empty.files_wait_seconds, 600);
@@ -145,7 +145,7 @@ mod tests {
     #[test]
     fn the_setup_overrides_apply() {
         let setup = settings_from(
-            r#"{ "github_lanes": { "enabled": true, "setup": { "headless": true,
+            r#"{ "github_lanes": { "enabled": true, "setup": { "headless": false,
                  "api_attempts": 5, "api_timeout_seconds": 7, "files_wait_seconds": 1,
                  "verify_wait_seconds": 2, "poll_seconds": 3,
                  "handoff_statement_seconds": 4 } } }"#,
@@ -154,7 +154,7 @@ mod tests {
         assert_eq!(
             setup,
             GithubLanesSetup {
-                headless: true,
+                headless: false,
                 api_attempts: 5,
                 api_timeout_seconds: 7,
                 files_wait_seconds: 1,
