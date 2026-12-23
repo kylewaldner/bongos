@@ -23,7 +23,7 @@ use bongos_work_model::groups::{
     GroupRecord, GroupRunId, Phase, ProjectGroupDefaults, UserGroupDefaults,
 };
 use bongos_workflow::{RunStatus, RunTree, StartSubject};
-use gpui::{App, Task, TestAppContext};
+use gpui::{App, AppContext as _, Task, TestAppContext};
 
 use super::{
     FALLBACK_DEFAULTS, GroupBacking, GroupDecl, GroupJobs, GroupJobsHost, JOBS_NAMESPACE,
@@ -31,6 +31,7 @@ use super::{
 };
 use crate::dispatcher::LanesStarted;
 use crate::dispatcher_tests::{Harness, builds, harness_in, leaf, start, start_request};
+use crate::group_facts::BranchRepository;
 use crate::pick_extension::{ExtensionPick, PickExtension, PickExtensions};
 use crate::remote_claims::{TaskClaim, release_held};
 use crate::remote_claims_tests::{
@@ -38,25 +39,41 @@ use crate::remote_claims_tests::{
 };
 use crate::test_support::InstantWaiter;
 
-const GROUP: &str = "g";
-const BRANCH: &str = "strip-picker";
-const PROJECT: &str = "project-1";
+pub(crate) const GROUP: &str = "g";
+pub(crate) const BRANCH: &str = "strip-picker";
+pub(crate) const PROJECT: &str = "project-1";
 
 /// The group host of the tests: the declarations, records and lanes of each project as the test
 /// set them, and every `status = done` write.
 #[derive(Default)]
-struct TestGroups {
-    groups: Mutex<BTreeMap<String, Vec<GroupDecl>>>,
-    backings: Mutex<BTreeMap<String, GroupBacking>>,
-    lanes: Mutex<BTreeMap<String, Arc<StateWriter>>>,
+pub(crate) struct TestGroups {
+    pub(crate) groups: Mutex<BTreeMap<String, Vec<GroupDecl>>>,
+    pub(crate) backings: Mutex<BTreeMap<String, GroupBacking>>,
+    pub(crate) lanes: Mutex<BTreeMap<String, Arc<StateWriter>>>,
     /// Every group whose file was written done, with its design phase as the store held it then.
     done: Mutex<Vec<(TaskId, Option<Phase>)>>,
     /// The `status = done` write fails.
     lose_done: AtomicBool,
+    /// The checkout of each repository by name (`None` the only one); none counts no group.
+    pub(crate) repositories: Mutex<BTreeMap<Option<String>, PathBuf>>,
+    /// The refresh interval; `None` is the default.
+    pub(crate) interval: Mutex<Option<u64>>,
+    /// Every fetch, by checkout, in order.
+    pub(crate) fetches: Mutex<Vec<PathBuf>>,
+    /// Every count, by checkout and branch, in order.
+    pub(crate) counted: Mutex<Vec<(PathBuf, String)>>,
+    /// What each count answers, by checkout and branch; 0 when unset.
+    pub(crate) behind_counts: Mutex<BTreeMap<(PathBuf, String), u32>>,
+    /// Every fetch fails.
+    pub(crate) fail_fetch: AtomicBool,
+    /// Every count fails.
+    pub(crate) fail_count: AtomicBool,
+    /// Every fetch never answers.
+    pub(crate) hang_fetch: AtomicBool,
 }
 
 impl TestGroups {
-    fn set_groups(&self, project: &str, groups: Vec<GroupDecl>) {
+    pub(crate) fn set_groups(&self, project: &str, groups: Vec<GroupDecl>) {
         self.groups
             .lock()
             .unwrap()
@@ -121,6 +138,58 @@ impl GroupJobsHost for TestGroups {
         }
         Task::ready(Ok(()))
     }
+
+    fn branch_repository(
+        &self,
+        _project: &str,
+        name: Option<&str>,
+        _cx: &App,
+    ) -> Option<BranchRepository> {
+        let path = self
+            .repositories
+            .lock()
+            .unwrap()
+            .get(&name.map(str::to_string))
+            .cloned()?;
+        Some(BranchRepository {
+            path,
+            default_ref: crate::group_facts::default_ref(Some("main")),
+        })
+    }
+
+    fn refresh_interval_seconds(&self, _cx: &App) -> u64 {
+        self.interval
+            .lock()
+            .unwrap()
+            .unwrap_or(crate::group_facts::DEFAULT_REFRESH_INTERVAL_SECONDS)
+    }
+
+    fn fetch(&self, repository: &BranchRepository, cx: &App) -> Task<Result<()>> {
+        self.fetches.lock().unwrap().push(repository.path.clone());
+        if self.hang_fetch.load(Ordering::SeqCst) {
+            return cx.background_spawn(futures::future::pending());
+        }
+        if self.fail_fetch.load(Ordering::SeqCst) {
+            return Task::ready(Err(anyhow::anyhow!("the remote did not answer")));
+        }
+        Task::ready(Ok(()))
+    }
+
+    fn behind(&self, repository: &BranchRepository, branch: &str, _cx: &App) -> Task<Result<u32>> {
+        let key = (repository.path.clone(), branch.to_string());
+        self.counted.lock().unwrap().push(key.clone());
+        if self.fail_count.load(Ordering::SeqCst) {
+            return Task::ready(Err(anyhow::anyhow!("no such branch")));
+        }
+        let count = self
+            .behind_counts
+            .lock()
+            .unwrap()
+            .get(&key)
+            .copied()
+            .unwrap_or(0);
+        Task::ready(Ok(count))
+    }
 }
 
 impl TestGroups {
@@ -130,7 +199,7 @@ impl TestGroups {
 }
 
 /// A branch group declaration with a design workflow and a finish workflow.
-fn decl(children: Vec<GroupChild>) -> GroupDecl {
+pub(crate) fn decl(children: Vec<GroupChild>) -> GroupDecl {
     GroupDecl {
         id: TaskId::new(GROUP),
         branch: GroupBranch {
@@ -149,7 +218,7 @@ fn decl(children: Vec<GroupChild>) -> GroupDecl {
     }
 }
 
-fn child(id: &str, finished: bool) -> GroupChild {
+pub(crate) fn child(id: &str, finished: bool) -> GroupChild {
     GroupChild {
         id: TaskId::new(id),
         finished,
@@ -159,7 +228,7 @@ fn child(id: &str, finished: bool) -> GroupChild {
 
 /// The graph of a project whose only top-level task is the group with `children` (each done
 /// when `done`).
-fn group_graph(children: &[(&str, bool)]) -> PickGraph {
+pub(crate) fn group_graph(children: &[(&str, bool)]) -> PickGraph {
     let ids: Vec<&str> = children.iter().map(|(id, _)| *id).collect();
     let mut tasks = vec![PickTask::group(GROUP, &ids)];
     for (id, done) in children {
@@ -175,7 +244,12 @@ fn group_graph(children: &[(&str, bool)]) -> PickGraph {
 
 /// A local project `project` with `lanes` build lanes over `graph`, whose only repository is
 /// checked out at `/repo`, and its group host entries.
-fn local(groups: &Arc<TestGroups>, project: &str, graph: PickGraph, lanes: u32) -> Harness {
+pub(crate) fn local(
+    groups: &Arc<TestGroups>,
+    project: &str,
+    graph: PickGraph,
+    lanes: u32,
+) -> Harness {
     let harness = harness_in(project, &builds(lanes), graph);
     *harness.host.repository.borrow_mut() = Some(PathBuf::from("/repo"));
     groups
@@ -214,7 +288,7 @@ fn remote(
     harness
 }
 
-fn register(groups: &Arc<TestGroups>, cx: &mut TestAppContext) -> GroupJobs {
+pub(crate) fn register(groups: &Arc<TestGroups>, cx: &mut TestAppContext) -> GroupJobs {
     let jobs = GroupJobs::new(groups.clone());
     let registered = jobs.clone();
     cx.update(|cx| PickExtensions::register_last(Arc::new(registered), cx));
@@ -262,13 +336,13 @@ fn failed(reason: &str, fix: Option<&str>) -> Phase {
     }
 }
 
-fn pick_now(started: &LanesStarted, cx: &mut TestAppContext) {
+pub(crate) fn pick_now(started: &LanesStarted, cx: &mut TestAppContext) {
     cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
     cx.run_until_parked();
 }
 
 /// The workflow of each job start, in order.
-fn started_workflows(harness: &Harness) -> Vec<String> {
+pub(crate) fn started_workflows(harness: &Harness) -> Vec<String> {
     harness
         .engine
         .jobs
@@ -278,7 +352,7 @@ fn started_workflows(harness: &Harness) -> Vec<String> {
         .collect()
 }
 
-fn job_entries(harness: &Harness) -> usize {
+pub(crate) fn job_entries(harness: &Harness) -> usize {
     harness
         .writer
         .read(|read| read.kv(JOBS_NAMESPACE).scan(""))
@@ -886,8 +960,10 @@ async fn an_owed_remote_end_keeps_the_claim_so_no_other_engine_clears_the_phase(
     laptop.set_run(GROUP, RunStatus::Succeeded, cx);
     pick_now(&laptop_started, cx);
 
-    // The end is kept in the lanes' store and the claim is kept with it.
+    // The end is kept in the lanes' store and the claim is kept with it; the lane, with no
+    // restart, rests idle.
     assert!(laptop.lane("build", 1).job.is_none());
+    assert_eq!(laptop.lane("build", 1).state, LaneState::Idle);
     assert_eq!(job_entries(&laptop), 1);
     assert_eq!(remote_record(&shared).design, running(&run));
     assert_eq!(claim_lane(&shared), Some(LaneId::new("build", 1)));
@@ -976,6 +1052,74 @@ async fn a_restart_with_an_owed_end_releases_the_group_once_the_end_lands(cx: &m
     assert_eq!(claim_lane(&shared), None, "the group is claimed no more");
     assert_eq!(harness.engine.job_tasks(), ["a"]);
     assert_eq!(task_claim(&shared, "a").unwrap().lane, Some(lane));
+}
+
+// An engine that stopped while its lane was halted on a failed group design starts again with
+// the halted job on the lane and the lane's claim on the group on the remote. The lane recovers
+// the claim as its group job's and adopts no owner for the group, so it stays halted on the job
+// and claims nothing new.
+#[gpui::test]
+async fn a_restart_keeps_a_halted_group_job_on_its_lane(cx: &mut TestAppContext) {
+    let groups = Arc::new(TestGroups::default());
+    let shared = Arc::new(FakeRemote::default());
+    groups.set_groups(PROJECT, vec![decl(Vec::new())]);
+    let graph = PickGraph::new(
+        vec![TaskId::new(GROUP), TaskId::new("a")],
+        vec![PickTask::group(GROUP, &[]), leaf("a")],
+    );
+    let harness = remote(&groups, &shared, PROJECT, graph, "laptop");
+    // As the stopped engine left it: the failure landed, the job stays its lane's.
+    let run = "0190halt";
+    put_remote_record(
+        &shared,
+        &GroupRecord {
+            design: failed("run 0190halt halted", None),
+            ..GroupRecord::default()
+        },
+    );
+    claim_on(&shared, &request(1, &[GROUP])).await;
+    put_design_entry(&harness, run, true);
+    let lane = LaneId::new("build", 1);
+    harness
+        .writer
+        .transact(|tx| {
+            crate::store::put_lane(
+                tx,
+                &bongos_lanes_model::LaneRecord {
+                    kind: "build".to_string(),
+                    index: 1,
+                    state: LaneState::Halted,
+                    reason: Some(WaitReason::Failed(
+                        "the design of group g halted".to_string(),
+                    )),
+                    job: Some(group_job(run)),
+                    jobs_done: 0,
+                    pause_requested: false,
+                    stop_requested: None,
+                    bound: None,
+                    runs_on: Some("laptop".to_string()),
+                },
+            )
+        })
+        .unwrap();
+    harness.engine.know(run, "design", RunStatus::Halted);
+    register(&groups, cx);
+
+    let started = start(&harness, start_request(), cx).await;
+    pick_now(&started, cx);
+
+    assert!(
+        !harness.state().owners.contains_key(&TaskId::new(GROUP)),
+        "no owner is adopted for the group: {:?}",
+        harness.state().owners
+    );
+    let record = harness.lane("build", 1);
+    assert_eq!(record.state, LaneState::Halted);
+    assert_eq!(record.job.map(|job| job.run_id), Some(run.to_string()));
+    assert_eq!(claim_lane(&shared), Some(lane));
+    assert_eq!(task_claim(&shared, "a"), None, "nothing new is claimed");
+    assert!(harness.engine.jobs.borrow().is_empty());
+    assert_eq!(job_entries(&harness), 1, "the halted job keeps its entry");
 }
 
 /// A shared state that, at its first swap, deletes the group job entry of `run` from `lanes`

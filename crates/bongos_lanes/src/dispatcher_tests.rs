@@ -446,6 +446,13 @@ impl JobEngine for FakeEngine {
 }
 
 impl FakeEngine {
+    /// The engine knows run `run` of `workflow` at `status`, as one an earlier process started.
+    pub(crate) fn know(&self, run: &str, workflow: &str, status: RunStatus) {
+        self.status
+            .borrow_mut()
+            .insert(run.to_string(), (workflow.to_string(), status));
+    }
+
     /// The run's status becomes `status`, and every observer hears it.
     fn set(&self, run: &str, status: RunStatus, cx: &mut App) {
         if let Some(entry) = self.status.borrow_mut().get_mut(run) {
