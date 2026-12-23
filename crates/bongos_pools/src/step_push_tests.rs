@@ -7,8 +7,11 @@ use std::sync::Arc;
 
 use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::authority::RetryPolicy;
+use bongos_workflow::WorkflowsSettings;
+use bongos_workflow::project_writes::queue_push_sink;
 use bongos_workflow::project_writes::{QueuePushSink, StepPush, StepPushReceipt, StepPushRefusal};
-use gpui::{App, TestAppContext};
+use gpui::{App, BorrowAppContext as _, TestAppContext};
+use settings::{Settings as _, SettingsStore};
 
 use crate::queue_links_tests::bench;
 use crate::queues::{Queues, QueuesParts, RemoteQueues};
@@ -23,10 +26,14 @@ const FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { 
 const BY: &str = "workflow triage run r1 step push";
 
 fn queues_of(writer: &Arc<StateWriter>) -> Queues {
+    queues_declaring(writer, FIXES)
+}
+
+fn queues_declaring(writer: &Arc<StateWriter>, declaration: &str) -> Queues {
     Queues::new(QueuesParts {
         project: "p".to_string(),
         writer: writer.clone(),
-        book: book("p", FIXES),
+        book: book("p", declaration),
         secret_patterns: vec!["token=[a-z]+".to_string()],
         now: clock(),
     })
@@ -100,7 +107,12 @@ async fn step_push_folds_a_duplicate(cx: &mut TestAppContext) {
         .update(|cx| sink.push(push_of("sig-a", &[]), cx))
         .await
         .unwrap();
-    assert!(matches!(first, StepPushReceipt::Added { .. }));
+    assert_eq!(
+        first,
+        StepPushReceipt::Added {
+            item: "fixes#1".to_string()
+        }
+    );
     assert_eq!(
         again,
         StepPushReceipt::Folded {
@@ -116,15 +128,12 @@ async fn step_push_folds_a_duplicate(cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let (one, two) = (racing.0.await.unwrap(), racing.1.await.unwrap());
-    let added = [&one, &two]
-        .iter()
-        .filter(|r| matches!(r, StepPushReceipt::Added { .. }))
-        .count();
-    let folded = [&one, &two]
-        .iter()
-        .filter(|r| matches!(r, StepPushReceipt::Folded { .. }))
-        .count();
-    assert_eq!((added, folded), (1, 1));
+    let (added, folded) = match (&one, &two) {
+        (StepPushReceipt::Added { item: a }, StepPushReceipt::Folded { item: f })
+        | (StepPushReceipt::Folded { item: f }, StepPushReceipt::Added { item: a }) => (a, f),
+        other => panic!("expected one add and one fold, got {other:?}"),
+    };
+    assert_eq!(folded, added, "the fold names the item the add returned");
     assert_eq!(items(&bench.writer).len(), 2, "one item per signature");
 }
 
@@ -236,4 +245,58 @@ async fn step_push_writes_a_remote_queue_through_push_shared(cx: &mut TestAppCon
         },
         "the refused push wrote nothing"
     );
+}
+
+// A step's `unattended = true` is the item's own choice; `false` states none.
+#[gpui::test]
+async fn step_push_maps_the_unattended_flag(cx: &mut TestAppContext) {
+    let bench = bench();
+    let declaration = format!("{FIXES}unattended = true\n");
+    let writer = bench.writer.clone();
+    let sink = sink_over(move || queues_declaring(&writer, &declaration));
+
+    let mut chosen = push_of("sig-a", &[]);
+    chosen.unattended = true;
+    cx.update(|cx| sink.push(chosen, cx)).await.unwrap();
+    cx.update(|cx| sink.push(push_of("sig-b", &[]), cx))
+        .await
+        .unwrap();
+
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].unattended, Some(true));
+    assert_eq!(stored[1].unattended, None, "the queue's default stands");
+}
+
+fn set_project_writes(cx: &mut TestAppContext, on: bool) {
+    cx.update(|cx| {
+        if !cx.has_global::<SettingsStore>() {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            WorkflowsSettings::register(cx);
+        }
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.workflows.get_or_insert_default().project_writes = Some(on);
+            });
+        });
+        crate::step_push::follow_project_writes(cx);
+    });
+}
+
+// No sink is set while `workflows.project_writes` is off, so a push is refused as off; turning it
+// on sets the sink and the push lands, and turning it off again clears it.
+#[gpui::test]
+async fn step_push_is_refused_while_project_writes_are_off(cx: &mut TestAppContext) {
+    set_project_writes(cx, false);
+    assert!(cx.update(|cx| queue_push_sink(cx)).is_none());
+    let refused =
+        cx.update(|cx| bongos_workflow::project_writes::push_queue_item(push_of("sig-a", &[]), cx));
+    assert_eq!(refused.await.unwrap_err(), StepPushRefusal::Off);
+
+    set_project_writes(cx, true);
+    assert!(cx.update(|cx| queue_push_sink(cx)).is_some());
+
+    set_project_writes(cx, false);
+    assert!(cx.update(|cx| queue_push_sink(cx)).is_none());
 }

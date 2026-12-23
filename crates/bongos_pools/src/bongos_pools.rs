@@ -250,6 +250,11 @@ fn sync_registration(cx: &mut App) {
     let enabled = PoolsSettings::get_global(cx).enabled;
     ENABLED.store(enabled, Ordering::SeqCst);
     lanes::sync_keys(enabled);
+    if enabled {
+        step_push::follow_project_writes(cx);
+    } else if bongos_workflow::project_writes::queue_push_sink(cx).is_some() {
+        bongos_workflow::project_writes::clear_queue_push_sink(cx);
+    }
     if !enabled || is_registered(cx) {
         return;
     }
@@ -266,7 +271,6 @@ fn sync_registration(cx: &mut App) {
     CheckPoolsRegistry::set(checks.clone(), cx);
     let flaky = flaky_queue::PoolsFlakyQueue::for_app(cx);
     flaky_queue::install(&flaky, cx);
-    step_push::install(cx);
     FlakyQueueRegistry::set(Rc::new(flaky), cx);
     let hooks = Hooks::new(hooks::HooksParts {
         host: Rc::new(hooks_system::SystemHookHost),
