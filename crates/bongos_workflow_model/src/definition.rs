@@ -84,8 +84,25 @@ pub const CHECKS_VERDICTS: [&str; 3] = ["pass", "fail", "no_verdict"];
 /// The verdict of a checks node that could not decide; unrouted, it holds the run.
 pub const NO_VERDICT: &str = "no_verdict";
 
-/// The fixed output of a checks node, every field on `line`. A checks node that declares no
-/// `output` gets this one when parsed; a declared one must equal it.
+/// The optional field of a checks node's output: the tests flaky reruns cleared in a
+/// parameterized run, each `<check>: <key> (<item>)`.
+pub const CHECKS_CLEARED: &str = "cleared";
+
+/// The optional `cleared` field of a checks node's output, on `line`.
+pub fn checks_cleared_field(line: usize) -> OutputField {
+    OutputField {
+        name: CHECKS_CLEARED.to_string(),
+        line,
+        field_type: FieldType::List(ItemType::Text),
+        optional: true,
+        outcome: None,
+    }
+}
+
+/// The fixed output of a checks node, every field on `line`: the five required fields and the
+/// optional `cleared`. A checks node that declares no `output` gets this one when parsed; a
+/// declared one must equal it, or the five required fields alone, to which parsing adds
+/// `cleared`.
 pub fn checks_output(line: usize) -> Vec<OutputField> {
     let field = |name: &str, field_type: FieldType| OutputField {
         name: name.to_string(),
@@ -103,6 +120,7 @@ pub fn checks_output(line: usize) -> Vec<OutputField> {
         field("scope", FieldType::Text),
         field("evidence", FieldType::List(ItemType::Text)),
         field("summary", FieldType::Text),
+        checks_cleared_field(line),
     ]
 }
 
@@ -1376,15 +1394,21 @@ fn convert_node(
         .collect();
 
     let mut output: Vec<OutputField> = output.into_iter().map(|(_, field)| field).collect();
-    let fixed = raw
+    let program = raw
         .use_node
         .as_ref()
         .filter(|_| raw.kind.get_ref() == &NodeKind::Program)
-        .and_then(|use_node| fixed_output(use_node.get_ref(), line));
+        .map(|use_node| use_node.get_ref().as_str());
+    let fixed = program.and_then(|program| fixed_output(program, line));
     if let Some(fixed) = fixed
         && output.is_empty()
     {
         output = fixed;
+    } else if program == Some(CHECKS_PROGRAM)
+        && !output.iter().any(|field| field.name == CHECKS_CLEARED)
+    {
+        // A checks node declaring its five required fields still reports `cleared`.
+        output.push(checks_cleared_field(line));
     }
 
     let outcome_channel = raw

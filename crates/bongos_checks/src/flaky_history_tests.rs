@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use bongos_checks_model::decl::{CheckDecl, FlakyDecl, FlakyPolicy};
-use bongos_checks_model::evidence::{EvidenceRecord, Scope, StartedBy};
+use bongos_checks_model::evidence::{EvidenceRecord, Params, Scope, StartedBy};
 use bongos_checks_model::flaky::{self, TestVerdict, over_threshold};
 use bongos_checks_model::verdict::{Exit, Verdict};
 use bongos_project_repo::{ProjectRepo, StateWriter};
@@ -12,7 +12,9 @@ use futures::executor::block_on;
 use tempfile::TempDir;
 
 use crate::evidence_store::store_record;
-use crate::flaky_history::{Included, PassedRow, append_outcomes_in, history_for, record_passed};
+use crate::flaky_history::{
+    Included, PassedRow, append_outcomes_in, history_for, history_included, record_passed,
+};
 use crate::flaky_run::{Classified, FailedRow, classify_failed};
 use crate::flaky_state::{HistoryRow, get_history, put_history};
 use crate::pin::Pin;
@@ -109,6 +111,7 @@ fn seed(fx: &Fixture, key: &str, outcomes: Vec<bool>) {
 fn passed(fx: &Fixture, record: &EvidenceRecord, included: &Included) -> bool {
     record_passed(PassedRow {
         enabled: true,
+        parameterized: false,
         decl: &decl(),
         pin: &fx.pin,
         writer: &fx.writer,
@@ -171,6 +174,7 @@ fn the_setting_off_or_a_disabled_policy_keeps_no_history() {
     let record = finished(&fx, "pass-1", Verdict::Pass, &[]);
     let off = record_passed(PassedRow {
         enabled: false,
+        parameterized: false,
         decl: &decl(),
         pin: &fx.pin,
         writer: &fx.writer,
@@ -186,6 +190,7 @@ fn the_setting_off_or_a_disabled_policy_keeps_no_history() {
     };
     let no_policy = record_passed(PassedRow {
         enabled: true,
+        parameterized: false,
         decl: &disabled,
         pin: &fx.pin,
         writer: &fx.writer,
@@ -207,6 +212,7 @@ fn classify(
     block_on(classify_failed(
         FailedRow {
             enabled: true,
+            parameterized: false,
             decl,
             pin: &fx.pin,
             writer: &fx.writer,
@@ -281,4 +287,58 @@ fn finished_again(fx: &Fixture, failed: &EvidenceRecord) -> EvidenceRecord {
         .into_iter()
         .find(|record| record.id == failed.id)
         .unwrap()
+}
+
+fn shard(items: &[&str]) -> Params {
+    Params {
+        items: items.iter().map(|item| item.to_string()).collect(),
+        repeat_index: None,
+        tree: None,
+        at: None,
+        flaky_rerun: false,
+    }
+}
+
+#[test]
+fn a_parameterized_run_speaks_only_for_the_tests_it_failed_or_its_items_name() {
+    let fx = fixture();
+    let mut whole = finished(&fx, "fail-1", Verdict::Fail, &[RETRY]);
+    assert_eq!(history_included(&whole, &Included::All), Included::All);
+    whole.variant.params = Some(shard(&["3", REFUND]));
+    assert_eq!(
+        history_included(&whole, &Included::All),
+        Included::Items(BTreeSet::from([
+            RETRY.to_string(),
+            REFUND.to_string(),
+            "3".to_string(),
+        ]))
+    );
+}
+
+#[test]
+fn a_parameterized_pass_appends_only_with_the_setting_and_never_for_a_rerun() {
+    let fx = fixture();
+    let mut record = finished(&fx, "pass-1", Verdict::Pass, &[]);
+    record.variant.params = Some(shard(&["3"]));
+    let pass = |record: &EvidenceRecord, parameterized: bool| {
+        record_passed(PassedRow {
+            enabled: true,
+            parameterized,
+            decl: &decl(),
+            pin: &fx.pin,
+            writer: &fx.writer,
+            record,
+            included: &Included::All,
+        })
+    };
+    assert!(!pass(&record, false));
+    // A shard value is no test key: the shard's passing tests get nothing.
+    assert!(!pass(&record, true));
+    record.variant.params = Some(shard(&[REFUND]));
+    assert!(pass(&record, true));
+    assert_eq!(outcomes(&fx, REFUND), Some(vec![false]));
+    assert_eq!(outcomes(&fx, RETRY), None);
+    record.variant.params.as_mut().unwrap().flaky_rerun = true;
+    assert!(!pass(&record, true));
+    assert_eq!(outcomes(&fx, REFUND), Some(vec![false]));
 }

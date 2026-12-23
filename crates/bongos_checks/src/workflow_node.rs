@@ -4,8 +4,9 @@
 //! The workflow runtime starts, polls and stops the node through [`ChecksNode`], which hands each
 //! request to a worker on the app's main thread; the worker runs the [`ChecksEngine`] with the
 //! node's parameters (`with`: `checks`, `items` or `items_from`, `item`, `repeat`, `tree`) and
-//! reports the fixed output (`verdict`, `failing`, `scope`, `evidence`, `summary`), on which the
-//! workflow routes. The node has no process of its own (pid 0 in the run's log); the processes are
+//! reports the fixed output (`verdict`, `failing`, `scope`, `evidence`, `summary`, and the
+//! optional `cleared` when flaky reruns cleared a parameterized run), on which the workflow
+//! routes. The node has no process of its own (pid 0 in the run's log); the processes are
 //! the check's parts, which the engine records and stops.
 //!
 //! - A check runs as long as it needs: no workflow time or output cap applies, and the key holds
@@ -678,7 +679,35 @@ fn no_verdict(summary: &str) -> Outcome {
 /// `fail` when any check failed, else `no_verdict` when any had none (or none ran), else `pass`.
 /// `failing` names the checks that did not pass, `evidence` the records, and `summary` says why
 /// there was no verdict, or how many checks passed.
+///
+/// A parameterized fail whose flaky reruns cleared it ([`cleared_verdict`]) counts as a pass: the
+/// flaky note goes in `summary` and each cleared test in the optional `cleared` list.
 pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value {
+    let record_of = |result: &CheckResult| {
+        let id = result.record_id.as_deref()?;
+        records.iter().find(|record| record.id == id)
+    };
+    let cleared_of: Vec<Option<Cleared>> = results
+        .iter()
+        .map(|result| {
+            (result.verdict == Verdict::Fail)
+                .then(|| record_of(result).and_then(cleared_verdict))
+                .flatten()
+        })
+        .collect();
+    let owned: Vec<CheckResult> = results
+        .iter()
+        .zip(&cleared_of)
+        .map(|(result, cleared)| CheckResult {
+            verdict: if cleared.is_some() {
+                Verdict::Pass
+            } else {
+                result.verdict.clone()
+            },
+            ..result.clone()
+        })
+        .collect();
+    let results = owned.as_slice();
     let failed = results.iter().any(|result| result.verdict == Verdict::Fail);
     let first_no_verdict = results.iter().find_map(|result| match &result.verdict {
         Verdict::NoVerdict(reason) => Some((result.check.as_str(), reason.text())),
@@ -724,15 +753,80 @@ pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value
                 .iter()
                 .filter(|result| result.verdict.is_pass())
                 .count();
-            format!("{passed} of {} checks passed", results.len())
+            let mut summary = format!("{passed} of {} checks passed", results.len());
+            let mut notes: Vec<String> = Vec::new();
+            for cleared in cleared_of.iter().flatten() {
+                let note = format!("{}: {}", cleared.check, cleared.note);
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+            if !notes.is_empty() {
+                summary = format!("{summary}; {}", notes.join("; "));
+            }
+            summary
         }
     };
-    json!({
+    let mut output = json!({
         "verdict": verdict,
         "failing": failing,
         "scope": scopes.join("; "),
         "evidence": evidence,
         "summary": summary,
+    });
+    let mut cleared: Vec<String> = Vec::new();
+    for test in cleared_of
+        .iter()
+        .flatten()
+        .flat_map(|cleared| &cleared.tests)
+    {
+        if !cleared.contains(test) {
+            cleared.push(test.clone());
+        }
+    }
+    if !cleared.is_empty() {
+        output["cleared"] = json!(cleared);
+    }
+    output
+}
+
+/// What a parameterized record's flaky reruns cleared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cleared {
+    pub check: String,
+    /// The outcome's note, such as `pass, 1 flaky (rerun and passed)`.
+    pub note: String,
+    /// One `<check>: <key> (<item>)` per cleared test, the record's items joined.
+    pub tests: Vec<String>,
+}
+
+/// The cleared flakes of `record` when it is a parameterized fail whose flaky outcome clears every
+/// failing test; `None` for anything else, a whole run included (its row decides, not its node).
+pub fn cleared_verdict(record: &EvidenceRecord) -> Option<Cleared> {
+    let params = record.variant.params.as_ref()?;
+    let outcome = record.flaky.as_ref()?;
+    if record.verdict != Verdict::Fail
+        || record.failing.is_empty()
+        || !outcome.clears(&record.failing)
+    {
+        return None;
+    }
+    let items = params.items.join(", ");
+    let tests = record
+        .failing
+        .iter()
+        .map(|key| {
+            if items.is_empty() {
+                format!("{}: {key}", record.check)
+            } else {
+                format!("{}: {key} ({items})", record.check)
+            }
+        })
+        .collect();
+    Some(Cleared {
+        check: record.check.clone(),
+        note: outcome.note(),
+        tests,
     })
 }
 
