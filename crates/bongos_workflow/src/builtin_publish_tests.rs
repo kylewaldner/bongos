@@ -159,6 +159,7 @@ fn info(number: u64, state: PrState) -> PrInfo {
         url: format!("https://github.com/{REPO}/pull/{number}"),
         state,
         head_branch: "task".to_string(),
+        base_branch: "main".to_string(),
         merge_commit: None,
     }
 }
@@ -903,14 +904,180 @@ fn test_mode_publish_reports_the_target_of_a_group_leaf() {
     let case = case();
     let target = |inputs: Vec<Input>| {
         let binding = binding(&case.world.dir, inputs, None);
-        publish_result(Some(&binding)).get("target").cloned()
+        publish_result(Some(&binding), &toml::Table::new())
+            .get("target")
+            .cloned()
     };
     assert_eq!(target(group_inputs("direct")), Some(json!("direct")));
     assert_eq!(target(group_inputs("pull-request")), Some(json!("group")));
     assert_eq!(target(vec![goal("Goal title")]), None);
     assert_eq!(
-        publish_result(None).get("target"),
+        publish_result(None, &toml::Table::new()).get("target"),
         None,
         "an unbound run is outside a group"
     );
+}
+
+/// The branch-owning group's own file, as its finish run reads it.
+fn group_file() -> TaskFile {
+    let mut file = TaskFile::new("Ship the feature", Kind::Other);
+    file.group_branch = Some(Box::new(bongos_work_model::GroupBranch {
+        name: "group/feature".to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Default::default(),
+    }));
+    file
+}
+
+/// The `with` of `ship group`'s publish: marked as the group's finish.
+const FINISH_WITH: &str = r#"{ repo = "acme/widgets", group_finish = true }"#;
+
+fn finish_with() -> toml::Table {
+    toml::from_str("group_finish = true").unwrap()
+}
+
+/// The inputs of a group's finish: its own `task.group_branch.*` facts, landing directly.
+fn finish_inputs() -> Vec<Input> {
+    let mut inputs = group_inputs("direct");
+    inputs.push(input("default", "task.group_branch.default_branch", "main"));
+    inputs
+}
+
+#[test]
+fn a_group_finish_opens_one_pull_request_from_the_group_branch_into_the_default_branch() {
+    let case = case();
+    case.forge.push_pr_find(Ok(None));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+
+    let output = case
+        .try_publish_task(FINISH_WITH, finish_inputs(), Some(group_file()))
+        .unwrap();
+
+    // `pr` alone: a group's landing mode is its leaves', never its own finish's.
+    assert_eq!(output, json!({ "pr": PR_URL }));
+    let calls = case.forge.calls();
+    let find = calls.iter().find(|call| call.method == "pr_find").unwrap();
+    assert_eq!(find.args, [REPO, "group/feature"]);
+    let opened: Vec<_> = calls
+        .iter()
+        .filter(|call| call.method == "pr_open")
+        .collect();
+    assert_eq!(opened.len(), 1, "exactly one pull request");
+    assert_eq!(opened[0].args[..3], [REPO, "group/feature", "main"]);
+    // The group branch lives on the remote: nothing is pushed from the checkout.
+    assert!(!case.world.pushed());
+    assert!(
+        futures::executor::block_on(
+            test_git(&case.world.home)
+                .run(&case.world.remote, &["for-each-ref", "--format=%(refname)"],)
+        )
+        .unwrap()
+        .trim()
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_group_finish_that_opened_its_pull_request_before_a_crash_adopts_it() {
+    let case = case();
+    case.forge.push_pr_find(Ok(Some(info(7, PrState::Open))));
+
+    let output = case
+        .try_publish_task(FINISH_WITH, finish_inputs(), Some(group_file()))
+        .unwrap();
+
+    assert_eq!(output, json!({ "pr": PR_URL }));
+    assert_eq!(case.opened(), 0);
+}
+
+#[test]
+fn a_group_finish_whose_result_is_its_open_pull_request_opens_nothing() {
+    let case = case();
+    let mut file = group_file();
+    file.result = task_with_result(PR_URL, ResultState::Open).result;
+
+    let output = case
+        .try_publish_task(FINISH_WITH, finish_inputs(), Some(file))
+        .unwrap();
+
+    assert_eq!(output, json!({ "pr": PR_URL }));
+    assert!(case.methods().is_empty(), "{:?}", case.methods());
+}
+
+#[test]
+fn test_mode_publish_of_a_group_finish_names_no_target() {
+    use crate::runtime::test_mode::publish_result;
+    let case = case();
+    let binding = binding(&case.world.dir, finish_inputs(), Some(group_file()));
+    let result = publish_result(Some(&binding), &finish_with());
+    assert_eq!(result.get("target"), None);
+    assert_ne!(result["pr"], json!(""));
+}
+
+#[test]
+fn of_a_groups_leaves_and_its_finish_only_the_finish_opens_into_the_default_branch() {
+    let mut bases = Vec::new();
+    for (with, inputs, task) in [
+        (WITH, group_inputs("direct"), None),
+        (WITH, group_inputs("pull-request"), None),
+        (FINISH_WITH, finish_inputs(), Some(group_file())),
+    ] {
+        let case = case();
+        case.forge.push_pr_find(Ok(None));
+        case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+        case.try_publish_task(with, inputs, task).unwrap();
+        bases.extend(
+            case.forge
+                .calls()
+                .iter()
+                .filter(|call| call.method == "pr_open")
+                .map(|call| call.args[2].clone()),
+        );
+    }
+    assert_eq!(bases, ["group/feature", "main"]);
+}
+
+#[test]
+fn a_publish_not_marked_as_the_finish_refuses_a_branch_owning_group() {
+    // `ship PR` run on the group itself: no pull request into the default branch skips the guard.
+    let case = case();
+    let failure = case
+        .try_publish_task(WITH, finish_inputs(), Some(group_file()))
+        .unwrap_err();
+    assert_eq!(failure.reason, FailureReason::UnfinishedWork);
+    assert!(case.methods().is_empty(), "{:?}", case.methods());
+    assert!(!case.world.pushed());
+    // A node marked as the finish on a task that owns no group branch is refused too.
+    let failure = case
+        .try_publish_task(FINISH_WITH, finish_inputs(), None)
+        .unwrap_err();
+    assert_eq!(failure.reason, FailureReason::ProgramResultInvalid);
+}
+
+#[test]
+fn a_group_finish_adopts_only_a_pull_request_into_the_default_branch() {
+    let case = case();
+    case.forge.push_pr_find(Ok(Some(PrInfo {
+        base_branch: "release".to_string(),
+        ..info(5, PrState::Open)
+    })));
+    case.forge.push_pr_open(Ok(info(7, PrState::Open)));
+
+    let output = case
+        .try_publish_task(FINISH_WITH, finish_inputs(), Some(group_file()))
+        .unwrap();
+
+    assert_eq!(output, json!({ "pr": PR_URL }));
+    let calls = case.forge.calls();
+    let opened: Vec<_> = calls
+        .iter()
+        .filter(|call| call.method == "pr_open")
+        .collect();
+    assert_eq!(opened.len(), 1, "one into the default branch is opened");
+    assert_eq!(opened[0].args[..3], [REPO, "group/feature", "main"]);
 }

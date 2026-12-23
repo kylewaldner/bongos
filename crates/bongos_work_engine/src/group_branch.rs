@@ -118,6 +118,29 @@ impl GroupRepo {
             })
     }
 
+    /// Fetches `branch` of the remote as it is now; the commit it is at. A branch the remote does
+    /// not have, or a remote that cannot be reached, is an error.
+    pub async fn fetch_head(&self, branch: &str) -> Result<String, GroupBranchError> {
+        if !is_valid_branch_name(branch) {
+            return Err(GroupBranchError::InvalidName {
+                what: "branch",
+                name: branch.to_string(),
+            });
+        }
+        self.fetch(branch).await
+    }
+
+    /// Whether `commit` (a full object id) is `head` or one of its ancestors here. Anything that
+    /// is not an object id is not contained, so it never reaches git as an option.
+    pub async fn contains(&self, commit: &str, head: &str) -> bool {
+        let object_id = |text: &str| {
+            matches!(text.len(), 40 | 64) && text.bytes().all(|byte| byte.is_ascii_hexdigit())
+        };
+        object_id(commit)
+            && object_id(head)
+            && self.git.is_ancestor(&self.directory, commit, head).await
+    }
+
     fn remote_failure(&self, doing: &str, failure: PushFailure) -> GroupBranchError {
         let message = format!("{doing} {} failed: {failure}", self.remote);
         match failure {

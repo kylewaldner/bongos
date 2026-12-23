@@ -9,6 +9,7 @@ pub mod actions;
 pub mod admission;
 pub mod agent_confinement;
 pub mod builtin_group_give_back;
+pub mod builtin_group_guard;
 pub mod builtin_group_update;
 pub mod builtin_land_group;
 pub mod builtin_merge;
@@ -161,6 +162,8 @@ fn init_test_job_roots() {
 mod admission_tests;
 #[cfg(test)]
 mod builtin_group_give_back_tests;
+#[cfg(test)]
+mod builtin_group_guard_tests;
 #[cfg(test)]
 mod builtin_group_update_tests;
 #[cfg(test)]
