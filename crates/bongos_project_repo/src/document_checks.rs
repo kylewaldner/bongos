@@ -110,8 +110,10 @@ impl ProjectRepo {
             bail!("there is no change {change_id}");
         }
         let value = toml::Value::try_from(&write).context("serializing a document write")?;
-        self.writer_or_error()?
-            .transact(|tx| tx.engine_kv(DOCUMENT_WRITES_NAMESPACE).put(change_id, value))
+        self.writer_or_error()?.transact(|tx| {
+            tx.engine_kv(DOCUMENT_WRITES_NAMESPACE)
+                .put(change_id, value)
+        })
     }
 
     /// The document write recorded for `change_id`.
