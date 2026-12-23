@@ -56,6 +56,10 @@ const WORK_KEYS: &[(&str, &str)] = &[
     ("ctrl-c w g H", "project::HandOverAuthority"),
     ("ctrl-c w g f", "project::RefreshFromRemote"),
     ("ctrl-c w g u", "project::BreakLock"),
+    ("ctrl-c w g B o", "task::OwnBranch"),
+    ("ctrl-c w g B u", "task::UpdateGroupBranch"),
+    ("ctrl-c w g B s", "task::ShipGroup"),
+    ("ctrl-c w g B p", "task::OpenGroupPullRequest"),
     ("ctrl-c w h", "artifact::Hide"),
     ("ctrl-c w u", "artifact::Share"),
     ("ctrl-c w H", "artifact::HideAll"),
@@ -186,6 +190,7 @@ async fn emacs_binds_every_work_key(cx: &mut TestAppContext) {
             "ctrl-c w d",
             "ctrl-c w p",
             "ctrl-c w g",
+            "ctrl-c w g B",
             "ctrl-c w x",
         ] {
             assert!(

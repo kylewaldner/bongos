@@ -1,6 +1,6 @@
 //! The handlers of `task: own branch`, `task: update group branch`, `task: ship group` and
 //! `task: open group pull request`. The four actions are hidden from the command palette and
-//! refuse while `task_groups.branches` is off, and they have no key bindings.
+//! refuse while `task_groups.branches` is off, and they sit under `C-c w g B`.
 //!
 //! The run record of a group (its phases and requests) is read and written through
 //! [`GroupRecords`], the question whether the remote already has a branch name is asked through
@@ -71,7 +71,7 @@ pub trait GroupRecords: Send + Sync {
     ) -> BoxFuture<'static, Result<Transition>>;
 }
 
-struct StoreRecords(Arc<GroupStore>);
+pub(crate) struct StoreRecords(pub(crate) Arc<GroupStore>);
 
 impl GroupRecords for StoreRecords {
     fn read(&self, group: String) -> BoxFuture<'static, Result<GroupRecord>> {
@@ -96,7 +96,7 @@ pub trait RemoteBranches: Send + Sync {
 }
 
 /// `git ls-remote` of the `origin` of the checkout.
-struct GitRemote;
+pub(crate) struct GitRemote;
 
 impl RemoteBranches for GitRemote {
     fn exists(&self, checkout: Option<PathBuf>, name: String) -> BoxFuture<'static, Result<bool>> {
@@ -134,7 +134,21 @@ pub fn install_seams(seams: GroupBranchSeams, cx: &mut App) {
     cx.set_global(seams);
 }
 
-fn seams(cx: &App) -> GroupBranchSeams {
+/// Installs what production runs the commands on: the real `git ls-remote` of the group's code
+/// repository, `starter` where one can start a finish run, and the group store of the group's
+/// project (a record seam is per project, so none is installed and each command opens its own).
+pub fn install_production_seams(starter: Option<Arc<dyn FinishStarter>>, cx: &mut App) {
+    install_seams(
+        GroupBranchSeams {
+            records: None,
+            remote: Some(Arc::new(GitRemote)),
+            starter,
+        },
+        cx,
+    );
+}
+
+pub(crate) fn seams(cx: &App) -> GroupBranchSeams {
     cx.try_global::<GroupBranchSeams>()
         .cloned()
         .unwrap_or_default()
