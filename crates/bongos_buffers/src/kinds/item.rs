@@ -176,15 +176,9 @@ impl BufferKind for ItemBuffer {
         KillCheck::Clean
     }
 
-    fn kill(&self, _window: &mut Window, cx: &mut App) -> Task<Result<()>> {
-        // An editor of one buffer leaves the session, if one holds that buffer.
-        let buffer = self
-            .view(cx)
-            .and_then(|view| view.act_as::<Editor>(cx))
-            .and_then(|editor| editor.read(cx).buffer().read(cx).as_singleton());
-        if let Some(buffer) = buffer {
-            workspace::forget_killed_session_buffer(&buffer, cx);
-        }
+    fn kill(&self, _window: &mut Window, _cx: &mut App) -> Task<Result<()>> {
+        // An item owns no session buffer: an editor it acts as (a preview's source) belongs to
+        // its own file or scratch entry, which forgets it when that entry is killed.
         // The registry drops this model with the entry, and the held views with it.
         self.spare.borrow_mut().take();
         self.kept.borrow_mut().take();
