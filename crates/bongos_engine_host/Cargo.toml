@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_authority.workspace = true
 bongos_checks.workspace = true
 bongos_engine_cli.workspace = true
 bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine" }

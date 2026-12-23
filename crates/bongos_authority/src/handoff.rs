@@ -765,7 +765,7 @@ pub(crate) fn target_store(config: &HandoffConfig, target: u64) -> RemoteStore {
     )
 }
 
-fn writer(repo: &ProjectRepo) -> Result<Arc<StateWriter>> {
+pub(crate) fn writer(repo: &ProjectRepo) -> Result<Arc<StateWriter>> {
     repo.state()
         .and_then(|state| state.writer())
         .cloned()

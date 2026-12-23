@@ -2254,6 +2254,7 @@ dependencies = [
  "gpui",
  "log",
  "parking_lot",
+ "ring",
  "serde",
  "serde_json",
  "settings",
@@ -2670,6 +2671,7 @@ name = "bongos_engine_host"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_authority",
  "bongos_checks",
  "bongos_engine_cli",
  "bongos_project_profile_model",
