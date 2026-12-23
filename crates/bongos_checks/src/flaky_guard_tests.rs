@@ -688,3 +688,93 @@ fn the_folder_validator_parses_the_registry_with_its_lines_only_when_on() {
         1
     );
 }
+
+/// The registry writer's author, as `flaky_writer` makes it.
+fn writer_author() -> bongos_work_model::Author {
+    bongos_work_model::Author::workflow(crate::flaky_writer::WRITER)
+}
+
+// The writer's change of entries alone is approved; the proof is the landing check's to read.
+#[test]
+fn the_writer_scope_approves_the_writer_changing_only_entries_of_the_registry() {
+    use crate::flaky_guard::writer_opinion;
+    use bongos_project_repo::ApprovalOpinion;
+
+    let paths = [flaky::REGISTRY_PATH];
+    let added = with_new();
+    for (master, change) in [(MASTER, added.as_str()), (MASTER, EMPTY)] {
+        assert!(
+            matches!(
+                writer_opinion(&writer_author(), &paths, Some(master), Some(change)),
+                ApprovalOpinion::Approve(_)
+            ),
+            "{change}"
+        );
+    }
+}
+
+// Anything else by the writer waits for a person: another file, a change of `[registry]`, no
+// entry changed.
+#[test]
+fn the_writer_scope_holds_the_writer_changing_anything_else() {
+    use crate::flaky_guard::writer_opinion;
+    use bongos_project_repo::ApprovalOpinion;
+
+    let registry = [flaky::REGISTRY_PATH];
+    let added = with_new();
+    let needs = |opinion: ApprovalOpinion| matches!(opinion, ApprovalOpinion::NeedsPerson(_));
+    assert!(needs(writer_opinion(
+        &writer_author(),
+        &[flaky::REGISTRY_PATH, "project.toml"],
+        Some(MASTER),
+        Some(&added),
+    )));
+    assert!(needs(writer_opinion(
+        &writer_author(),
+        &[],
+        Some(MASTER),
+        Some(MASTER)
+    )));
+    let requeued = MASTER.replace("queue = \"fixes\"", "queue = \"other\"");
+    assert!(needs(writer_opinion(
+        &writer_author(),
+        &registry,
+        Some(MASTER),
+        Some(&requeued),
+    )));
+    assert!(needs(writer_opinion(
+        &writer_author(),
+        &registry,
+        Some(MASTER),
+        Some(MASTER),
+    )));
+}
+
+// Any other author gets no opinion: a run's change, another workflow, an agent, a person.
+#[test]
+fn the_writer_scope_has_no_opinion_of_other_authors() {
+    use crate::flaky_guard::writer_opinion;
+    use bongos_project_repo::ApprovalOpinion;
+    use bongos_work_model::Author;
+
+    let paths = [flaky::REGISTRY_PATH];
+    let added = with_new();
+    let mut by_run = writer_author();
+    by_run.run = Some("01900000-0000-7000-8000-000000000001".to_string());
+    let person = bongos_work_model::commands::Context::at_keyboard(
+        bongos_work_model::PersonAtKeyboard::for_test(),
+    )
+    .author;
+    for author in [
+        by_run,
+        Author::workflow("planner"),
+        Author::agent(crate::flaky_writer::WRITER),
+        person,
+    ] {
+        assert_eq!(
+            writer_opinion(&author, &paths, Some(MASTER), Some(&added)),
+            ApprovalOpinion::NoOpinion,
+            "{author:?}"
+        );
+    }
+}

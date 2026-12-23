@@ -613,10 +613,11 @@ fn a_submitted_row_approves_only_its_own_run_project_and_hash() {
         judged.opinion(agent, &inside, &[]),
         ApprovalOpinion::NoOpinion
     );
-    // A workflow change with no run named waits.
+    // A workflow change that names no run is no graph edit: the hook leaves it to another rule
+    // (with none approving it, the approval check still waits for a person).
     assert_eq!(
         judged.opinion(Author::workflow("planner"), &inside, &[]),
-        ApprovalOpinion::NeedsPerson(UNKNOWN_RUN.to_string())
+        ApprovalOpinion::NoOpinion
     );
 }
 
