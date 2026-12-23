@@ -955,6 +955,46 @@ async fn real_exporters_are_exported_ceded_or_kept_and_items_lose_their_claims(
     assert_eq!(local.authority().system, GITHUB);
 }
 
+// The group run records go to the remote as each group's own record, their bodies as they are,
+// so a design that ran here is not run again under github.
+#[gpui::test]
+async fn group_records_are_exported_as_group_records(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    seed_main(&remote).await;
+    let local = Local::open(&remote, "engine-a").await;
+    let mut exporters = real_exporters();
+    let design = "finish_requested = false\n\n[design]\nstate = \"done\"\ncreated = 3\n\n\
+                  [finish]\nstate = \"not-run\"\n";
+    exporters.push(exporter("groups", vec![("groups/strip.toml", design)]));
+    local.repo.use_exporters(exporters);
+    let mut config = local.config(&remote, cx);
+    config.source = Arc::new(ExporterState::new(local.repo.clone(), local.engine.clone()));
+
+    let outcome = local.hand_over(config).await.unwrap();
+    assert!(
+        matches!(outcome, HandoffOutcome::HandedOver { .. }),
+        "{outcome:?}"
+    );
+
+    let record = body(&remote, &RecordKey::Group("strip".to_string()), 1).unwrap();
+    assert_eq!(record, design);
+    assert_eq!(local.authority().system, GITHUB);
+}
+
+#[test]
+fn a_groups_file_outside_its_layout_is_refused() {
+    use crate::handoff::group_record;
+
+    assert!(group_record("groups/a/b.toml", "x = 1\n").is_err());
+    assert!(group_record("groups/.toml", "x = 1\n").is_err());
+    assert!(group_record("other/a.toml", "x = 1\n").is_err());
+    assert!(group_record("groups/a.toml", "not toml [").is_err());
+    let (key, body) = group_record("groups/a.toml", "x = 1\n").unwrap();
+    assert_eq!(key, RecordKey::Group("a".to_string()));
+    assert_eq!(body, "x = 1\n");
+}
+
 // The command's dry run leaves the person at the keyboard for the confirmed run after it.
 #[gpui::test]
 async fn the_commands_dry_run_keeps_the_person_for_the_real_run(cx: &mut TestAppContext) {

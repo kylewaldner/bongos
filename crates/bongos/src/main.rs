@@ -758,6 +758,7 @@ fn main() {
         bongos_graph_ui::init(cx);
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
+        bongos_lanes::group_jobs::init(cx);
         bongos_pools_ui::init(cx);
         bongos_project_profile::init(cx);
         bongos_project_profile_ui::init(cx);
