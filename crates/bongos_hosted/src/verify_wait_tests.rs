@@ -316,3 +316,105 @@ fn a_dispatch_that_keeps_failing_ends_pending() {
         "{text}"
     );
 }
+
+fn outcome(
+    forge: &FakeForge,
+    read: &mut dyn FnMut() -> Result<Option<String>, String>,
+    clock: &StepClock,
+    nonce: &str,
+) -> VerifyOutcome {
+    after_set_up_outcome(
+        forge,
+        &CallOptions::default(),
+        &host(),
+        &host_files(),
+        read,
+        clock,
+        &WaitOptions {
+            times: &VerifyTimes::default(),
+            nonce,
+            no_wait: false,
+        },
+    )
+}
+
+#[test]
+fn the_outcome_says_how_the_wait_ended() {
+    let mut never = || -> Result<Option<String>, String> { Ok(None) };
+
+    let landed = forge_with_files_landed();
+    let passed = outcome(
+        &landed,
+        &mut || Ok(Some(record_body("a", true))),
+        &clock(),
+        "a",
+    );
+    assert_eq!(passed.kind, VerifyKind::Verified { passed: true });
+    let failed = outcome(
+        &forge_with_files_landed(),
+        &mut || Ok(Some(record_body("b", false))),
+        &clock(),
+        "b",
+    );
+    assert_eq!(failed.kind, VerifyKind::Verified { passed: false });
+    let pending = outcome(&forge_with_files_landed(), &mut never, &clock(), "c");
+    assert_eq!(pending.kind, VerifyKind::Pending);
+
+    let missing = forge_on_main();
+    missing.default_file_view(Err(ForgeError::NotFound));
+    let not_started = outcome(&missing, &mut never, &clock(), "d");
+    assert_eq!(not_started.kind, VerifyKind::NotStarted);
+    assert_eq!(not_started.lines, [files_not_landed_line(&host())]);
+
+    let refused = forge_with_files_landed();
+    refused.default_workflow_dispatch(Err(ForgeError::Other("HTTP 422".into())));
+    let dispatch_failed = outcome(&refused, &mut never, &clock(), "e");
+    assert_eq!(dispatch_failed.kind, VerifyKind::DispatchFailed);
+    // Not transient: tried once.
+    assert_eq!(dispatches(&refused).len(), 1);
+}
+
+#[test]
+fn a_host_read_that_fails_transiently_is_retried_a_bounded_number_of_times() {
+    let forge = forge_on_main();
+    forge.push_repo_view(Err(ForgeError::Offline));
+    forge.push_repo_view(Err(ForgeError::Offline));
+    for file in host_files() {
+        forge.push_file_view(Ok(FileContent {
+            text: file.content,
+            sha: "s".into(),
+        }));
+    }
+    let clock = clock();
+    let mut read = || Ok(Some(record_body("n", true)));
+    let recovered = outcome(&forge, &mut read, &clock, "n");
+    assert_eq!(recovered.kind, VerifyKind::Verified { passed: true });
+    assert_eq!(clock.now(), BACKOFF * 3);
+
+    let down = forge_on_main();
+    down.default_repo_view(Err(ForgeError::Offline));
+    let clock = self::clock();
+    let failed = outcome(&down, &mut read, &clock, "n");
+    assert_eq!(failed.kind, VerifyKind::Failed);
+    assert!(failed.lines[0].starts_with("verify: FAILED, reading the default branch"));
+    assert_eq!(clock.sleeps.get(), READ_ATTEMPTS - 1);
+
+    // A read that fails for good is not retried.
+    let denied = forge_on_main();
+    denied.default_repo_view(Err(ForgeError::Forbidden));
+    let clock = self::clock();
+    assert_eq!(
+        outcome(&denied, &mut read, &clock, "n").kind,
+        VerifyKind::Failed
+    );
+    assert_eq!(clock.sleeps.get(), 0);
+
+    // The files' read is bounded the same way.
+    let files_down = forge_on_main();
+    files_down.default_file_view(Err(ForgeError::Offline));
+    let clock = self::clock();
+    let failed = outcome(&files_down, &mut read, &clock, "n");
+    assert_eq!(failed.kind, VerifyKind::Failed);
+    assert!(failed.lines[0].starts_with("verify: FAILED, reading the files on"));
+    assert_eq!(clock.sleeps.get(), READ_ATTEMPTS - 1);
+}

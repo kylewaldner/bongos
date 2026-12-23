@@ -6,6 +6,9 @@
 //! listing (the window's own, from `setup_listing`), the failing requirements, the steps still
 //! pending, and the statement a person signs for the protected change.
 //!
+//! The read mode adds one key to the document, outside the statement: `verify`, the last verify
+//! of the files the workflow host holds now, or `verify: none yet` ([`crate::verify`]).
+//!
 //! The headless regenerate asks no question: a file the generator no longer writes is kept (listed
 //! as kept), and a file edited by hand is kept (listed as edited by hand).
 //!
@@ -35,6 +38,7 @@ use bongos_approvals_model::{
 };
 use bongos_engine_host::{ReadExit, ReadModes};
 use bongos_forge::{CallOptions, Forge, ForgeError, GhForge, RepoRef};
+use bongos_hosted::dispatch::VERIFY_RECORD;
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted::requirements::PresenceOptions;
 use bongos_hosted::requirements_api::{ApiLimits, checked_list};
@@ -55,14 +59,18 @@ use bongos_hosted_model::setup::{FileChange as ListedChange, PlannedWrite, Setup
 use bongos_lanes::github_host::{PlanBuildError, actions_call, in_transaction, load};
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::ProjectRepo;
+use bongos_project_repo_model::authority::RecordKey;
 use gpui::{App, AppContext as _, Task};
 use serde_json::{Value, json};
+
+use crate::switch::read_verify_records;
+use crate::verify::{host_files_now, last_verify_line};
 
 /// The read mode's name.
 pub const MODE: &str = "hosted-setup";
 
 /// What the read mode says about its arguments.
-pub const USAGE: &str = "hosted-setup <set-up|regenerate> <plan|apply> | hosted-setup switch <plan|apply> <key> <on|off>";
+pub const USAGE: &str = "hosted-setup <set-up|regenerate> <plan|apply> | hosted-setup set-up apply --no-wait | hosted-setup switch <plan|apply> <key> <on|off>";
 
 /// Which change is planned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -633,9 +641,23 @@ pub enum Call {
     Apply,
 }
 
+/// The flag of `set-up apply`: dispatch the verify and return, without waiting for the files to
+/// land or for the record.
+pub const NO_WAIT: &str = "--no-wait";
+
 /// Parses `<set-up|regenerate> <plan|apply>`; `switch` is parsed by [`crate::switch_mode`].
 pub fn parse_args(args: &[String]) -> Result<(PlanVerb, Call), ReadExit> {
+    parse_call(args).map(|(verb, call, _)| (verb, call))
+}
+
+/// [`parse_args`] with whether `--no-wait` was given, which only `set-up apply` takes (a
+/// regeneration starts no verify, and a plan waits for nothing).
+pub fn parse_call(args: &[String]) -> Result<(PlanVerb, Call, bool), ReadExit> {
     let usage = || ReadExit::message(2, format!("usage: {USAGE}"));
+    let (no_wait, args) = match args {
+        [rest @ .., flag] if flag == NO_WAIT => (true, rest),
+        _ => (false, args),
+    };
     let [verb, call] = args else {
         return Err(usage());
     };
@@ -649,7 +671,10 @@ pub fn parse_args(args: &[String]) -> Result<(PlanVerb, Call), ReadExit> {
         "apply" => Call::Apply,
         _ => return Err(usage()),
     };
-    Ok((verb, call))
+    if no_wait && (verb != PlanVerb::SetUp || call != Call::Apply) {
+        return Err(usage());
+    }
+    Ok((verb, call, no_wait))
 }
 
 fn hosted_setup_mode(
@@ -660,12 +685,12 @@ fn hosted_setup_mode(
     if args.first().is_some_and(|word| word == "switch") {
         return crate::switch_mode::switch_mode(&args[1..], cx);
     }
-    let (verb, call) = match parse_args(args) {
+    let (verb, call, no_wait) = match parse_call(args) {
         Ok(parsed) => parsed,
         Err(exit) => return Task::ready(Err(anyhow::Error::new(exit))),
     };
     if call == Call::Apply {
-        return crate::apply::apply_mode(verb, cx);
+        return crate::apply::apply_mode(verb, no_wait, cx);
     }
     let started = (|| {
         let location = location(cx)?;
@@ -696,6 +721,23 @@ fn hosted_setup_mode(
             env: &env,
         })
         .map_err(|refusal| anyhow::Error::new(ReadExit::message(1, refusal.to_string())))?;
+        // The last verify of the host's current files; printed beside the statement, never in it.
+        let current = host_files_now(
+            &forge,
+            &input.call,
+            &output.proposal.host,
+            &output.proposal.files,
+        );
+        let record = smol::block_on(read_verify_records(&repo))
+            .ok()
+            .and_then(|records| {
+                records
+                    .get(&RecordKey::Hosted(VERIFY_RECORD.to_string()))
+                    .map(|stored| stored.body.clone())
+            });
+        let line = last_verify_line(record.as_deref(), &current);
+        let mut output = output;
+        output.document["verify"] = json!(output.scrub.text(&line));
         Ok(output.render())
     })
 }

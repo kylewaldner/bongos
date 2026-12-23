@@ -23,6 +23,9 @@
 //! found; 5 nothing failed but something waits: a pending step, the open pull request (and the
 //! workflow files it carries), or a requirement that cannot be told yet (the verify).
 //!
+//! `set-up apply` then runs the verify like the window does, unless `--no-wait` says to dispatch
+//! and return (see [`crate::set_up`]); a pending verify exits 5, a failed one 1.
+//!
 //! [`apply_plan`] is the whole computation, with no app in it and the line passed in; the read
 //! mode only gathers its inputs.
 
@@ -36,16 +39,19 @@ use bongos_approvals_model::{
 };
 use bongos_engine_host::ReadExit;
 use bongos_forge::{Forge, GhForge, PrState};
+use bongos_hosted::dispatch::VERIFY_RECORD;
 use bongos_hosted::requirements_api::ApiLimits;
 use bongos_hosted::retry::{Clock, SystemClock};
 use bongos_hosted::scrub::Scrub;
 use bongos_hosted::set_up::{
     Choices, Outcome, Proposal, Report, SetUpInput, Writes, apply, apply_regenerate,
 };
+use bongos_hosted::verify_wait::{RealClock, VerifyKind, new_nonce};
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement};
 use bongos_hosted_model::setup::ExitClass;
 use bongos_lanes::read_modes::{location, read_only_repo};
 use bongos_project_repo::{ApprovalPolicy, ProjectRepo};
+use bongos_project_repo_model::authority::RecordKey;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_model::ProjectFile;
 use chrono::{DateTime, Utc};
@@ -56,6 +62,9 @@ use crate::plan::{
     ListWorkflows, PlanRequest, PlanVerb, compute_plan, failing_requirements, fallback_scrub,
     gh_list_workflows, input_scrub, read_input,
 };
+use crate::set_up::{SetUpVerify, run_verify};
+use crate::switch::read_verify_records;
+use crate::verify::exit_class;
 
 /// What apply says when the statement it makes now is not the signed one.
 pub const STALE: &str = "the project or a repository changed since the plan; run the command again";
@@ -176,6 +185,16 @@ fn is_pending(report: &Report) -> bool {
 /// Applies the change the signed `request.line` approves, or refuses. Writes nothing before the
 /// line verified for the plan recomputed now.
 pub fn apply_plan(request: &ApplyRequest<'_>) -> ApplyOutput {
+    apply_plan_with(request, None)
+}
+
+/// [`apply_plan`], and for a set up given a `verify`, the verify after the writes (see
+/// [`crate::set_up`]). A step that failed or a requirement that is missing skips the verify and
+/// exits 1 after the whole report: failure wins over pending.
+pub fn apply_plan_with(
+    request: &ApplyRequest<'_>,
+    verify: Option<&mut SetUpVerify<'_>>,
+) -> ApplyOutput {
     let input = request.input;
     let early_scrub = input_scrub(input, request.env);
     let Some(line) = request.line.map(str::trim).filter(|line| !line.is_empty()) else {
@@ -262,21 +281,58 @@ pub fn apply_plan(request: &ApplyRequest<'_>) -> ApplyOutput {
         .pull_request
         .as_ref()
         .is_some_and(|pr| pr.state == PrState::Open);
-    let mut requirements_fail = false;
-    let mut requirements_wait = false;
-    for requirement in failing_requirements(
+    let failing = failing_requirements(
         &plan.proposal,
         input,
         request.forge,
         request.limits,
         request.clock,
-    ) {
-        match requirement.presence {
-            // A workflow file the open pull request carries is there once it merges.
-            Presence::Missing if open_pr && requirement.kind == Kind::WorkflowFile => {
-                requirements_wait = true;
+    );
+    // A workflow file the open pull request carries is there once it merges.
+    let waits_for_pr =
+        |requirement: &Requirement| open_pr && requirement.kind == Kind::WorkflowFile;
+    let mut requirements_fail = failing
+        .iter()
+        .any(|r| matches!(r.presence, Presence::Missing) && !waits_for_pr(r));
+    let mut requirements_wait = false;
+    let verified = match verify {
+        Some(verify)
+            if request.verb == PlanVerb::SetUp && !report.has_failures() && !requirements_fail =>
+        {
+            let outcome = run_verify(
+                request.forge,
+                &input.call,
+                &plan.proposal.host,
+                &plan.proposal.files,
+                open_pr,
+                verify,
+            );
+            lines.extend(outcome.lines);
+            Some(outcome.kind)
+        }
+        // A failure wins over pending: no time is spent waiting for a verify of a set up that
+        // did not finish.
+        Some(_) if request.verb == PlanVerb::SetUp => {
+            lines.push(crate::set_up::skipped_line());
+            None
+        }
+        _ => None,
+    };
+    for requirement in failing {
+        match (&requirement.presence, verified) {
+            // The verify of this very child (or a record of the files now) answered it.
+            (_, Some(VerifyKind::Verified { passed: true }))
+                if requirement.kind == Kind::Verify =>
+            {
+                continue;
             }
-            Presence::Missing => requirements_fail = true,
+            (_, Some(VerifyKind::Verified { passed: false }))
+                if requirement.kind == Kind::Verify =>
+            {
+                requirements_fail = true;
+            }
+            (Presence::Missing, _) if waits_for_pr(&requirement) => requirements_wait = true,
+            (Presence::Missing, _) => requirements_fail = true,
             // Not checkable now (the verify has not answered, or the forge cannot tell): it
             // waits, it does not fail.
             _ => requirements_wait = true,
@@ -286,10 +342,14 @@ pub fn apply_plan(request: &ApplyRequest<'_>) -> ApplyOutput {
             lines.push(line);
         }
     }
+    let verify_class = verified.map(exit_class);
 
-    let code = if report.has_failures() || requirements_fail {
+    let code = if report.has_failures()
+        || requirements_fail
+        || verify_class == Some(ExitClass::Refused)
+    {
         ExitClass::Refused
-    } else if requirements_wait || is_pending(&report) {
+    } else if requirements_wait || is_pending(&report) || verify_class == Some(ExitClass::Pending) {
         ExitClass::Pending
     } else {
         ExitClass::Done
@@ -334,7 +394,11 @@ pub(crate) fn read_proof_line() -> Option<String> {
 }
 
 /// The read mode's `apply` call.
-pub(crate) fn apply_mode(verb: PlanVerb, cx: &mut App) -> Task<anyhow::Result<String>> {
+pub(crate) fn apply_mode(
+    verb: PlanVerb,
+    no_wait: bool,
+    cx: &mut App,
+) -> Task<anyhow::Result<String>> {
     let started = (|| {
         let location = location(cx)?;
         let id = location.id.clone();
@@ -350,6 +414,7 @@ pub(crate) fn apply_mode(verb: PlanVerb, cx: &mut App) -> Task<anyhow::Result<St
         }
     };
     let approvals = approvals_dir(paths::data_dir());
+    let times = crate::set_up::verify_times(cx);
     cx.background_spawn(async move {
         let line = read_proof_line();
         let env = |name: &str| std::env::var(name).ok();
@@ -367,22 +432,41 @@ pub(crate) fn apply_mode(verb: PlanVerb, cx: &mut App) -> Task<anyhow::Result<St
         // An approvals directory that cannot be read trusts no one.
         let trusted = FileApprovers::load(&approvals).unwrap_or_default();
         let forge = GhForge::new();
-        apply_plan(&ApplyRequest {
-            verb,
-            project_id: &id,
-            line: line.as_deref(),
-            input: &input,
-            forge: &forge,
-            writes_for: &|proposal| Box::new(GitWrites::for_proposal(proposal)),
-            clock: &SystemClock::new(),
-            limits: ApiLimits::default(),
-            list_workflows: &|repo| gh_list_workflows(&input.call, &forge, repo),
-            env: &env,
-            trusted: &trusted,
-            pinned_root: pinned_root.as_deref(),
-            approval: &approval,
-            now: Utc::now(),
-        })
+        // The record is read through the project's authority, fresh, every time the wait asks.
+        let mut read_record = || {
+            smol::block_on(read_verify_records(&repo)).map(|records| {
+                records
+                    .get(&RecordKey::Hosted(VERIFY_RECORD.to_string()))
+                    .map(|stored| stored.body.clone())
+            })
+        };
+        let clock = RealClock::new();
+        let mut verify = SetUpVerify {
+            times,
+            nonce: new_nonce(),
+            no_wait,
+            clock: &clock,
+            read_record: &mut read_record,
+        };
+        apply_plan_with(
+            &ApplyRequest {
+                verb,
+                project_id: &id,
+                line: line.as_deref(),
+                input: &input,
+                forge: &forge,
+                writes_for: &|proposal| Box::new(GitWrites::for_proposal(proposal)),
+                clock: &SystemClock::new(),
+                limits: ApiLimits::default(),
+                list_workflows: &|repo| gh_list_workflows(&input.call, &forge, repo),
+                env: &env,
+                trusted: &trusted,
+                pinned_root: pinned_root.as_deref(),
+                approval: &approval,
+                now: Utc::now(),
+            },
+            Some(&mut verify),
+        )
         .into_result()
     })
 }
