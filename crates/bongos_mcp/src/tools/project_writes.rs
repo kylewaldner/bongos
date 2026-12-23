@@ -19,6 +19,7 @@ use bongos_workflow::WorkflowEngine;
 use bongos_workflow::builtin_document_write::read_from;
 use bongos_workflow::builtin_queue_push::PushOutcome;
 use bongos_workflow::project_writes::DocumentReceipt;
+use bongos_workflow::worktrees::branch_worktree_path;
 use bongos_workflow_model::{Failure, NodeKey};
 use gpui::{App, AppContext as _};
 use serde_json::{Value, json};
@@ -27,8 +28,9 @@ use super::{CallOutcome, ToolHost, WriteCall};
 
 /// Where a step's project writes go.
 pub trait ProjectWriter {
-    /// The worktree of `run`, where a `file` of `document_write` is read from.
-    fn worktree(&self, run: &str) -> Option<PathBuf>;
+    /// The worktree `node` of `run` runs in, where a `file` of `document_write` is read from: the
+    /// run's tree, or for a node inside a fan-out its branch worktree, which must exist.
+    fn worktree(&self, run: &str, node: &NodeKey) -> Result<PathBuf, String>;
 
     fn write_document(
         &self,
@@ -54,10 +56,23 @@ pub trait ProjectWriter {
 }
 
 impl ProjectWriter for WorkflowEngine {
-    fn worktree(&self, run: &str) -> Option<PathBuf> {
-        self.lifecycle()
+    fn worktree(&self, run: &str, node: &NodeKey) -> Result<PathBuf, String> {
+        let binding = self
+            .lifecycle()
             .binding(run)
-            .map(|binding| binding.worktree.path)
+            .ok_or_else(|| format!("{run} is not a loaded run"))?;
+        let Some((fan, index)) = node.branch.last().filter(|_| !binding.setup.branchless()) else {
+            return Ok(binding.worktree.path);
+        };
+        let path = branch_worktree_path(&binding.worktree.run_dir, fan, *index);
+        if path.is_dir() {
+            Ok(path)
+        } else {
+            Err(format!(
+                "{}: the branch worktree of {node} is missing",
+                path.display()
+            ))
+        }
     }
 
     fn write_document(
@@ -135,8 +150,8 @@ pub fn document_write(
             (Some(text), None) => text,
             (None, Some(file)) => {
                 let worktree = writer
-                    .worktree(&run)
-                    .ok_or_else(|| format!("{file}: {run} is not a loaded run"))?;
+                    .worktree(&run, &key)
+                    .map_err(|error| format!("{file}: {error}"))?;
                 read_from(&worktree, file.trim())?
             }
             _ => return Err("document_write takes exactly one of `text` and `file`".to_string()),
