@@ -146,10 +146,19 @@ pub enum FailureReason {
     /// updates, give-backs) than it tolerates; nothing was pushed by it. Retried like any task
     /// failure: the branch settles once the other writes are done.
     LandingContended,
+    /// A document write was refused (a bad path, too large, a symlink, or project writes are off).
+    /// The detail holds the path and the reason. Never retried automatically.
+    DocumentRefused,
+    /// A document write found the file changed since the run read it. The detail holds the path.
+    /// Never retried automatically.
+    DocumentConflict,
+    /// A queue push was refused. The detail holds the queue and the reason. Never retried
+    /// automatically.
+    QueuePushRefused,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 56] = [
+    pub const ALL: [FailureReason; 59] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -206,6 +215,9 @@ impl FailureReason {
         Self::ProtectedPath,
         Self::GroupBranchMissing,
         Self::LandingContended,
+        Self::DocumentRefused,
+        Self::DocumentConflict,
+        Self::QueuePushRefused,
     ];
 
     /// The text the run view and the run record show.
@@ -267,6 +279,9 @@ impl FailureReason {
             Self::ProtectedPath => "protected path touched",
             Self::GroupBranchMissing => "group branch missing",
             Self::LandingContended => "landing contended",
+            Self::DocumentRefused => "document refused",
+            Self::DocumentConflict => "document conflict",
+            Self::QueuePushRefused => "queue push refused",
         }
     }
 
@@ -320,7 +335,10 @@ impl FailureReason {
             | Self::PushRejected
             | Self::ProtectedPath
             | Self::GroupBranchMissing
-            | Self::LandingContended => FailureClass::Task,
+            | Self::LandingContended
+            | Self::DocumentRefused
+            | Self::DocumentConflict
+            | Self::QueuePushRefused => FailureClass::Task,
             Self::AgentNotInstalledOrLoggedOut
             | Self::ProgramInterpreterMissing
             | Self::McpServerUnavailable

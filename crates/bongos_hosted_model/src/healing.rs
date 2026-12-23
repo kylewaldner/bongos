@@ -55,6 +55,8 @@ pub enum StopSource {
     Watcher(String),
     /// The health check found the stop.
     Health(HealthStop),
+    /// A trigger fired the stop; the text names the trigger.
+    Trigger { trigger: String },
 }
 
 /// What the health check found.
