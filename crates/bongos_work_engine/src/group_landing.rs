@@ -24,14 +24,15 @@
 //! A run branch's landing writes no result.
 
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use bongos_project_repo::{
-    DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, PushFailure, is_valid_branch_name,
+    DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, PushFailure, is_valid_branch_name,
 };
 use bongos_work_model::commands::{Context, Outcome, set_result};
 use bongos_work_model::store::WorkTree;
 use bongos_work_model::{Extra, Landed, ResultKind, ResultState, TaskResult, Timestamp};
+use bongos_workflow_model::FailureReason;
 use futures::future::BoxFuture;
 
 use crate::group_branch::{GroupBranchError, GroupRepo};
@@ -135,6 +136,28 @@ impl fmt::Display for LandOutcome {
             Self::Halted(message) | Self::NothingToLand(message) | Self::Failed(message) => {
                 formatter.write_str(message)
             }
+        }
+    }
+}
+
+/// The failure reason of a group branch write that lost more races than it tolerates (a landing or
+/// an update [`LandOutcome::Halted`]): the remote kept moving the branch, as a push refused for a
+/// moved tip is.
+pub const CONTENTION_REASON: FailureReason = FailureReason::PushRejected;
+
+impl LandOutcome {
+    /// The failure reason of an outcome that is a failure; `None` for a landing, a recovered
+    /// landing and one with nothing to land.
+    pub fn failure_reason(&self) -> Option<FailureReason> {
+        match self {
+            Self::Landed { .. } | Self::NothingToLand(_) => None,
+            Self::Conflict { .. } => Some(FailureReason::MergeConflict),
+            Self::CheckFailed(_) => Some(FailureReason::ChecksNotSatisfied),
+            Self::Halted(_) => Some(CONTENTION_REASON),
+            Self::RemoteUnreachable(_) => Some(FailureReason::RemoteUnreachable),
+            Self::Denied(_) => Some(FailureReason::PermissionDenied),
+            Self::Unrecorded { .. } => Some(FailureReason::ServiceUnavailable),
+            Self::Failed(_) => Some(FailureReason::WorktreeUnavailable),
         }
     }
 }
@@ -306,73 +329,118 @@ async fn merge_and_check(
             request.group_branch
         ))
     };
-    std::fs::create_dir_all(request.run_directory)
-        .map_err(|error| failed("making the run directory", &error))?;
-    let scratch = tempfile::Builder::new()
-        .prefix("landing-")
-        .tempdir_in(request.run_directory)
-        .map_err(|error| failed("making a scratch directory", &error))?;
-    let path = scratch.path().to_path_buf();
-    let Some(shown) = path.to_str().map(str::to_string) else {
-        return Err(LandOutcome::Failed(format!(
-            "the scratch directory {} is not valid UTF-8",
-            path.display()
-        )));
-    };
-    // Best effort: a stale record of a removed scratch worktree must not block the add.
-    if let Err(error) = repo.git.run(&repo.directory, &["worktree", "prune"]).await {
-        log::warn!("group landing: pruning worktree records: {error}");
-    }
-    let merged = match repo
-        .git
-        .run(
-            &repo.directory,
-            &[
-                "-c",
-                "core.hooksPath=/dev/null",
-                "worktree",
-                "add",
-                "--quiet",
-                "--detach",
-                &shown,
-                head,
-            ],
-        )
+    let scratch = Scratch::add(repo, request.run_directory, "landing-", head)
         .await
-    {
-        Ok(_) => merge_in(request, &path, source).await,
-        Err(error) => Err(failed("making a scratch worktree", &error)),
-    };
-    remove_scratch(repo, scratch, &shown).await;
+        .map_err(|(doing, error)| failed(doing, &error))?;
+    let merged = merge_in(request, scratch.path(), source).await;
+    scratch.remove(repo).await;
     merged
 }
 
-/// Removes the scratch worktree at `shown`, its directory and git's record of it.
-async fn remove_scratch(repo: &GroupRepo, scratch: tempfile::TempDir, shown: &str) {
-    let removed = repo
-        .git
-        .run(&repo.directory, &["worktree", "remove", "--force", shown])
-        .await;
-    if let Err(error) = scratch.close() {
-        log::warn!("group landing: removing the scratch directory {shown}: {error}");
+/// A temporary worktree of a group repository, detached at a commit, in a new directory of its
+/// own. [`Scratch::remove`] removes it, its directory and git's record of it.
+pub(crate) struct Scratch {
+    directory: tempfile::TempDir,
+    path: PathBuf,
+    shown: String,
+}
+
+impl Scratch {
+    /// A new worktree of `repo` detached at `head`, in a new directory named from `prefix` in
+    /// `run_directory`. `Err` says what was being done and what failed.
+    pub(crate) async fn add(
+        repo: &GroupRepo,
+        run_directory: &Path,
+        prefix: &str,
+        head: &str,
+    ) -> Result<Self, (&'static str, String)> {
+        std::fs::create_dir_all(run_directory)
+            .map_err(|error| ("making the run directory", error.to_string()))?;
+        let directory = tempfile::Builder::new()
+            .prefix(prefix)
+            .tempdir_in(run_directory)
+            .map_err(|error| ("making a scratch directory", error.to_string()))?;
+        let path = directory.path().to_path_buf();
+        let Some(shown) = path.to_str().map(str::to_string) else {
+            return Err((
+                "making a scratch directory",
+                format!("{} is not valid UTF-8", path.display()),
+            ));
+        };
+        // Best effort: a stale record of a removed scratch worktree must not block the add.
+        if let Err(error) = repo.git.run(&repo.directory, &["worktree", "prune"]).await {
+            log::warn!("group branch: pruning worktree records: {error}");
+        }
+        let scratch = Self {
+            directory,
+            path,
+            shown,
+        };
+        let added = repo
+            .git
+            .run(
+                &repo.directory,
+                &[
+                    "-c",
+                    "core.hooksPath=/dev/null",
+                    "worktree",
+                    "add",
+                    "--quiet",
+                    "--detach",
+                    &scratch.shown,
+                    head,
+                ],
+            )
+            .await;
+        match added {
+            Ok(_) => Ok(scratch),
+            Err(error) => {
+                scratch.remove(repo).await;
+                Err(("making a scratch worktree", error.to_string()))
+            }
+        }
     }
-    if removed.is_err()
-        && let Err(error) = repo.git.run(&repo.directory, &["worktree", "prune"]).await
-    {
-        log::warn!("group landing: pruning the scratch worktree {shown}: {error}");
+
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Removes the worktree, its directory and git's record of it.
+    pub(crate) async fn remove(self, repo: &GroupRepo) {
+        let shown = self.shown;
+        let removed = repo
+            .git
+            .run(&repo.directory, &["worktree", "remove", "--force", &shown])
+            .await;
+        if let Err(error) = self.directory.close() {
+            log::warn!("group branch: removing the scratch directory {shown}: {error}");
+        }
+        if removed.is_err()
+            && let Err(error) = repo.git.run(&repo.directory, &["worktree", "prune"]).await
+        {
+            log::warn!("group branch: pruning the scratch worktree {shown}: {error}");
+        }
     }
 }
 
-/// The merge of `source` into the worktree `tree` (detached at the group head), then the checks.
-async fn merge_in(
-    request: &LandRequest<'_>,
+/// Why [`merge_no_ff`] made no merge commit.
+pub(crate) enum MergeFailure {
+    /// The merge conflicted in these files; it was aborted.
+    Conflict(Vec<String>),
+    /// The merge failed otherwise; it was aborted.
+    Merge(String),
+    /// The merge commit could not be read back.
+    Read(String),
+}
+
+/// Merges `source` into the worktree `tree` with a merge commit (`git merge --no-ff`) titled
+/// `message`; the merge commit. A failed merge is aborted, leaving `tree` at its head.
+pub(crate) async fn merge_no_ff(
+    git: &Git,
     tree: &Path,
     source: &str,
-) -> Result<String, LandOutcome> {
-    let git = &request.repo.git;
-    let group = request.group_branch;
-    let branch = request.source.branch();
-    let message = format!("Land {branch} into {group}");
+    message: &str,
+) -> Result<String, MergeFailure> {
     let name = format!("user.name={DEFAULT_IDENTITY_NAME}");
     let email = format!("user.email={DEFAULT_IDENTITY_EMAIL}");
     let merged = git
@@ -392,7 +460,7 @@ async fn merge_in(
                 "--no-edit",
                 "--quiet",
                 "-m",
-                &message,
+                message,
                 source,
             ],
         )
@@ -407,22 +475,37 @@ async fn merge_in(
             .filter(|file| !file.is_empty())
             .collect();
         if let Err(abort) = git.run(tree, &["merge", "--abort"]).await {
-            log::warn!("group landing: aborting the merge of {branch}: {abort}");
+            log::warn!("group branch: aborting the merge of {source}: {abort}");
         }
         if files.is_empty() {
-            return Err(LandOutcome::Failed(format!(
-                "merging {branch} into {group} failed: {error}"
-            )));
+            return Err(MergeFailure::Merge(error.to_string()));
         }
-        return Err(LandOutcome::Conflict { files });
+        return Err(MergeFailure::Conflict(files));
     }
-    let commit = git
-        .run(tree, &["rev-parse", "--verify", "HEAD^{commit}"])
+    git.run(tree, &["rev-parse", "--verify", "HEAD^{commit}"])
         .await
-        .map_err(|error| {
-            LandOutcome::Failed(format!(
+        .map_err(|error| MergeFailure::Read(error.to_string()))
+}
+
+/// The merge of `source` into the worktree `tree` (detached at the group head), then the checks.
+async fn merge_in(
+    request: &LandRequest<'_>,
+    tree: &Path,
+    source: &str,
+) -> Result<String, LandOutcome> {
+    let group = request.group_branch;
+    let branch = request.source.branch();
+    let message = format!("Land {branch} into {group}");
+    let commit = merge_no_ff(&request.repo.git, tree, source, &message)
+        .await
+        .map_err(|failure| match failure {
+            MergeFailure::Conflict(files) => LandOutcome::Conflict { files },
+            MergeFailure::Merge(error) => {
+                LandOutcome::Failed(format!("merging {branch} into {group} failed: {error}"))
+            }
+            MergeFailure::Read(error) => LandOutcome::Failed(format!(
                 "reading the merge of {branch} into {group}: {error}"
-            ))
+            )),
         })?;
     if let LandSource::Leaf { .. } = request.source {
         request

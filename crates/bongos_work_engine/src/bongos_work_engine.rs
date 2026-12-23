@@ -13,6 +13,7 @@ pub mod group_landing;
 pub mod group_live;
 pub mod group_settings;
 pub mod group_store;
+pub mod group_update;
 pub mod move_commands_engine;
 pub mod oneoffs_engine;
 pub mod opening;
