@@ -950,6 +950,23 @@ pub(crate) fn finish<T: 'static>(cx: &mut TestAppContext, task: Task<T>) -> T {
     }
 }
 
+/// Runs the scheduler until `done` holds, polling with a generous hang guard: for what real
+/// processes (git among them) must finish first, which one park may not outlast.
+pub(crate) fn settle_until(cx: &mut TestAppContext, what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        cx.run_until_parked();
+        if done() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never happened: {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 pub(crate) fn set_kill_grace(cx: &mut TestAppContext, seconds: u32) {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
@@ -1673,7 +1690,14 @@ async fn engine_flaky_filing_on_files_each_flake_and_retries_what_is_owed(cx: &m
     let queue = owed_world(cx, &world);
 
     world.run(cx, world.only(&["suite"])).await;
-    cx.run_until_parked();
+    settle_until(
+        cx,
+        "the run's flake and the earlier filing are filed",
+        || {
+            let filed = queue.filed();
+            filed.iter().any(|key| key == "billing::retry") && filed.iter().any(|key| key == OTHER)
+        },
+    );
 
     // The run's flake is filed, and the earlier filing is retried after the run.
     let filed = queue.filed();
@@ -1690,7 +1714,9 @@ async fn engine_flaky_filing_on_files_each_flake_and_retries_what_is_owed(cx: &m
     world
         .engine
         .update(cx, |engine, cx| engine.follow_project(&world.repo, cx));
-    cx.run_until_parked();
+    settle_until(cx, "both owed filings are retried", || {
+        queue.filed().len() >= before + 2
+    });
     assert_eq!(queue.watchers.get(), 1);
     assert_eq!(queue.filed().len(), before + 2, "{:?}", queue.filed());
     assert_reruns_left_nothing(&world, cx, &pool);

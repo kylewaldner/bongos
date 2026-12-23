@@ -30,7 +30,7 @@ use bongos_checks_model::decl::{CheckDecl, FlakyPolicy};
 use bongos_checks_model::evidence::{EvidenceRecord, Scope, TreeKind};
 use bongos_checks_model::flaky::{self, FlakeHistory, FlakyOutcome, Registry, TestVerdict};
 use bongos_checks_model::verdict::Verdict;
-use bongos_project_repo::{StateTx, StateWriter};
+use bongos_project_repo::{StateHandle, StateRead, StateTx, StateWriter};
 
 use crate::flaky_run::registry_at;
 use crate::flaky_state::{HistoryRow, get_history_in, put_history};
@@ -80,26 +80,39 @@ pub(crate) fn history_for<'a>(
     writer: &StateWriter,
     signatures: impl IntoIterator<Item = &'a str>,
 ) -> FlakeHistory {
-    let signatures: Vec<&str> = signatures.into_iter().collect();
-    let read = writer.read(|read| {
-        let mut history = FlakeHistory::new();
-        for signature in &signatures {
-            match crate::flaky_state::get_history(read, signature) {
-                Ok(Some(row)) => {
-                    history.insert((*signature).to_string(), row.outcomes);
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    log::warn!("checks: reading the flake history of {signature}: {error:#}");
-                }
-            }
-        }
-        Ok(history)
-    });
+    unreadable_as_empty(writer.read(|read| Ok(history_in(read, signatures))))
+}
+
+/// [`history_for`] over a project's state handle, a writer or a reader, so a window that only
+/// reads the state sees the rows the writer's window does.
+pub(crate) fn history_of<'a>(
+    state: &StateHandle,
+    signatures: impl IntoIterator<Item = &'a str>,
+) -> FlakeHistory {
+    unreadable_as_empty(state.read(|read| Ok(history_in(read, signatures))))
+}
+
+fn unreadable_as_empty(read: anyhow::Result<FlakeHistory>) -> FlakeHistory {
     read.unwrap_or_else(|error| {
         log::warn!("checks: reading the flake history: {error:#}");
         FlakeHistory::new()
     })
+}
+
+fn history_in<'a>(read: &StateRead, signatures: impl IntoIterator<Item = &'a str>) -> FlakeHistory {
+    let mut history = FlakeHistory::new();
+    for signature in signatures {
+        match crate::flaky_state::get_history(read, signature) {
+            Ok(Some(row)) => {
+                history.insert(signature.to_string(), row.outcomes);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                log::warn!("checks: reading the flake history of {signature}: {error:#}");
+            }
+        }
+    }
+    history
 }
 
 /// The signature and outcome to append for each registered test of `check` that `included` holds:

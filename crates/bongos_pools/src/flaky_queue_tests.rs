@@ -454,6 +454,61 @@ async fn a_remote_sighting_of_a_done_item_reopens_it_and_folds(cx: &mut TestAppC
     assert!(items(&bench.writer).is_empty(), "nothing went local");
 }
 
+// `close` and `note` on a remote authority write the one remote item, and a missing item is
+// refused with nothing written.
+#[gpui::test]
+async fn a_remote_close_and_note_write_the_remote_item(cx: &mut TestAppContext) {
+    let bench = bench();
+    let remote = Arc::new(FakeRemote::default());
+    let queue = remote_queue(&bench.writer, &remote, "desk", &Clock::new(), cx);
+    queue
+        .file("fixes", &sighting("sig-a", "run-1"))
+        .await
+        .unwrap();
+
+    let noted = queue
+        .note("fixes", "fixes#1", "waiting on the repeat runs")
+        .await
+        .unwrap();
+    assert_eq!(noted.state, FlakyItemState::Open);
+    assert_eq!(
+        record(&remote).items[0]
+            .item
+            .fields
+            .get("note")
+            .map(String::as_str),
+        Some("waiting on the repeat runs")
+    );
+
+    // Not done yet: refused, nothing written.
+    let before = record(&remote);
+    queue
+        .close("fixes", "fixes#1", "every repeat passed")
+        .await
+        .unwrap_err();
+    assert_eq!(
+        record(&remote).items[0].item.state,
+        before.items[0].item.state
+    );
+
+    let mut done = record(&remote);
+    done.items[0].item.state = ItemState::Done;
+    remote.put(
+        queue_key("fixes").unwrap(),
+        &toml::to_string(&done).unwrap(),
+    );
+    let closed = queue
+        .close("fixes", "fixes#1", "every repeat passed")
+        .await
+        .unwrap();
+    assert_eq!(closed.state, FlakyItemState::Closed);
+    assert_eq!(record(&remote).items[0].item.state, ItemState::Closed);
+    assert!(items(&bench.writer).is_empty(), "nothing went local");
+
+    queue.note("fixes", "fixes#9", "x").await.unwrap_err();
+    assert_eq!(record(&remote).items.len(), 1);
+}
+
 // The reopen and the fold are two writes. After a crash between them (the reopen landed, the fold
 // did not) the item is open, so the next filing only folds: no second reopen, no second attempt.
 #[gpui::test]

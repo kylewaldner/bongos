@@ -3003,8 +3003,8 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: true
     pub flaky_registry: Option<bool>,
-    /// How many times a landing check that failed on a registered flaky test is run again
-    /// before the landing fails.
+    /// How many times the registry file's landing is tried again after master moved under it,
+    /// before the registry writer gives up.
     ///
     /// Default: 3
     pub flaky_land_retries: Option<u32>,

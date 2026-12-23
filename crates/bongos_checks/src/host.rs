@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use crate::engine::{ChecksEngine, RunChecksRequest};
-use crate::flaky_history::history_for;
+use crate::flaky_history::history_of;
 use crate::flaky_run::registry_at;
 use crate::flaky_seams::{FlakyItemState, FlakyQueueRegistry};
 use crate::settings::TaskChecksSettings;
@@ -214,8 +214,10 @@ pub fn flaky_listing(project: Option<&str>, cx: &mut App) -> Task<Result<FlakyLi
             .iter()
             .map(|entry| flaky::signature(&entry.check, &entry.key))
             .collect();
-        let histories = match repo.state().and_then(|state| state.writer().cloned()) {
-            Some(writer) => history_for(&writer, signatures.iter().map(String::as_str)),
+        // Through the handle's read, so a window that only reads the state (the writer held by
+        // another process, or released) shows what the command line shows.
+        let histories = match repo.state() {
+            Some(state) => history_of(state, signatures.iter().map(String::as_str)),
             None => Default::default(),
         };
         let evidence = registry

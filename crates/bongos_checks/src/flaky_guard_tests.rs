@@ -11,6 +11,7 @@ use futures::future::BoxFuture;
 use tempfile::TempDir;
 
 use crate::definitions::{validate_folder, validate_folder_with_registry};
+use crate::engine_tests::World;
 use crate::evidence_store::store_record;
 use crate::flaky_guard::{
     FlakyRegistryGuard, GuardInput, ProofFacts, ProofSource, guard, judged_kind, proof_row,
@@ -18,7 +19,9 @@ use crate::flaky_guard::{
 };
 use crate::flaky_state::{ClosingRow, put_closing, put_proof, scan_proof};
 use crate::flaky_writer::RegistryChange;
-use crate::test_support::{record, writer};
+use crate::test_support::{
+    fixture_project, land, new_copy, person, record, write_definition, writer,
+};
 
 /// Master's registry: one entry, `suite::old`, whose `[[test]]` table is on line 6.
 const MASTER: &str = "version = 1\n\n[registry]\nqueue = \"fixes\"\n\n\
@@ -777,4 +780,64 @@ fn the_writer_scope_has_no_opinion_of_other_authors() {
             "{author:?}"
         );
     }
+}
+
+/// The guard is registered whatever the setting says at startup: with it off at registration and
+/// on at run time, a job's landed edit of the registry is refused.
+#[gpui::test]
+fn the_guard_is_registered_with_the_setting_off_and_refuses_a_forged_edit_once_on(
+    cx: &mut gpui::TestAppContext,
+) {
+    use ::settings::{Settings as _, SettingsStore};
+    use gpui::BorrowAppContext as _;
+
+    // The world only supplies an engine; the project the changes land in is a fresh one, whose
+    // master holds nothing an outside change put there.
+    let world = World::new(cx, false);
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let person = person();
+    let copy = new_copy(&repo, "amber-otter-0001", &person);
+    write_definition(&copy, flaky::REGISTRY_PATH, MASTER);
+    let set = |cx: &mut gpui::App, on: bool| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.task_checks.get_or_insert_default().flaky_registry = Some(on);
+            });
+        });
+    };
+    cx.update(|cx| {
+        set(cx, false);
+        assert!(!crate::settings::TaskChecksSettings::get_global(cx).flaky_registry);
+        crate::definitions::register(cx);
+        crate::flaky_guard::register(&world.engine, cx);
+        repo.use_registered_checks(cx);
+        set(cx, true);
+    });
+    // A person may put the registry on master.
+    let landed = land(&repo, &copy, &person);
+    assert!(
+        matches!(landed, bongos_project_repo::LandingResult::Landed { .. }),
+        "{landed:?}"
+    );
+    let author = bongos_work_model::Author::workflow("sneaky");
+    let copy = new_copy(&repo, "amber-otter-0002", &author);
+    write_definition(
+        &copy,
+        flaky::REGISTRY_PATH,
+        &MASTER.replace("queue = \"fixes\"", "queue = \"elsewhere\""),
+    );
+    // The checks only: a job's change would otherwise wait for an approval.
+    let checked = block_on(repo.land_as_person(
+        &copy.change_id,
+        bongos_project_repo::LandRequest {
+            meta: bongos_project_repo_model::ChangeMeta::new("check it", author),
+            mode: bongos_project_repo::LandMode::CheckOnly,
+        },
+        crate::test_support::keyboard(),
+        crate::test_support::start(),
+    ))
+    .unwrap();
+    let shown = format!("{checked:?}");
+    assert!(shown.contains("a job may not change [registry]"), "{shown}");
 }
