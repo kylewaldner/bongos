@@ -935,6 +935,65 @@ scope = "all"
   `task: complete` still refuses a tree edited after its pass. The `task_checks.tree_key_debounce_ms`
   setting is not used yet.
 
+### Flaky test registry
+
+A test that fails a check run but passes when run again alone is a flake. The registry lists the
+known ones in `definitions/checks/flaky.toml`; bongos reruns each failing test itself and never
+takes a script's word for it. A project without the file behaves as if the feature were off.
+
+```toml
+# definitions/checks/flaky.toml
+version = 1
+
+[registry]
+queue = "fixes"            # the fix queue; it must declare dedupe = "signature"
+
+[[test]]
+check = "tests"            # the check whose result file names the test
+key = "billing::retry"     # exactly as in the result file's `failing` list
+group = "billing"          # optional, shown only
+first_seen = "2026-12-20T10:31:00Z"
+evidence = ["0193f0c1-..."]   # the engine's records that added it
+item = "fixes#12"          # the fix-queue item that tracks it
+```
+
+- **The items-list rule.** Only a check with `result_file = true` is classified, and it must honor
+  `BONGOS_CHECK_ITEMS`: a rerun "alone" runs the check with `BONGOS_CHECK_SCOPE=items` and the one
+  key in that file. A check that ignores it runs every test, another test's failure makes the rerun
+  inconclusive, and the check fails.
+- **Policy.** On the check, in a `flaky` table (`flaky = { tip_reruns = 5 }`): `enabled` (true),
+  `tip_reruns` (3, reruns alone on the task's tree), `base_reruns` (3, reruns alone at the base
+  commit for a test not in the registry), `rerun_registered` (true; false counts a registered test
+  flaky without a rerun), `first_time_cap` (2, first-time flakes one run may accept),
+  `rate_percent` (50) and `rate_window` (20) (a registered test flaking in more than that share of
+  its last runs stops counting), `close_repeats` (10) and `hosted_base_budget_minutes` (10, the
+  bound on base reruns on a hosted runner). Lowering a rerun count or raising a cap is a loosening
+  and needs a person's approval.
+- **Outcomes.** Each failing test is rerun alone, and the row reads by the worst one. A registered
+  test whose tip reruns all pass is a known flake: the row passes as "pass, 1 flaky (rerun and
+  passed)". A test not in the registry that passes alone at the tip and at the base commit is a
+  first-time flake: "pass, 1 flaky (first time)". A tip rerun that fails is a regression, registered
+  or not; anything mixed or inconclusive is unclassified; a first-time flake past the cap or a
+  registered test over the rate is not accepted. Any of those three fails the row, whatever an
+  `or_accepted` check says, and the detail view names each test with its reason and rerun records.
+  The registry is read from the pin, so an edit of `flaky.toml` in a working copy changes nothing.
+- **Filing.** Every flake files a sighting on the registry's queue, folded into the one item of its
+  signature. A first-time flake files its item first, then lands its entry naming that item; two
+  lanes that see the same flake end with one item and one entry. Only the engine writes the file
+  for a job, and the `flaky-registry` landing check refuses a job's edit of it without the engine's
+  rerun evidence; a person may edit it freely. Regressions file nothing.
+- **Closing.** When a test's item is `Done` (its fix job succeeded), bongos runs the test alone
+  `close_repeats` times at the head of the task's base branch, in a temporary tree. All pass: the
+  entry is removed and the item closed ("flaky test passed 10 repeat runs"). A repeat that fails
+  reopens the item with an attempt counted and keeps the entry; a sighting meanwhile keeps it open.
+- **Commands.** `checks: flaky tests` (`C-c w x f`; `space w x f` under vim, `ctrl-k b w x f` under
+  VS Code) lists every entry: key, check, first seen, recent flakes ("1 of 20"), item and state;
+  `RET` opens the item in its queue, `e` the latest evidence, `g` refreshes, `n`/`p` move.
+  `bongos checks flaky [--json]` prints the same rows from a shell.
+- **Settings.** `task_checks.flaky_registry` (true) turns it all off: no rerun, filing, landing or
+  closing, and the commands are hidden. `task_checks.flaky_land_retries` (3) is how often a landing
+  of the file is retried after master moved.
+
 ## Lanes
 
 A lane is a worker that takes one job at a time from a project's tasks and runs a workflow on it, so
