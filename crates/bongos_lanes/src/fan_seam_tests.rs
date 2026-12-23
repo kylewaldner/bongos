@@ -809,6 +809,35 @@ fn a_project_run_whose_record_names_no_definition_commit_keeps_its_fan() {
 }
 
 #[test]
+fn a_mixed_list_fan_is_kept_until_the_request_carries_its_nodes() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, slot, _id) = placed(&root, &world);
+    let mut seam = slot.seam().unwrap().clone();
+    let mixed = seam.place(FanSpec {
+        run: RUN.to_string(),
+        attempt: 1,
+        workflow: "spread".to_string(),
+        layer: "shipped".to_string(),
+        definition_commit: None,
+        fan: NodeKey::new("split", 2),
+        node: "lint".to_string(),
+        nodes: vec!["lint".to_string(), "review".to_string()],
+        items: vec![json!("lint"), json!("review")],
+        keys: vec![NodeKey::new("lint", 0), NodeKey::new("review", 1)],
+        inputs: BTreeMap::new(),
+        upstream: BTreeMap::new(),
+        branch: "run-branch".to_string(),
+        repository: "acme/app".to_string(),
+        started_by: None,
+    });
+    match mixed {
+        Placed::Kept(reason) => assert!(reason.contains("mixed list fan"), "{reason}"),
+        other => panic!("placed: {other:?}"),
+    }
+}
+
+#[test]
 fn a_request_still_being_ended_is_not_placed_again() {
     let root = TempDir::new().unwrap();
     let world = World::new();
@@ -829,6 +858,7 @@ fn a_request_still_being_ended_is_not_placed_again() {
         definition_commit: None,
         fan: NodeKey::new("split", 1),
         node: "each".to_string(),
+        nodes: vec!["each".to_string(); 3],
         items: vec![json!("a"), json!("b"), json!("c")],
         keys: (0..3).map(each).collect(),
         inputs: BTreeMap::new(),
