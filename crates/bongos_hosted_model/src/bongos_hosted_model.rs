@@ -66,8 +66,12 @@ const FAN_KEYS: &[&str] = &[
     "retries",
     "job_minutes",
     "poll_seconds",
+    "evidence_bytes",
     "cache",
 ];
+
+/// The upper bound, in bytes, of the fan evidence record; `fan.evidence_bytes` above it is refused.
+pub const FAN_EVIDENCE_BYTES_MAX: u32 = 1_048_576;
 const SELF_HEALING_KEYS: &[&str] = &[
     "enabled",
     "queue",
@@ -244,6 +248,9 @@ pub struct FanSettings {
     pub job_minutes: u32,
     /// How often the parent looks at its branches.
     pub poll_seconds: u32,
+    /// The most evidence bytes kept for one fan-out, at least 1 and at most
+    /// `FAN_EVIDENCE_BYTES_MAX`.
+    pub evidence_bytes: u32,
     pub cache: FanCache,
 }
 
@@ -255,6 +262,7 @@ impl Default for FanSettings {
             retries: 1,
             job_minutes: 60,
             poll_seconds: 60,
+            evidence_bytes: 262_144,
             cache: FanCache::Restore,
         }
     }
@@ -615,6 +623,7 @@ impl HostedSettings {
                 ("retries", &mut fan.retries),
                 ("job_minutes", &mut fan.job_minutes),
                 ("poll_seconds", &mut fan.poll_seconds),
+                ("evidence_bytes", &mut fan.evidence_bytes),
             ] {
                 if let Some(item) = table.get(key) {
                     let path = format!("fan.{key}");
@@ -796,6 +805,21 @@ impl HostedSettings {
             problem(
                 &["fan.max_branches"],
                 "max_branches is out of range: it must be at least 1".to_string(),
+            );
+        }
+        if fan.evidence_bytes == 0 {
+            problem(
+                &["fan.evidence_bytes"],
+                "evidence_bytes is out of range: it must be at least 1".to_string(),
+            );
+        }
+        if fan.evidence_bytes > FAN_EVIDENCE_BYTES_MAX {
+            problem(
+                &["fan.evidence_bytes"],
+                format!(
+                    "evidence_bytes ({}) is above the fan evidence record budget ({FAN_EVIDENCE_BYTES_MAX})",
+                    fan.evidence_bytes
+                ),
             );
         }
         if fan.job_minutes > timing.provider_job_limit_minutes {
@@ -1101,7 +1125,7 @@ max_attempts = 3
     #[test]
     fn hosted_fan_settings_parse_to_their_values() {
         let text = EXAMPLE.replace("total = 16\n", "total = 16\nfan_out = 6\n")
-            + "\n[fan]\nmax_branches = 12\nwait_minutes = 20\nretries = 2\njob_minutes = 45\npoll_seconds = 30\ncache = \"none\"\n";
+            + "\n[fan]\nmax_branches = 12\nwait_minutes = 20\nretries = 2\njob_minutes = 45\npoll_seconds = 30\nevidence_bytes = 1000\ncache = \"none\"\n";
         let parsed = HostedSettings::parse(&text).unwrap();
         assert_eq!(parsed.caps.fan_out, 6);
         assert_eq!(
@@ -1112,6 +1136,7 @@ max_attempts = 3
                 retries: 2,
                 job_minutes: 45,
                 poll_seconds: 30,
+                evidence_bytes: 1000,
                 cache: FanCache::None,
             }
         );
@@ -1134,8 +1159,29 @@ max_attempts = 3
                 retries: 1,
                 job_minutes: 60,
                 poll_seconds: 60,
+                evidence_bytes: 262_144,
                 cache: FanCache::Restore,
             }
+        );
+    }
+
+    #[test]
+    fn hosted_fan_evidence_bytes_bounds() {
+        let base = "schema = 1\n[fan]\n";
+        assert_error_at(
+            &format!("{base}evidence_bytes = 0\n"),
+            3,
+            "evidence_bytes is out of range",
+        );
+        assert_error_at(
+            &format!("{base}evidence_bytes = {}\n", FAN_EVIDENCE_BYTES_MAX + 1),
+            3,
+            "above the fan evidence record budget",
+        );
+        let at_max = format!("{base}evidence_bytes = {FAN_EVIDENCE_BYTES_MAX}\n");
+        assert_eq!(
+            HostedSettings::parse(&at_max).unwrap().fan.evidence_bytes,
+            FAN_EVIDENCE_BYTES_MAX
         );
     }
 
@@ -1154,6 +1200,7 @@ max_attempts = 3
             "retries",
             "job_minutes",
             "poll_seconds",
+            "evidence_bytes",
         ] {
             assert_error_at(&format!("{base}{key} = \"x\"\n"), 3, "wrong type");
             assert_error_at(&format!("{base}{key} = -1\n"), 3, "out of range");
