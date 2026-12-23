@@ -1979,6 +1979,7 @@ impl RunningState {
         Member::Axis(group_root)
     }
 
+    #[cfg(test)]
     pub(crate) fn invert_axies(&mut self, cx: &mut App) {
         self.dock_axis = self.dock_axis.invert();
         self.panes.invert_axies(cx);

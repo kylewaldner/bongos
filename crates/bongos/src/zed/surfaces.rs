@@ -19,8 +19,7 @@ use dap::debugger_settings::DebuggerSettings;
 use debugger_ui::debugger_panel::DebugPanel;
 use git_ui::{git_panel::GitPanel, git_panel_settings::GitPanelSettings};
 use gpui::{
-    Action, App, AppContext as _, Context, Entity, EntityId, Global, Pixels, WeakEntity, Window,
-    actions,
+    App, AppContext as _, Context, Entity, EntityId, Global, Pixels, WeakEntity, Window, actions,
 };
 use outline_panel::{OutlinePanel, outline_panel_settings::OutlinePanelSettings};
 use project::{Fs, Project, ProjectEntryId, WorktreeId};
@@ -143,12 +142,7 @@ pub fn init(cx: &mut App) {
                 workspace::buffers::show_surface::<OutlinePanel>(workspace, true, window, cx);
             });
             workspace.register_action(|workspace, _: &ShowDebugger, window, cx| {
-                show::<DebugPanel>(
-                    workspace,
-                    &zed_actions::debug_panel::ToggleFocus,
-                    window,
-                    cx,
-                )
+                workspace::buffers::show_surface::<DebugPanel>(workspace, true, window, cx);
             });
             workspace.register_action(|workspace, _: &ShowPanel, window, cx| {
                 workspace::buffers::show_surface::<GitPanel>(workspace, true, window, cx);
@@ -195,21 +189,6 @@ fn register_settings(cx: &mut App) {
         },
         cx,
     );
-}
-
-/// While buffers are enabled, shows the surface of type `V` and focuses it; while they are off,
-/// dispatches the panel's `toggle`, as before.
-fn show<V: 'static>(
-    workspace: &mut Workspace,
-    toggle: &dyn Action,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    if live::enabled(cx) {
-        workspace::buffers::show_surface::<V>(workspace, true, window, cx);
-    } else {
-        window.dispatch_action(toggle.boxed_clone(), cx);
-    }
 }
 
 /// The side the project tree, outline and git surfaces open on.
@@ -437,8 +416,8 @@ fn make_debugger(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Entity<DebugPanel>> {
-    let (project, fs) = parts(&workspace, cx)?;
-    Some(DebugPanel::new_detached(workspace, project, fs, window, cx))
+    let (project, _) = parts(&workspace, cx)?;
+    Some(DebugPanel::new_detached(workspace, project, window, cx))
 }
 
 /// A panel asks its dock to show it (revealing an entry, say) with `PanelEvent::Activate` and to

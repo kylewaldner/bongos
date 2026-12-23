@@ -483,7 +483,7 @@
       "ctrl-shift-e": "project_tree::Show",
       "ctrl-shift-b": "outline::ShowOutline",
       "ctrl-shift-g": "git::ShowPanel",
-      "ctrl-shift-d": "debug_panel::ToggleFocus",
+      "ctrl-shift-d": "debugger::Show",
       "alt-save": "workspace::SaveAll",
       "ctrl-alt-s": "workspace::SaveAll",
       "ctrl-k n": "encoding_selector::Toggle",

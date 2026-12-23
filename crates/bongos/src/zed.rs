@@ -151,8 +151,8 @@ use gpui::{
     Action, App, AppContext as _, AsyncApp, ClipboardItem, Context, DismissEvent, Element, Entity,
     FocusHandle, Focusable, Image, ImageFormat, KeyBinding, ParentElement, PathPromptOptions,
     PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt, TitlebarOptions, UpdateGlobal,
-    WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions,
-    image_cache, img, point, px, retain_all,
+    Window, WindowBounds, WindowHandle, WindowKind, WindowOptions, actions, image_cache, img,
+    point, px, retain_all,
 };
 use image_viewer::ImageInfo;
 use language::Capability;
@@ -999,22 +999,6 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         }
         let git_panel =
             buffers_enabled.then(|| GitPanel::load(workspace_handle.clone(), cx.clone()));
-        let debug_panel = (!buffers_enabled).then(|| DebugPanel::load(workspace_handle.clone(), cx));
-
-        async fn add_panel_when_ready(
-            panel_task: impl Future<Output = anyhow::Result<Entity<impl workspace::Panel>>> + 'static,
-            workspace_handle: WeakEntity<Workspace>,
-            mut cx: gpui::AsyncWindowContext,
-        ) {
-            if let Some(panel) = panel_task.await.context("failed to load panel").log_err()
-            {
-                workspace_handle
-                    .update_in(&mut cx, |workspace, window, cx| {
-                        workspace.add_panel(panel, window, cx);
-                    })
-                    .log_err();
-            }
-        }
 
         let git = {
             let workspace_handle = workspace_handle.clone();
@@ -1033,14 +1017,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
             }
         };
 
-        futures::join!(
-            git,
-            async {
-                if let Some(debug_panel) = debug_panel {
-                    add_panel_when_ready(debug_panel, workspace_handle.clone(), cx.clone()).await;
-                }
-            },
-        );
+        git.await;
 
         // The Work view follows `work.enabled`: it is made (hidden) while on.
         workspace_handle
@@ -5847,7 +5824,6 @@ mod tests {
                 "copilot",
                 "csv",
                 "cursor",
-                "debug_panel",
                 "debugger",
                 "decision",
                 "dev",

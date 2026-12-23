@@ -1779,7 +1779,7 @@ fn generate_commands(_: &App) -> Vec<VimCommand> {
         VimCommand::str(("te", "rm"), "workspace::NewTerminal"),
         VimCommand::str(("T", "erm"), "workspace::NewTerminal"),
         VimCommand::str(("G", "it"), "git::ShowPanel"),
-        VimCommand::str(("D", "ebug"), "debug_panel::ToggleFocus"),
+        VimCommand::str(("D", "ebug"), "debugger::Show"),
         VimCommand::new(("noh", "lsearch"), search::buffer_search::Dismiss),
         VimCommand::new(("$", ""), EndOfDocument),
         VimCommand::new(("%", ""), EndOfDocument),
