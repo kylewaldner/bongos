@@ -356,6 +356,13 @@ pub fn group_branch_todos(group: &str) -> Refusal {
     format!("{group} owns a branch and has no todos")
 }
 
+/// The refusal for a branch declared on a task that still has todos.
+pub fn group_branch_started_todos(group: &str) -> Refusal {
+    format!(
+        "{group} has todos; remove them first, a task that owns a branch holds steps, not todos"
+    )
+}
+
 /// The refusal for `stacked on` under a branch-owning group.
 pub const GROUP_BRANCH_STACKED_ON: &str =
     "stacked on is not used under a branch-owning group; an after edge does the same job there";
@@ -422,7 +429,7 @@ fn check_group_branch_below(
         return Err(group_branch_nested(&inner.slug, slug));
     }
     if !file.todos.is_empty() {
-        return Err(group_branch_todos(slug));
+        return Err(group_branch_started_todos(slug));
     }
     Ok(())
 }

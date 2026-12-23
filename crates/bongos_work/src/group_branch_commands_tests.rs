@@ -375,18 +375,15 @@ async fn own_branch_writes_the_table(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn own_branch_refuses_a_leaf_that_still_has_todos(cx: &mut TestAppContext) {
+async fn own_branch_on_a_childless_task_drops_its_unstarted_todos(cx: &mut TestAppContext) {
     let (harness, cx) = harness(cx, true, true).await;
-    let fakes = install(cx, &[]);
+    install(cx, &[]);
     set_branches(cx, true);
-    let before = harness.writes(cx);
     harness
         .run(cx, "task::OwnBranch", &[Input::Pick("backfill")])
         .await;
-    assert!(last_toast(cx).contains("no todos"), "{}", last_toast(cx));
-    assert!(harness.prompt(cx).is_none(), "no question was asked");
-    assert!(fakes.remote.asked.lock().is_empty());
-    assert_eq!(harness.writes(cx), before);
+    assert!(!harness.has_toast(cx), "no refusal");
+    assert!(harness.prompt(cx).is_some(), "the branch name was asked");
 }
 
 #[gpui::test]

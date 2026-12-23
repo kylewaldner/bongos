@@ -835,6 +835,43 @@ fn own_branch_is_accepted_on_a_task_with_no_children() {
 }
 
 #[test]
+fn own_branch_drops_the_unstarted_todos_of_a_task_with_no_children() {
+    let mut task = leaf("g", Status::Open);
+    task.file.as_mut().unwrap().todos = default_todos(Kind::PrShip);
+    let t = tree(vec![task]);
+    let change = set_group_branch(&t, &ctx(), &id_of(&t, "g"), group_branch("topic/g")).unwrap();
+    let file = change
+        .task_file(Path::new("/w/projects/p/tasks/g"))
+        .unwrap();
+    assert!(file.todos.is_empty());
+    assert_eq!(file.group_branch.as_ref().unwrap().name, "topic/g");
+    let detail = file.history.last().unwrap().detail.clone().unwrap();
+    assert!(
+        detail.contains("todos removed: implement, review, ship"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn own_branch_is_refused_when_a_todo_has_started() {
+    let mut task = leaf("g", Status::Open);
+    let file = task.file.as_mut().unwrap();
+    file.todos = default_todos(Kind::PrShip);
+    file.todos[0].started = Some(now());
+    let t = tree(vec![task]);
+    let said = refusal(set_group_branch(
+        &t,
+        &ctx(),
+        &id_of(&t, "g"),
+        group_branch("topic/g"),
+    ));
+    assert_eq!(
+        said,
+        "g has todos; remove them first, a task that owns a branch holds steps, not todos"
+    );
+}
+
+#[test]
 fn own_branch_is_refused_when_a_child_has_started() {
     let mut started = leaf("c", Status::Open);
     started.file.as_mut().unwrap().branch = Some("topic/c".to_string());
