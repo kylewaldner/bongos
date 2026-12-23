@@ -620,4 +620,13 @@ mod ops {
             .unwrap();
         assert_eq!(asked.update.unwrap().at.to_string(), "2026-11-08T12:00:00Z");
     }
+
+    #[test]
+    fn an_update_op_with_an_unparsable_time_is_refused() {
+        let at = "not a time".to_string();
+        let refused = GroupOp::UpdateRequested { at: at.clone() }
+            .decide(&GroupRecord::default())
+            .unwrap_err();
+        assert_eq!(refused, GroupRefusal::BadTimestamp { at });
+    }
 }

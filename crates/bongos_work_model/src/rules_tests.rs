@@ -599,7 +599,7 @@ fn a_branch_group_has_no_todos() {
     let t = tree(vec![pr_ship("s")]);
     assert_eq!(
         declaration(&t, "s").unwrap_err(),
-        "s owns a branch and has no todos"
+        "s has todos; remove them first, a task that owns a branch holds steps, not todos"
     );
 }
 

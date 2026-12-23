@@ -189,6 +189,8 @@ pub enum GroupRefusal {
     HeldByOther { job: GroupJob, held: String },
     #[error("the group's {} is not a failure held by fix {item}", .job.word())]
     NotHeldBy { job: GroupJob, item: String },
+    #[error("the update request time {at:?} is not a timestamp")]
+    BadTimestamp { at: String },
 }
 
 /// The result of a transition: the new record, or why it was refused.
@@ -385,7 +387,9 @@ impl GroupOp {
     pub fn decide(&self, record: &GroupRecord) -> Transition {
         match self {
             GroupOp::UpdateRequested { at } => {
-                let at = at.parse().unwrap_or_else(|_| crate::types::now());
+                let Ok(at) = at.parse() else {
+                    return Err(GroupRefusal::BadTimestamp { at: at.clone() });
+                };
                 update_requested(record, UpdateRequest { at })
             }
             GroupOp::Retake { job } => retake(record, *job),

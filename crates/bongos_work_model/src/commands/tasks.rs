@@ -523,6 +523,21 @@ pub fn set_group_branch(
             return Err(format!("{slug} already owns a branch"));
         }
         let name = branch.name.clone();
+        // Declaring the branch makes the task a group, and a group holds steps, not todos: a
+        // childless task gives up the todos it has not started (the defaults of a new task).
+        let mut dropped = None;
+        if place.task.children.is_empty() && !file.todos.is_empty() {
+            if file
+                .todos
+                .iter()
+                .any(|todo| todo.state != TodoState::Open || todo.started.is_some())
+            {
+                return Err(rules::group_branch_started_todos(slug));
+            }
+            let names: Vec<&str> = file.todos.iter().map(|todo| todo.name.as_str()).collect();
+            dropped = Some(format!("todos removed: {}", names.join(", ")));
+            file.todos.clear();
+        }
         file.group_branch = Some(Box::new(branch));
         rules::check_group_branch(place, file, false)?;
         let started = place
@@ -537,7 +552,11 @@ pub fn set_group_branch(
                 child.slug
             ));
         }
-        Ok(("group branch set", Some(name)))
+        let detail = match dropped {
+            Some(dropped) => format!("{name}; {dropped}"),
+            None => name,
+        };
+        Ok(("group branch set", Some(detail)))
     })
 }
 
