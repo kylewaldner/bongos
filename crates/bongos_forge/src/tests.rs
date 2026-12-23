@@ -24,6 +24,7 @@ fn pr(number: u64) -> PrInfo {
         url: format!("https://github.com/acme/widgets/pull/{number}"),
         state: PrState::Open,
         head_branch: "topic".into(),
+        merge_commit: None,
     }
 }
 
@@ -80,7 +81,7 @@ fn pr_find_args_exact() {
             "--limit",
             "1",
             "--json",
-            "number,url,state,headRefName"
+            "number,url,state,headRefName,mergeCommit"
         ])
     );
 }
@@ -96,7 +97,7 @@ fn pr_view_args_exact() {
             "--repo",
             "acme/widgets",
             "--json",
-            "number,url,state,headRefName"
+            "number,url,state,headRefName,mergeCommit"
         ])
     );
 }
@@ -390,6 +391,27 @@ fn gh_forge_parses_json_answers() {
         .unwrap();
     assert_eq!(found.state, PrState::Merged);
     assert_eq!(found.number, 3);
+    assert_eq!(found.merge_commit, None);
+}
+
+#[test]
+fn gh_forge_reads_the_merge_commit() {
+    let dir = tempfile::tempdir().unwrap();
+    for (merge, expected) in [
+        ("\"mergeCommit\":{\"oid\":\"abc123\"},", Some("abc123")),
+        ("\"mergeCommit\":null,", None),
+        ("", None),
+    ] {
+        let forge = script_forge(
+            &dir,
+            &format!(
+                "echo '{{\"number\":3,\"url\":\"u\",\"state\":\"MERGED\",{merge}\"headRefName\":\"topic\"}}'\n"
+            ),
+            Duration::from_secs(20),
+        );
+        let info = forge.pr_view(&CallOptions::default(), &repo(), 3).unwrap();
+        assert_eq!(info.merge_commit.as_deref(), expected, "{merge}");
+    }
 }
 
 #[test]

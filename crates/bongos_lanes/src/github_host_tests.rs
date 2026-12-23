@@ -386,6 +386,7 @@ fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
         task: a.clone(),
         url: PR_A.to_string(),
         state: ResultState::Closed,
+        merge_commit: None,
     }];
     assert!(
         explain(&records)["build"].is_empty(),
@@ -396,6 +397,7 @@ fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
         task: a.clone(),
         url: PR_A.to_string(),
         state: ResultState::Merged,
+        merge_commit: None,
     }];
     assert_eq!(explain(&records)["build"].len(), 1, "b is started");
     let graph = graph_with_verdicts(&tree, &merged.lock().unwrap()).unwrap();
@@ -406,6 +408,7 @@ fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
         task: a,
         url: "https://github.com/acme/widgets/pull/9".to_string(),
         state: ResultState::Merged,
+        merge_commit: None,
     };
     assert!(graph_with_verdicts(&tree, &[other]).is_none());
 }
@@ -487,6 +490,7 @@ fn a_result_on_the_remote_record_is_watched_and_its_merge_unblocks_the_waiting_t
         task: a,
         url: PR_A.to_string(),
         state: ResultState::Merged,
+        merge_commit: None,
     }];
     assert_eq!(explain(&records)["build"].len(), 1, "b is started");
     let graph = graph_with_verdicts(&tree, &merged.lock().unwrap()).unwrap();

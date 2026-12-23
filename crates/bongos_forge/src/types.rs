@@ -87,6 +87,9 @@ pub struct PrInfo {
     pub url: String,
     pub state: PrState,
     pub head_branch: String,
+    /// The commit a merged pull request made on its base branch; `None` until it is merged.
+    #[serde(default)]
+    pub merge_commit: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

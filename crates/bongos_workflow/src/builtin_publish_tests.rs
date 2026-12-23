@@ -159,6 +159,7 @@ fn info(number: u64, state: PrState) -> PrInfo {
         url: format!("https://github.com/{REPO}/pull/{number}"),
         state,
         head_branch: "task".to_string(),
+        merge_commit: None,
     }
 }
 

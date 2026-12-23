@@ -150,6 +150,7 @@ impl World {
                 url: format!("https://example.com/{repo}/pull/{number}"),
                 state: PrState::Open,
                 head_branch: BRANCH.into(),
+                merge_commit: None,
             },
         ));
     }
@@ -181,6 +182,7 @@ impl Forge for World {
             url: format!("https://example.com/{repo}/pull/{}", state.next_pr),
             state: PrState::Open,
             head_branch: request.head.clone(),
+            merge_commit: None,
         };
         state.prs.push((repo.to_string(), pr.clone()));
         Ok(pr)
