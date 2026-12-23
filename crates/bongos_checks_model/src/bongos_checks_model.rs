@@ -2,6 +2,7 @@
 //! ([`decl`]), and the effective set of checks of a task, with where each row comes from
 //! ([`effective`]). Pure data and functions; no UI and no file access.
 
+pub mod bundle;
 pub mod decl;
 pub mod effective;
 pub mod evidence;
@@ -9,6 +10,7 @@ pub mod flaky;
 pub mod section;
 pub mod verdict;
 
+pub use bundle::{BUNDLE_SCHEMA, BundleOutput, EvidenceBundle, Fit, HistoryEntry};
 pub use decl::{
     CheckDecl, ChecksTable, Digest, DigestError, Finding, FlakyDecl, FlakyPolicy, Inherit,
     NeedEntry, Parts, Scope, Severity, digest, parse, parse_file, validate,
@@ -18,7 +20,8 @@ pub use effective::{
     Row, Source, effective_set, loosening,
 };
 pub use evidence::{
-    Accepted, CheckState, Current, EvidenceRecord, Freshness, RowStatus, Satisfaction, Stale,
+    Accepted, CheckState, Current, EvidenceRecord, Freshness, Origin, RowStatus, Satisfaction,
+    Stale,
     freshness, or_accepted, row_status, satisfied,
 };
 pub use section::{SectionRow, TaskSection, Tone, section, source_rows};
@@ -27,6 +30,8 @@ pub use verdict::{
     parse_result_file, parse_scope_answer,
 };
 
+#[cfg(test)]
+mod bundle_tests;
 #[cfg(test)]
 mod decl_tests;
 #[cfg(test)]

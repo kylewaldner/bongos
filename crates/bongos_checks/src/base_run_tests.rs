@@ -148,6 +148,7 @@ fn params(tree: TreeKind, repeat: Option<u32>, items: &[&str]) -> Params {
         repeat_index: repeat,
         tree: Some(tree),
         at: None,
+        flaky_rerun: false,
     }
 }
 
