@@ -8,6 +8,8 @@ use toml::value::{Datetime, Time};
 use crate::graph::{EdgeKind, PickEdge};
 use crate::group_jobs::*;
 use crate::picker::{AssignedWork, ExtensionTree, PickOptions};
+use crate::rank::RankKey;
+use crate::rank::RankLevel;
 use crate::state::*;
 use crate::table::{LaneTable, parse};
 
@@ -66,7 +68,38 @@ fn group(name: &str) -> PickGroup {
             update: Some("update-group".to_string()),
             finish: Some("finish-group".to_string()),
         },
+        rank: RankKey { levels: vec![] },
     }
+}
+
+/// A rank key of one level: a lower `order` is better.
+fn ranked(order: u32) -> RankKey {
+    RankKey {
+        levels: vec![RankLevel {
+            task: id("top"),
+            started: false,
+            chain: 0,
+            order,
+        }],
+    }
+}
+
+fn before(pick: &GroupPick) -> Vec<(String, GroupJob)> {
+    pick.before_pick()
+        .iter()
+        .map(|candidate| (candidate.group.0.clone(), candidate.job))
+        .collect()
+}
+
+fn after(pick: &GroupPick) -> Vec<(String, GroupJob)> {
+    pick.after_pick()
+        .iter()
+        .map(|candidate| (candidate.group.0.clone(), candidate.job))
+        .collect()
+}
+
+fn pair(name: &str, job: GroupJob) -> (String, GroupJob) {
+    (name.to_string(), job)
 }
 
 fn child(name: &str, finished: bool, landed: Option<u32>) -> GroupChild {
@@ -418,5 +451,117 @@ fn group_jobs_lane_kind_rules_and_missing_workflow() {
     assert_eq!(
         wait_of(&pick, "g", GroupJob::Finish),
         Some(GroupWaitReason::Group(GroupWait::NoWorkflow))
+    );
+}
+
+#[test]
+fn group_jobs_threshold_update_is_after_pick_only() {
+    let mut g = group("g");
+    g.children = vec![child("g-a", false, None)];
+    g.behind = Some(BehindFact {
+        count: 10,
+        at: at(5),
+    });
+    let pick = plain(std::slice::from_ref(&g));
+    assert_eq!(after(&pick), vec![pair("g", GroupJob::Update)]);
+    assert!(before(&pick).is_empty());
+    assert!(!pick.after_pick()[0].requested);
+
+    g.landing_live = true;
+    let pick = plain(&[g]);
+    assert!(before(&pick).is_empty());
+    assert!(after(&pick).is_empty());
+    assert_eq!(
+        wait_of(&pick, "g", GroupJob::Update),
+        Some(GroupWaitReason::Group(GroupWait::Landing))
+    );
+}
+
+#[test]
+fn group_jobs_requested_update_and_due_finish_are_before_pick() {
+    let mut requested = group("r");
+    requested.children = vec![child("r-a", false, None)];
+    requested.record.update = Some(UpdateRequest { at: at(5) });
+    let mut due = landed_group("d");
+    due.record.last_update_at = Some(at(80));
+    let pick = plain(&[requested, due]);
+    assert!(after(&pick).is_empty());
+    assert_eq!(
+        before(&pick),
+        vec![pair("r", GroupJob::Update), pair("d", GroupJob::Update)]
+    );
+    assert!(pick.before_pick()[0].requested);
+    assert!(!pick.before_pick()[1].requested);
+
+    let mut finishing = landed_group("f");
+    finishing.record.last_update_at = Some(at(120));
+    let pick = plain(&[finishing]);
+    assert_eq!(before(&pick), vec![pair("f", GroupJob::Finish)]);
+}
+
+#[test]
+fn group_jobs_finish_requested_ranks_first_in_before_pick() {
+    let mut asked = landed_group("asked");
+    asked.record.last_update_at = Some(at(120));
+    asked.record.finish_requested = true;
+    asked.rank = ranked(9);
+    let mut design = group("design");
+    design.rank = ranked(1);
+    let mut other = landed_group("other");
+    other.record.last_update_at = Some(at(120));
+    other.rank = ranked(2);
+    let pick = plain(&[design, other, asked]);
+    assert_eq!(
+        before(&pick),
+        vec![
+            pair("asked", GroupJob::Finish),
+            pair("design", GroupJob::Design),
+            pair("other", GroupJob::Finish),
+        ]
+    );
+}
+
+#[test]
+fn group_jobs_better_rank_wins_then_job_then_group_id() {
+    let mut worse = group("a-worse");
+    worse.rank = ranked(5);
+    let mut better = group("z-better");
+    better.rank = ranked(1);
+    // Same rank: the design goes before the finish, then the group id breaks the tie.
+    let mut tie_finish = landed_group("m");
+    tie_finish.record.last_update_at = Some(at(120));
+    tie_finish.rank = ranked(3);
+    let mut tie_design_b = group("tb");
+    tie_design_b.rank = ranked(3);
+    let mut tie_design_a = group("ta");
+    tie_design_a.rank = ranked(3);
+    let pick = plain(&[worse, tie_finish, tie_design_b, better, tie_design_a]);
+    assert_eq!(
+        before(&pick),
+        vec![
+            pair("z-better", GroupJob::Design),
+            pair("ta", GroupJob::Design),
+            pair("tb", GroupJob::Design),
+            pair("m", GroupJob::Finish),
+            pair("a-worse", GroupJob::Design),
+        ]
+    );
+}
+
+#[test]
+fn group_jobs_requested_update_ranks_before_better_ranked_design() {
+    let mut design = group("design");
+    design.rank = ranked(1);
+    let mut requested = group("r");
+    requested.children = vec![child("r-a", false, None)];
+    requested.record.update = Some(UpdateRequest { at: at(5) });
+    requested.rank = ranked(8);
+    let pick = plain(&[design, requested]);
+    assert_eq!(
+        before(&pick),
+        vec![
+            pair("r", GroupJob::Update),
+            pair("design", GroupJob::Design)
+        ]
     );
 }
