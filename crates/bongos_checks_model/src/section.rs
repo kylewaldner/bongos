@@ -8,6 +8,7 @@ use crate::evidence::{
     Current, EvidenceRecord, RowStatus, Satisfaction, Scope, freshness, records_of_task,
     row_status, satisfied,
 };
+use crate::flaky::TestVerdict;
 use crate::verdict::Verdict;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -170,6 +171,38 @@ fn record_result(record: &EvidenceRecord) -> String {
     }
 }
 
+/// The detail line of a test the reruns cleared: its key, what cleared it and the rerun
+/// record ids. `None` for a test that was not cleared.
+fn flaky_line(key: &str, verdict: &TestVerdict) -> Option<String> {
+    let text = match verdict {
+        TestVerdict::Known { reruns } => {
+            format!("flaky: {key}, rerun and passed: {}", reruns.join(", "))
+        }
+        TestVerdict::KnownNotRerun => format!("flaky: {key}, known, not rerun"),
+        TestVerdict::FirstTime { tip, base } => format!(
+            "flaky: {key}, first time: tip {}, base {}",
+            tip.join(", "),
+            base.join(", ")
+        ),
+        _ => return None,
+    };
+    Some(text)
+}
+
+/// The detail line of a test whose reruns block accepting: its key and why. `None` for a
+/// cleared test.
+fn blocking_line(key: &str, verdict: &TestVerdict) -> Option<String> {
+    let text = match verdict {
+        TestVerdict::Regression { rerun } => {
+            format!("regression: {key}, rerun {rerun} failed")
+        }
+        TestVerdict::Unclassified { why } => format!("unclassified: {key}, {why}"),
+        TestVerdict::NotAccepted { why } => format!("not accepted: {key}, {why}"),
+        _ => return None,
+    };
+    Some(text)
+}
+
 fn row_line(
     row: &Row,
     set: &[Row],
@@ -191,18 +224,32 @@ fn row_line(
         RowStatus::Satisfied {
             accepted_by: None,
             record_id,
+            ..
         } => records.iter().find(|r| &r.id == record_id),
         _ => latest,
     };
+    let cleared = matches!(
+        status,
+        RowStatus::Satisfied {
+            accepted_by: None,
+            ..
+        }
+    ) && shown.is_some_and(|record| record.verdict == Verdict::Fail);
 
     let (result, tone) = match (&status, live) {
         (_, Some(live @ Live::Waiting { .. })) => (live.text(), Tone::Muted),
         (_, Some(live @ Live::Running { .. })) => (live.text(), Tone::Normal),
-        (RowStatus::Satisfied { accepted_by, .. }, None) => (
-            match (accepted_by, shown) {
-                (Some(by), _) => format!("accepted by {by}"),
-                (None, Some(record)) => record_result(record),
-                (None, None) => "pass".to_string(),
+        (
+            RowStatus::Satisfied {
+                accepted_by, flaky, ..
+            },
+            None,
+        ) => (
+            match (accepted_by, flaky, shown) {
+                (Some(by), _, _) => format!("accepted by {by}"),
+                (None, Some(note), _) => note.clone(),
+                (None, None, Some(record)) => record_result(record),
+                (None, None, None) => "pass".to_string(),
             },
             Tone::Success,
         ),
@@ -270,7 +317,25 @@ fn row_line(
         if let Some(summary) = &record.summary {
             detail.push(summary.clone());
         }
-        detail.extend(record.failing.iter().map(|item| format!("failing: {item}")));
+        match (&record.flaky, cleared) {
+            // A cleared fail names each flaky test in place of its failing items.
+            (Some(outcome), true) => detail.extend(
+                outcome
+                    .tests
+                    .iter()
+                    .filter_map(|test| flaky_line(&test.key, &test.verdict)),
+            ),
+            (Some(outcome), false) if status == RowStatus::Failing => {
+                detail.extend(record.failing.iter().map(|item| format!("failing: {item}")));
+                detail.extend(
+                    outcome
+                        .tests
+                        .iter()
+                        .filter_map(|test| blocking_line(&test.key, &test.verdict)),
+                );
+            }
+            _ => detail.extend(record.failing.iter().map(|item| format!("failing: {item}"))),
+        }
         match &record.output {
             crate::evidence::Output::Path(path) => detail.push(format!("output: {path}")),
             crate::evidence::Output::Deleted => {

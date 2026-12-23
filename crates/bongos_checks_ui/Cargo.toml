@@ -16,16 +16,21 @@ doctest = false
 anyhow.workspace = true
 bongos_checks.workspace = true
 bongos_checks_model.workspace = true
+bongos_pools_ui.workspace = true
 bongos_project_repo.workspace = true
 bongos_work.workspace = true
 command_palette_hooks.workspace = true
 gpui.workspace = true
+menu.workspace = true
 paths.workspace = true
 settings.workspace = true
 ui.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_pools_model.workspace = true
+chrono.workspace = true
+futures.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }

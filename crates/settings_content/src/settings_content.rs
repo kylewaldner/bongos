@@ -2998,6 +2998,16 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: 1000
     pub live_write_ms: Option<u32>,
+    /// The flaky test registry (`definitions/checks/flaky.toml`). A project without the file
+    /// behaves as if this were off.
+    ///
+    /// Default: true
+    pub flaky_registry: Option<bool>,
+    /// How many times the registry file's landing is tried again after master moved under it,
+    /// before the registry writer gives up.
+    ///
+    /// Default: 3
+    pub flaky_land_retries: Option<u32>,
 }
 
 /// Where the review panes sit.

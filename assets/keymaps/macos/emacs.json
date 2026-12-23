@@ -408,6 +408,7 @@
       "ctrl-c w x x": "task::RunChecks",
       "ctrl-c w x r": "task::RunCheck",
       "ctrl-c w x k": "task::CancelChecks",
+      "ctrl-c w x f": "checks::FlakyTests",
       "ctrl-c w g h": "project::ShowHistory",
       "ctrl-c w g r": "project::Revert",
       "ctrl-c w g v": "project::ShowChanges",

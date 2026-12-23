@@ -4,6 +4,13 @@ use crate::decl::{
     CheckDecl, Digest, DigestError, Inherit, NeedEntry, Parts, Scope, Severity, digest, parse,
     parse_file, validate,
 };
+use crate::decl::{FlakyDecl, FlakyPolicy};
+
+const PORTABLE: FlakyPolicy = FlakyPolicy::PORTABLE;
+
+fn resolve(decl: Option<&FlakyDecl>) -> FlakyPolicy {
+    FlakyPolicy::resolve(decl)
+}
 
 const ALL_KEYS: &str = include_str!("../test-fixtures/all_keys.toml");
 const INVALID: &str = include_str!("../test-fixtures/invalid.toml");
@@ -344,6 +351,111 @@ fn the_digest_ignores_key_order_and_written_defaults_but_not_line() {
     // Where the declaration sits in its file is not part of it.
     let moved = format!("\n\n{SCRIPTED}");
     assert_eq!(before, digest_of(&decl(&moved), &scripted_files()));
+}
+
+#[test]
+fn the_digest_of_a_check_without_a_flaky_table_is_fixed() {
+    assert_eq!(
+        digest_of(&decl(SCRIPTED), &scripted_files()).as_str(),
+        "5581f8d0778fd23c681216a678c4fce227b6ce3583476d4af8372919485157b9"
+    );
+}
+
+const FLAKY_BASE: &str = "[[check]]\nname = \"t\"\ncommand = [\"x\"]\n";
+
+fn flaky_policy(extra: &str) -> FlakyPolicy {
+    let parsed = decl(&format!("{FLAKY_BASE}{extra}"));
+    resolve(parsed.flaky.as_ref())
+}
+
+#[test]
+fn no_flaky_table_or_an_empty_one_gives_every_default() {
+    assert_eq!(resolve(None), PORTABLE);
+    assert_eq!(flaky_policy(""), PORTABLE);
+    assert_eq!(flaky_policy("[check.flaky]\n"), PORTABLE);
+    assert_eq!(resolve(Some(&FlakyDecl::default())), PORTABLE);
+}
+
+#[test]
+fn each_flaky_key_overrides_its_default() {
+    let one = |key: &str, value: &str| flaky_policy(&format!("[check.flaky]\n{key} = {value}\n"));
+    assert!(!one("enabled", "false").enabled);
+    assert_eq!(one("tip_reruns", "7").tip_reruns, 7);
+    assert_eq!(one("base_reruns", "5").base_reruns, 5);
+    assert!(!one("rerun_registered", "false").rerun_registered);
+    assert_eq!(one("first_time_cap", "0").first_time_cap, 0);
+    assert_eq!(one("rate_percent", "80").rate_percent, 80);
+    assert_eq!(one("rate_window", "40").rate_window, 40);
+    assert_eq!(one("close_repeats", "12").close_repeats, 12);
+    assert_eq!(
+        one("hosted_base_budget_minutes", "30").hosted_base_budget_minutes,
+        30
+    );
+    // The other keys keep their defaults.
+    let only_tip = one("tip_reruns", "7");
+    assert_eq!(
+        only_tip,
+        FlakyPolicy {
+            tip_reruns: 7,
+            ..PORTABLE
+        }
+    );
+}
+
+#[test]
+fn a_bad_flaky_value_is_a_finding_with_its_line() {
+    let text = "[[check]]\nname = \"a\"\ncommand = [\"x\"]\n[check.flaky]\ntip_reruns = 0\nbase_reruns = 0\nclose_repeats = -1\nrate_percent = 101\nrate_window = 0\nfirst_time_cap = -1\nhosted_base_budget_minutes = 0\n";
+    let table = parse_file("s.toml", text).unwrap();
+    assert!(table.findings.is_empty(), "{:?}", table.findings);
+    let findings = validate("s.toml", &table.check, &exists);
+    let messages: Vec<&str> = findings.iter().map(|f| f.message.as_str()).collect();
+    for expected in [
+        "flaky.tip_reruns is 0; it must be at least 1",
+        "flaky.base_reruns is 0; it must be at least 1",
+        "flaky.close_repeats is -1; it must be at least 1",
+        "flaky.rate_percent is 101; it must be between 0 and 100",
+        "flaky.rate_window is 0; it must be at least 1",
+        "flaky.first_time_cap is -1; it must be at least 0",
+        "flaky.hosted_base_budget_minutes is 0; it must be at least 1",
+    ] {
+        assert!(messages.contains(&expected), "{expected}: {messages:?}");
+    }
+    assert!(
+        findings
+            .iter()
+            .all(|f| f.is_error() && f.line == Some(1) && f.check.as_deref() == Some("a"))
+    );
+    // Resolving a bad value does not panic.
+    resolve(table.check[0].flaky.as_ref());
+    let negative = "[[check]]\nname = \"a\"\ncommand = [\"x\"]\n[check.flaky]\nrate_percent = -5\n";
+    let found = validate(
+        "s.toml",
+        &parse_file("s.toml", negative).unwrap().check,
+        &exists,
+    );
+    assert_eq!(found.len(), 1);
+    assert!(found[0].message.contains("flaky.rate_percent is -5"));
+}
+
+#[test]
+fn an_unknown_flaky_key_is_a_warning() {
+    let text = "[[check]]\nname = \"a\"\ncommand = [\"x\"]\n[check.flaky]\nretries = 2\n";
+    let table = parse_file("s.toml", text).unwrap();
+    let findings = validate("s.toml", &table.check, &exists);
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].severity, Severity::Warning);
+    assert_eq!(findings[0].line, Some(1));
+    assert_eq!(findings[0].message, "unknown key flaky.retries");
+}
+
+#[test]
+fn a_flaky_table_changes_the_digest() {
+    let plain = digest_of(&decl(FLAKY_BASE), &BTreeMap::new());
+    let with = digest_of(
+        &decl(&format!("{FLAKY_BASE}[check.flaky]\ntip_reruns = 4\n")),
+        &BTreeMap::new(),
+    );
+    assert_ne!(plain, with);
 }
 
 #[test]
