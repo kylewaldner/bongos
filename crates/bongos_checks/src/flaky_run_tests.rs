@@ -626,6 +626,7 @@ fn a_check_the_registry_cannot_judge_runs_as_on_main() {
                 repeat_index: None,
                 tree: None,
                 at: None,
+                flaky_rerun: false,
             }),
             ..failed.variant.clone()
         },
