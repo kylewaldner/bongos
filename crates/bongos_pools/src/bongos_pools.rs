@@ -59,6 +59,7 @@ pub mod run_release;
 pub mod self_healing;
 mod settings;
 mod shows;
+pub mod step_push;
 mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod store_test_support;
@@ -265,6 +266,7 @@ fn sync_registration(cx: &mut App) {
     CheckPoolsRegistry::set(checks.clone(), cx);
     let flaky = flaky_queue::PoolsFlakyQueue::for_app(cx);
     flaky_queue::install(&flaky, cx);
+    step_push::install(cx);
     FlakyQueueRegistry::set(Rc::new(flaky), cx);
     let hooks = Hooks::new(hooks::HooksParts {
         host: Rc::new(hooks_system::SystemHookHost),
@@ -694,6 +696,8 @@ mod remote_triggers_tests;
 mod self_healing_tests;
 #[cfg(test)]
 mod settings_tests;
+#[cfg(test)]
+mod step_push_tests;
 #[cfg(test)]
 mod trigger_actions_tests;
 #[cfg(test)]
