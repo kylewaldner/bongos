@@ -21,6 +21,7 @@
 //! the scratch buffer is dropped, which frees its name. A failed write makes the buffer writable
 //! again, keeps it a scratch buffer with its text, and the echo area says why.
 
+mod palette;
 mod write;
 
 use std::cell::RefCell;
@@ -30,6 +31,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use bongos_buffers::ScratchBuffers;
+use bongos_buffers::save::{Reply, ScratchSaveRequest, ask_file_path, set_scratch_save_handler};
 use bongos_minibuffer::{Candidate, DynamicSource, Outcome, Session, Source};
 use bongos_notes::{Scope, ScopeKind};
 use bongos_save_flow_model::{
@@ -90,11 +92,6 @@ pub const SAVING_MESSAGE: &str = "Saving…";
 
 /// What the echo area says when the editor does not show a scratch buffer.
 pub const NOT_SCRATCH_MESSAGE: &str = "This is not a scratch buffer";
-
-/// What the echo area says for a choice the modal cannot carry out yet.
-pub fn not_available_message(label: &str) -> String {
-    format!("{label} is not available yet")
-}
 
 /// What the echo area says after a note was written and opened.
 pub fn saved_message(name: &str) -> String {
@@ -160,6 +157,28 @@ pub struct SaveRequest {
     pub editor: Entity<Editor>,
 }
 
+pub use palette::{gated_action_types, hide_while_save_flow_off};
+
+/// Routes the saves of scratch buffers (`C-x C-s`, `C-x C-w`) to the save modal while
+/// `scratch_buffers.save_flow` is on, and hides `project: set up` from the command palette while
+/// it is off. Call after `bongos_buffers::init`, `bongos_work::init_palette` and
+/// `command_palette_hooks::init`.
+pub fn init(cx: &mut App) {
+    set_scratch_save_handler(
+        Rc::new(|request: ScratchSaveRequest, window, cx| {
+            let ScratchSaveRequest {
+                editor,
+                buffer,
+                name,
+                reply,
+            } = request;
+            begin(editor, buffer, name, Some(reply), window, cx);
+        }),
+        cx,
+    );
+    palette::init(cx);
+}
+
 /// Opens the save modal for the scratch buffer of `request`. The first session opens once the
 /// names already taken have been read in the background. An editor that does not show a scratch
 /// buffer echoes [`NOT_SCRATCH_MESSAGE`] and opens nothing.
@@ -184,6 +203,19 @@ pub fn open_save(
         );
         return;
     };
+    begin(editor, buffer, buffer_name, None, window, cx);
+}
+
+/// Starts the modal for a buffer the registry knows as `buffer_name`; `reply` is the pane's
+/// answer of a save that came through the save handler.
+fn begin(
+    editor: Entity<Editor>,
+    buffer: Entity<Buffer>,
+    buffer_name: String,
+    reply: Option<Reply>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     if SaveGuard::in_progress(buffer.entity_id(), cx) {
         echo(
             window,
@@ -191,10 +223,13 @@ pub fn open_save(
             ALREADY_SAVING_MESSAGE,
             MinibufferMessageKind::Error,
         );
+        if let Some(reply) = reply {
+            reply.send(None);
+        }
         return;
     }
     let workspace = cx.entity().downgrade();
-    start(workspace, editor, buffer, buffer_name, window, cx);
+    start(workspace, editor, buffer, buffer_name, reply, window, cx);
 }
 
 /// Reads the projects and the names already taken (in the background), then opens the first
@@ -204,6 +239,7 @@ fn start(
     editor: Entity<Editor>,
     buffer: Entity<Buffer>,
     buffer_name: String,
+    reply: Option<Reply>,
     window: &mut Window,
     cx: &mut App,
 ) {
@@ -239,6 +275,7 @@ fn start(
                 editor,
                 buffer,
                 buffer_name,
+                reply,
                 projects: Arc::new(projects),
                 project_slugs: Arc::new(project_slugs),
             };
@@ -321,6 +358,9 @@ struct Chain {
     editor: Entity<Editor>,
     buffer: Entity<Buffer>,
     buffer_name: String,
+    /// The pane's answer, when the save came from `C-x C-s` or `C-x C-w`; answered with the file
+    /// chosen, or `None` once a note takes the text.
+    reply: Option<Reply>,
     projects: Arc<Vec<Scope>>,
     /// The slug of every project of the Work tree.
     project_slugs: Arc<Vec<String>>,
@@ -429,13 +469,24 @@ fn chose(chain: Chain, row: &Row, window: &mut Window, cx: &mut App) {
         Advance::Next(flow) if matches!(flow.step(), Step::NewProjectName) => {
             ask_project_name(chain.at(flow), window, cx)
         }
-        // A file is not carried out here.
-        _ => echo(
-            window,
-            cx,
-            &not_available_message(row.label()),
-            MinibufferMessageKind::Message,
-        ),
+        Advance::Done(FlowResult::Destination(Destination::File)) => ask_file(chain, window, cx),
+        _ => {}
+    }
+}
+
+/// `Save as a file`: the file name is asked as `C-x C-w` asks it, and the pane writes the file
+/// and turns the buffer into a file buffer. Without the pane's reply (the modal opened by
+/// [`open_save`]) there is nobody to write it.
+fn ask_file(chain: Chain, window: &mut Window, cx: &mut App) {
+    let Some(reply) = chain.reply.clone() else {
+        return;
+    };
+    let name = chain.buffer_name.clone();
+    let asked = chain.workspace.update(cx, |workspace, cx| {
+        ask_file_path(reply.clone(), &name, workspace, window, cx)
+    });
+    if asked.is_err() {
+        reply.send(None);
     }
 }
 
@@ -540,6 +591,7 @@ fn full_setup(chain: Chain, window: &mut Window, cx: &mut App) {
                             chain.editor,
                             chain.buffer,
                             chain.buffer_name,
+                            chain.reply,
                             window,
                             cx,
                         );
@@ -661,17 +713,12 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
         }
         Destination::ScratchNote { name } => Write::Scratch { name },
         Destination::NewProject { title, name } => Write::NewProject { title, name },
-        Destination::File => {
-            let label = Row::SaveAsFile.label().to_string();
-            echo(
-                window,
-                cx,
-                &not_available_message(&label),
-                MinibufferMessageKind::Message,
-            );
-            return;
-        }
+        Destination::File => return ask_file(chain, window, cx),
     };
+    // A note is written here, so the pane has nothing to do.
+    if let Some(reply) = &chain.reply {
+        reply.send(None);
+    }
     let Some(workspace) = chain.workspace.upgrade() else {
         return;
     };
