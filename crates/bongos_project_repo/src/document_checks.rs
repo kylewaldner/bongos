@@ -8,19 +8,21 @@
 //! `Bongos-Document-Write` and `Bongos-Document-Base` trailers (every `Bongos-` line of it is
 //! dropped), and the landing commit takes them from this record.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, bail};
 use bongos_project_repo_model::checks::{CheckOutcome, CheckPhase, Stamp};
 use bongos_project_repo_model::documents::{
-    DOCUMENT_BASE_TRAILER, DOCUMENT_WRITE_TRAILER, TaskFolder,
+    DOCUMENT_BASE_TRAILER, DOCUMENT_WRITE_TRAILER, DocumentPath, TaskFolder,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, DOCUMENTS_DIR};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
+use crate::changes::ChangeState;
 use crate::create::ProjectRepo;
 use crate::git::{CommitId, Git};
 use crate::landing_checks::{CheckInput, LandingCheck};
@@ -78,11 +80,28 @@ pub(crate) fn read_write(read: &StateRead, change_id: &str) -> Result<Option<Doc
     Ok(Some(write))
 }
 
-/// The trailers the landing of `change_id` carries when it writes documents.
-pub(crate) fn trailers(read: &StateRead, change_id: &str) -> Result<Vec<String>> {
-    Ok(read_write(read, change_id)?
-        .map(|write| write.trailers())
-        .unwrap_or_default())
+/// The refusal of a document write on a landing that cannot carry it safely: one that does not
+/// squash (its commit would not carry the trailers), or one that sends a pull request (the
+/// checks judge main when it is sent, and the forge merges later without a second look, so two
+/// writes from one base could both land). `None` for any other landing, or no document write.
+pub(crate) fn route_refusal(
+    document: Option<&DocumentWrite>,
+    squash: bool,
+    sends_requests: bool,
+) -> Option<crate::LandingResult> {
+    document?;
+    let reason = if sends_requests {
+        "a document write lands only where the landing engine merges it itself, and this \
+         project lands by pull request"
+    } else if !squash {
+        "a document write lands only as a squashed commit, which carries its trailers, and \
+         this project lands without squashing"
+    } else {
+        return None;
+    };
+    Some(crate::LandingResult::Refused {
+        reasons: vec![reason.to_string()],
+    })
 }
 
 /// The two document checks, which a landing of a change with a document write runs.
@@ -94,7 +113,8 @@ impl ProjectRepo {
     /// Records that the change `change_id` writes the documents of `folder`, read at `base`.
     /// Its landing then runs `document-confined` and `document-unchanged`, and its commit
     /// carries the `Bongos-Document-Write` and `Bongos-Document-Base` trailers. Recording
-    /// again replaces the record.
+    /// again replaces the record; a change that landed, was abandoned or is landing now is
+    /// refused.
     pub fn record_document_write(
         &self,
         change_id: &str,
@@ -106,8 +126,17 @@ impl ProjectRepo {
             base: base.0.clone(),
         };
         write.validate()?;
-        if self.change(change_id)?.is_none() {
+        let Some(row) = self.change(change_id)? else {
             bail!("there is no change {change_id}");
+        };
+        if matches!(row.state, ChangeState::Landed | ChangeState::Abandoned) {
+            bail!(
+                "change {change_id} is {:?}; its document write is fixed",
+                row.state
+            );
+        }
+        if self.engine.is_landing(change_id) {
+            bail!("change {change_id} is landing now; record its document write before landing");
         }
         let value = toml::Value::try_from(&write).context("serializing a document write")?;
         self.writer_or_error()?.transact(|tx| {
@@ -134,36 +163,68 @@ impl LandingCheck for DocumentConfined {
         CheckPhase::InQueue
     }
 
+    /// Main is part of it: the touched paths are read against main.
     fn stamp(&self, input: &CheckInput) -> Stamp {
         let folder = input
             .document
             .map(|write| write.folder.to_string())
             .unwrap_or_default();
-        Stamp(format!("{}:{folder}", input.tree.0))
+        Stamp(format!("{}:{}:{folder}", input.tree.0, input.master.0))
     }
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let outcome = match input.document {
             None => CheckOutcome::Pass,
-            Some(write) => confined_outcome(write, input.changed.iter().map(|file| &*file.path)),
+            Some(write) => confined_outcome(
+                write,
+                input
+                    .changed
+                    .iter()
+                    .map(|file| (&*file.path, file.mode.as_deref())),
+            ),
         };
         async move { outcome }.boxed()
     }
 }
 
-/// `document-confined` on the paths (from the repository root) a change touches.
+/// The modes of a regular file, the only kind a document write changes.
+const REGULAR_MODES: [&str; 2] = ["100644", "100755"];
+
+/// `document-confined` on the paths (from the repository root) a change touches, each with its
+/// mode in the change (`None`: removed).
 pub(crate) fn confined_outcome<'a>(
     write: &DocumentWrite,
-    paths: impl IntoIterator<Item = &'a str>,
+    files: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
 ) -> CheckOutcome {
     let prefix = write.documents_prefix();
+    let refusal = |path: &str, mode: Option<&str>| {
+        let Some(rel) = path.strip_prefix(&prefix) else {
+            return Some(format!(
+                "{path} is outside {prefix}; a document write changes only that folder"
+            ));
+        };
+        // A name git printed that is not UTF-8 reads with replacement characters, which two
+        // names could share: refused rather than judged by a name that is not its own.
+        if path.contains(char::REPLACEMENT_CHARACTER) {
+            return Some(format!(
+                "{path} is not a UTF-8 path; a document write names only UTF-8 paths"
+            ));
+        }
+        if let Err(refused) = DocumentPath::parse(&write.folder, rel) {
+            return Some(format!("{path} is not a document path: {refused}"));
+        }
+        match mode {
+            Some(mode) if !REGULAR_MODES.contains(&mode) => Some(format!(
+                "{path} is not a regular file (mode {mode}); a document write changes only \
+                 regular files"
+            )),
+            _ => None,
+        }
+    };
     CheckOutcome::from_refusals(
-        paths
+        files
             .into_iter()
-            .filter(|path| !path.starts_with(&prefix))
-            .map(|path| {
-                format!("{path} is outside {prefix}; a document write changes only that folder")
-            })
+            .filter_map(|(path, mode)| refusal(path, mode))
             .collect(),
     )
 }
@@ -204,9 +265,9 @@ impl LandingCheck for DocumentUnchanged {
     }
 }
 
-/// `document-unchanged` on `paths` (from the repository root): each must have the same blob,
-/// or none, at `main` and at `base`. A failed read of either is no verdict, never a pass: the
-/// change waits and lands again.
+/// `document-unchanged` on `paths` (from the repository root): each must have the same mode and
+/// blob, or be absent, at `main` and at `base`, and `base` must be in the history of `main`. A
+/// failed read of either is no verdict, never a pass: the change waits and lands again.
 pub(crate) async fn unchanged_outcome(
     git: Git,
     repository: PathBuf,
@@ -215,11 +276,15 @@ pub(crate) async fn unchanged_outcome(
     paths: Vec<String>,
 ) -> CheckOutcome {
     match changed_since(&git, &repository, &main, &base, &paths).await {
-        Ok(changed) if changed.is_empty() => CheckOutcome::Pass,
-        Ok(changed) => CheckOutcome::fail(format!(
+        Ok(Since::Unchanged) => CheckOutcome::Pass,
+        Ok(Since::Changed(changed)) => CheckOutcome::fail(format!(
             "{DOCUMENT_CHANGED}: {} changed since this run read it; rerun to build on the newer \
              version",
             changed.join(", ")
+        )),
+        Ok(Since::NotAncestor) => CheckOutcome::fail(format!(
+            "{DOCUMENT_CHANGED}: the run read its documents at {base}, which is not in the \
+             history of main ({main}); rerun on main"
         )),
         Err(error) => CheckOutcome::no_verdict(format!(
             "could not read the documents at main or at the run's base ({error:#}); land again"
@@ -227,16 +292,26 @@ pub(crate) async fn unchanged_outcome(
     }
 }
 
-/// The paths among `paths` whose blob at `main` differs from their blob at `base`.
+/// What `document-unchanged` read.
+enum Since {
+    Unchanged,
+    /// The paths whose mode or blob differ.
+    Changed(Vec<String>),
+    /// The base is not in the history of main.
+    NotAncestor,
+}
+
+/// Whether any of `paths` differs at `main` from `base`, read from one `git ls-tree -r -z` of
+/// each (whole entries, never a name looked up by text).
 async fn changed_since(
     git: &Git,
     repository: &Path,
     main: &str,
     base: &str,
     paths: &[String],
-) -> Result<Vec<String>> {
+) -> Result<Since> {
     if paths.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Since::Unchanged);
     }
     // A missing commit would read as every path absent: both are verified first.
     for commit in [main, base] {
@@ -244,20 +319,42 @@ async fn changed_since(
             .await
             .with_context(|| format!("reading commit {commit}"))?;
     }
-    let objects: Vec<String> = paths
-        .iter()
-        .flat_map(|path| [format!("{main}:{path}"), format!("{base}:{path}")])
-        .collect();
-    let ids = git.object_ids(repository, &objects).await?;
-    let mut ids = ids.chunks(2);
-    let mut changed = Vec::new();
-    for path in paths {
-        let pair = ids
-            .next()
-            .ok_or_else(|| anyhow!("no object ids for {path}"))?;
-        if pair[0] != pair[1] {
-            changed.push(path.clone());
-        }
+    // A commit of `base` that main lacks: the run read a history main never had.
+    let outside = git
+        .run(
+            repository,
+            &["rev-list", "--max-count=1", &format!("{main}..{base}")],
+        )
+        .await
+        .with_context(|| format!("reading whether {base} is in the history of {main}"))?;
+    if !outside.trim().is_empty() {
+        return Ok(Since::NotAncestor);
     }
-    Ok(changed)
+    let entries = |commit: &str| {
+        let commit = commit.to_string();
+        async move {
+            let entries = git
+                .ls_tree_r(repository, &commit)
+                .await
+                .with_context(|| format!("listing {commit}"))?;
+            anyhow::Ok(
+                entries
+                    .into_iter()
+                    .map(|entry| (entry.path, (entry.mode, entry.object)))
+                    .collect::<BTreeMap<_, _>>(),
+            )
+        }
+    };
+    let at_main = entries(main).await?;
+    let at_base = entries(base).await?;
+    let changed: Vec<String> = paths
+        .iter()
+        .filter(|path| at_main.get(*path) != at_base.get(*path))
+        .cloned()
+        .collect();
+    Ok(if changed.is_empty() {
+        Since::Unchanged
+    } else {
+        Since::Changed(changed)
+    })
 }

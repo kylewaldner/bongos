@@ -1206,6 +1206,13 @@ impl ProjectRepo {
             let mut run = self
                 .prepare_checks(change_id, &based_on, &tip, &meta, &row.author)
                 .await?;
+            if let Some(refused) = crate::document_checks::route_refusal(
+                run.document.as_ref(),
+                self.land_options().squash,
+                false,
+            ) {
+                return Ok(refused);
+            }
             // A before-queue or amending check whose stamp moved runs again: back to step 3,
             // and in at the back of the queue.
             if !self.moved_stamps(&mut run, &seen).await?.is_empty() {
@@ -1267,6 +1274,7 @@ impl ProjectRepo {
                 return Ok(ended);
             }
             let tree = run.tree().to_string();
+            let document = run.document.take();
             drop(run);
 
             // Step 7.
@@ -1278,7 +1286,14 @@ impl ProjectRepo {
                     .chain(std::iter::once(&approval_result))
                     .collect();
                 self.squash_commit(
-                    change_id, &meta, &results, &tree, &evidence, &based_on, &identity,
+                    change_id,
+                    &meta,
+                    &results,
+                    &tree,
+                    &evidence,
+                    &based_on,
+                    &identity,
+                    document.as_ref(),
                 )
                 .await?
             } else {
@@ -1531,6 +1546,13 @@ impl ProjectRepo {
                     Some(fetched.live.clone()),
                 )
                 .await?;
+            if let Some(refused) = crate::document_checks::route_refusal(
+                run.document.as_ref(),
+                self.land_options().squash,
+                remote.sends_requests(),
+            ) {
+                return Ok(RemoteStep::Ended(refused));
+            }
             if !self.moved_stamps(&mut run, seen).await?.is_empty() {
                 return Ok(again);
             }
@@ -1575,6 +1597,7 @@ impl ProjectRepo {
                 return Ok(RemoteStep::Ended(ended));
             }
             let tree = run.tree().to_string();
+            let document = run.document.take();
             drop(run);
             let new = if options.squash {
                 let results: Vec<&CheckResult> = before
@@ -1583,7 +1606,14 @@ impl ProjectRepo {
                     .chain(std::iter::once(approval_result))
                     .collect();
                 self.squash_commit(
-                    change_id, meta, &results, &tree, &evidence, &based_on, identity,
+                    change_id,
+                    meta,
+                    &results,
+                    &tree,
+                    &evidence,
+                    &based_on,
+                    identity,
+                    document.as_ref(),
                 )
                 .await?
             } else {
@@ -2027,7 +2057,7 @@ impl ProjectRepo {
 
     /// The commit of a squashed landing: the change's tree on `based_on`, with the message of
     /// `meta`, the words of the check `results`, the approval `evidence`, the move trailers and the
-    /// document write trailers.
+    /// trailers of `document`, the document write the checks judged.
     #[allow(clippy::too_many_arguments)]
     async fn squash_commit(
         &self,
@@ -2038,6 +2068,7 @@ impl ProjectRepo {
         evidence: &LandedEvidence,
         based_on: &str,
         identity: &Identity,
+        document: Option<&crate::document_checks::DocumentWrite>,
     ) -> Result<String> {
         let words: Vec<(String, String)> = results
             .iter()
@@ -2059,8 +2090,8 @@ impl ProjectRepo {
             message.push('\n');
         }
         // Only the engine records a document write; the caller's text never carries these
-        // either.
-        for trailer in self.read_state(|read| crate::document_checks::trailers(read, change_id))? {
+        // either. They are the record the checks judged, never one read again.
+        for trailer in document.map(|write| write.trailers()).unwrap_or_default() {
             message.push_str(&trailer);
             message.push('\n');
         }

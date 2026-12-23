@@ -487,49 +487,6 @@ impl Git {
         Ok(contents)
     }
 
-    /// The object id of each object in `objects` (object ids, or `<commit>:<path>`), in order,
-    /// from one `git cat-file --batch-check`, without reading their contents. A missing object
-    /// is `None`; a name holding a newline is an error.
-    pub async fn object_ids(
-        &self,
-        directory: &Path,
-        objects: &[String],
-    ) -> Result<Vec<Option<String>>, GitError> {
-        if objects.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut input = Vec::new();
-        for object in objects {
-            if object.contains('\n') {
-                return Err(GitError::Failed {
-                    args: "cat-file --batch-check".to_string(),
-                    stderr: format!("an object name holds a newline: {object:?}"),
-                });
-            }
-            input.extend_from_slice(object.as_bytes());
-            input.push(b'\n');
-        }
-        let args = vec![
-            OsString::from("cat-file"),
-            OsString::from("--batch-check=%(objectname)"),
-        ];
-        let output = self.run_bytes(directory, args, Some(input)).await?;
-        let output = String::from_utf8_lossy(&output);
-        let ids: Vec<Option<String>> = output
-            .lines()
-            // A found object prints its id alone; a missing or ambiguous one prints its name
-            // and a word.
-            .map(|line| (!line.contains(' ')).then(|| line.to_string()))
-            .collect();
-        if ids.len() != objects.len() {
-            return Err(GitError::Failed {
-                args: "cat-file --batch-check".to_string(),
-                stderr: format!("{} lines for {} objects", ids.len(), objects.len()),
-            });
-        }
-        Ok(ids)
-    }
-
     /// The commits of `revision` (a commit or a range) following first parents only, newest
     /// first, each with its committer time and all its parents, from one `git rev-list`.
     pub async fn rev_list_first_parent(
