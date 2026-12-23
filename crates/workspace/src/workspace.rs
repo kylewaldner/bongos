@@ -13397,6 +13397,8 @@ mod tests {
             cx.set_global(settings_store);
             cx.set_global(db::AppDatabase::test_new());
             theme_settings::init(theme::LoadThemes::JustBase, cx);
+            // Like the registry, keep every item alive: closing hides without a prompt.
+            crate::buffers::set_hide_hook(|_, _| true, cx);
         });
     }
 

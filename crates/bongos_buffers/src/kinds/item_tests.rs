@@ -569,10 +569,29 @@ async fn killing_one_of_two_items_over_one_buffer_keeps_the_buffer(cx: &mut Test
         kind.kill(window, cx)
     });
     kill.await.expect("the item is killed");
+    // The kill handler removes the entry after the kind's kill.
+    world
+        .cx
+        .update(|_, cx| assert!(live::remove(ids[0], cx), "the first entry is removed"));
     world.cx.run_until_parked();
 
     assert!(
         forgotten.borrow().is_empty(),
         "the other item still shows the buffer"
+    );
+
+    let kill = world.cx.update(|window, cx| {
+        let kind = LiveBuffers::global(cx)
+            .and_then(|registry| registry.read(cx).kind(ids[1]))
+            .expect("the second item is registered");
+        kind.kill(window, cx)
+    });
+    kill.await.expect("the second item is killed");
+    world.cx.run_until_parked();
+
+    assert_eq!(
+        forgotten.borrow().len(),
+        1,
+        "killing the last item showing the buffer forgets it"
     );
 }

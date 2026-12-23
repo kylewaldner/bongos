@@ -1095,8 +1095,15 @@ pub fn set_create_handler(
     + 'static,
     cx: &mut App,
 ) {
-    if let Some(registry) = LiveBuffers::global(cx) {
+    let registry = LiveBuffers::global(cx);
+    if let Some(registry) = registry {
         registry.update(cx, |this, _| this.create_handler = Some(Rc::new(handler)));
+    } else {
+        // Call after the registry is installed: with none, the handler is dropped and the
+        // switcher cannot create buffers. Tests that skip the registry hit this on purpose.
+        eprintln!(
+            "set_create_handler: no live buffer registry is installed, the handler is dropped"
+        );
     }
 }
 

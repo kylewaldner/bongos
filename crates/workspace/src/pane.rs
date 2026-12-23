@@ -1999,9 +1999,10 @@ impl Pane {
         }
     }
 
-    /// Closes the items `should_close` picks. A close only hides: the pane drops its handle with
-    /// no save prompt, and the buffer layer's registry, which holds the views, keeps the buffer
-    /// and its unsaved changes. Quitting is what asks about unsaved changes. Only a close that
+    /// Closes the items `should_close` picks. A close hides the items the buffer layer's hide hook
+    /// covers: the pane drops its handle with no save prompt, and the registry keeps the buffer
+    /// and its unsaved changes. A dirty item the hook does not cover still gets the save prompt
+    /// on a plain close. Quitting asks about the hidden ones. Only a close that
     /// names a save (`SaveIntent::Save` and the like) saves each item before dropping it.
     pub fn close_items(
         &self,
@@ -2029,14 +2030,31 @@ impl Pane {
             (active_item_id == Some(item.item_id()), path.is_none(), path)
         });
 
+        // Items the buffer layer keeps alive are only hidden. Any other dirty item would lose its
+        // unsaved changes when dropped, so a plain close still asks about it.
+        let hidden_item_ids = items_to_close
+            .iter()
+            .filter(|item| crate::buffers::should_hide(item.as_ref(), cx))
+            .map(|item| item.item_id())
+            .collect::<HashSet<_>>();
         let saves = !matches!(save_intent, SaveIntent::Close | SaveIntent::Skip);
+        let workspace = self.workspace.clone();
         let Some(project) = self.project.upgrade() else {
             return Task::ready(Ok(()));
         };
         cx.spawn_in(window, async move |pane, cx| {
             for item_to_close in items_to_close {
                 let mut should_close = true;
-                if saves {
+                let mut should_save = saves;
+                if save_intent == SaveIntent::Close
+                    && !hidden_item_ids.contains(&item_to_close.item_id())
+                {
+                    workspace.update(cx, |workspace, cx| {
+                        should_save =
+                            !Self::skip_save_on_close(item_to_close.as_ref(), workspace, cx);
+                    })?;
+                }
+                if should_save {
                     match Self::save_item(project.clone(), &pane, &*item_to_close, save_intent, cx)
                         .await
                     {
@@ -8435,6 +8453,35 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_closing_a_dirty_item_the_hook_does_not_cover_prompts(cx: &mut TestAppContext) {
+        init_test(cx);
+        cx.update(|cx| crate::buffers::clear_hide_hook(cx));
+        let fs = FakeFs::new(cx.executor());
+        let project = Project::test(fs, None, cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+
+        let item = add_dirty_item(&pane, "A", 1, cx);
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(item.item_id(), SaveIntent::Close, window, cx)
+        });
+        cx.executor().run_until_parked();
+        assert!(cx.has_pending_prompt());
+        cx.simulate_prompt_answer("Cancel");
+        close.await.unwrap();
+        assert_item_labels(&pane, ["A*^"], cx);
+
+        let close = pane.update_in(cx, |pane, window, cx| {
+            pane.close_item_by_id(item.item_id(), SaveIntent::Close, window, cx)
+        });
+        cx.executor().run_until_parked();
+        cx.simulate_prompt_answer("Don't Save");
+        close.await.unwrap();
+        assert_item_labels(&pane, [], cx);
+    }
+
+    #[gpui::test]
     async fn test_closing_a_dirty_item_fires_removed_item(cx: &mut TestAppContext) {
         init_test(cx);
         let fs = FakeFs::new(cx.executor());
@@ -9150,6 +9197,8 @@ mod tests {
             let settings_store = SettingsStore::test(cx);
             cx.set_global(settings_store);
             theme_settings::init(LoadThemes::JustBase, cx);
+            // Like the registry, keep every item alive: closing hides without a prompt.
+            crate::buffers::set_hide_hook(|_, _| true, cx);
         });
     }
 
