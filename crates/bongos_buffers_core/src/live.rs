@@ -390,6 +390,24 @@ pub fn hidden_dirty_views(cx: &App) -> Vec<Box<dyn ItemHandle>> {
         .collect()
 }
 
+/// The names of the buffers with unsaved changes that have no view at all, most recent first:
+/// a window close left them with none and their kind made none in any open window, so no prompt
+/// can save them.
+pub fn unviewable_dirty_names(cx: &App) -> Vec<SharedString> {
+    let Some(registry) = LiveBuffers::global(cx) else {
+        return Vec::new();
+    };
+    let this = registry.read(cx);
+    let mut entries: Vec<&Entry> = this
+        .entries
+        .values()
+        .filter(|entry| entry.views.is_empty() && entry.older_views.is_empty())
+        .filter(|entry| entry.kind.kill_check(cx) == KillCheck::Modified)
+        .collect();
+    entries.sort_by_key(|entry| std::cmp::Reverse(entry.recency));
+    entries.into_iter().map(|entry| entry.kind.name(cx)).collect()
+}
+
 /// Subscribes to registry changes.
 pub fn subscribe(
     cx: &mut App,

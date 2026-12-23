@@ -6,7 +6,7 @@
 
 use std::{any::TypeId, collections::HashMap, rc::Rc};
 
-use gpui::{AnyView, App, Context, Entity, Global, Window};
+use gpui::{AnyView, App, Context, Entity, Global, SharedString, Window};
 
 use crate::{Workspace, item::ItemHandle};
 
@@ -65,6 +65,28 @@ pub fn clear_hidden_dirty_hook(cx: &mut App) {
 /// items hook. Empty when no hook is set.
 pub fn hidden_dirty_items(cx: &App) -> Vec<Box<dyn ItemHandle>> {
     match cx.try_global::<GlobalHiddenDirtyHook>() {
+        Some(hook) => (hook.0.clone())(cx),
+        None => Vec::new(),
+    }
+}
+
+type UnviewableDirtyHook = Rc<dyn Fn(&App) -> Vec<SharedString>>;
+
+struct GlobalUnviewableDirtyHook(UnviewableDirtyHook);
+
+impl Global for GlobalUnviewableDirtyHook {}
+
+/// Installs the hook that names the buffers with unsaved changes that have no view in any
+/// window (their kind could make none), so the quit, which cannot save them, says it loses them.
+/// Replaces any hook set before.
+pub fn set_unviewable_dirty_hook(hook: impl Fn(&App) -> Vec<SharedString> + 'static, cx: &mut App) {
+    cx.set_global(GlobalUnviewableDirtyHook(Rc::new(hook)));
+}
+
+/// The names of the buffers with unsaved changes no window can show, as reported by the
+/// unviewable dirty hook. Empty when no hook is set.
+pub fn unviewable_dirty_buffers(cx: &App) -> Vec<SharedString> {
+    match cx.try_global::<GlobalUnviewableDirtyHook>() {
         Some(hook) => (hook.0.clone())(cx),
         None => Vec::new(),
     }

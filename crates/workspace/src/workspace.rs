@@ -556,6 +556,9 @@ struct PendingHiddenDiscards {
     /// while the first waits on a prompt): one that is cancelled ends the quit only once no
     /// other is going on, so it does not clear the notes of one still asking.
     quit_closes: usize,
+    /// Whether the quit was told to go on without the unsaved buffers no window can show, which
+    /// it cannot save (see `buffers::unviewable_dirty_buffers`).
+    unviewable_answered: bool,
 }
 
 struct PendingHiddenDiscard {
@@ -605,6 +608,7 @@ impl PendingHiddenDiscards {
         let pending = cx.default_global::<Self>();
         if !pending.quitting {
             pending.notes.retain(|note| note.owner != CloseOwner::Quit);
+            pending.unviewable_answered = false;
             pending.quitting = true;
         }
         pending.quit_closes += 1;
@@ -617,8 +621,18 @@ impl PendingHiddenDiscards {
         pending.quit_closes = pending.quit_closes.saturating_sub(1);
         if !went_through && pending.quit_closes == 0 {
             pending.notes.retain(|note| note.owner != CloseOwner::Quit);
+            pending.unviewable_answered = false;
             pending.quitting = false;
         }
+    }
+
+    fn unviewable_answered(cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .is_some_and(|pending| pending.unviewable_answered)
+    }
+
+    fn note_unviewable_answered(cx: &mut App) {
+        cx.default_global::<Self>().unviewable_answered = true;
     }
 
     fn quitting(cx: &App) -> bool {
@@ -3341,6 +3355,48 @@ impl Workspace {
                         })?;
                     }
                     _ => return Ok(false),
+                }
+            }
+
+            // Unsaved buffers of the buffer layer that no window can show have no view to save
+            // them through: the quit says it loses them and may be cancelled, once per quit.
+            if close_intent == CloseIntent::Quit {
+                let unviewable = cx.update(|_, cx| {
+                    if PendingHiddenDiscards::unviewable_answered(cx) {
+                        Vec::new()
+                    } else {
+                        crate::buffers::unviewable_dirty_buffers(cx)
+                    }
+                })?;
+                if !unviewable.is_empty() {
+                    let answer = this.update_in(cx, |_, window, cx| {
+                        cx.emit(Event::Activate);
+                        let message = if unviewable.len() == 1 {
+                            format!(
+                                "{} contains unsaved edits but cannot be shown in any window, \
+                                 so it cannot be saved. Quit and lose them?",
+                                unviewable[0]
+                            )
+                        } else {
+                            format!(
+                                "{} buffers contain unsaved edits but cannot be shown in any \
+                                 window, so they cannot be saved. Quit and lose them?",
+                                unviewable.len()
+                            )
+                        };
+                        let detail = unviewable.join("\n");
+                        window.prompt(
+                            PromptLevel::Warning,
+                            &message,
+                            Some(&detail),
+                            &["Quit Anyway", "Cancel"],
+                            cx,
+                        )
+                    })?;
+                    match answer.await {
+                        Ok(0) => cx.update(|_, cx| PendingHiddenDiscards::note_unviewable_answered(cx))?,
+                        _ => return Ok(false),
+                    }
                 }
             }
 
