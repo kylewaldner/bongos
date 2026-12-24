@@ -2859,6 +2859,10 @@ pub struct WorkflowsSettingsContent {
     ///
     /// Default: true
     pub project_writes: Option<bool>,
+    /// Whether a workflow may append to and read the project's record logs.
+    ///
+    /// Default: false
+    pub records: Option<bool>,
     /// The most a single run may cost, in US dollars. Null means no cap; a value at or below 0
     /// also means no cap.
     ///
