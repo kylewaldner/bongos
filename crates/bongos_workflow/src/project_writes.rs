@@ -30,7 +30,8 @@ pub struct DocumentWrite {
     pub path: DocumentPath,
     pub folder: DocumentFolder,
     pub task_folder: TaskFolder,
-    pub content: String,
+    /// The document's bytes: text, or an image.
+    pub content: Vec<u8>,
     /// The commit the run read the document at; `None` for a new document.
     pub base_commit: Option<String>,
 }

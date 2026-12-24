@@ -1368,7 +1368,7 @@ impl WorkflowEngine {
         node: &NodeKey,
         path: &str,
         folder: bongos_project_repo_model::documents::DocumentFolder,
-        content: String,
+        content: Vec<u8>,
         cx: &mut App,
     ) -> gpui::Task<Result<crate::project_writes::DocumentReceipt, bongos_workflow_model::Failure>>
     {

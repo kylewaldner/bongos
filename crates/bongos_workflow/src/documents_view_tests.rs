@@ -301,10 +301,10 @@ fn an_own_write_updates_the_view_file_and_the_recorded_commit() {
         replaced: true,
     };
     let plan = DocumentPath::parse(&task, "plan.md").unwrap();
-    view.apply_write(DocumentFolder::Task, &plan, &receipt("c2"), "new")
+    view.apply_write(DocumentFolder::Task, &plan, &receipt("c2"), b"new")
         .unwrap();
     let fresh = DocumentPath::parse(&task, "sub/fresh.md").unwrap();
-    view.apply_write(DocumentFolder::Group, &fresh, &receipt("c3"), "fresh")
+    view.apply_write(DocumentFolder::Group, &fresh, &receipt("c3"), b"fresh")
         .unwrap();
     assert_eq!(
         std::fs::read_to_string(view.task_dir().join("plan.md")).unwrap(),
@@ -330,7 +330,7 @@ fn an_own_write_updates_the_view_file_and_the_recorded_commit() {
     let _unlock_solo = Unlock(solo.path().to_path_buf());
     let mut view = materialize(solo.path(), &[], &source, &folder("tasks/a"), false).unwrap();
     assert!(
-        view.apply_write(DocumentFolder::Group, &plan, &receipt("c4"), "x")
+        view.apply_write(DocumentFolder::Group, &plan, &receipt("c4"), b"x")
             .is_err()
     );
 }
@@ -355,12 +355,12 @@ fn the_snapshot_guard_holds_the_view_and_every_document_the_run_wrote() {
     };
     let plan = DocumentPath::parse(&task, "plan.md").unwrap();
     for _ in 0..2 {
-        view.apply_write(DocumentFolder::Task, &plan, &receipt, "new")
+        view.apply_write(DocumentFolder::Task, &plan, &receipt, b"new")
             .unwrap();
     }
     let group = folder("tasks/a/tasks/b");
     let shared = DocumentPath::parse(&group, "notes/shared.md").unwrap();
-    view.apply_write(DocumentFolder::Group, &shared, &receipt, "shared")
+    view.apply_write(DocumentFolder::Group, &shared, &receipt, b"shared")
         .unwrap();
 
     let guard = snapshot_guard(&run_dir);
@@ -518,7 +518,7 @@ fn locking_and_unlocking_never_follow_a_symlink() {
         replaced: true,
     };
     let plan = DocumentPath::parse(&task, "plan.md").unwrap();
-    view.apply_write(DocumentFolder::Task, &plan, &receipt, "new")
+    view.apply_write(DocumentFolder::Task, &plan, &receipt, b"new")
         .unwrap();
     assert!(
         !std::fs::metadata(&outside)
@@ -550,7 +550,7 @@ fn a_restarted_attempt_keeps_the_documents_earlier_attempts_wrote() {
     let plan = DocumentPath::parse(&task, "plan.md").unwrap();
     let mut first = materialize(&run_dir, &[], &source, &task, false).unwrap();
     first
-        .apply_write(DocumentFolder::Task, &plan, &written_receipt("c2"), "one")
+        .apply_write(DocumentFolder::Task, &plan, &written_receipt("c2"), b"one")
         .unwrap();
 
     // The next attempt builds its view again: the first attempt's document is still guarded.
@@ -559,7 +559,7 @@ fn a_restarted_attempt_keeps_the_documents_earlier_attempts_wrote() {
     assert_eq!(second.written(), [plan.repo_path()]);
     let notes = DocumentPath::parse(&task, "notes.md").unwrap();
     second
-        .apply_write(DocumentFolder::Task, &notes, &written_receipt("c3"), "two")
+        .apply_write(DocumentFolder::Task, &notes, &written_receipt("c3"), b"two")
         .unwrap();
     assert_eq!(
         snapshot_guard(&run_dir).written,
@@ -591,7 +591,7 @@ fn a_write_replaces_the_view_record_whole() {
     // A temporary record left by a crash mid-write is replaced, never read.
     std::fs::write(run_dir.join("documents.json.tmp"), "{ half").unwrap();
     let plan = DocumentPath::parse(&task, "plan.md").unwrap();
-    view.apply_write(DocumentFolder::Task, &plan, &written_receipt("c2"), "x")
+    view.apply_write(DocumentFolder::Task, &plan, &written_receipt("c2"), b"x")
         .unwrap();
 
     let names: Vec<String> = std::fs::read_dir(&run_dir)

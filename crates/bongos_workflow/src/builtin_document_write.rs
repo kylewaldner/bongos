@@ -67,7 +67,7 @@ pub struct Landing {
     pub run_dir: std::path::PathBuf,
     pub path: String,
     pub folder: DocumentFolder,
-    pub content: String,
+    pub content: Vec<u8>,
     pub reply: oneshot::Sender<Result<DocumentReceipt, Failure>>,
 }
 
@@ -260,7 +260,8 @@ pub struct ViewWrite {
     pub attempt: u32,
     pub path: String,
     pub folder: DocumentFolder,
-    pub content: String,
+    /// The document's bytes: text, or an image.
+    pub content: Vec<u8>,
 }
 
 fn refused(key: &NodeKey, detail: impl Into<String>) -> Failure {
@@ -395,9 +396,11 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
         };
         let document = DocumentPath::parse(&target, &path)
             .map_err(|error| refused(&key, error.to_string()))?;
-        let content = match write_filter(cx) {
-            Some(filter) => filter.document_content(content),
-            None => content,
+        // Text loses its secrets; an image's bytes, which are not text, land as they are.
+        let content = match (write_filter(cx), String::from_utf8(content)) {
+            (Some(filter), Ok(text)) => filter.document_content(text).into_bytes(),
+            (None, Ok(text)) => text.into_bytes(),
+            (_, Err(bytes)) => bytes.into_bytes(),
         };
         Ok::<_, Failure>((view, task_folder, document, content))
     })();
@@ -451,8 +454,9 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
     })
 }
 
-/// The file `from` of `tree`, which must be a file inside it: no `..`, no symlink out.
-pub fn read_from(tree: &Path, from: &str) -> Result<String, String> {
+/// The bytes of the file `from` of `tree`, which must be a file inside it: no `..`, no symlink
+/// out. Text and images alike.
+pub fn read_from(tree: &Path, from: &str) -> Result<Vec<u8>, String> {
     let relative = Path::new(from);
     if from.is_empty()
         || relative.is_absolute()
@@ -477,7 +481,7 @@ pub fn read_from(tree: &Path, from: &str) -> Result<String, String> {
     if !file.is_file() {
         return Err(format!("{from}: is not a file"));
     }
-    std::fs::read_to_string(&file).map_err(|error| format!("{from}: cannot be read: {error}"))
+    std::fs::read(&file).map_err(|error| format!("{from}: cannot be read: {error}"))
 }
 
 /// The attempt a run's attempt directory (`attempts/<n>`) is.
@@ -512,7 +516,7 @@ impl DocumentWriteNode {
 struct Plan {
     path: String,
     folder: DocumentFolder,
-    content: String,
+    content: Vec<u8>,
 }
 
 /// A try whose `with` was refused before it could land: the failure goes through the app's
@@ -637,7 +641,7 @@ impl DocumentWriteNode {
             }
         };
         let content = match (text("text")?, text("from")?) {
-            (Some(text), None) => text,
+            (Some(text), None) => text.into_bytes(),
             (None, Some(from)) => read_from(&binding.worktree.path, from.trim())
                 .map_err(|detail| refused(key, detail))?,
             _ => {

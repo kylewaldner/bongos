@@ -38,7 +38,7 @@ pub trait ProjectWriter {
         node: &NodeKey,
         path: &str,
         folder: DocumentFolder,
-        content: String,
+        content: Vec<u8>,
         cx: &mut App,
     ) -> gpui::Task<Result<DocumentReceipt, Failure>>;
 
@@ -81,7 +81,7 @@ impl ProjectWriter for WorkflowEngine {
         node: &NodeKey,
         path: &str,
         folder: DocumentFolder,
-        content: String,
+        content: Vec<u8>,
         cx: &mut App,
     ) -> gpui::Task<Result<DocumentReceipt, Failure>> {
         WorkflowEngine::write_document(self, run, node, path, folder, content, cx)
@@ -147,7 +147,7 @@ pub fn document_write(
         let input: DocumentWriteInput = parse_input(call.input.clone())?;
         let (run, key, writer) = step_and_writer(host, &call, "document_write", cx)?;
         let content = match (input.text, input.file) {
-            (Some(text), None) => text,
+            (Some(text), None) => text.into_bytes(),
             (None, Some(file)) => {
                 let worktree = writer
                     .worktree(&run, &key)

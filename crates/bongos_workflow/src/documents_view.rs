@@ -425,7 +425,7 @@ impl MaterializedView {
         folder: DocumentFolder,
         path: &DocumentPath,
         receipt: &DocumentReceipt,
-        content: &str,
+        content: &[u8],
     ) -> Result<(), String> {
         let root = match folder {
             DocumentFolder::Task => self.task_dir(),

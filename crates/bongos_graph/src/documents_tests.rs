@@ -55,7 +55,7 @@ fn request(run: &str, attempt: u32, rel: &str, content: &str, base: Option<&str>
         path: DocumentPath::parse(&folder, rel).unwrap(),
         folder: DocumentFolder::Task,
         task_folder: folder,
-        content: content.to_string(),
+        content: content.as_bytes().to_vec(),
         base_commit: base.map(str::to_string),
     }
 }
@@ -427,6 +427,48 @@ async fn a_document_over_its_size_limit_is_refused_before_anything_is_made(
         .await
         .unwrap();
     assert_ne!(world.main(), main);
+}
+
+#[gpui::test]
+async fn an_image_lands_byte_for_byte(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, true);
+    let run = world.add_run();
+
+    // The PNG signature and the start of an IHDR chunk: not UTF-8, with NUL bytes.
+    let png: Vec<u8> = [
+        &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+        &[
+            0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0,
+        ][..],
+        &[0x1f, 0x15, 0xc4, 0x89, 0xff, 0xfe][..],
+    ]
+    .concat();
+    assert!(std::str::from_utf8(&png).is_err());
+    let landed = world
+        .write(
+            DocumentWrite {
+                content: png.clone(),
+                ..request(&run, 1, "diagram.png", "", None)
+            },
+            cx,
+        )
+        .await
+        .unwrap();
+
+    let shown = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&world.repo.location().repository)
+        .args([
+            "show",
+            &format!(
+                "{}:definitions/tasks/run/documents/diagram.png",
+                landed.commit
+            ),
+        ])
+        .output()
+        .unwrap();
+    assert!(shown.status.success());
+    assert_eq!(shown.stdout, png);
 }
 
 #[gpui::test]
@@ -1259,7 +1301,7 @@ async fn a_hosted_document_lands_scrubbed_on_the_remote_main(cx: &mut TestAppCon
                 attempt: 1,
                 path: NOTES.to_string(),
                 folder: DocumentFolder::Task,
-                content: format!("deploy with {HOSTED_TOKEN}"),
+                content: format!("deploy with {HOSTED_TOKEN}").into_bytes(),
             },
             cx,
         )

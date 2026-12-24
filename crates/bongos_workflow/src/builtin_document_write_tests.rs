@@ -250,7 +250,7 @@ async fn writes_the_text_through_the_sink_and_leaves_the_run_tree_clean(cx: &mut
     assert_eq!(requests.len(), 1);
     assert_eq!(
         requests[0].content,
-        "hello definitions/tasks/a/tasks/b/documents"
+        b"hello definitions/tasks/a/tasks/b/documents"
     );
     assert_eq!(requests[0].base_commit.as_deref(), Some("c1"));
     assert_eq!(requests[0].attempt, 1);
@@ -276,10 +276,38 @@ async fn writes_a_file_of_the_run_tree(cx: &mut TestAppContext) {
     world.land(cx).expect("lands");
     assert_eq!(
         world.sink.requests.lock().unwrap()[0].content,
-        "from the tree\n"
+        b"from the tree\n"
     );
     // The file in the tree is as it was: nothing was added to it.
     assert_eq!(std::fs::read_dir(&world.tree).unwrap().count(), 1);
+}
+
+#[gpui::test]
+async fn writes_an_image_of_the_run_tree_byte_for_byte(cx: &mut TestAppContext) {
+    let world = World::new(cx, "tasks/a/tasks/b");
+    // The PNG signature and the start of an IHDR chunk: not UTF-8, with NUL bytes.
+    let png: Vec<u8> = [
+        &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a][..],
+        &[
+            0, 0, 0, 0x0d, b'I', b'H', b'D', b'R', 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0,
+        ][..],
+        &[0x1f, 0x15, 0xc4, 0x89, 0xff, 0xfe][..],
+    ]
+    .concat();
+    assert!(std::str::from_utf8(&png).is_err());
+    std::fs::create_dir_all(world.tree.join("out")).unwrap();
+    std::fs::write(world.tree.join("out/diagram.png"), &png).unwrap();
+    world
+        .start(r#"path = "diagram.png", from = "out/diagram.png""#)
+        .unwrap();
+    world.land(cx).expect("lands");
+    assert_eq!(world.sink.requests.lock().unwrap()[0].content, png);
+    // The run's view holds the same bytes.
+    let view = world.view();
+    assert_eq!(
+        std::fs::read(view.task_dir().join("diagram.png")).unwrap(),
+        png
+    );
 }
 
 #[gpui::test]
@@ -677,6 +705,7 @@ async fn a_hosted_document_lands_with_its_secrets_scrubbed(cx: &mut TestAppConte
         .unwrap();
     world.land(cx).expect("lands");
     let landed = world.sink.requests.lock().unwrap()[0].content.clone();
+    let landed = String::from_utf8(landed).unwrap();
     assert_eq!(landed, format!("deploy with <secret> to {PRIVATE}"));
     // The run's view holds what landed, never the secret.
     let view = world.view();
@@ -807,7 +836,7 @@ async fn with_no_filter_a_document_lands_and_reads_as_written(cx: &mut TestAppCo
     let result = world.land(cx).expect("lands");
     assert_eq!(
         world.sink.requests.lock().unwrap()[0].content,
-        format!("deploy with {TOKEN}")
+        format!("deploy with {TOKEN}").into_bytes()
     );
     assert_eq!(
         result["document"]["path"],

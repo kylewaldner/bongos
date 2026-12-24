@@ -29,7 +29,7 @@ struct DocumentCall {
     node: NodeKey,
     path: String,
     folder: DocumentFolder,
-    content: String,
+    content: Vec<u8>,
 }
 
 #[derive(Debug, PartialEq)]
@@ -74,7 +74,7 @@ impl ProjectWriter for FakeEngine {
         node: &NodeKey,
         path: &str,
         folder: DocumentFolder,
-        content: String,
+        content: Vec<u8>,
         _cx: &mut App,
     ) -> gpui::Task<Result<DocumentReceipt, Failure>> {
         self.documents.borrow_mut().push(DocumentCall {
@@ -307,7 +307,7 @@ async fn document_write_reads_a_file_from_the_fan_out_branch_worktree(cx: &mut T
     )
     .await;
     result.unwrap();
-    assert_eq!(engine.documents.borrow()[0].content, "branch copy\n");
+    assert_eq!(engine.documents.borrow()[0].content, b"branch copy\n");
     let (result, _) = call(
         cx,
         &h.host,
