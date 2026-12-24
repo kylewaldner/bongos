@@ -1460,3 +1460,128 @@ async fn a_fold_whose_earlier_sighting_was_filed_files_only_the_new_one(cx: &mut
     assert_eq!(evidence, ["fail-b"]);
     assert!(fixture.pending().is_empty());
 }
+
+#[gpui::test]
+async fn a_sighting_owed_while_its_signature_is_in_flight_is_filed_and_not_lost(
+    cx: &mut TestAppContext,
+) {
+    let master = registered();
+    let fixture = fixture(Some(&master), FakeQueue::default());
+    let registry = parse(&master);
+    // The first filing's landing waits on the gate, so its work is in flight.
+    let (open_gate, gate) = oneshot::channel();
+    fixture.repo.script(Script::Gate(gate));
+    let first = failed("fail-a", &outcome(&[(INVOICE, first_time())]));
+    let first_lane = cx.spawn({
+        let filer = fixture.filer.clone();
+        let state = fixture.state.clone();
+        let registry = registry.clone();
+        let queue = fixture.queue.clone();
+        move |mut cx| async move {
+            let outcome = first.flaky.clone().unwrap();
+            filer
+                .file(
+                    Filing {
+                        project: PROJECT,
+                        state: &state,
+                        registry: &registry,
+                        record: &first,
+                        outcome: &outcome,
+                    },
+                    &queue,
+                    &mut cx,
+                )
+                .await
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        fixture.queue.items(),
+        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+    );
+
+    // A second record sights the test while the first's work runs: it folds into that row and
+    // starts no second worker.
+    let second = failed("fail-b", &outcome(&[(INVOICE, first_time())]));
+    let second_filed = fixture.file(&master, &second, &mut cx.to_async()).await;
+    assert!(second_filed.is_empty(), "{second_filed:?}");
+    let pending = fixture.pending();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].1.evidence, "fail-a");
+    assert_eq!(pending[0].1.earlier, ["fail-b"]);
+
+    // The queue fails before the first's work gets to the folded evidence: the row stays.
+    fixture.queue.down(true);
+    open_gate.send(()).ok();
+    let first_filed = first_lane.await;
+    assert_eq!(first_filed, [(signature(INVOICE), Err(NO_QUEUE.to_string()))]);
+    assert_eq!(fixture.repo.landed(), 1);
+    let pending = fixture.pending();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].1.earlier, ["fail-b"]);
+    assert_eq!(pending[0].1.item.as_deref(), Some("fixes#1"));
+
+    // The retry files the second record's sighting once; nothing stays owed.
+    fixture.queue.down(false);
+    fixture.retry(&mut cx.to_async()).await;
+    let evidence: Vec<String> = fixture
+        .queue
+        .sightings("fixes#1")
+        .into_iter()
+        .map(|sighting| sighting.evidence)
+        .collect();
+    assert_eq!(evidence, ["fail-a", "fail-b"]);
+    assert_eq!(fixture.repo.landed(), 1);
+    assert!(fixture.pending().is_empty());
+}
+
+#[gpui::test]
+async fn a_sighting_folded_into_a_running_filing_is_filed_before_its_row_goes(
+    cx: &mut TestAppContext,
+) {
+    let master = registered();
+    let fixture = fixture(Some(&master), FakeQueue::default());
+    let registry = parse(&master);
+    let (open_gate, gate) = oneshot::channel();
+    fixture.repo.script(Script::Gate(gate));
+    let first = failed("fail-a", &outcome(&[(INVOICE, first_time())]));
+    let first_lane = cx.spawn({
+        let filer = fixture.filer.clone();
+        let state = fixture.state.clone();
+        let queue = fixture.queue.clone();
+        move |mut cx| async move {
+            let outcome = first.flaky.clone().unwrap();
+            filer
+                .file(
+                    Filing {
+                        project: PROJECT,
+                        state: &state,
+                        registry: &registry,
+                        record: &first,
+                        outcome: &outcome,
+                    },
+                    &queue,
+                    &mut cx,
+                )
+                .await
+        }
+    });
+    cx.run_until_parked();
+
+    let second = failed("fail-b", &outcome(&[(INVOICE, first_time())]));
+    fixture.file(&master, &second, &mut cx.to_async()).await;
+    open_gate.send(()).ok();
+    let first_filed = first_lane.await;
+
+    // The running work filed the folded sighting after its landing, then deleted the row.
+    assert_eq!(first_filed, [(signature(INVOICE), Ok(()))]);
+    let evidence: Vec<String> = fixture
+        .queue
+        .sightings("fixes#1")
+        .into_iter()
+        .map(|sighting| sighting.evidence)
+        .collect();
+    assert_eq!(evidence, ["fail-a", "fail-b"]);
+    assert_eq!(fixture.repo.landed(), 1);
+    assert!(fixture.pending().is_empty());
+}

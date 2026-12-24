@@ -785,7 +785,7 @@ impl DetachedBuiltin for ChecksNode {
                                 let Some(outcome) = &record.flaky else {
                                     continue;
                                 };
-                                rows.extend(filer.owe_in(
+                                let owed = filer.owe_in(
                                     tx,
                                     &Filing {
                                         project: &project,
@@ -794,7 +794,9 @@ impl DetachedBuiltin for ChecksNode {
                                         record,
                                         outcome,
                                     },
-                                )?);
+                                    &rows,
+                                )?;
+                                rows.extend(owed);
                             }
                         }
                         Ok(())
