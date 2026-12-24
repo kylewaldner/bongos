@@ -198,6 +198,7 @@ fn cache(name: &str, key_files: &[&str], key_files_in: &[&str]) -> KeyedCacheReq
         key_files: key_files.iter().map(|file| file.to_string()).collect(),
         key_files_in: key_files_in.iter().map(|file| file.to_string()).collect(),
         restore: vec![format!("bongos.ci.{name}."), "bongos.ci.old.".to_string()],
+        ..KeyedCacheRequest::default()
     }
 }
 
@@ -211,6 +212,7 @@ fn request(url: &str, caches: Vec<KeyedCacheRequest>, run: &str) -> WarmRequest 
                 token: SECRET.to_string(),
             }),
             caches,
+            quota_bytes: 0,
         },
         run: Some(WarmRun {
             run: run.to_string(),

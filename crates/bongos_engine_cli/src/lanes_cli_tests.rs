@@ -2184,7 +2184,7 @@ fn a_start_word_for_a_checkout_starts_a_host() {
     );
 }
 
-const GITHUB_VERBS: [&str; 10] = [
+const GITHUB_VERBS: [&str; 12] = [
     "requirements",
     "status",
     "dispatch",
@@ -2195,6 +2195,8 @@ const GITHUB_VERBS: [&str; 10] = [
     "branch",
     "cache-key",
     "warm",
+    "cache-budget",
+    "cache-prune",
 ];
 
 #[test]
@@ -2320,7 +2322,15 @@ fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
         .filter(|verb| {
             !matches!(
                 *verb,
-                "job" | "dispatch" | "verify-job" | "finish" | "branch" | "cache-key" | "warm"
+                "job"
+                    | "dispatch"
+                    | "verify-job"
+                    | "finish"
+                    | "branch"
+                    | "cache-key"
+                    | "warm"
+                    | "cache-budget"
+                    | "cache-prune"
             )
         })
         .collect();
@@ -2452,7 +2462,9 @@ fn cache_key_answer() -> Value {
             key_files: Vec::new(),
             key_files_in: vec!["crates".into()],
             restore: vec!["bongos.ci.cargo.".into()],
+            ..KeyedCacheRequest::default()
         }],
+        quota_bytes: 0,
     };
     json!({ "request": serde_json::to_value(request).unwrap() })
 }
@@ -2566,6 +2578,42 @@ fn github_cache_key_with_no_writer_starts_a_host() {
         "{:?}",
         fake.log()
     );
+}
+
+#[test]
+fn github_cache_budget_and_prune_need_a_profile_and_start_nothing_without_one() {
+    for word in ["cache-budget", "cache-prune"] {
+        let fake = Fake::new();
+        let outcome = fake.run(&format!("github {word}"));
+        assert_eq!(outcome.code, EXIT_USAGE, "{word}");
+        assert!(outcome.stderr.contains("--profile"), "{}", outcome.stderr);
+        assert!(fake.log().is_empty(), "{:?}", fake.log());
+    }
+}
+
+#[test]
+fn github_cache_budget_and_prune_ask_the_host_for_the_profile_and_exit_zero() {
+    for word in ["cache-budget", "cache-prune"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = cache_key_fake(dir.path(), Ok(cache_key_answer()));
+        fake.vars
+            .as_mut()
+            .unwrap()
+            .insert("GITHUB_REPOSITORY".to_string(), "owner/app".to_string());
+        let outcome = fake.run(&format!("github {word} --profile ci"));
+        assert_eq!(outcome.code, EXIT_DONE, "{word}: {outcome:?}");
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let (_, payload) = extension_of(&sent[0]);
+        assert_eq!(payload["verb"], word);
+        assert_eq!(payload["profile"], "ci");
+        let written = std::fs::read_to_string(dir.path().join("output")).unwrap_or_default();
+        if word == "cache-budget" {
+            assert_eq!(written, "save-0=true\n");
+        } else {
+            assert!(written.is_empty(), "{written}");
+        }
+    }
 }
 
 #[test]
