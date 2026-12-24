@@ -169,6 +169,7 @@ fn plain_input<'a>(
         timer: Arc::new(|_| async {}.boxed()),
         changed: &[],
         document: None,
+        record: None,
         git: repo.git(),
         repository: &repo.location().repository,
     }

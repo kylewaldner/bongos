@@ -21,6 +21,7 @@ use crate::document_checks::{DocumentWrite, checks as document_checks, read_writ
 use crate::git::{CommitId, Git, TreeId};
 use crate::landing::LandingResult;
 use crate::landing_checks::{CheckInput, CheckRegistry};
+use crate::record_checks::{RecordAppend, checks as record_checks, read_append, touches_records};
 use crate::pins::PinGuard;
 use crate::state::StateWriter;
 
@@ -120,6 +121,8 @@ pub(crate) struct CheckRun {
     pub(crate) timer: crate::landing_queue::Timer,
     /// The document write recorded for the change, when it is one.
     pub(crate) document: Option<DocumentWrite>,
+    /// The record append recorded for the change, when it is one.
+    pub(crate) record: Option<RecordAppend>,
     git: Git,
     repository: PathBuf,
     /// The materialized change tree and master, while a registered check may read them.
@@ -149,6 +152,7 @@ impl CheckRun {
             timer: self.timer.clone(),
             changed: &self.facts.changed,
             document: self.document.as_ref(),
+            record: self.record.as_ref(),
             git: &self.git,
             repository: &self.repository,
         }
@@ -228,6 +232,16 @@ impl ProjectRepo {
         if document.is_some() {
             plan.checks.extend(document_checks());
         }
+        // The same for a record append; and a change to `definitions/records/` without one runs
+        // `records-by-append`, which refuses it unless a person made it.
+        let record = self.read_state(|read| read_append(read, change_id))?;
+        if record.is_some() {
+            plan.checks.extend(record_checks());
+        }
+        if record.is_some() || touches_records(facts.changed.iter().map(|file| &*file.path)) {
+            plan.checks
+                .push(std::sync::Arc::new(crate::record_checks::RecordsByAppend));
+        }
         let mut live = self.live_facts(&registry, &facts.task_ids())?;
         if let Some(source) = extra {
             live.register(source);
@@ -261,6 +275,7 @@ impl ProjectRepo {
             staged_moves: staged_moves(&staged),
             timer: self.engine.timer(),
             document,
+            record,
             git: self.git.clone(),
             repository: self.location.repository.clone(),
             pins: None,

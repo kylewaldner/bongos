@@ -83,21 +83,34 @@ pub(crate) fn read_write(read: &StateRead, change_id: &str) -> Result<Option<Doc
 /// The refusal of a document write on a landing that cannot carry it safely: one that does not
 /// squash (its commit would not carry the trailers), or one that sends a pull request (the
 /// checks judge main when it is sent, and the forge merges later without a second look, so two
-/// writes from one base could both land). `None` for any other landing, or no document write.
+/// writes from one base could both land). A record append is routed the same way: its
+/// compare-and-swap holds only for the one commit the checks judged against main. `None` for any
+/// other landing, or neither a document write nor a record append.
 pub(crate) fn route_refusal(
     document: Option<&DocumentWrite>,
+    record: Option<&crate::record_checks::RecordAppend>,
     squash: bool,
     sends_requests: bool,
 ) -> Option<crate::LandingResult> {
-    document?;
-    let reason = if sends_requests {
-        "a document write lands only where the landing engine merges it itself, and this \
-         project lands by pull request"
-    } else if !squash {
-        "a document write lands only as a squashed commit, which carries its trailers, and \
-         this project lands without squashing"
-    } else {
-        return None;
+    let reason = match (document.is_some(), record.is_some()) {
+        (false, false) => return None,
+        (true, _) if sends_requests => {
+            "a document write lands only where the landing engine merges it itself, and this \
+             project lands by pull request"
+        }
+        (true, _) if !squash => {
+            "a document write lands only as a squashed commit, which carries its trailers, and \
+             this project lands without squashing"
+        }
+        (_, true) if sends_requests => {
+            "a record append lands only where the landing engine merges it itself, and this \
+             project lands by pull request"
+        }
+        (_, true) if !squash => {
+            "a record append lands only as one squashed commit, the one its checks judged, and \
+             this project lands without squashing"
+        }
+        _ => return None,
     };
     Some(crate::LandingResult::Refused {
         reasons: vec![reason.to_string()],
