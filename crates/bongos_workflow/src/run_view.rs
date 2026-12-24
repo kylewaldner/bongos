@@ -25,6 +25,7 @@ use crate::engine::WorkflowEngine;
 use crate::lifecycle::{RunId, RunStatus, definition_copy_dir};
 use crate::node_status::{NodeStatus, NodeStatusSources};
 use crate::outcomes::{self, RunOutcome};
+use crate::run_sections::{RunSection, RunSections};
 use crate::runner_claude::STREAM_FILE;
 use crate::runner_program::{STDERR_FILE, STDOUT_FILE};
 use crate::wait_arrival::{RunArrival, with_arrival};
@@ -75,6 +76,8 @@ pub struct RunData {
     pub unsandboxed: bool,
     /// Whether the run is unattended and why; `None` for a record that predates the field.
     pub unattended: Option<UnattendedChoice>,
+    /// The extra sections the registered sources add, in registration order.
+    pub sections: Vec<RunSection>,
 }
 
 /// The run's unattended setting as a line: `unattended: on (project setting)`, or
@@ -127,6 +130,7 @@ impl RunData {
             node_status: BTreeMap::new(),
             unsandboxed: lifecycle.consent_grant(run).is_some(),
             unattended: record.unattended,
+            sections: Vec::new(),
         })
     }
 
@@ -157,6 +161,7 @@ impl RunData {
             .extend(NodeStatusSources::landing(&data.run, &landing, cx));
         data.node_status
             .extend(NodeStatusSources::waiting(&data.run, &waiting, cx));
+        data.sections = RunSections::all(&data.run, cx);
         Some(data)
     }
 }
@@ -245,6 +250,8 @@ pub struct Snapshot {
     pub consent_history: Vec<String>,
     /// The flaky tests the run's checks nodes cleared, as one line (D13); `None` when none did.
     pub cleared_flakes: Option<String>,
+    /// The extra sections other crates add, shown after the cleared-flakes line.
+    pub sections: Vec<RunSection>,
 }
 
 /// The "flaky tests cleared" line from the last finish of every checks key of the run, its
@@ -370,6 +377,7 @@ impl Snapshot {
                 })
                 .collect(),
             cleared_flakes: cleared_flakes(&data.definition, state),
+            sections: data.sections.clone(),
         }
     }
 
@@ -467,6 +475,12 @@ impl Snapshot {
         }
         if let Some(line) = &self.cleared_flakes {
             let _ = writeln!(out, "{line}");
+        }
+        for section in &self.sections {
+            let _ = writeln!(out, "{}", section.title);
+            for line in &section.lines {
+                let _ = writeln!(out, "  {line}");
+            }
         }
         if !self.outcomes.is_empty() {
             let _ = writeln!(out, "outcomes");
