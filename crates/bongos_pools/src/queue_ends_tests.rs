@@ -959,6 +959,8 @@ pub(crate) fn put_linked(
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     change(&mut item);
     bench
