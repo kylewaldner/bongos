@@ -788,6 +788,32 @@ impl RunWorker<'_> {
 
     /// The runtime's news of one of the driver's, once per branch.
     fn tell(&mut self, news: News) -> Vec<FanNews> {
+        // The driver gives this news only under the hosted job budget, which this seam does
+        // not turn on yet: it is logged, and no branch is marked told by it.
+        match &news {
+            News::WaitedLong {
+                key,
+                minutes,
+                policy,
+            } => {
+                log::info!(
+                    "fan placement: run {}: request {} waited {minutes} minutes for a hosted job ({})",
+                    self.run,
+                    key.request,
+                    policy.as_str()
+                );
+                return Vec::new();
+            }
+            News::GiveBack { key, reason, .. } => {
+                log::warn!(
+                    "fan placement: run {}: request {} gives back: {reason}",
+                    self.run,
+                    key.request
+                );
+                return Vec::new();
+            }
+            _ => {}
+        }
         let branch = news.key().clone();
         let Some(fan) = self.fans.get(&branch.request) else {
             return Vec::new();
@@ -856,6 +882,7 @@ impl RunWorker<'_> {
                 });
                 told
             }
+            News::WaitedLong { .. } | News::GiveBack { .. } => Vec::new(),
         }
     }
 
