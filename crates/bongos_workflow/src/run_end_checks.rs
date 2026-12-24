@@ -658,7 +658,8 @@ fn claims(
 }
 
 /// The commit of each document a `document-write` step of `state` landed and the item of each
-/// push a `queue-push` step made, in the order they finished.
+/// push a `queue-push` step added, in the order they finished. A push that folded into an item
+/// already queued (`duplicate`) changed nothing, so it is not a write.
 pub(crate) fn project_writes(
     definition: &bongos_workflow_model::Definition,
     state: &RunState,
@@ -673,12 +674,17 @@ pub(crate) fn project_writes(
             let result = finished.result.as_ref()?;
             let written = match program {
                 DOCUMENT_WRITE => result.pointer("/document/commit"),
-                QUEUE_PUSH => result.get("item"),
+                QUEUE_PUSH if !folded(result) => result.get("item"),
                 _ => None,
             }?;
             written.as_str().map(str::to_string)
         })
         .collect()
+}
+
+/// Whether the result of a `queue-push` step says its push folded into a queued item.
+fn folded(result: &serde_json::Value) -> bool {
+    result.get("duplicate").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
 /// The stream of the last try of each step that finished in `state`, where it exists.

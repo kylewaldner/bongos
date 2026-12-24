@@ -1285,7 +1285,8 @@ fn verify_a_gated_start_records_what_it_starts_from_once_its_trees_are_made(
 }
 
 // A run's writes to its project are what its `document-write` and `queue-push` steps answered:
-// the landed commit, the pushed item (a fold too); a failed try and any other step are none.
+// the landed commit, the added item; a push that folded into a queued item, a failed try and any
+// other step are none.
 #[test]
 fn verify_the_claims_hold_the_project_writes_of_the_run() {
     use bongos_workflow_model::record::FinishedNode;
@@ -1305,6 +1306,12 @@ routes = [{ to = "push" }]
 kind = "program"
 use = "queue-push"
 with = { queue = "requests", fields = { key = "k" } }
+routes = [{ to = "again" }]
+
+[nodes.again]
+kind = "program"
+use = "queue-push"
+with = { queue = "requests", fields = { key = "j" } }
 routes = [{ to = "note" }]
 
 [nodes.note]
@@ -1350,6 +1357,12 @@ kind = "success"
             false,
         ),
         finished(
+            "again",
+            1,
+            serde_json::json!({ "item": "requests#2", "duplicate": false }),
+            false,
+        ),
+        finished(
             "note",
             1,
             serde_json::json!({ "item": "not a push" }),
@@ -1358,6 +1371,6 @@ kind = "success"
     ];
     assert_eq!(
         crate::run_end_checks::project_writes(&definition, &state),
-        ["c1", "requests#1"]
+        ["c1", "requests#2"]
     );
 }
