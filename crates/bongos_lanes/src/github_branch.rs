@@ -13,11 +13,19 @@
 //! less its Actions credential, read tokens and profile secrets. The node's
 //! environment is built from nothing but `PATH`, `HOME`, `LANG` and `TMPDIR` and the edits it is
 //! given, which are the profile's less every variable [`bongos_hosted_model::fan::branch_dropped`]
-//! drops ([`fan_branch::branch_env`]).
+//! drops ([`fan_branch::branch_env`]) for the node's kind.
+//!
+//! The node runs under the request's frozen identity (its run, task, branches and the enclosing
+//! results), so a program branch's state document is the one a PC builds. A `use` node (a
+//! `checks` branch) runs through its detached built-in on the app's main thread
+//! ([`serve_builtins`]), in the worktree the detached run adds, with the refreshed project
+//! repository; the branch thread waits for it to the node's deadline and drops its run there.
+//! Only an agent node waits for the agent's health to be read.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::str::FromStr as _;
+use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_hosted::checkouts::{self, RefPushed, Repository};
@@ -27,17 +35,27 @@ use bongos_hosted::fan_branch::{
     self, BranchContext, BranchEnd, BranchHost, BranchJob, BranchRun, NodeOutcome, Pushed,
 };
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
-use bongos_hosted_model::fan::{Failure, FanRequest, request_record};
+use bongos_hosted_model::fan::{BranchKind, Failure, FanRequest, request_record};
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_lanes_model::LaneId;
 use bongos_project_repo::{CommitId, ProjectRepo};
 use bongos_project_repo_model::DeclaredRepository;
 use bongos_project_repo_model::authority::RecordKey;
-use bongos_workflow::detached::{DetachedNode, DetachedOutcome, read_definition_dir};
+use bongos_workflow::builtin_nodes::{
+    DetachedBuiltinJob, DetachedBuiltinOutcome, DetachedBuiltins,
+};
+use bongos_workflow::detached::{
+    DetachedClock, DetachedHost, DetachedNode, DetachedOutcome, SystemClock, deadline_for,
+    poll_until, read_definition_dir,
+};
 use bongos_workflow::worktrees::Git;
 use bongos_workflow::{RunFacts, WorkflowEngine, WorkflowsSettings};
+use bongos_workflow_model::definition::{CHECKS_PROGRAM, NodeKind};
 use bongos_workflow_model::inputs::{Input, InputValue};
-use bongos_workflow_model::{Definition, EnvEdit, LayerDirs, NodeKey};
+use bongos_workflow_model::state_doc::FrozenBranch;
+use bongos_workflow_model::{Definition, EnvEdit, FailureReason, LayerDirs, NodeKey};
+use futures::StreamExt as _;
+use futures::channel::{mpsc, oneshot};
 use gpui::{App, Task};
 use serde_json::{Value, json};
 use settings::Settings as _;
@@ -99,6 +117,7 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
     let engine = WorkflowEngine::ensure(cx);
     let profiles = LaneProfiles::source(cx);
     let definitions_dir = WorkflowsSettings::get_global(cx).definitions_dir.clone();
+    let builtins = DetachedBuiltins::global(cx);
     cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
@@ -157,19 +176,42 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
         let repositories = declared(&loaded.plan);
         // An agent node starts only once the agent's health was read, and an engine with no run
         // reads it into its runner only when asked: wait for the first check, then read it in.
+        // A program or checks node starts no agent, so it does not wait.
+        let waits_for_agent = match (&request, &definition) {
+            (Some(request), Ok(read)) => runs_agent(request, job.index, &read.definition),
+            _ => true,
+        };
         let waited = std::time::Instant::now();
-        while cx
-            .update(|cx| bongos_workflow::engine::claude_check_now(cx))
-            .is_none()
+        while waits_for_agent
+            && cx
+                .update(|cx| bongos_workflow::engine::claude_check_now(cx))
+                .is_none()
             && waited.elapsed() < AGENT_WAIT
         {
             cx.background_executor().timer(AGENT_POLL).await;
         }
-        cx.update(|cx| engine.refresh_inputs(cx));
+        let evidence_bytes =
+            usize::try_from(loaded.hosted.fan.evidence_bytes).unwrap_or(usize::MAX);
+        cx.update(|cx| {
+            engine.refresh_inputs(cx);
+            // A branch job runs on a hosted runner: a checks branch's base reruns are bounded as
+            // there, and its bundle fits the fan's evidence limit.
+            bongos_checks::flaky_seams::HostedRunner::set(true, cx);
+            if let Some(checks) = bongos_checks::workflow_node::ChecksNode::registered(cx) {
+                checks.set_evidence_bytes(evidence_bytes);
+            }
+        });
+        let (calls, receiver) = mpsc::unbounded();
+        let server = cx.update(|cx| serve_builtins(builtins.clone(), repo.clone(), receiver, cx));
         let host = HostBranch {
             store,
             engine,
             definition,
+            builtin_host: Arc::new(MainThreadHost {
+                builtins,
+                calls,
+                clock: Arc::new(SystemClock),
+            }),
             label_env,
             repositories: loaded
                 .plan
@@ -184,7 +226,10 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
             state_dir: paths::state_dir().clone(),
         };
         let settings = loaded.hosted.clone();
-        let (tx, rx) = futures::channel::oneshot::channel();
+        // What a program or checks branch reports is scrubbed of the job's secrets and private
+        // names, as `github prepare` set it up; without it such a branch reports nothing.
+        let scrub = crate::github_host::process_scrub().ok();
+        let (tx, rx) = oneshot::channel();
         std::thread::spawn(move || {
             let end = fan_branch::run_branch(
                 &host,
@@ -192,6 +237,7 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
                 &BranchContext {
                     settings: &settings,
                     repositories: &repositories,
+                    scrub: scrub.as_ref(),
                 },
             );
             tx.send(end).ok();
@@ -201,6 +247,7 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
             .map_err(|_| anyhow!("the branch ended without an answer"))?;
         // The project layer stays materialized until the node ran.
         drop(held);
+        drop(server);
         match end {
             BranchEnd::Skipped(_) | BranchEnd::Wrote(_) => {
                 Ok(json!({ "message": format!("github branch: {}", end.text()) }))
@@ -329,6 +376,8 @@ struct HostBranch {
     store: PassState,
     engine: WorkflowEngine,
     definition: Result<BranchDefinition, String>,
+    /// Runs a `use` node's detached built-in on the app's main thread.
+    builtin_host: Arc<MainThreadHost>,
     /// The profile's environment edits of a lane job of each runner label.
     label_env: BTreeMap<String, Vec<EnvEdit>>,
     repositories: Vec<Repository>,
@@ -412,6 +461,202 @@ fn inputs_of(request: &FanRequest) -> Vec<Input> {
         .collect()
 }
 
+/// What the node `node` of `definition` is: an agent node, a `use = "checks"` node, or any other
+/// program node; `None` when the definition has no such node.
+fn kind_of(definition: &Definition, node: &str) -> Option<BranchKind> {
+    let node = definition.node(node)?;
+    Some(if node.kind.value == NodeKind::Agent {
+        BranchKind::Agent
+    } else if node.program() == Some(CHECKS_PROGRAM) {
+        BranchKind::Checks
+    } else {
+        BranchKind::Program
+    })
+}
+
+/// Whether index `index` of `request` may run an agent node, so the job waits for the agent's
+/// health: yes unless its node is known to be a program or checks node.
+fn runs_agent(request: &FanRequest, index: u32, definition: &Definition) -> bool {
+    fan_branch::node_of(request, index)
+        .and_then(|node| kind_of(definition, node))
+        .is_none_or(|kind| kind == BranchKind::Agent)
+}
+
+/// What the branch `run` reads in place of its run's state, as the starting run froze it: the
+/// run's identity, its task and branches, the enclosing results and the branch in words.
+fn frozen_of(run: &BranchRun) -> FrozenBranch {
+    let request = &run.request;
+    let fan = NodeKey::from_str(&request.fan).map_or_else(|_| request.fan.clone(), |key| key.node);
+    FrozenBranch {
+        run: request.run.clone(),
+        workflow: request.workflow.clone(),
+        task_id: request.task.clone().unwrap_or_default(),
+        branch: request.branch.clone(),
+        run_branch: request.run_branch.clone(),
+        label: format!("branch {} of '{fan}'", run.index),
+        results: request.results.clone(),
+    }
+}
+
+/// The detached node of `run`: the definition's node of the index cut at the head in
+/// `work_dir`, with the request's frozen identity and the built-in host, waited for to the
+/// node's own `max_minutes` and the grace.
+fn detached_node(
+    definition: &BranchDefinition,
+    run: &BranchRun,
+    git: Git,
+    repository: PathBuf,
+    work_dir: PathBuf,
+    upstream: BTreeMap<NodeKey, Value>,
+    host: Arc<MainThreadHost>,
+) -> DetachedNode {
+    let request = &run.request;
+    let deadline = definition
+        .definition
+        .node(&run.node)
+        .map(|node| deadline_for(node, None));
+    DetachedNode {
+        git,
+        repository,
+        commit: run.head.clone(),
+        branch: run.branch.clone(),
+        work_dir,
+        definition: definition.definition.clone(),
+        definition_dir: definition.dir.clone(),
+        node: run.node.clone(),
+        pass: 1,
+        item: run.item.as_ref().map(item_text),
+        inputs: inputs_of(request),
+        upstream,
+        env: run.env.clone(),
+        facts: RunFacts {
+            unattended: true,
+            started_by: serde_json::from_value(Value::String(request.started_by.clone())).ok(),
+            test_mode: false,
+        },
+        resume_session: None,
+        deadline,
+        clock: Some(host.clock.clone()),
+        host: Some(host),
+        task: request.task.clone().filter(|task| !task.is_empty()),
+        repo: Some(request.repository.clone()).filter(|repo| !repo.is_empty()),
+        base_branch: Some(request.base_branch.clone()).filter(|branch| !branch.is_empty()),
+        frozen: Some(frozen_of(run)),
+        builtin_frozen: request.frozen.get(&run.node).cloned(),
+    }
+}
+
+/// One detached built-in run the branch thread asks the main thread for.
+struct HostCall {
+    program: String,
+    job: DetachedBuiltinJob,
+    reply: oneshot::Sender<DetachedBuiltinOutcome>,
+}
+
+/// The branch thread's side of the main thread's built-ins ([`serve_builtins`]): a `use` node's
+/// built-in runs there, and the branch thread waits for its outcome on `clock`.
+struct MainThreadHost {
+    builtins: DetachedBuiltins,
+    calls: mpsc::UnboundedSender<HostCall>,
+    clock: Arc<dyn DetachedClock>,
+}
+
+/// Runs the calls of `calls` on the main thread, each through the detached built-in `builtins`
+/// registers for its program, with `project` as the job's project repository. A call whose
+/// branch thread stopped waiting (its reply was dropped at the deadline) drops its run there.
+fn serve_builtins(
+    builtins: DetachedBuiltins,
+    project: ProjectRepo,
+    mut calls: mpsc::UnboundedReceiver<HostCall>,
+    cx: &mut App,
+) -> Task<()> {
+    cx.spawn(async move |cx| {
+        while let Some(call) = calls.next().await {
+            let HostCall {
+                program,
+                mut job,
+                mut reply,
+            } = call;
+            job.project.get_or_insert_with(|| project.clone());
+            let label = job.label.clone();
+            let run = cx.update(|cx| builtins.get(&program).map(|builtin| builtin.run(job, cx)));
+            let Some(run) = run else {
+                reply
+                    .send(host_failure(
+                        FailureReason::ProgramResultInvalid,
+                        format!("{label}: no built-in '{program}' is registered to run detached"),
+                    ))
+                    .ok();
+                continue;
+            };
+            cx.spawn(async move |_| {
+                let outcome = {
+                    let canceled = std::pin::pin!(reply.cancellation());
+                    match futures::future::select(run, canceled).await {
+                        futures::future::Either::Left((outcome, _)) => Some(outcome),
+                        // The branch thread gave up at its deadline: the run is dropped here.
+                        futures::future::Either::Right(_) => None,
+                    }
+                };
+                if let Some(outcome) = outcome {
+                    reply.send(outcome).ok();
+                }
+            })
+            .detach();
+        }
+    })
+}
+
+fn host_failure(reason: FailureReason, detail: String) -> DetachedBuiltinOutcome {
+    DetachedBuiltinOutcome {
+        failure: Some(bongos_workflow_model::Failure::new(reason, None, detail)),
+        ..DetachedBuiltinOutcome::default()
+    }
+}
+
+impl DetachedHost for MainThreadHost {
+    fn serves(&self, program: &str) -> bool {
+        self.builtins.get(program).is_some()
+    }
+
+    fn run(&self, program: &str, job: DetachedBuiltinJob) -> DetachedBuiltinOutcome {
+        let deadline = job.deadline;
+        let label = job.label.clone();
+        let (reply, mut answer) = oneshot::channel();
+        let call = HostCall {
+            program: program.to_string(),
+            job,
+            reply,
+        };
+        if self.calls.unbounded_send(call).is_err() {
+            return host_failure(
+                FailureReason::ProgramResultInvalid,
+                format!("{label}: the app that runs built-ins has stopped"),
+            );
+        }
+        let answered = poll_until(self.clock.as_ref(), deadline, || match answer.try_recv() {
+            Ok(Some(outcome)) => Some(Some(outcome)),
+            Ok(None) => None,
+            Err(_) => Some(None),
+        });
+        match answered {
+            Some(Some(outcome)) => outcome,
+            Some(None) => host_failure(
+                FailureReason::ProgramResultInvalid,
+                format!("{label}: the built-in ended without an answer"),
+            ),
+            None => {
+                // Dropping the receiver drops the built-in's run on the main thread.
+                drop(answer);
+                host_failure(
+                    FailureReason::TimeCapHit,
+                    format!("{label} did not end within {} seconds", deadline.as_secs()),
+                )
+            }
+        }
+    }
+}
+
 impl BranchHost for HostBranch {
     fn definition_commit(&self, _request: &FanRequest) -> Result<String, String> {
         self.definition
@@ -431,6 +676,10 @@ impl BranchHost for HostBranch {
             .get(&request.label)
             .cloned()
             .unwrap_or_default()
+    }
+
+    fn node_kind(&self, node: &str) -> Option<BranchKind> {
+        kind_of(&self.definition.as_ref().ok()?.definition, node)
     }
 
     fn run_node(&self, run: &BranchRun) -> NodeOutcome {
@@ -460,29 +709,15 @@ impl BranchHost for HostBranch {
         if let Err(reason) = fresh_work_dir(&git, &repository, &work_dir, &run.branch) {
             return NodeOutcome::Unavailable(reason);
         }
-        let node = DetachedNode {
+        let node = detached_node(
+            definition,
+            run,
             git,
             repository,
-            commit: run.head.clone(),
-            branch: run.branch.clone(),
             work_dir,
-            definition: definition.definition.clone(),
-            definition_dir: definition.dir.clone(),
-            node: run.request.node.clone(),
-            pass: 1,
-            item: Some(item_text(&run.item)),
-            inputs: inputs_of(&run.request),
             upstream,
-            env: run.env.clone(),
-            facts: RunFacts {
-                unattended: true,
-                started_by: serde_json::from_value(Value::String(run.request.started_by.clone()))
-                    .ok(),
-                test_mode: false,
-            },
-            resume_session: None,
-            deadline: None,
-        };
+            self.builtin_host.clone(),
+        );
         match self.engine.run_detached_node(node) {
             DetachedOutcome::Unavailable { reason } => NodeOutcome::Unavailable(reason),
             DetachedOutcome::Finished(done) => NodeOutcome::Finished {
@@ -494,6 +729,7 @@ impl BranchHost for HostBranch {
                 cost_usd: done.cost_usd,
                 elapsed_ms: done.elapsed_ms,
                 branch_tip: done.branch_tip.map(|tip| tip.trim().to_string()),
+                bundle: done.bundle,
             },
         }
     }

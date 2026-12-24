@@ -191,6 +191,7 @@ impl World {
             output_dir: root.join("output"),
             index_dir: root.join("index"),
             code_repositories: Vec::new(),
+            state: None,
         }
     }
 

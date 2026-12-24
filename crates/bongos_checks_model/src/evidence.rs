@@ -42,6 +42,18 @@ pub struct Params {
     /// The commit a base-kind run checks out instead of the merge-base.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at: Option<String>,
+    /// The run is a flaky test rerun.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub flaky_rerun: bool,
+}
+
+/// Where a record came from when another host ran it: the request it answered, its place in
+/// that request and the round of the request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    pub request: String,
+    pub index: u32,
+    pub round: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +160,9 @@ pub struct EvidenceRecord {
     /// What the flaky test rerun decided, when it ran.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flaky: Option<FlakyOutcome>,
+    /// `Some` for a run made on another host's request, which never satisfies a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
     pub output: Output,
     /// Bytes cut from the middle of the output.
     #[serde(default)]
@@ -157,6 +172,12 @@ pub struct EvidenceRecord {
 impl EvidenceRecord {
     pub fn is_finished(&self) -> bool {
         self.ended.is_some()
+    }
+
+    /// Whether the record can count for or against a task row: neither parameterized nor run
+    /// on another host's request.
+    pub fn counts_for_rows(&self) -> bool {
+        self.variant.params.is_none() && self.origin.is_none()
     }
 }
 
@@ -245,7 +266,7 @@ fn scope_wide_enough(decl: &CheckDecl, scope: &Scope) -> bool {
 /// passed.
 fn whole(decl: &CheckDecl, record: &EvidenceRecord, all_parts_pass: bool) -> bool {
     if !record.is_finished()
-        || record.variant.params.is_some()
+        || !record.counts_for_rows()
         || !scope_wide_enough(decl, &record.variant.scope)
     {
         return false;
@@ -313,7 +334,7 @@ fn deciding<'a>(
         .filter(|record| {
             record.check == decl.name
                 && record.is_finished()
-                && record.variant.params.is_none()
+                && record.counts_for_rows()
                 && freshness(record, state) == Freshness::Fresh
                 && required_tree.is_none_or(|tree| record.tree_key == tree)
                 && (record.verdict != Verdict::Pass || whole_pass(decl, record))
@@ -434,11 +455,12 @@ pub fn row_status(
         };
     }
     let state = current.checks.get(&row.decl.name);
-    // Parameterized runs never count, neither for nor against.
+    // Parameterized runs, and runs made on another host's request, never count, neither for
+    // nor against.
     let own: Vec<&EvidenceRecord> = records
         .iter()
         .filter(|record| {
-            record.check == row.decl.name && record.is_finished() && record.variant.params.is_none()
+            record.check == row.decl.name && record.is_finished() && record.counts_for_rows()
         })
         .collect();
     let fresh: Vec<&&EvidenceRecord> = own

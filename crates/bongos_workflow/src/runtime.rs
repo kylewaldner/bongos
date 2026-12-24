@@ -69,6 +69,7 @@ use bongos_workflow_model::record::{
     JudgeVerdict, RoutedTry, RunningNode, StartedBy, VerifyOutcome, VerifyPhase,
 };
 use bongos_workflow_model::scheduler::Branch;
+use bongos_workflow_model::state_doc::FrozenBranch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
     CannotArrive, ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure,
@@ -386,6 +387,9 @@ pub struct NodeStart<'a> {
     pub reply: Option<Reply>,
     /// Where model routing sent this try ([`Runner::route`]); `None` when it is not routed.
     pub routed: Option<RoutedTry>,
+    /// What a branch of a spread program fan-out reads in place of the run's state
+    /// ([`fan_placement::frozen_branch`]); `None` for every other try.
+    pub frozen: Option<&'a FrozenBranch>,
 }
 
 /// A process a check of a run's success end asks the runtime to run
@@ -988,6 +992,48 @@ pub struct Runtime<R: Runner> {
     placement_released: BTreeSet<String>,
     /// The runs loaded from disk whose placed fans the placement has not been offered yet.
     to_adopt: Vec<String>,
+    /// `github_lanes.fan_out_checks` ([`Runtime::set_fan_out_checks`]): a spread program node may
+    /// be placed, and a branch of it run here reads a frozen document.
+    fan_out_checks: bool,
+    /// The programs registered as detached built-ins ([`Runtime::set_detached_programs`]): a
+    /// [`Runtime::tick`] with no freeze keeps a fan with such a node here.
+    detached_programs: BTreeSet<String>,
+    /// The placed keys whose finish waits for its bundle to be adopted, by run and key, in this
+    /// process only: a crash before the finish is appended leaves the key placed, and the
+    /// placement's news after the restart adopts it again.
+    /// A key returned unfinished loses its entry, so a later placement of it adopts afresh.
+    adopting: BTreeMap<(String, NodeKey), PendingAdoption>,
+    /// The adoptions that ended, not yet appended as finishes, in order, by run, key and id.
+    adopted: Vec<(String, NodeKey, u64, Result<Value, String>)>,
+    /// The id the next pending adoption gets.
+    next_adoption: u64,
+}
+
+/// A placed key's finish waiting for its bundle to be adopted.
+#[derive(Debug, Clone)]
+struct PendingAdoption {
+    /// Which adoption it is: an adoption's end counts only for the entry it was handed from, not
+    /// for a later one of the same key (after the key was returned and placed again).
+    id: u64,
+    program: Option<String>,
+    bundle: String,
+    cost_usd: f64,
+    elapsed_ms: u64,
+    /// Whether the engine has taken it ([`Runtime::take_adoptions`]).
+    handed: bool,
+}
+
+/// A bundle the engine adopts through the detached built-in of `program`
+/// ([`crate::builtin_nodes::DetachedBuiltin::adopt`]), then reports with [`Runtime::adopted`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Adoption {
+    pub run: String,
+    pub key: NodeKey,
+    /// The `use` of the key's node; `None` when it has none (adopting it fails).
+    pub program: Option<String>,
+    pub bundle: String,
+    /// Which adoption of the key it is; [`Runtime::adopted`] is told it back.
+    pub id: u64,
 }
 
 /// Why a spread is kept when no placement is set.
@@ -1027,7 +1073,105 @@ impl<R: Runner> Runtime<R> {
             fan_placement: None,
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
+            fan_out_checks: false,
+            detached_programs: BTreeSet::new(),
+            adopting: BTreeMap::new(),
+            adopted: Vec::new(),
+            next_adoption: 0,
         }
+    }
+
+    /// The bundles of placed keys to adopt that the engine has not taken yet, each handed once.
+    pub fn take_adoptions(&mut self) -> Vec<Adoption> {
+        self.adopting
+            .iter_mut()
+            .filter(|(_, pending)| !pending.handed)
+            .map(|((run, key), pending)| {
+                pending.handed = true;
+                Adoption {
+                    run: run.clone(),
+                    key: key.clone(),
+                    program: pending.program.clone(),
+                    bundle: pending.bundle.clone(),
+                    id: pending.id,
+                }
+            })
+            .collect()
+    }
+
+    /// The `adoption` ended with `result`: the next tick appends the key's finish, with that
+    /// result, or failed with the reason. Whether it was still adopting; an adoption whose key
+    /// was returned since (and perhaps placed and finished again) changes nothing.
+    pub fn adopted(&mut self, adoption: &Adoption, result: Result<Value, String>) -> bool {
+        let slot = (adoption.run.clone(), adoption.key.clone());
+        if self.adopting.get(&slot).map(|pending| pending.id) != Some(adoption.id) {
+            return false;
+        }
+        self.adopted.push((slot.0, slot.1, adoption.id, result));
+        true
+    }
+
+    /// Appends the finishes of the keys whose adoption ended. Whether anything changed.
+    fn take_adopted(&mut self) -> bool {
+        let mut changed = false;
+        for (run, key, id, result) in std::mem::take(&mut self.adopted) {
+            let slot = (run.clone(), key.clone());
+            if self.adopting.get(&slot).map(|pending| pending.id) != Some(id) {
+                log::warn!(
+                    "workflows: a stale adoption of {key} of run {run}, returned since, was dropped"
+                );
+                continue;
+            }
+            let Some(pending) = self.adopting.remove(&slot) else {
+                continue;
+            };
+            let placed = self.find(&run).filter(|index| {
+                let state = self.runs[*index].state();
+                !state.is_over() && state.placed.contains_key(&key)
+            });
+            let Some(index) = placed else {
+                log::warn!(
+                    "workflows: the adopted {key} of run {run}, no longer placed, was dropped"
+                );
+                continue;
+            };
+            let outcome = result.map_err(|why| {
+                Failure::new(
+                    FailureReason::ProgramResultInvalid,
+                    Some(key.clone()),
+                    format!("the branch's work could not be adopted: {why}"),
+                )
+            });
+            self.finish_placed(
+                index,
+                run,
+                key,
+                outcome,
+                pending.cost_usd,
+                pending.elapsed_ms,
+            );
+            changed = true;
+        }
+        changed
+    }
+
+    /// Sets `github_lanes.fan_out_checks`: while on, a spread program node is offered for
+    /// placement, and each branch of it starts with what [`fan_placement::frozen_branch`] froze
+    /// for it ([`NodeStart::frozen`]).
+    pub fn set_fan_out_checks(&mut self, on: bool) {
+        self.fan_out_checks = on;
+    }
+
+    /// Sets the programs registered as detached built-ins. A [`Self::tick`], which has no app to
+    /// freeze in, keeps a spread fan with a node running one of them here (naming the node),
+    /// rather than placing it with nothing frozen for its branches.
+    pub fn set_detached_programs(&mut self, programs: BTreeSet<String>) {
+        self.detached_programs = programs;
+    }
+
+    /// The programs set by [`Self::set_detached_programs`].
+    pub fn detached_programs(&self) -> &BTreeSet<String> {
+        &self.detached_programs
     }
 
     /// Reads the project's `[[gates]]` rules from `source` each time a node's gate opens, from now
@@ -1477,11 +1621,13 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// The limits for run `index`: the current ones with the loop bound of the run's attempt, and
-    /// spreads offered for placement only while a placement is set and no drain is in force.
+    /// every spread offered to [`Self::spread`] unless a drain is in force (a drain only postpones
+    /// placement); a spread with no placement set is kept here (logging `FanKept`), so a kept
+    /// branch reads the same frozen document as a placed one.
     fn limits_for(&self, index: usize) -> Limits {
         Limits {
             loop_bound: self.runs[index].loop_bound,
-            place_spread: self.fan_placement.is_some() && !self.draining,
+            place_spread: !self.draining,
             ..self.limits
         }
     }
@@ -1721,14 +1867,22 @@ impl<R: Runner> Runtime<R> {
 
     /// One pass of the run loop: appends the tries that ended, admits queued runs while run slots
     /// are free, and carries out what [`scheduler::step`] gives each executing run, until nothing
-    /// changes. Whether anything changed.
+    /// changes. Whether anything changed. With no app to freeze in, a fan with a node running a
+    /// detached built-in stays here ([`fan_placement::freeze_without_app`]).
     pub fn tick(&mut self) -> bool {
-        let changed = self.run_rounds();
+        let detached = self.detached_programs.clone();
+        self.tick_with(&mut fan_placement::freeze_without_app(&detached))
+    }
+
+    /// [`Self::tick`], where a spread fan placed elsewhere carries what `freeze` froze for its
+    /// built-in nodes ([`fan_placement::frozen_of`]).
+    pub fn tick_with(&mut self, freeze: &mut fan_placement::Freeze) -> bool {
+        let changed = self.run_rounds(freeze);
         self.notify_drained();
         changed
     }
 
-    fn run_rounds(&mut self) -> bool {
+    fn run_rounds(&mut self, freeze: &mut fan_placement::Freeze) -> bool {
         if self.quitting {
             return false;
         }
@@ -1738,7 +1892,7 @@ impl<R: Runner> Runtime<R> {
             let lifted = self.lift_start_gates();
             let woken = self.wake_parked();
             let admitted = self.start_processes() | self.admit_queued();
-            let stepped = self.step_runs();
+            let stepped = self.step_runs(freeze);
             if !lifted && !woken && !admitted && !stepped {
                 return changed;
             }
@@ -2723,9 +2877,10 @@ impl<R: Runner> Runtime<R> {
     /// the placement's news ([`Self::take_fan_news`]). A run with nothing running and nothing to
     /// do now (its only work waits for an admission or runs elsewhere) is parked and frees its
     /// slot.
-    fn step_runs(&mut self) -> bool {
+    fn step_runs(&mut self, freeze: &mut fan_placement::Freeze) -> bool {
         self.adopt_placed();
         let mut changed = self.take_fan_news();
+        changed |= self.take_adopted();
         self.release_ended_placements();
         for index in 0..self.runs.len() {
             // A run executing only for a verification process of its success end gets no
@@ -2775,7 +2930,7 @@ impl<R: Runner> Runtime<R> {
                 if session.is_some() && free == 0 {
                     continue;
                 }
-                let (go_on, did) = self.apply(index, command);
+                let (go_on, did) = self.apply(index, command, freeze);
                 stepped |= did;
                 if let Some(key) = session
                     && self.runs[index].in_flight.contains(&key)
@@ -2803,7 +2958,12 @@ impl<R: Runner> Runtime<R> {
 
     /// Carries out one command; whether the rest of the step may still be carried out, and
     /// whether it changed anything (a start that waits for its admission changes nothing).
-    fn apply(&mut self, index: usize, command: Command) -> (bool, bool) {
+    fn apply(
+        &mut self,
+        index: usize,
+        command: Command,
+        freeze: &mut fan_placement::Freeze,
+    ) -> (bool, bool) {
         match command {
             Command::Start(key) => return (true, self.start(index, key, false)),
             Command::OpenGate(key) => {
@@ -2891,7 +3051,7 @@ impl<R: Runner> Runtime<R> {
                     note: None,
                 });
             }
-            Command::Spread { fan, keys } => self.spread(index, fan, keys),
+            Command::Spread { fan, keys } => self.spread(index, fan, keys, freeze),
         }
         (true, true)
     }
@@ -2900,8 +3060,14 @@ impl<R: Runner> Runtime<R> {
     /// `FanPlaced` is one write once the request exists; kept (a drain, no placement, what its
     /// node reads, its width, or a placement that refused or failed), its `FanKept` names why and
     /// the next step starts its keys here.
-    fn spread(&mut self, index: usize, fan: NodeKey, keys: Vec<NodeKey>) {
-        match self.place_spread(index, &fan, &keys) {
+    fn spread(
+        &mut self,
+        index: usize,
+        fan: NodeKey,
+        keys: Vec<NodeKey>,
+        freeze: &mut fan_placement::Freeze,
+    ) {
+        match self.place_spread(index, &fan, &keys, freeze) {
             Ok(request) => {
                 // A run a retry reopened can place again: that placement is to be released too.
                 let id = self.runs[index].id.clone();
@@ -2924,6 +3090,7 @@ impl<R: Runner> Runtime<R> {
         index: usize,
         fan: &NodeKey,
         keys: &[NodeKey],
+        freeze: &mut fan_placement::Freeze,
     ) -> Result<String, String> {
         if self.draining {
             return Err("workflows are draining".to_string());
@@ -2931,10 +3098,11 @@ impl<R: Runner> Runtime<R> {
         if self.fan_placement.is_none() {
             return Err(NO_PLACEMENT_SEAM.to_string());
         }
-        let spec = self.fan_spec(index, fan, keys)?;
+        let mut spec = self.fan_spec(index, fan, keys)?;
         // A spread wider than the limit is kept only when it asks for `inside`; `over_limit`
         // `refuse` is the definition validator's, and the runtime keeps such a fan here as well.
         fan_placement::size_check(keys.len(), fan_placement::spread_limit().as_ref())?;
+        spec.frozen = fan_placement::frozen_of(&self.runs[index].definition, &spec, freeze)?;
         let placement = self
             .fan_placement
             .as_mut()
@@ -2960,6 +3128,7 @@ impl<R: Runner> Runtime<R> {
             &run.state(),
             fan,
             keys,
+            self.fan_out_checks,
         )
     }
 
@@ -3026,35 +3195,93 @@ impl<R: Runner> Runtime<R> {
             FanNews::Finished {
                 run,
                 key,
+                outcome: Ok(_),
+                cost_usd,
+                elapsed_ms,
+                bundle: Some(bundle),
+            } => {
+                // Its finish waits for the adoption; news told again meanwhile adopts nothing more.
+                let slot = (run, key);
+                if self.adopting.contains_key(&slot) {
+                    return false;
+                }
+                let program = self.runs[index]
+                    .definition
+                    .node(&slot.1.node)
+                    .and_then(|node| node.program())
+                    .map(str::to_string);
+                let id = self.next_adoption;
+                self.next_adoption += 1;
+                self.adopting.insert(
+                    slot,
+                    PendingAdoption {
+                        id,
+                        program,
+                        bundle,
+                        cost_usd,
+                        elapsed_ms,
+                        handed: false,
+                    },
+                );
+                return false;
+            }
+            FanNews::Finished {
+                run,
+                key,
                 outcome,
                 cost_usd,
                 elapsed_ms,
-            } => {
-                let try_number = self.runs[index]
-                    .state()
-                    .running
-                    .get(&key)
-                    .map_or(1, |running| running.try_number);
-                let finish = Finish {
-                    run,
-                    key,
-                    try_number,
-                    outcome,
-                    cost_usd,
-                    turns: None,
-                    elapsed_ms,
-                    session_id: None,
-                    confinement_refusals: Vec::new(),
-                    agent: AgentEnd::default(),
-                };
-                self.finish_try(index, finish);
-            }
+                ..
+            } => self.finish_placed(index, run, key, outcome, cost_usd, elapsed_ms),
             FanNews::Returned {
-                key, reason, lost, ..
-            } => self.runs[index].append(Event::FanReturned { key, reason, lost }),
+                run,
+                key,
+                reason,
+                lost,
+            } => {
+                // An adoption of the returned try no longer counts: the key runs again, and its
+                // next finish is adopted afresh.
+                let slot = (run, key);
+                self.adopting.remove(&slot);
+                self.runs[index].append(Event::FanReturned {
+                    key: slot.1,
+                    reason,
+                    lost,
+                });
+            }
             FanNews::Waited { .. } => return false,
         }
         true
+    }
+
+    /// Appends the finish of the placed `key` of run `index`, as a local try's would be.
+    fn finish_placed(
+        &mut self,
+        index: usize,
+        run: String,
+        key: NodeKey,
+        outcome: Result<Value, Failure>,
+        cost_usd: f64,
+        elapsed_ms: u64,
+    ) {
+        let try_number = self.runs[index]
+            .state()
+            .running
+            .get(&key)
+            .map_or(1, |running| running.try_number);
+        let finish = Finish {
+            run,
+            key,
+            try_number,
+            outcome,
+            cost_usd,
+            turns: None,
+            elapsed_ms,
+            session_id: None,
+            confinement_refusals: Vec::new(),
+            agent: AgentEnd::default(),
+        };
+        self.finish_try(index, finish);
     }
 
     /// Starts a try of `key`. The process is spawned before its `NodeStarted` is appended, since
@@ -3224,10 +3451,12 @@ impl<R: Runner> Runtime<R> {
                     });
                     return true;
                 }
-                builtin.start(start).map(|()| ProcessRecord {
-                    pid: 0,
-                    start_time: 0,
-                })
+                checks_branch_tree(&run.definition, run.binding.as_ref(), &key)
+                    .and_then(|()| builtin.start(start))
+                    .map(|()| ProcessRecord {
+                        pid: 0,
+                        start_time: 0,
+                    })
             }
             None => {
                 let state = run.state();
@@ -3243,6 +3472,23 @@ impl<R: Runner> Runtime<R> {
                         (session, why, n)
                     });
                 routed = self.runner.route(&run.id, &run.definition, &key, &state);
+                // A branch of a spread program fan-out reads what was frozen for it.
+                let program = run.definition.node(&key.node).is_some_and(|node| {
+                    node.kind.value == bongos_workflow_model::definition::NodeKind::Program
+                });
+                let fan = (self.fan_out_checks && program)
+                    .then(|| fan_placement::spread_fan_of(&state, &key))
+                    .flatten();
+                let frozen = fan.map(|fan| {
+                    fan_placement::frozen_branch(
+                        &run.id,
+                        &run.definition.name,
+                        run.binding.as_ref(),
+                        &state,
+                        &fan,
+                        &key,
+                    )
+                });
                 self.runner.start_node(NodeStart {
                     run: &run.id,
                     definition: &run.definition,
@@ -3255,6 +3501,7 @@ impl<R: Runner> Runtime<R> {
                     resume: resumed.as_ref().map(|(session, _, _)| session.clone()),
                     reply: state.replies.get(&key).cloned(),
                     routed: routed.clone(),
+                    frozen: frozen.as_ref(),
                 })
             }
         };
@@ -4714,6 +4961,35 @@ fn local_running(state: &RunState) -> Vec<NodeKey> {
         .filter(|key| !state.placed.contains_key(*key))
         .cloned()
         .collect()
+}
+
+/// For a checks key inside a fan-out branch of a run with a worktree: makes the branch's worktree
+/// when it is not there yet, as a program or agent key's start does, since the checks run there
+/// and never in the run's own worktree. Any other key needs nothing.
+pub(crate) fn checks_branch_tree(
+    definition: &Definition,
+    binding: Option<&RunBinding>,
+    key: &NodeKey,
+) -> Result<(), Failure> {
+    let Some(binding) = binding else {
+        return Ok(());
+    };
+    if key.branch.is_empty()
+        || !definition
+            .node(&key.node)
+            .is_some_and(|node| node.is_checks())
+    {
+        return Ok(());
+    }
+    crate::dispatch_agent::node_worktree(key, binding)
+        .map(drop)
+        .map_err(|detail| {
+            Failure::new(
+                FailureReason::WorktreeUnavailable,
+                Some(key.clone()),
+                detail,
+            )
+        })
 }
 
 fn process_record(running: &RunningNode) -> ProcessRecord {

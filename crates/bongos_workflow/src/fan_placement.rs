@@ -13,20 +13,29 @@
 //!   finish of that node whose branch encloses the fan's (frozen into [`FanSpec::upstream`]).
 //!   So `run.*`, `task.*`, `branches.*`, an input with no value and a node not upstream all keep
 //!   it;
+//! - a checks node with `with.items_from`, which a detached job cannot resolve from the run's
+//!   state;
 //! - a program node (`script` or a `use` program), which is handed the whole state document of
-//!   the run, none of which is frozen;
+//!   the run, unless `github_lanes.fan_out_checks` is on: then every resolved input is frozen
+//!   into [`FanSpec::inputs`] and the results of the keys whose branch encloses the fan into
+//!   [`FanSpec::results`], and its branch reads a document built from them
+//!   ([`frozen_branch`], [`state_doc::build_branch`]);
 //! - an environment wait (the node polls, is the `wait` program, or one of its keys waits), a
 //!   pool (`needs`), a person's question (a gate, or the engine-owned question field), or a
 //!   session resumed from an earlier try.
 //!
 //! Or when it is wider than the spread limit ([`size_check`]); with no limit there is no size
 //! check.
+//!
+//! A list fan (a route with a `to` list and `spread`) has one node per listed branch
+//! ([`FanSpec::nodes`]); each distinct node is checked and one kept node keeps the whole fan.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
 
 use bongos_workflow_model::definition::{Definition, Node, NodeKind};
 use bongos_workflow_model::inputs::Input;
+use bongos_workflow_model::state_doc::{self, FrozenBranch};
 use bongos_workflow_model::template::references;
 use bongos_workflow_model::{Failure, NodeKey, RunState, RunToml};
 use serde_json::Value;
@@ -72,8 +81,11 @@ pub struct FanSpec {
     pub definition_commit: Option<String>,
     /// The fan-out instance: the key of the node whose route spreads.
     pub fan: NodeKey,
-    /// The node each branch runs.
+    /// The node each branch runs: the first key's node.
     pub node: String,
+    /// The node of each branch, in branch order, one per key. A per-item fan repeats its one
+    /// node; a spread list fan names each listed node.
+    pub nodes: Vec<String>,
     /// One item per branch, in branch order.
     pub items: Vec<Value>,
     /// The branch keys, in branch order.
@@ -82,11 +94,24 @@ pub struct FanSpec {
     pub inputs: BTreeMap<String, Value>,
     /// The results of the keys upstream of the fan the node reads, by key.
     pub upstream: BTreeMap<String, Value>,
+    /// The results of the keys whose branch encloses the fan, by node, as the state document
+    /// holds them ([`frozen_results`]); empty unless a program node of the fan reads them.
+    pub results: BTreeMap<String, Value>,
     /// The run branch; empty for a run with no binding.
     pub branch: String,
+    /// The task's id; empty for a run with no binding.
+    pub task_id: String,
+    /// The task's branch (the branch its checkout is on); empty for a run with no binding.
+    pub task_branch: String,
     /// The task's primary repository (the first of its repositories), else its checkout's slug;
     /// empty for a run with no binding.
     pub repository: String,
+    /// The task's base branch (its `base`); empty when it names none or the run has no binding.
+    pub base_branch: String,
+    /// What each detached built-in node of the fan froze for its branches
+    /// ([`crate::builtin_nodes::DetachedBuiltin::freeze`]), by node; a node that froze nothing
+    /// is not here.
+    pub frozen: BTreeMap<String, String>,
     /// Who started the run, from its facts or its record; `None` when neither was read. A branch
     /// run elsewhere runs under it, so a heal run's branch is held to a heal run's rules.
     pub started_by: Option<bongos_workflow_model::record::StartedBy>,
@@ -107,12 +132,17 @@ pub enum FanNews {
     /// The placed `key` of `run` finished its try, with its typed result or its failure. The
     /// runtime runs no policy proof for a placed key: the placement side owns enforcement of the
     /// tool-call policy for the branches it placed, and reports a violation as a failure here.
+    ///
+    /// A succeeded finish with a `bundle` (the work a detached built-in left) is adopted first
+    /// ([`crate::builtin_nodes::DetachedBuiltin::adopt`]): the result adopting returns is the
+    /// key's result, a failed adoption fails the key, and the finish is appended only after.
     Finished {
         run: String,
         key: NodeKey,
         outcome: Result<Value, Failure>,
         cost_usd: f64,
         elapsed_ms: u64,
+        bundle: Option<String>,
     },
     /// The placed `key` of `run` came back unfinished (`lost` when its placement was lost).
     Returned {
@@ -223,10 +253,99 @@ fn repository_of(binding: &RunBinding) -> String {
         .unwrap_or_else(|| binding.checkout.slug.clone())
 }
 
+/// The base branch of the run's task: the `base` of its file as the work tree joined it, else
+/// of the `task.toml` in its directory; empty when it names none or the file is not read.
+fn base_branch_of(binding: &RunBinding) -> String {
+    let base = match &binding.setup.task_source {
+        Some(source) => source.file.base.clone(),
+        None => {
+            bongos_work_model::read_task(&bongos_work_model::layout::task_file(&binding.task_dir))
+                .ok()
+                .and_then(|file| file.base)
+        }
+    };
+    base.unwrap_or_default()
+}
+
+impl FanSpec {
+    /// What the branch `key` of this fan reads in place of the run's state, built from the
+    /// values frozen into the spec, as the runtime builds it for a branch it runs itself.
+    pub fn frozen_branch(&self, key: &NodeKey) -> FrozenBranch {
+        FrozenBranch {
+            run: self.run.clone(),
+            workflow: self.workflow.clone(),
+            task_id: self.task_id.clone(),
+            branch: self.task_branch.clone(),
+            run_branch: self.branch.clone(),
+            label: branch_words(&self.fan, key),
+            results: self.results.clone(),
+        }
+    }
+}
+
+/// The results of the keys whose branch encloses the spread `fan`, by node, each as the JSON the
+/// state document holds ([`state_doc::results_of`]).
+pub fn frozen_results(state: &RunState, fan: &NodeKey) -> BTreeMap<String, Value> {
+    state_doc::results_of(state, |key| fan.branch.starts_with(&key.branch))
+        .into_iter()
+        .map(|(node, results)| {
+            let value = serde_json::to_value(results).expect("node results always serialize");
+            (node, value)
+        })
+        .collect()
+}
+
+/// The branch `key` of the spread `fan` in words: `branch 3 of 'shard'`, by the index in its key.
+fn branch_words(fan: &NodeKey, key: &NodeKey) -> String {
+    let index = key.branch.last().map_or(0, |(_, index)| *index);
+    format!("branch {index} of '{}'", fan.node)
+}
+
+/// What the branch `key` of the spread `fan` of run `run` reads in place of the run's state: the
+/// run's identity from `binding` (empty without one) and [`frozen_results`] of `state`. The
+/// spec's [`FanSpec::frozen_branch`] holds the same values.
+pub fn frozen_branch(
+    run: &str,
+    workflow: &str,
+    binding: Option<&RunBinding>,
+    state: &RunState,
+    fan: &NodeKey,
+    key: &NodeKey,
+) -> FrozenBranch {
+    FrozenBranch {
+        run: run.to_string(),
+        workflow: binding.map_or_else(|| workflow.to_string(), |binding| binding.workflow.clone()),
+        task_id: binding
+            .map(|binding| binding.task_id.clone())
+            .unwrap_or_default(),
+        branch: binding
+            .and_then(|binding| binding.checkout.branch.clone())
+            .unwrap_or_default(),
+        run_branch: binding
+            .map(|binding| binding.worktree.branch.clone())
+            .unwrap_or_default(),
+        label: branch_words(fan, key),
+        results: frozen_results(state, fan),
+    }
+}
+
+/// The spreading fan-out instance `key` is a branch of: a fan the log placed or kept whose node
+/// and branch the last level of `key`'s branch names. `None` for any other key.
+pub fn spread_fan_of(state: &RunState, key: &NodeKey) -> Option<NodeKey> {
+    let ((fan_node, _), outer) = key.branch.split_last()?;
+    state
+        .fans_handled
+        .iter()
+        .rev()
+        .find(|fan| fan.node == *fan_node && fan.branch == outer)
+        .cloned()
+}
+
 /// What a placement is handed for the spread `fan` (branch keys `keys`) of run `run`, or why it
 /// stays here ([`static_check`]). The node's prompt file is read from the attempt's copy of the
 /// definition; the layer and the definition commit from the run's record. A run with no binding
-/// has no inputs, branch or repository, and a node of it with a prompt file stays here.
+/// has no inputs, branch or repository, and a node of it with a prompt file stays here. With
+/// `fan_out_checks` (`github_lanes.fan_out_checks`) a program node is not kept for being one.
 pub(crate) fn spec_for(
     run: &str,
     definition: &Definition,
@@ -234,28 +353,69 @@ pub(crate) fn spec_for(
     state: &RunState,
     fan: &NodeKey,
     keys: &[NodeKey],
+    fan_out_checks: bool,
 ) -> Result<FanSpec, String> {
     let name = keys
         .first()
         .map(|key| key.node.clone())
         .ok_or("the spread has no branch")?;
-    let node = definition
-        .node(&name)
-        .ok_or_else(|| format!("the definition has no node '{name}'"))?;
-    let prompt = match &node.prompt {
-        None => None,
-        Some(file) => {
-            let unread = |why: String| format!("the prompt of node '{name}' cannot be read: {why}");
-            let binding = binding.ok_or_else(|| unread("the run has no binding".to_string()))?;
-            let path = definition_copy_dir(&binding.attempt_dir, state.definition_rev.unwrap_or(0))
-                .join(&file.value);
-            let text = std::fs::read_to_string(&path)
-                .map_err(|error| unread(format!("{}: {error}", path.display())))?;
-            Some(text)
-        }
+    let nodes: Vec<String> = keys.iter().map(|key| key.node.clone()).collect();
+    // A list fan (its branches run different nodes) has the node names, from the keys the
+    // branches run under, as its items; a per-item fan has the items of its result.
+    let items = if nodes.iter().all(|listed| *listed == nodes[0]) {
+        items_of(definition, state, fan)
+    } else {
+        nodes.iter().cloned().map(Value::String).collect()
     };
     let inputs = binding.map_or(&[][..], |binding| binding.inputs.as_slice());
-    let frozen = static_check(node, state, fan, keys, inputs, prompt.as_deref())?;
+    // Each distinct node is checked on its own; one kept node keeps the whole fan.
+    let mut frozen = Frozen::default();
+    let mut checked: Vec<&str> = Vec::new();
+    let mut reads_results = false;
+    for listed in &nodes {
+        if checked.contains(&listed.as_str()) {
+            continue;
+        }
+        checked.push(listed);
+        let node = definition
+            .node(listed)
+            .ok_or_else(|| format!("the definition has no node '{listed}'"))?;
+        let prompt = match &node.prompt {
+            None => None,
+            Some(file) => {
+                let unread =
+                    |why: String| format!("the prompt of node '{listed}' cannot be read: {why}");
+                let binding =
+                    binding.ok_or_else(|| unread("the run has no binding".to_string()))?;
+                let path =
+                    definition_copy_dir(&binding.attempt_dir, state.definition_rev.unwrap_or(0))
+                        .join(&file.value);
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|error| unread(format!("{}: {error}", path.display())))?;
+                Some(text)
+            }
+        };
+        let one = check(
+            node,
+            state,
+            fan,
+            keys,
+            inputs,
+            prompt.as_deref(),
+            fan_out_checks,
+        )?;
+        frozen.inputs.extend(one.inputs);
+        frozen.upstream.extend(one.upstream);
+        reads_results |= node.kind.value == NodeKind::Program;
+    }
+    let branch = frozen_branch(
+        run,
+        &definition.name,
+        binding,
+        state,
+        fan,
+        keys.first().ok_or("the spread has no branch")?,
+    );
     let record = binding
         .and_then(|binding| std::fs::read_to_string(binding.run_dir.join(RUN_FILE)).ok())
         .and_then(|text| RunToml::parse(&text).ok());
@@ -263,10 +423,7 @@ pub(crate) fn spec_for(
     Ok(FanSpec {
         run: run.to_string(),
         attempt,
-        workflow: binding.map_or_else(
-            || definition.name.clone(),
-            |binding| binding.workflow.clone(),
-        ),
+        workflow: branch.workflow,
         layer: record
             .as_ref()
             .map(|record| record.layer.clone())
@@ -277,14 +434,22 @@ pub(crate) fn spec_for(
             .and_then(|attempt| attempt.definition_commit.clone()),
         fan: fan.clone(),
         node: name,
-        items: items_of(definition, state, fan),
+        nodes,
+        items,
         keys: keys.to_vec(),
         inputs: frozen.inputs,
         upstream: frozen.upstream,
-        branch: binding
-            .map(|binding| binding.worktree.branch.clone())
-            .unwrap_or_default(),
+        results: if reads_results {
+            branch.results
+        } else {
+            BTreeMap::new()
+        },
+        branch: branch.run_branch,
+        task_id: branch.task_id,
+        task_branch: branch.branch,
         repository: binding.map(repository_of).unwrap_or_default(),
+        base_branch: binding.map(base_branch_of).unwrap_or_default(),
+        frozen: BTreeMap::new(),
         started_by: binding
             .and_then(|binding| binding.setup.facts.started_by)
             .or_else(|| record.as_ref().map(|record| record.started_by)),
@@ -300,7 +465,7 @@ pub struct Frozen {
 
 /// Why the spread `fan` with branch `keys` (of the one node `node`) stays here, else what its
 /// node reads, frozen: `inputs` are the run's resolved inputs and `prompt` the text of the
-/// node's prompt file, when it has one.
+/// node's prompt file, when it has one. A program node always stays here.
 pub fn static_check(
     node: &Node,
     state: &RunState,
@@ -308,6 +473,20 @@ pub fn static_check(
     keys: &[NodeKey],
     inputs: &[Input],
     prompt: Option<&str>,
+) -> Result<Frozen, String> {
+    check(node, state, fan, keys, inputs, prompt, false)
+}
+
+/// [`static_check`], where with `programs` a program node is not kept for being one: it reads
+/// every resolved input (frozen, `null` when valueless) and the results [`frozen_results`] gives.
+fn check(
+    node: &Node,
+    state: &RunState,
+    fan: &NodeKey,
+    keys: &[NodeKey],
+    inputs: &[Input],
+    prompt: Option<&str>,
+    programs: bool,
 ) -> Result<Frozen, String> {
     let name = &node.name;
     if node.polls.is_some() || node.program() == Some("wait") {
@@ -319,7 +498,13 @@ pub fn static_check(
     {
         return Err(format!("{key} waits on its environment"));
     }
-    if node.kind.value == NodeKind::Program {
+    if node.is_checks() && node.with.contains_key("items_from") {
+        return Err(format!(
+            "node '{name}' reads its items from an earlier node's result"
+        ));
+    }
+    let program = node.kind.value == NodeKind::Program;
+    if program && !programs {
         return Err(format!(
             "node '{name}' is a program node and reads the engine state"
         ));
@@ -354,6 +539,9 @@ pub fn static_check(
     for read in names {
         freeze(&read, state, fan, inputs, &mut frozen)
             .map_err(|why| format!("node '{name}' reads {read}, {why}"))?;
+    }
+    if program {
+        frozen.inputs.extend(state_doc::input_values(inputs));
     }
     Ok(frozen)
 }
@@ -438,6 +626,66 @@ fn freeze(
         return Ok(());
     }
     Err("which is not frozen into the request".to_string())
+}
+
+/// Freezes what the branches of a detached built-in node need before they are placed: given the
+/// node's program (its `use`), the run's task, the node and its `with`, the answer of that
+/// program's [`crate::builtin_nodes::DetachedBuiltin::freeze`].
+pub type Freeze<'a> =
+    dyn FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + 'a;
+
+/// A [`Freeze`] for a runtime ticked with no app to freeze in: a node running one of the
+/// `detached` built-ins cannot be frozen, so its fan stays here rather than being placed with
+/// nothing frozen; a node running any other program freezes nothing.
+pub fn freeze_without_app(
+    detached: &BTreeSet<String>,
+) -> impl FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + '_ {
+    move |program, _task, _node, _with| {
+        if detached.contains(program) {
+            Err(format!(
+                "'{program}' is a detached built-in and there is no app to freeze it in"
+            ))
+        } else {
+            Ok(None)
+        }
+    }
+}
+
+/// What the nodes of `spec` that run a built-in by `use` froze for their branches, by node:
+/// `freeze` is asked once per distinct such node. A node that cannot be frozen keeps the fan
+/// here, for the reason this gives.
+pub fn frozen_of(
+    definition: &Definition,
+    spec: &FanSpec,
+    freeze: &mut Freeze,
+) -> Result<BTreeMap<String, String>, String> {
+    let task = Some(spec.task_id.as_str()).filter(|task| !task.is_empty());
+    let mut frozen = BTreeMap::new();
+    let mut asked: Vec<&str> = Vec::new();
+    for name in &spec.nodes {
+        if asked.contains(&name.as_str()) {
+            continue;
+        }
+        asked.push(name);
+        let Some(node) = definition.node(name) else {
+            continue;
+        };
+        let Some(program) = node.program() else {
+            continue;
+        };
+        match freeze(program, task, name, &node.with) {
+            Ok(Some(text)) => {
+                frozen.insert(name.clone(), text);
+            }
+            Ok(None) => {}
+            Err(why) => {
+                return Err(format!(
+                    "node '{name}' cannot be frozen for its branches: {why}"
+                ));
+            }
+        }
+    }
+    Ok(frozen)
 }
 
 /// Why `count` branches stay here under `limit`: wider than the limit names its setting. With no

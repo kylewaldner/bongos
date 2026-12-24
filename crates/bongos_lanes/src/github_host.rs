@@ -623,6 +623,7 @@ pub(crate) fn settings_of_file_placed(text: Option<&str>) -> Option<Option<Hoste
         bongos_workflow::fan_placement::SpreadLimit {
             max_branches,
             setting: setting.to_string(),
+            work_minutes: Some((settings.fan.job_minutes, "fan.job_minutes".to_string())),
         }
     });
     bongos_workflow::fan_placement::set_spread_limit(limit);
@@ -1984,7 +1985,7 @@ pub(crate) fn scrub_of(
 }
 
 /// The scrub of this process's job: its source, with the values of the job's environment.
-fn process_scrub() -> Result<Scrub, String> {
+pub(crate) fn process_scrub() -> Result<Scrub, String> {
     scrub_of(
         process_scrub_source()
             .lock()

@@ -1605,6 +1605,11 @@ pub struct GithubLanesSettingsContent {
     ///
     /// Default: true
     pub fan_out: Option<bool>,
+    /// Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
+    /// several hosted jobs.
+    ///
+    /// Default: true
+    pub fan_out_checks: Option<bool>,
     /// The headless setup of a hosted project.
     pub setup: Option<GithubLanesSetupSettingsContent>,
 }
@@ -2895,6 +2900,10 @@ pub struct WorkflowCeilingsSettingsContent {
     ///
     /// Default: 120
     pub program_max_minutes: Option<u32>,
+    /// The most minutes a spread node may declare.
+    ///
+    /// Default: 360
+    pub spread_max_minutes: Option<u32>,
     /// Whether a node may declare the bypassPermissions mode.
     ///
     /// Default: false
@@ -3042,6 +3051,10 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: true
     pub flaky_registry: Option<bool>,
+    /// Whether the flaky test registry also covers parameterized tests.
+    ///
+    /// Default: true
+    pub flaky_parameterized: Option<bool>,
     /// How many times the registry file's landing is tried again after master moved under it,
     /// before the registry writer gives up.
     ///

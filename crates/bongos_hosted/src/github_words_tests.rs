@@ -355,6 +355,13 @@ fn fan_request(dispatched: u32, requested: u32) -> FanRequest {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     }
 }
 
@@ -389,6 +396,7 @@ pub fn live_records(lanes: u32) -> Records {
         cost_usd: 0.0,
         elapsed_ms: 1,
         failure: None,
+        evidence: None,
     };
     records.insert(result_record(&id, 0), stored(&result.to_toml_string()));
     records

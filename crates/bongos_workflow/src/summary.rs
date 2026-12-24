@@ -247,6 +247,18 @@ impl Summary {
         }
     }
 
+    /// Adds the line of the flaky tests the checks nodes cleared, from their outputs (one per
+    /// node or branch), to the notes; none cleared adds nothing.
+    pub fn with_cleared_flakes<'a>(
+        mut self,
+        outputs: impl IntoIterator<Item = &'a serde_json::Value>,
+    ) -> Self {
+        if let Some(line) = cleared_flakes_line(outputs) {
+            self.notes.push(line);
+        }
+        self
+    }
+
     /// The inputs that are required and have no value.
     pub fn missing(&self) -> Vec<&Input> {
         self.inputs.iter().filter(|input| input.missing).collect()
@@ -323,6 +335,33 @@ impl Summary {
         }
         out
     }
+}
+
+/// `flaky tests cleared: N (a; b)` from the `cleared` lists of the outputs of checks nodes (each
+/// entry reads `<check>: <key> (<item>)`, or `<check>: <key>` for a whole run), a test cleared
+/// in more than one branch counted once;
+/// `None` when no output cleared a test.
+pub fn cleared_flakes_line<'a>(
+    outputs: impl IntoIterator<Item = &'a serde_json::Value>,
+) -> Option<String> {
+    let mut tests: Vec<&str> = Vec::new();
+    for test in outputs
+        .into_iter()
+        .filter_map(|output| output.get("cleared")?.as_array())
+        .flatten()
+        .filter_map(|test| test.as_str())
+    {
+        if !tests.contains(&test) {
+            tests.push(test);
+        }
+    }
+    (!tests.is_empty()).then(|| {
+        format!(
+            "flaky tests cleared: {} ({})",
+            tests.len(),
+            tests.join("; ")
+        )
+    })
 }
 
 fn node_summary(

@@ -233,6 +233,7 @@ pub fn script_node(job: &ScriptJob) -> Result<ProgramNode, String> {
         mode: Mode::Refuse,
         trees: Vec::new(),
         git_credential: None,
+        branch_label: None,
     })
 }
 

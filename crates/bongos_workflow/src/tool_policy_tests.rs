@@ -215,6 +215,7 @@ fn start<'a>(
         resume: None,
         reply: None,
         routed,
+        frozen: None,
     }
 }
 

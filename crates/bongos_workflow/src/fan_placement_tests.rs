@@ -176,6 +176,7 @@ fn finished(key: NodeKey, summary: &str) -> FanNews {
         outcome: Ok(json!({ "summary": summary })),
         cost_usd: 0.0,
         elapsed_ms: 0,
+        bundle: None,
     }
 }
 
@@ -546,6 +547,7 @@ fn a_fan_over_the_limit_inside_is_kept_naming_the_setting() {
     let _limit = LimitGuard::set(SpreadLimit {
         max_branches: 2,
         setting: "fan.max_branches".to_string(),
+        work_minutes: None,
     });
     let temp = TempDir::new().unwrap();
     let text = SPREAD.replace("spread = true", "spread = true, over_limit = \"inside\"");
@@ -571,6 +573,7 @@ fn no_limit_means_no_size_check() {
     let limit = SpreadLimit {
         max_branches: 3,
         setting: "caps.fan_out".to_string(),
+        work_minutes: None,
     };
     assert_eq!(fan_placement::size_check(3, Some(&limit)), Ok(()));
     assert!(fan_placement::size_check(4, Some(&limit)).is_err());
@@ -598,6 +601,7 @@ fn news_of_a_key_not_placed_changes_nothing() {
         outcome: Ok(json!({ "summary": "stray" })),
         cost_usd: 0.0,
         elapsed_ms: 0,
+        bundle: None,
     });
     settle(&mut runtime);
 
@@ -795,10 +799,937 @@ fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
 
     let events = events(&runtime);
     assert_eq!(placed_count(&events), 0);
-    assert_eq!(kept_reason(&events), None);
+    assert_eq!(kept_reason(&events), Some("no placement seam".to_string()));
     assert_eq!(started_each(&runtime), keys());
     assert_eq!(
         runtime.state(RUN).unwrap().lifecycle(),
         Lifecycle::Ended(EndState::Succeeded)
     );
+}
+
+/// `split` spreads a list of three nodes; `unit` and `review` are agents, `lint` a program.
+const LIST: &str = r#"
+schema = 1
+name = "list"
+start = "split"
+
+[nodes.split]
+kind = "agent"
+output = { ok = { type = "text" } }
+routes = [{ to = ["unit", "lint", "review"], spread = true }]
+
+[nodes.unit]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "gather" }]
+
+[nodes.lint]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "gather" }]
+
+[nodes.review]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "gather" }]
+
+[nodes.gather]
+kind = "agent"
+join = { wait = "all" }
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+fn listed(index: u32, node: &str) -> NodeKey {
+    NodeKey::new(node, 1).in_branch("split", index)
+}
+
+fn list_keys() -> Vec<NodeKey> {
+    ["unit", "lint", "review"]
+        .iter()
+        .enumerate()
+        .map(|(index, node)| listed(index as u32, node))
+        .collect()
+}
+
+fn list_spec(text: &str) -> Result<FanSpec, String> {
+    let definition = parse(text).unwrap();
+    let state = replay(&[Event::Created]);
+    fan_placement::spec_for(
+        RUN,
+        &definition,
+        None,
+        &state,
+        &NodeKey::new("split", 1),
+        &list_keys(),
+        false,
+    )
+}
+
+#[test]
+fn a_spread_list_fan_spec_names_its_nodes_and_items_in_list_order() {
+    let spec = list_spec(LIST).unwrap();
+    assert_eq!(spec.nodes, vec!["unit", "lint", "review"]);
+    assert_eq!(
+        spec.items,
+        vec![json!("unit"), json!("lint"), json!("review")]
+    );
+    assert_eq!(spec.node, "unit");
+    assert_eq!(spec.keys, list_keys());
+}
+
+#[test]
+fn the_request_of_a_spread_list_fan_passes_the_index_checks() {
+    use bongos_hosted_model::fan::{self, FanRequest, IndexState, Requested};
+    use bongos_hosted_model::note::HostedRun;
+
+    let spec = list_spec(LIST).unwrap();
+    let request = FanRequest {
+        run: spec.run.clone(),
+        attempt: spec.attempt,
+        workflow: spec.workflow.clone(),
+        layer: spec.layer.clone(),
+        definition_commit: "d".repeat(40),
+        fan: spec.fan.to_string(),
+        node: spec.node.clone(),
+        head: "h".repeat(40),
+        repository: "app".to_string(),
+        label: "ubuntu-24.04".to_string(),
+        created_at: 0,
+        branch_list: fan::branch_list(&spec.items),
+        indexes: vec![IndexState::Requested; spec.items.len()],
+        items: spec.items.clone(),
+        inputs: spec.inputs.clone(),
+        upstream: spec.upstream.clone(),
+        driver: HostedRun {
+            run_id: "1".to_string(),
+            attempt: 1,
+            url: "https://example.invalid/runs/1".to_string(),
+        },
+        rounds: Vec::new(),
+        started_by: String::new(),
+        nodes: spec.nodes.clone(),
+        task: None,
+        results: Default::default(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: Default::default(),
+    };
+    assert!(matches!(
+        fan::request(None, request),
+        Ok(Requested::Write(_))
+    ));
+}
+
+#[test]
+fn a_mixed_list_fan_with_one_node_reading_the_run_is_kept_whole() {
+    let text = LIST.replace(
+        "[nodes.lint]\nkind = \"agent\"",
+        "[nodes.lint]\nkind = \"agent\"\nwith = { note = \"{{run.id}}\" }",
+    );
+    assert_eq!(
+        list_spec(&text),
+        Err("node 'lint' reads run.id, which is not frozen into the request".to_string())
+    );
+}
+
+#[test]
+fn a_checks_branch_reading_items_from_a_result_is_kept_naming_it() {
+    let text = LIST.replace(
+        "[nodes.review]\nkind = \"agent\"",
+        "[nodes.review]\nkind = \"program\"\nuse = \"checks\"\nwith = { items_from = \"nodes.split.files\" }",
+    );
+    assert_ne!(text, LIST);
+    let kept = list_spec(&text).unwrap_err();
+    assert_eq!(
+        kept,
+        "node 'review' reads its items from an earlier node's result"
+    );
+}
+
+#[test]
+fn a_per_item_fan_spec_repeats_its_node_per_key() {
+    let definition = parse(SPREAD).unwrap();
+    let state = replay(&[Event::Created]);
+    let spec = fan_placement::spec_for(
+        RUN,
+        &definition,
+        None,
+        &state,
+        &NodeKey::new("split", 1),
+        &keys(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(spec.node, "each");
+    assert_eq!(spec.nodes, vec!["each", "each", "each"]);
+    assert_eq!(spec.keys, keys());
+}
+
+/// [`SPREAD`] with `each` a program node that reads nothing through templates.
+fn program_spread() -> String {
+    let text = SPREAD.replace(
+        "[nodes.each]\nkind = \"agent\"\n",
+        "[nodes.each]\nkind = \"program\"\nscript = \"each.py\"\n",
+    );
+    assert_ne!(text, SPREAD);
+    text
+}
+
+fn node_finished(key: NodeKey, result: Value) -> Event {
+    Event::NodeFinished {
+        key,
+        try_number: 1,
+        result: Some(result),
+        failure: None,
+        cost_usd: 0.25,
+        turns: None,
+        elapsed_ms: 0,
+        session_id: None,
+        confinement_refusals: Vec::new(),
+        tokens: None,
+        stop: Default::default(),
+    }
+}
+
+/// A run where `triage` finished twice at the root, `split` spread three items and was kept, a
+/// node in a sibling branch finished and so did the first branch of the fan.
+fn frozen_state() -> bongos_workflow_model::RunState {
+    replay(&[
+        Event::Created,
+        node_finished(NodeKey::new("triage", 1), json!({ "mode": "first" })),
+        node_finished(NodeKey::new("triage", 2), json!({ "mode": "second" })),
+        node_finished(
+            NodeKey::new("side", 1).in_branch("other", 0),
+            json!({ "x": 1 }),
+        ),
+        node_finished(
+            NodeKey::new("split", 1),
+            json!({ "items": ["a", "b", "c"] }),
+        ),
+        Event::FanKept {
+            fan: NodeKey::new("split", 1),
+            reason: "no runner is free".to_string(),
+        },
+        node_finished(each(0), json!({ "status": "ok" })),
+    ])
+}
+
+fn frozen_inputs() -> Vec<bongos_workflow_model::inputs::Input> {
+    use bongos_workflow_model::inputs::{Input, InputValue};
+    vec![
+        Input {
+            name: "goal".to_string(),
+            value: Some(InputValue::Text("Ship it".to_string())),
+            source: "task.goal".to_string(),
+            missing: false,
+        },
+        Input {
+            name: "pr".to_string(),
+            value: None,
+            source: "task.pr".to_string(),
+            missing: false,
+        },
+    ]
+}
+
+fn frozen_binding(root: &Path) -> crate::runtime::RunBinding {
+    let mut binding = crate::dispatch_tests::binding(root, "spread");
+    binding.checkout.branch = Some("feature/parser".to_string());
+    binding.inputs = frozen_inputs();
+    binding
+}
+
+fn branch_paths() -> bongos_workflow_model::state_doc::Paths {
+    bongos_workflow_model::state_doc::Paths {
+        worktree: "/worktrees/each-1".into(),
+        scratch: "/scratch/each-1".into(),
+        trees: Default::default(),
+    }
+}
+
+fn settings() -> toml::Table {
+    toml::from_str("command = \"cargo test\"\n").unwrap()
+}
+
+#[test]
+fn a_program_branch_document_holds_every_input_and_only_the_enclosing_results() {
+    use bongos_workflow_model::state_doc::{build_branch, input_values};
+
+    let state = frozen_state();
+    let split = NodeKey::new("split", 1);
+    let frozen = fan_placement::frozen_branch(RUN, "spread", None, &state, &split, &each(1));
+    assert_eq!(frozen.label, "branch 1 of 'split'");
+    let doc = build_branch(
+        &input_values(&frozen_inputs()),
+        &frozen,
+        &settings(),
+        branch_paths(),
+    );
+    let value: Value = serde_json::from_str(&doc.to_json()).unwrap();
+    assert_eq!(value["inputs"], json!({ "goal": "Ship it", "pr": null }));
+    assert_eq!(
+        value["results"],
+        json!({
+            "split": { "items": ["a", "b", "c"] },
+            "triage": [
+                { "branch": "root", "pass": 1, "result": { "mode": "first" } },
+                { "branch": "root", "pass": 2, "result": { "mode": "second" } }
+            ]
+        }),
+        "a sibling branch's node and a branch of the fan itself are not read"
+    );
+    assert_eq!(value["run"]["id"], json!(RUN));
+    assert_eq!(value["run"]["todo"], Value::Null);
+    assert_eq!(value["run"]["task_dir"], json!("/scratch/each-1"));
+    assert_eq!(value["run"]["passes"], json!({}));
+    assert_eq!(value["run"]["cost_usd"], json!(0.0));
+    assert_eq!(value["graph_edits"], json!({}));
+}
+
+#[test]
+fn a_branch_document_from_the_spec_is_the_one_built_here() {
+    use bongos_workflow_model::state_doc::{build_branch, input_values};
+
+    let temp = TempDir::new().unwrap();
+    let binding = frozen_binding(temp.path());
+    let definition = parse(&program_spread()).unwrap();
+    let state = frozen_state();
+    let split = NodeKey::new("split", 1);
+    let spec = fan_placement::spec_for(
+        RUN,
+        &definition,
+        Some(&binding),
+        &state,
+        &split,
+        &keys(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        spec.inputs,
+        [
+            ("goal".to_string(), json!("Ship it")),
+            ("pr".to_string(), Value::Null)
+        ]
+        .into()
+    );
+    assert_eq!(
+        spec.results.keys().collect::<Vec<_>>(),
+        vec!["split", "triage"]
+    );
+    assert_eq!(spec.branch, "branch-1");
+    assert_eq!(spec.task_branch, "feature/parser");
+    assert_eq!(spec.task_id, "task");
+    for key in keys() {
+        let from_spec = build_branch(
+            &spec.inputs,
+            &spec.frozen_branch(&key),
+            &settings(),
+            branch_paths(),
+        );
+        let here = build_branch(
+            &input_values(&binding.inputs),
+            &fan_placement::frozen_branch(RUN, "spread", Some(&binding), &state, &split, &key),
+            &settings(),
+            branch_paths(),
+        );
+        assert_eq!(from_spec.to_json(), here.to_json());
+    }
+}
+
+#[test]
+fn a_kept_spread_program_fan_starts_its_branches_with_frozen_documents() {
+    use bongos_workflow_model::state_doc::{build_branch, input_values};
+
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().answer = Some(Placed::Kept("no runner is free".to_string()));
+    let mut runtime = runtime(temp.path(), &program_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    let binding = frozen_binding(temp.path());
+    runtime.bind(RUN, binding.clone());
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("no runner is free")
+    );
+    assert_eq!(
+        placement.seam().specs.len(),
+        1,
+        "the program fan is offered"
+    );
+    let starts = runtime.runner().frozen_starts.clone();
+    assert_eq!(
+        starts.iter().find(|(key, _)| key.node == "split"),
+        Some(&(NodeKey::new("split", 1), None))
+    );
+    let branches: Vec<_> = starts
+        .iter()
+        .filter(|(key, _)| key.node == "each")
+        .collect();
+    assert_eq!(
+        branches
+            .iter()
+            .map(|(key, _)| key.clone())
+            .collect::<Vec<_>>(),
+        keys()
+    );
+    for (key, frozen) in branches {
+        let frozen = frozen.as_ref().expect("a spread program branch is frozen");
+        assert_eq!(
+            frozen.label,
+            format!("branch {} of 'split'", key.branch[0].1)
+        );
+        let doc = build_branch(
+            &input_values(&binding.inputs),
+            frozen,
+            &settings(),
+            branch_paths(),
+        );
+        let value: Value = serde_json::from_str(&doc.to_json()).unwrap();
+        assert_eq!(value["run"]["id"], json!(RUN));
+        assert_eq!(value["run"]["workflow"], json!("spread"));
+        assert_eq!(value["run"]["task_id"], json!("task"));
+        assert_eq!(value["run"]["branch"], json!("feature/parser"));
+        assert_eq!(value["run"]["run_branch"], json!("branch-1"));
+        assert_eq!(
+            value["results"],
+            json!({ "split": { "items": ["a", "b", "c"] } })
+        );
+    }
+    assert_eq!(
+        runtime.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+}
+
+#[test]
+fn with_no_placement_seam_a_spread_program_branch_reads_the_frozen_document() {
+    use bongos_workflow_model::state_doc::{build_branch, input_values};
+
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(temp.path(), &program_spread(), None);
+    runtime.set_fan_out_checks(true);
+    let binding = frozen_binding(temp.path());
+    runtime.bind(RUN, binding.clone());
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some(crate::runtime::NO_PLACEMENT_SEAM)
+    );
+    assert_eq!(started_each(&runtime), keys());
+    let starts = runtime.runner().frozen_starts.clone();
+    let branches: Vec<_> = starts
+        .iter()
+        .filter(|(key, _)| key.node == "each")
+        .collect();
+    assert_eq!(branches.len(), keys().len());
+    for (key, frozen) in branches {
+        let frozen = frozen
+            .as_ref()
+            .expect("a spread program branch run here is frozen");
+        assert_eq!(
+            frozen.label,
+            format!("branch {} of 'split'", key.branch[0].1)
+        );
+        let doc = build_branch(
+            &input_values(&binding.inputs),
+            frozen,
+            &settings(),
+            branch_paths(),
+        );
+        let value: Value = serde_json::from_str(&doc.to_json()).unwrap();
+        assert_eq!(value["run"]["task_id"], json!("task"));
+        assert_eq!(value["run"]["branch"], json!("feature/parser"));
+        assert_ne!(value["run"]["branch"], json!("detached"));
+        assert_eq!(
+            value["results"],
+            json!({ "split": { "items": ["a", "b", "c"] } })
+        );
+    }
+}
+
+#[test]
+fn with_fan_out_checks_off_a_program_fan_is_kept_and_reads_the_run_state() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &program_spread(), Some(&placement));
+    runtime.bind(RUN, frozen_binding(temp.path()));
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("node 'each' is a program node and reads the engine state")
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
+    assert!(
+        runtime
+            .runner()
+            .frozen_starts
+            .iter()
+            .all(|(_, frozen)| frozen.is_none())
+    );
+    let definition = parse(&program_spread()).unwrap();
+    assert_eq!(
+        fan_placement::spec_for(
+            RUN,
+            &definition,
+            None,
+            &frozen_state(),
+            &NodeKey::new("split", 1),
+            &keys(),
+            false,
+        ),
+        Err("node 'each' is a program node and reads the engine state".to_string())
+    );
+}
+
+fn bundled(key: NodeKey, bundle: &str) -> FanNews {
+    FanNews::Finished {
+        run: RUN.to_string(),
+        key,
+        outcome: Ok(json!({ "summary": "from the branch" })),
+        cost_usd: 0.5,
+        elapsed_ms: 7,
+        bundle: Some(bundle.to_string()),
+    }
+}
+
+/// The finishes of `key` in the run's log, with their results and failure details.
+fn finishes_of(events: &[Event], key: &NodeKey) -> Vec<(Option<Value>, Option<String>)> {
+    replay(events)
+        .finished
+        .into_iter()
+        .filter(|finished| finished.key == *key)
+        .map(|finished| {
+            (
+                finished.result,
+                finished.failure.map(|failure| failure.detail),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_bundle_is_adopted_before_its_finish_and_the_adopted_result_is_recorded() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(bundled(each(0), "bundle-0"));
+    settle(&mut runtime);
+
+    assert!(
+        finishes_of(&events(&runtime), &each(0)).is_empty(),
+        "no finish before the adoption"
+    );
+    let adoptions = runtime.take_adoptions();
+    assert_eq!(adoptions.len(), 1);
+    assert_eq!(adoptions[0].run, RUN);
+    assert_eq!(adoptions[0].key, each(0));
+    assert_eq!(adoptions[0].bundle, "bundle-0");
+    // News told again while it is adopted adopts nothing more.
+    placement.tell(bundled(each(0), "bundle-0"));
+    settle(&mut runtime);
+    assert!(runtime.take_adoptions().is_empty());
+
+    assert!(runtime.adopted(&adoptions[0], Ok(json!({ "summary": "adopted" }))));
+    settle(&mut runtime);
+    assert_eq!(
+        finishes_of(&events(&runtime), &each(0)),
+        vec![(Some(json!({ "summary": "adopted" })), None)]
+    );
+}
+
+#[test]
+fn a_failed_adoption_fails_the_key() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(bundled(each(1), "bundle-1"));
+    settle(&mut runtime);
+    let adoptions = runtime.take_adoptions();
+    assert_eq!(adoptions.len(), 1);
+
+    runtime.adopted(&adoptions[0], Err("the patch does not apply".to_string()));
+    settle(&mut runtime);
+    // The failed try is the key's first finish; a retry of it, if any, runs here.
+    let finishes = finishes_of(&events(&runtime), &each(1));
+    assert!(!finishes.is_empty());
+    assert_eq!(
+        finishes[0].0, None,
+        "a failed adoption never passes the key"
+    );
+    let detail = finishes[0].1.clone().expect("the key failed");
+    assert!(detail.contains("the patch does not apply"), "{detail}");
+}
+
+#[test]
+fn a_crash_between_adopt_and_its_finish_adopts_again_once() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(bundled(each(2), "bundle-2"));
+    settle(&mut runtime);
+    assert_eq!(runtime.take_adoptions().len(), 1);
+    // The adoption ran, then the process died before the finish was appended.
+    drop(runtime);
+
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    reloaded.set_fan_placement(Box::new(placement.clone()));
+    reloaded.load(spec(temp.path(), SPREAD)).unwrap();
+    settle(&mut reloaded);
+    assert!(finishes_of(&events(&reloaded), &each(2)).is_empty());
+    // The adopted placement tells the branch's finish again, twice in one pass.
+    placement.tell(bundled(each(2), "bundle-2"));
+    placement.tell(bundled(each(2), "bundle-2"));
+    settle(&mut reloaded);
+    let adoptions = reloaded.take_adoptions();
+    assert_eq!(adoptions.len(), 1, "adopted again exactly once");
+    assert_eq!(adoptions[0].bundle, "bundle-2");
+
+    reloaded.adopted(&adoptions[0], Ok(json!({ "summary": "adopted" })));
+    settle(&mut reloaded);
+    assert!(reloaded.take_adoptions().is_empty());
+    assert_eq!(
+        finishes_of(&events(&reloaded), &each(2)),
+        vec![(Some(json!({ "summary": "adopted" })), None)]
+    );
+}
+
+fn returned(key: NodeKey) -> FanNews {
+    FanNews::Returned {
+        run: RUN.to_string(),
+        key,
+        reason: "the job was cancelled".to_string(),
+        lost: true,
+    }
+}
+
+#[test]
+fn an_adoption_of_a_returned_key_never_finishes_its_next_try() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(bundled(each(0), "bundle-0"));
+    placement.tell(bundled(each(1), "bundle-1"));
+    settle(&mut runtime);
+    let adoptions = runtime.take_adoptions();
+    assert_eq!(adoptions.len(), 2);
+    let (first, second) = (&adoptions[0], &adoptions[1]);
+    assert_eq!((&first.key, &second.key), (&each(0), &each(1)));
+    assert_ne!(first.id, second.id);
+
+    // each(1)'s adoption ends before its return is heard; each(0)'s only after.
+    assert!(runtime.adopted(second, Ok(json!({ "summary": "stale" }))));
+    placement.tell(returned(each(0)));
+    placement.tell(returned(each(1)));
+    settle(&mut runtime);
+    assert!(
+        !runtime.adopted(first, Ok(json!({ "summary": "stale" }))),
+        "a returned key is no longer adopting"
+    );
+    settle(&mut runtime);
+
+    for key in [each(0), each(1)] {
+        let finishes = finishes_of(&events(&runtime), &key);
+        assert!(!finishes.is_empty(), "{key} ran again here");
+        assert!(
+            finishes
+                .iter()
+                .all(|(result, _)| *result != Some(json!({ "summary": "stale" }))),
+            "a stale adoption finished the next try of {key}: {finishes:?}"
+        );
+    }
+    assert!(runtime.take_adoptions().is_empty());
+}
+
+#[test]
+fn a_program_fan_over_fan_max_branches_is_kept_naming_the_setting() {
+    let _limit = LimitGuard::set(SpreadLimit {
+        max_branches: 2,
+        setting: "fan.max_branches".to_string(),
+        work_minutes: None,
+    });
+    let temp = TempDir::new().unwrap();
+    let text = program_spread().replace("spread = true", "spread = true, over_limit = \"inside\"");
+    assert_ne!(text, program_spread());
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, frozen_binding(temp.path()));
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("wider than fan.max_branches (3 branches, the limit is 2)")
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
+}
+
+/// [`SPREAD`] with `each` the checks node, running the task's `unit` check.
+fn checks_spread() -> String {
+    let text = SPREAD.replace(
+        "[nodes.each]\nkind = \"agent\"\noutput = { summary = { type = \"text\" } }\n",
+        "[nodes.each]\nkind = \"program\"\nuse = \"checks\"\nwith = { checks = [\"unit\"] }\n",
+    );
+    assert_ne!(text, SPREAD);
+    text
+}
+
+/// A binding whose task's `task.toml` names the base branch `main`.
+fn based_binding(root: &Path) -> crate::runtime::RunBinding {
+    let binding = frozen_binding(root);
+    let mut file = bongos_work_model::TaskFile::new("Ship it", bongos_work_model::Kind::PrShip);
+    file.base = Some("main".to_string());
+    std::fs::create_dir_all(&binding.task_dir).unwrap();
+    std::fs::write(
+        bongos_work_model::layout::task_file(&binding.task_dir),
+        bongos_work_model::serialize_task(&file).unwrap(),
+    )
+    .unwrap();
+    binding
+}
+
+#[test]
+fn a_placed_checks_fan_carries_its_base_branch_and_the_history_frozen_once_per_node() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, based_binding(temp.path()));
+    let mut asked: Vec<(String, Option<String>, String, toml::Table)> = Vec::new();
+    for _ in 0..8 {
+        runtime.tick_with(&mut |program: &str,
+                                task: Option<&str>,
+                                node: &str,
+                                with: &toml::Table| {
+            asked.push((
+                program.to_string(),
+                task.map(str::to_string),
+                node.to_string(),
+                with.clone(),
+            ));
+            Ok(Some("[history]\n".to_string()))
+        });
+    }
+
+    let specs = std::mem::take(&mut placement.seam().specs);
+    assert_eq!(specs.len(), 1, "{:?}", kept_reason(&events(&runtime)));
+    let spec = &specs[0];
+    assert_eq!(spec.base_branch, "main");
+    assert_eq!(spec.branch, "branch-1");
+    assert_eq!(spec.task_branch, "feature/parser");
+    assert_eq!(
+        spec.frozen,
+        std::collections::BTreeMap::from([("each".to_string(), "[history]\n".to_string())])
+    );
+    // One distinct checks node, three branches: one freeze.
+    assert_eq!(asked.len(), 1);
+    let (program, task, node, with) = &asked[0];
+    assert_eq!(program, "checks");
+    assert_eq!(task.as_deref(), Some("task"));
+    assert_eq!(node, "each");
+    assert_eq!(with.get("checks"), Some(&toml::Value::from(vec!["unit"])));
+}
+
+#[test]
+fn a_checks_fan_whose_freeze_fails_is_kept_naming_the_node() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, based_binding(temp.path()));
+    for _ in 0..8 {
+        runtime.tick_with(&mut |_: &str, _: Option<&str>, _: &str, _: &toml::Table| {
+            Err("the task has no checks state".to_string())
+        });
+    }
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("node 'each' cannot be frozen for its branches: the task has no checks state")
+    );
+    assert!(placement.seam().specs.is_empty());
+}
+
+#[test]
+fn a_checks_fan_ticked_with_no_app_is_kept_when_checks_is_a_detached_builtin() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.set_detached_programs(std::collections::BTreeSet::from(["checks".to_string()]));
+    runtime.bind(RUN, based_binding(temp.path()));
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some(
+            "node 'each' cannot be frozen for its branches: 'checks' is a detached built-in and \
+             there is no app to freeze it in"
+        )
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
+}
+
+/// A lifecycle whose runtime runs [`checks_spread`] as run [`RUN`], placing through `placement`.
+fn checks_lifecycle(
+    root: &Path,
+    placement: &FakePlacement,
+) -> crate::lifecycle::Lifecycle<FakeRunner> {
+    let worktrees = crate::test_world::DirWorktrees {
+        root: root.join("worktrees"),
+        error: Arc::default(),
+    };
+    let mut lifecycle =
+        crate::lifecycle::Lifecycle::new(runner(), Box::new(worktrees), Default::default());
+    let runtime = lifecycle.runtime_mut();
+    runtime.set_fan_placement(Box::new(placement.clone()));
+    runtime.add(spec(root, &checks_spread())).unwrap();
+    runtime.set_fan_out_checks(true);
+    runtime.set_detached_programs(std::collections::BTreeSet::from(["checks".to_string()]));
+    runtime.bind(RUN, based_binding(root));
+    lifecycle
+}
+
+fn refused() -> crate::graph_edits::GraphEditReceipt {
+    crate::graph_edits::GraphEditReceipt::Refused {
+        change: None,
+        cause: "off".to_string(),
+    }
+}
+
+#[test]
+fn the_tick_after_graph_edits_end_freezes_a_placed_fan() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut lifecycle = checks_lifecycle(temp.path(), &placement);
+    let split = NodeKey::new("split", 1);
+    for _ in 0..8 {
+        lifecycle.graph_edits_ended(
+            RUN,
+            &split,
+            refused(),
+            &mut |_: &str, _: Option<&str>, _: &str, _: &toml::Table| {
+                Ok(Some("[history]\n".to_string()))
+            },
+        );
+    }
+
+    let specs = std::mem::take(&mut placement.seam().specs);
+    assert_eq!(
+        specs.len(),
+        1,
+        "{:?}",
+        kept_reason(&events(lifecycle.runtime()))
+    );
+    assert_eq!(
+        specs[0].frozen,
+        std::collections::BTreeMap::from([("each".to_string(), "[history]\n".to_string())])
+    );
+}
+
+#[test]
+fn a_lifecycle_ticked_with_no_app_keeps_a_detached_builtin_fan_here() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut lifecycle = checks_lifecycle(temp.path(), &placement);
+    for _ in 0..8 {
+        lifecycle.tick();
+    }
+
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(
+        kept_reason(&events(lifecycle.runtime())).as_deref(),
+        Some(
+            "node 'each' cannot be frozen for its branches: 'checks' is a detached built-in and \
+             there is no app to freeze it in"
+        )
+    );
+}
+
+/// A detached built-in whose freeze panics.
+struct PanickingFreeze;
+
+impl crate::builtin_nodes::DetachedBuiltin for PanickingFreeze {
+    fn run(
+        &self,
+        _job: crate::builtin_nodes::DetachedBuiltinJob,
+        _cx: &mut gpui::App,
+    ) -> gpui::Task<crate::builtin_nodes::DetachedBuiltinOutcome> {
+        unreachable!("only frozen")
+    }
+
+    fn freeze(
+        &self,
+        _task: Option<&str>,
+        _node: &str,
+        _with: &toml::Table,
+        _cx: &mut gpui::App,
+    ) -> Result<Option<String>, String> {
+        panic!("the freeze blew up")
+    }
+
+    fn adopt(
+        &self,
+        _key: &NodeKey,
+        _task: Option<&str>,
+        _bundle: &str,
+        _cx: &mut gpui::App,
+    ) -> gpui::Task<Result<Value, String>> {
+        unreachable!("only frozen")
+    }
+}
+
+#[gpui::test]
+fn a_fan_whose_freeze_panics_in_the_app_is_kept_naming_the_node(cx: &mut gpui::TestAppContext) {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, based_binding(temp.path()));
+    cx.update(|cx| {
+        crate::builtin_nodes::BuiltinNodes::register_detached(
+            "checks",
+            Arc::new(PanickingFreeze),
+            cx,
+        );
+        for _ in 0..8 {
+            runtime.tick_with(&mut crate::engine::app_freeze(cx));
+        }
+    });
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("node 'each' cannot be frozen for its branches: the freeze of 'checks' failed")
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
 }

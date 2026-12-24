@@ -282,6 +282,18 @@ fn whole_landing_record(world: &World, tree: &str) -> bongos_checks_model::Evide
     whole.remove(0)
 }
 
+/// The landing's own record of `validate` after a landing whose whole run fails the registered
+/// `a.toml` and passes it alone: the landing row of the flaky site table.
+pub(crate) fn landed_flaky_record(cx: &mut TestAppContext) -> bongos_checks_model::EvidenceRecord {
+    let world = world_with(cx, true, FLAKY_ONCE, Some(LANDING_FLAKY_REGISTRY));
+    let change = world.change("amber-otter-0109", &[("documents/note.md", "a note\n")]);
+    let result = world.land_change(cx, &change, LandMode::Land);
+    assert!(matches!(result, LandingResult::Landed { .. }), "{result:?}");
+    let results = world.results(&change);
+    assert_eq!(results.len(), 1, "{results:?}");
+    whole_landing_record(&world, &results[0].tree)
+}
+
 #[gpui::test]
 fn landing_a_registered_flaky_failure_clears_and_lands(cx: &mut TestAppContext) {
     let world = world_with(cx, true, FLAKY_ONCE, Some(LANDING_FLAKY_REGISTRY));

@@ -13,7 +13,7 @@ use serde::Serialize;
 use bongos_project_profile_model::format::Variable;
 use bongos_project_repo_model::DeclaredRepository;
 
-use crate::fan::branch_dropped;
+use crate::fan::{BranchKind, branch_dropped};
 use crate::plan::{
     HostedPlan, KeyedCache, PlanRepository, PlanSecret, SecretHome, SecretReceiver, SecretRole,
     WorkflowHost,
@@ -730,7 +730,7 @@ pub fn fan_dropped_variables(plan: &HostedPlan) -> Vec<(String, Vec<Variable>)> 
             let variables = kind_variables(plan, &kind.name);
             (
                 kind.name.clone(),
-                branch_dropped(&settings, &repositories, &variables).dropped,
+                branch_dropped(&settings, &repositories, &variables, BranchKind::Agent).dropped,
             )
         })
         .collect()
