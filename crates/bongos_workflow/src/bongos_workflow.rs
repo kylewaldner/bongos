@@ -49,6 +49,7 @@ pub mod process;
 pub mod project_sources;
 mod project_unattended;
 pub mod project_writes;
+pub mod records_read;
 pub mod remote;
 pub mod repo_access;
 pub mod repo_trees;
@@ -227,6 +228,8 @@ mod program_tests;
 mod project_writes_tests;
 #[cfg(test)]
 mod readme_tests;
+#[cfg(test)]
+mod records_read_tests;
 #[cfg(test)]
 mod repo_access_tests;
 #[cfg(test)]
