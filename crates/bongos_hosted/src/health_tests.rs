@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use bongos_forge::{CallOptions, FakeForge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::dispatch::WorkItem;
-use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopSource};
+use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopFired, StopSource};
 use bongos_hosted_model::note::{self, EndClass, HostedNote, RunEnd};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
@@ -126,6 +126,9 @@ struct Fake {
     queue: Option<FakeQueue>,
     /// Every filing that answered, with its facts, in order.
     filed: Vec<(StopFacts, Filed)>,
+    /// Every stop the project's triggers were fired for, in order, and why a firing fails.
+    fired: Vec<StopFacts>,
+    fire_error: Option<String>,
 }
 
 /// A fix queue that de-duplicates its stops on their signature, as the real sink's queue does.
@@ -343,6 +346,18 @@ impl HealthSeams for Fake {
     fn person_must_act(&self, facts: &StopFacts) -> bool {
         self.queue.as_ref().is_some_and(|queue| queue.person)
             || facts.person_must_act(false).is_some()
+    }
+
+    fn fire_stop_triggers(&mut self, facts: &StopFacts) -> Result<Vec<StopFired>, String> {
+        if let Some(error) = &self.fire_error {
+            return Err(error.clone());
+        }
+        self.fired.push(facts.clone());
+        Ok(vec![StopFired {
+            trigger: "page".into(),
+            item: "alerts#1".into(),
+            folded: false,
+        }])
     }
 
     /// The fake queue record is one line per item: `<name> <state> [<evidence path>...]`.
@@ -2061,4 +2076,92 @@ fn healing_a_person_only_held_record_whose_item_ended_gets_no_inbox_item() {
     healing_pass().run(&mut fake, &open);
     assert_eq!(fake.created.len(), 1, "{:?}", fake.log);
     assert!(!fake.log.iter().any(|line| line.starts_with("release")));
+}
+
+#[test]
+fn a_halt_fires_the_triggers_once_after_its_cede_self_healing_on_or_off() {
+    for healing in [false, true] {
+        let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+        let (pass, mut fake) = if healing {
+            (healing_pass(), healing_fake(&read))
+        } else {
+            (Pass::new(true), Fake::new(&read))
+        };
+        pass.forge
+            .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+
+        let report = pass.run(&mut fake, &read);
+
+        assert_eq!(fake.cedes.len(), 1, "healing {healing}");
+        assert_eq!(fake.fired.len(), 1, "healing {healing}: {report:?}");
+        let facts = &fake.fired[0];
+        assert_eq!(
+            facts.source,
+            StopSource::Health(HealthStop::AttemptsReached)
+        );
+        assert_eq!(facts.task.as_deref(), Some("t1"));
+        assert_eq!(facts.run.as_deref(), Some("6502"));
+        assert!(
+            has(&report, "halted task t1: trigger page pushed alerts#1"),
+            "{report:?}"
+        );
+
+        // The next pass finds the record kept halted: no cede, so nothing fires again.
+        let next = fake.records.clone();
+        let again = if healing {
+            healing_pass()
+        } else {
+            Pass::new(true)
+        };
+        again.run(&mut fake, &next);
+        assert_eq!(fake.fired.len(), 1, "healing {healing}: fired once");
+    }
+}
+
+#[test]
+fn a_halt_fires_nothing_with_health_actions_off_or_under_report() {
+    for report_only in [false, true] {
+        let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+        let mut fake = Fake::new(&read);
+        let mut pass = Pass::new(report_only);
+        pass.report_only = report_only;
+        pass.forge
+            .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+        let report = pass.run(&mut fake, &read);
+        assert!(has(&report, "halted for a person"), "{report:?}");
+        assert!(fake.cedes.is_empty());
+        assert!(fake.fired.is_empty(), "report_only {report_only}");
+    }
+}
+
+#[test]
+fn a_give_back_that_does_not_halt_fires_nothing() {
+    let read = Read::default().claimed("t1", "6502", None).0;
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(true);
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+    let report = pass.run(&mut fake, &read);
+    assert_eq!(report.gave_back.len(), 1);
+    assert!(fake.fired.is_empty());
+}
+
+#[test]
+fn a_halt_whose_triggers_fail_is_a_note_and_the_give_back_stands() {
+    let read = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+    let mut fake = Fake::new(&read);
+    fake.fire_error = Some("the alert queue cannot be reached".into());
+    let pass = Pass::new(true);
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("failure"))));
+    let report = pass.run(&mut fake, &read);
+    assert_eq!(report.gave_back.len(), 1, "{report:?}");
+    assert!(
+        has(
+            &report,
+            "halted task t1: a halt or alert trigger did not fire (the alert queue cannot be reached)"
+        ),
+        "{report:?}"
+    );
+    assert_eq!(fake.created.len(), 1, "the needs-you item is still written");
 }

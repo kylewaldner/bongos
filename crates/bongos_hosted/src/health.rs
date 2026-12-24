@@ -43,13 +43,17 @@
 //! read, [`HealthSeams::ended_items`]) is released ([`HealthSeams::release_held`]), and then the
 //! evidence records that item names are deleted.
 //!
-//! With `health_actions` off, or under `--report`, the step writes and files nothing and only
+//! A cede that keeps a record halted (its note reached `max_attempts`) fires the project's halt
+//! and alert triggers for an `AttemptsReached` stop once it succeeded
+//! ([`HealthSeams::fire_stop_triggers`]), self-healing on or off; a trigger that fails is noted.
+//!
+//! With `health_actions` off, or under `--report`, the step writes, files and fires nothing and only
 //! says what it would do. A remote error ends the step and leaves every claim that is still held.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_forge::{ForgeError, RunInfo};
-use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopSource};
+use bongos_hosted_model::healing::{Ending, Filed, HealthStop, StopFacts, StopFired, StopSource};
 use bongos_hosted_model::note::{self, EndClass, HostedNote, HostedRun, RunEnd};
 use bongos_inbox_model::format::{Item, SUPPORTED_VERSION, render};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
@@ -130,6 +134,50 @@ pub trait HealthSeams {
     /// `item` (another release came first, or it was never held by it).
     fn release_held(&mut self, _task: &str, _item: &str) -> Result<bool, String> {
         Err("no release".to_string())
+    }
+    /// Fires the project's halt and alert triggers for the stop `facts`, whether or not
+    /// self-healing is on; what they pushed. Never called for an automatic end. By default no
+    /// trigger is known.
+    fn fire_stop_triggers(&mut self, _facts: &StopFacts) -> Result<Vec<StopFired>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// Fires the project's halt and alert triggers for the stop `facts` of `task` through `fire`,
+/// noting what each pushed under `step`; `false` when the firing failed (noted too). An end that
+/// heals by itself is never a stop: it fires nothing and answers `true`.
+pub(crate) fn fire_noted(
+    fire: &mut dyn FnMut(&StopFacts) -> Result<Vec<StopFired>, String>,
+    facts: &StopFacts,
+    step: &str,
+    what: &str,
+    notes: &mut Vec<String>,
+) -> bool {
+    if StopFacts::is_automatic(&facts.reason) {
+        return true;
+    }
+    match fire(facts) {
+        Ok(fired) => {
+            notes.extend(fired.iter().map(|fired| {
+                format!(
+                    "{step}: {what}: trigger {} {} {}",
+                    fired.trigger,
+                    if fired.folded {
+                        "folded into"
+                    } else {
+                        "pushed"
+                    },
+                    fired.item
+                )
+            }));
+            true
+        }
+        Err(error) => {
+            notes.push(format!(
+                "{step}: {what}: a halt or alert trigger did not fire ({error})"
+            ));
+            false
+        }
     }
 }
 
@@ -807,6 +855,24 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         match seams.cede(writes) {
             Ok(()) => {
                 report.gave_back.push(line);
+                // The cede that keeps the record halted is made once, so its halt fires the
+                // project's triggers once, self-healing on or off. A crash before this fires
+                // nothing for it; a failure is noted.
+                if halted {
+                    let facts = health_facts(
+                        claim.task,
+                        Some(&run.run_id),
+                        HealthStop::AttemptsReached,
+                        class_word(written.class),
+                    );
+                    fire_noted(
+                        &mut |facts| seams.fire_stop_triggers(facts),
+                        &facts,
+                        "health",
+                        &format!("halted task {}", claim.task),
+                        &mut report.notes,
+                    );
+                }
                 // A record held by a filed item has no inbox item, unless only a person can
                 // answer its stop.
                 if halted && filed.is_none_or(|filed| filed.person) {
