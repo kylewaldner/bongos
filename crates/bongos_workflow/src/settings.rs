@@ -109,7 +109,7 @@ impl Default for WorkflowsSettings {
                 .map(|pattern| pattern.to_string())
                 .collect(),
             unattended_rules: UnattendedRules::default(),
-            fan_out_checks: false,
+            fan_out_checks: true,
             policy_secret_patterns: vec![
                 PatternList::new(
                     secrets::PROJECT_LIST,
@@ -153,7 +153,7 @@ impl Settings for WorkflowsSettings {
                 .github_lanes
                 .as_ref()
                 .and_then(|lanes| lanes.fan_out_checks)
-                .unwrap_or(false),
+                .unwrap_or(true),
             policy_secret_patterns: vec![
                 PatternList::new(secrets::PROJECT_LIST, &project_patterns),
                 PatternList::new(secrets::UNATTENDED_LIST, &unattended_patterns),

@@ -30,6 +30,7 @@ fn context() -> ValidationContext {
             (AgentKind::Claude, BTreeSet::from(["github".to_string()])),
             (AgentKind::Codex, BTreeSet::from(["linear".to_string()])),
         ]),
+        spread_kinds: false,
         ..ValidationContext::default()
     }
 }
@@ -1786,6 +1787,18 @@ fn spread_kinds_validate_when_on() {
         "kind = \"program\"\nuse = \"checks\"\nroutes = [{ to = \"test\" }]",
     );
     let found = diagnostics_with(&text, &kinds_context(None));
+    assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn the_default_context_lets_a_checks_node_spread() {
+    assert!(ValidationContext::default().spread_kinds);
+    let context = ValidationContext {
+        spread_kinds: ValidationContext::default().spread_kinds,
+        ..context()
+    };
+    let text = list_text("{ to = [\"unit\"], spread = true }", &[LIST_CHECKS]);
+    let found = diagnostics_with(&text, &context);
     assert!(!has_errors(&found), "{}", render(&found));
 }
 

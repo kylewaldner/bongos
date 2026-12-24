@@ -1658,7 +1658,7 @@ pub struct GithubLanesSettingsContent {
     pub fan_out: Option<bool>,
     /// Whether the checks of a hosted lane fan out over several hosted jobs.
     ///
-    /// Default: false
+    /// Default: true
     pub fan_out_checks: Option<bool>,
     /// The headless setup of a hosted project.
     pub setup: Option<GithubLanesSetupSettingsContent>,
@@ -3095,7 +3095,7 @@ pub struct TaskChecksSettingsContent {
     pub flaky_registry: Option<bool>,
     /// Whether the flaky test registry also covers parameterized tests.
     ///
-    /// Default: false
+    /// Default: true
     pub flaky_parameterized: Option<bool>,
     /// How many times the registry file's landing is tried again after master moved under it,
     /// before the registry writer gives up.

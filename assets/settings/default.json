@@ -2892,7 +2892,7 @@
     // Whether a hosted lane may fan its work out over several hosted jobs.
     "fan_out": true,
     // Whether the checks of a hosted lane fan out over several hosted jobs.
-    "fan_out_checks": false,
+    "fan_out_checks": true,
     // The headless setup of a hosted project. It names no repository or owner.
     "setup": {
       // Whether the setup runs without a window.
@@ -3578,7 +3578,7 @@
     // without the file behaves as if this were off.
     "flaky_registry": true,
     // Whether the flaky test registry also covers parameterized tests.
-    "flaky_parameterized": false,
+    "flaky_parameterized": true,
     // How many times the registry file's landing is tried again after master moved under it,
     // before the registry writer gives up.
     "flaky_land_retries": 3,
