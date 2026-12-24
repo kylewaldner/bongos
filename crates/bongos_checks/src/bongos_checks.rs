@@ -50,6 +50,7 @@ mod retained;
 mod retention;
 pub mod run;
 pub mod settings;
+pub mod subject;
 pub mod task_git;
 mod task_source;
 mod task_tree;

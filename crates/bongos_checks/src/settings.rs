@@ -33,6 +33,8 @@ pub struct TaskChecksSettings {
     pub flaky_parameterized: bool,
     /// Runs again of a landing check that failed on a registered flaky test.
     pub flaky_land_retries: u32,
+    /// Lets a run with no task run checks nodes that name a check set.
+    pub project_runs: bool,
 }
 
 impl TaskChecksSettings {
@@ -121,6 +123,9 @@ impl Settings for TaskChecksSettings {
             flaky_land_retries: checks
                 .flaky_land_retries
                 .expect("default.json defines `task_checks.flaky_land_retries`"),
+            project_runs: checks
+                .project_runs
+                .expect("default.json defines `task_checks.project_runs`"),
         }
     }
 }
@@ -134,11 +139,12 @@ mod tests {
         let mut content =
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
         let user = SettingsContent::parse_json_with_comments(json).unwrap();
-        if let Some(flag) = user
-            .task_checks
-            .and_then(|checks| checks.flaky_parameterized)
-        {
+        let user = user.task_checks;
+        if let Some(flag) = user.as_ref().and_then(|checks| checks.flaky_parameterized) {
             content.task_checks.as_mut().unwrap().flaky_parameterized = Some(flag);
+        }
+        if let Some(flag) = user.as_ref().and_then(|checks| checks.project_runs) {
+            content.task_checks.as_mut().unwrap().project_runs = Some(flag);
         }
         TaskChecksSettings::from_settings(&content)
     }
@@ -152,5 +158,16 @@ mod tests {
     fn flaky_parameterized_override_applies() {
         let json = r#"{ "task_checks": { "flaky_parameterized": false } }"#;
         assert!(!settings_from_user(json).flaky_parameterized);
+    }
+
+    #[test]
+    fn project_runs_is_off_by_default() {
+        assert!(!settings_from_user("{}").project_runs);
+    }
+
+    #[test]
+    fn project_runs_override_applies() {
+        let json = r#"{ "task_checks": { "project_runs": true } }"#;
+        assert!(settings_from_user(json).project_runs);
     }
 }
