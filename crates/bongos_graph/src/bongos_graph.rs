@@ -8,7 +8,8 @@
 //! the rebalancer's built-in nodes ([`rebalance_nodes`]) and the validation of a project's own
 //! rebalancer ([`validate_hook::check_rebalancer`]), and the sink through which a workflow node's
 //! documents land in the project repository ([`documents`], set while `workflows.project_writes`
-//! is true).
+//! is true), and the sink through which it appends record lines ([`records`], set while
+//! `workflows.records` is true).
 //! While `graph_edits.enabled` is false nothing is registered but the hook, the summary lines and
 //! the landing checks; the hook and the lines then judge and show nothing: no sink, no source, no
 //! validation check, and a step that returns graph edits fails "graph edits are off
@@ -34,6 +35,7 @@ pub mod rebalance_host;
 pub mod rebalance_land;
 pub mod rebalance_nodes;
 pub mod rebalance_run;
+pub mod records;
 pub mod repos_check;
 pub mod repos_export;
 pub mod repos_jobs;
@@ -59,6 +61,7 @@ use gpui::App;
 pub use documents::Documents;
 pub use edits::{GraphEdits, OpenProject, PendingLanding, ProjectList, app_projects};
 pub use rebalance_run::{GraphRebalance, RebalanceBy, RebalanceOutcome};
+pub use records::Records;
 pub use repos_check::{MachineRepositories, RepositoriesValid};
 pub use scope_hook::{EngineRuns, GraphEditsScope, GraphRun, RunLookup};
 pub use settings::GraphEditsSettings;
@@ -95,6 +98,25 @@ pub fn init(cx: &mut App) {
     follow_project_writes(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_project_writes)
         .detach();
+    follow_records(cx);
+    cx.observe_global::<::settings::SettingsStore>(follow_records)
+        .detach();
+}
+
+/// Appends the records a workflow writes ([`Records`]) while `workflows.records` is true, and sets
+/// no sink while it is false: an append is then refused "records are off (workflows.records)".
+fn follow_records(cx: &mut App) {
+    let on = records::records_on(cx);
+    let set = bongos_workflow::project_writes::record_sink(cx).is_some();
+    if on && !set {
+        // The global holds sinks as `Arc`s; this one is built from the app's own (single
+        // threaded) project list and is only called from the app's thread.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let sink = Arc::new(Records::new(app_projects()));
+        bongos_workflow::project_writes::set_record_sink(sink, cx);
+    } else if !on && set {
+        bongos_workflow::project_writes::clear_record_sink(cx);
+    }
 }
 
 /// Lands documents a workflow writes ([`Documents`]) while `workflows.project_writes` is true, and
@@ -234,6 +256,8 @@ mod rebalance_host_tests;
 mod rebalance_land_tests;
 #[cfg(test)]
 mod rebalance_run_tests;
+#[cfg(test)]
+mod records_tests;
 #[cfg(test)]
 mod repos_jobs_tests;
 #[cfg(test)]
