@@ -1107,3 +1107,91 @@ fn a_list_branch_runs_its_own_node_with_no_item() {
     assert_eq!(runs[0].kind, BranchKind::Checks);
     assert_eq!(runs[0].item, None);
 }
+
+#[test]
+fn an_unavailable_program_or_checks_branch_reason_is_scrubbed() {
+    let secret = "s3cr3t-value-123";
+    let scrub = Scrub::new(
+        [secret],
+        ["acme/private-app", "acme/actions-host"],
+        Some("acme/actions-host"),
+    );
+    let fixture = host_is_project();
+    let words = format!("acme/private-app needs {secret}");
+    for kind in [BranchKind::Program, BranchKind::Checks, BranchKind::Agent] {
+        let (fake, id) = Fake::dispatched();
+        set_kind(&fake, kind);
+        *fake.outcome.borrow_mut() = NodeOutcome::Unavailable(words.clone());
+        let end = run_branch(
+            &fake,
+            &job(&id, 1, 0),
+            &BranchContext {
+                settings: &fixture.hosted,
+                repositories: &[],
+                scrub: Some(&scrub),
+            },
+        );
+        assert_eq!(end.code(), EXIT_DONE, "{kind:?} {end:?}");
+        let reason = fake.result(&id, 0).unwrap().unavailable.unwrap();
+        if kind == BranchKind::Agent {
+            // An agent branch reports as it always has.
+            assert_eq!(reason, words);
+        } else {
+            assert!(
+                !reason.contains(secret) && !reason.contains("private-app"),
+                "{kind:?}: {reason}"
+            );
+            assert!(reason.contains("needs"), "{kind:?}: {reason}");
+        }
+    }
+}
+
+#[test]
+fn a_bundle_the_scrub_lengthens_past_evidence_bytes_fails_and_writes_no_evidence() {
+    // The scrub writes `<secret>` for the two-letter secret, so the bundle grows.
+    let scrub = Scrub::new(["k9"], Vec::<String>::new(), None);
+    let bundle = bundle_naming("k9 k9 k9 k9 k9 k9");
+    let mut fixture = host_is_project();
+    for (limit, fits) in [(bundle.len(), false), (bundle.len() * 4, true)] {
+        fixture.hosted.fan.evidence_bytes = limit as u32;
+        let (fake, id) = Fake::dispatched();
+        set_kind(&fake, BranchKind::Checks);
+        *fake.outcome.borrow_mut() = NodeOutcome::Finished {
+            result: Some(json!({ "verdict": "pass" })),
+            failure: None,
+            cost_usd: 0.0,
+            elapsed_ms: 40,
+            branch_tip: Some(TIP.to_string()),
+            bundle: Some(bundle.clone()),
+        };
+        let end = run_branch(
+            &fake,
+            &job(&id, 1, 0),
+            &BranchContext {
+                settings: &fixture.hosted,
+                repositories: &[],
+                scrub: Some(&scrub),
+            },
+        );
+        assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+        let result = fake.result(&id, 0).unwrap();
+        let evidence = names(&fake).iter().any(|name| name.ends_with("-evidence"));
+        if fits {
+            assert_eq!(result.failure, None);
+            assert!(evidence);
+            let stored = fake.records.borrow()
+                [&bongos_hosted_model::fan::evidence_record(&id, 0, 1)]
+                .body
+                .clone();
+            assert!(stored.len() <= limit && !stored.contains("k9"), "{stored}");
+        } else {
+            let failure = result.failure.expect("a bundle past the limit fails");
+            assert_eq!(failure.reason, FailureReason::ProgramResultInvalid.label());
+            assert!(failure.detail.contains("fan.evidence_bytes"), "{failure:?}");
+            assert_eq!(result.result, None);
+            assert_eq!(result.evidence, None);
+            assert_eq!(result.branch_ref, None);
+            assert!(!evidence);
+        }
+    }
+}

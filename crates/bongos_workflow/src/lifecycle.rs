@@ -1865,10 +1865,16 @@ impl<R: Runner> Lifecycle<R> {
 
     /// One pass of the run loop ([`Runtime::tick`]); whether anything changed.
     pub fn tick(&mut self) -> bool {
-        let mut changed = self.runtime.tick();
+        self.tick_with(&mut crate::fan_placement::freeze_nothing)
+    }
+
+    /// [`Self::tick`], freezing a placed fan's built-in nodes with `freeze`
+    /// ([`Runtime::tick_with`]).
+    pub fn tick_with(&mut self, freeze: &mut crate::fan_placement::Freeze) -> bool {
+        let mut changed = self.runtime.tick_with(freeze);
         // A run that ended may free an instance for a queued run of its workflow.
         if self.release_instances() {
-            self.runtime.tick();
+            self.runtime.tick_with(freeze);
             changed = true;
         }
         if changed {
