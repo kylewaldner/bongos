@@ -20,8 +20,8 @@ use std::time::Duration;
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef};
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GeneratedFile, ProjectIdentity, RepositoryPart, TIMER_FILE,
-    VERIFY_FILE, content_hash, fan_file, fan_safety_steps, header_hash, is_edited, lane_file,
-    private_names, safety_steps,
+    VERIFY_FILE, WARM_FILE, content_hash, fan_file, fan_safety_steps, header_hash, is_edited,
+    lane_file, private_names, safety_steps, warm_safety_steps,
 };
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_repo_model::authority::RecordKey;
@@ -95,6 +95,9 @@ pub fn host_paths(plan: &HostedPlan) -> Vec<String> {
     paths.extend(plan.kinds.iter().map(|kind| lane_file(&kind.name)));
     if plan.has_fan_file() {
         paths.push(fan_file());
+    }
+    if !plan.warm.is_empty() {
+        paths.push(WARM_FILE.to_string());
     }
     paths
 }
@@ -200,7 +203,19 @@ fn file_checks(
         .collect();
     // The fan file is kept like a lane file: edited, it must still hold its safety step.
     let fan_path = input.plan.has_fan_file().then(fan_file);
-    let guarded = |path: &String| lane_paths.contains(path) || fan_path.as_ref() == Some(path);
+    // The warm file likewise, with the steps of each warm job.
+    let warm_path = (!input.plan.warm.is_empty()).then(|| WARM_FILE.to_string());
+    let warm_profiles: Vec<&str> = input
+        .plan
+        .warm
+        .iter()
+        .map(|warm| warm.profile.as_str())
+        .collect();
+    let guarded = |path: &String| {
+        lane_paths.contains(path)
+            || fan_path.as_ref() == Some(path)
+            || warm_path.as_ref() == Some(path)
+    };
 
     // Edited: a file without a header hash cannot be verified at all; an edited lane file is kept
     // only with its safety steps, which the next check reads; an edited other file fails.
@@ -244,6 +259,8 @@ fn file_checks(
             .filter_map(|file| {
                 let steps = if fan_path.as_ref() == Some(&file.path) {
                     fan_safety_steps(&file.content)
+                } else if warm_path.as_ref() == Some(&file.path) {
+                    warm_safety_steps(&file.content, &warm_profiles)
                 } else {
                     safety_steps(&file.content)
                 };
@@ -251,11 +268,13 @@ fn file_checks(
             })
             .collect();
         if missing.is_empty() {
-            let fan = if fan_path.is_some() {
-                ", and the fan file its bongos-branch step"
-            } else {
-                ""
-            };
+            let mut fan = String::new();
+            if fan_path.is_some() {
+                fan.push_str(", and the fan file its bongos-branch step");
+            }
+            if warm_path.is_some() {
+                fan.push_str(", and the warm file its build and prune steps");
+            }
             Ok(format!(
                 "every lane file has its bongos-job and bongos-finish (if: always()) steps ({}){fan}",
                 lane_paths.len()

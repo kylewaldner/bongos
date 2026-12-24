@@ -49,13 +49,13 @@ pub const CACHE_SAVE: PinnedAction = PinnedAction {
 pub const ALL: &[PinnedAction] = &[CACHE_RESTORE, CACHE_SAVE];
 
 /// The actions the workflows of `plan` use: the cache actions when it has a cache (the save half
-/// only when some kind saves one), else none.
+/// only when some kind saves one or a warm run does), else none.
 pub fn pinned_actions(plan: &HostedPlan) -> Vec<PinnedAction> {
     let mut out = Vec::new();
     if !plan.caches.is_empty() {
         out.push(CACHE_RESTORE);
     }
-    if plan.caches.iter().any(|cache| !cache.saved_by.is_empty()) {
+    if !plan.warm.is_empty() || plan.caches.iter().any(|cache| !cache.saved_by.is_empty()) {
         out.push(CACHE_SAVE);
     }
     out
