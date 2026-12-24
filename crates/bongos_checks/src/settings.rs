@@ -144,13 +144,13 @@ mod tests {
     }
 
     #[test]
-    fn flaky_parameterized_is_off_by_default() {
-        assert!(!settings_from_user("{}").flaky_parameterized);
+    fn flaky_parameterized_is_on_by_default() {
+        assert!(settings_from_user("{}").flaky_parameterized);
     }
 
     #[test]
     fn flaky_parameterized_override_applies() {
-        let json = r#"{ "task_checks": { "flaky_parameterized": true } }"#;
-        assert!(settings_from_user(json).flaky_parameterized);
+        let json = r#"{ "task_checks": { "flaky_parameterized": false } }"#;
+        assert!(!settings_from_user(json).flaky_parameterized);
     }
 }
