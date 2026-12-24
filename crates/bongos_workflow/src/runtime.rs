@@ -988,6 +988,34 @@ pub struct Runtime<R: Runner> {
     placement_released: BTreeSet<String>,
     /// The runs loaded from disk whose placed fans the placement has not been offered yet.
     to_adopt: Vec<String>,
+    /// The runs whose placement gave their task back ([`Runtime::given_back`]), until their
+    /// cancel ends them as given back.
+    given_back: BTreeMap<String, GivenBack>,
+    /// The spreads whose placement answered [`Placed::Wait`]: not offered again until the next
+    /// tick, by run and fan.
+    spread_waits: BTreeSet<(String, NodeKey)>,
+    /// The spreads waiting for their placement since an earlier answer, until another answer
+    /// or their run's cancel: a wait is logged once, on the change into waiting.
+    spread_waiting: BTreeSet<(String, NodeKey)>,
+    /// How many waits were logged.
+    #[cfg(test)]
+    waits_logged: usize,
+}
+
+/// A run's give-back its placement asked for ([`FanNews::GiveBack`], [`Placed::GiveBack`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GivenBack {
+    /// The word of the hosted end class the task is given back with (`fan-waited`, or the class
+    /// of a loss past its retries).
+    pub class: String,
+    pub reason: String,
+}
+
+impl GivenBack {
+    /// The text the run's end records.
+    pub fn text(&self) -> String {
+        format!("given back ({}): {}", self.class, self.reason)
+    }
 }
 
 /// Why a spread is kept when no placement is set.
@@ -1027,7 +1055,27 @@ impl<R: Runner> Runtime<R> {
             fan_placement: None,
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
+            given_back: BTreeMap::new(),
+            spread_waits: BTreeSet::new(),
+            spread_waiting: BTreeSet::new(),
+            #[cfg(test)]
+            waits_logged: 0,
         }
+    }
+
+    /// How many waits for a placement were logged.
+    #[cfg(test)]
+    pub(crate) fn waits_logged(&self) -> usize {
+        self.waits_logged
+    }
+
+    /// The give-back the placement asked for run `id`, while the run is not over: the job that
+    /// runs it reads this (the lanes' status), sets the class of its task's release and cancels
+    /// the run, whose cancel then ends it as given back before the claim is released.
+    pub fn given_back(&self, id: &str) -> Option<&GivenBack> {
+        let given = self.given_back.get(id)?;
+        let index = self.find(id)?;
+        (!self.runs[index].state().is_over()).then_some(given)
     }
 
     /// Reads the project's `[[gates]]` rules from `source` each time a node's gate opens, from now
@@ -1732,6 +1780,8 @@ impl<R: Runner> Runtime<R> {
         if self.quitting {
             return false;
         }
+        // A spread whose placement asked to wait is offered again from this tick on.
+        self.spread_waits.clear();
         let mut changed = self.take_finishes();
         changed |= self.check_caps();
         for _ in 0..MAX_ROUNDS {
@@ -1811,12 +1861,30 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// Cancels run `id` (also closing out a Failed run): stops its processes within 5 s, tells
-    /// the placement to give up what of it is placed, and appends `Cancelled`.
+    /// the placement to give up what of it is placed, and appends `Cancelled`. A run whose
+    /// placement gave its task back ([`Self::given_back`]) first gets a failed `Ended` whose
+    /// failure and note say so, with its class and reason: its end is written before the job
+    /// that cancels it releases the claim.
     pub fn cancel(&mut self, id: &str) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         self.stop_in_flight(&[index]);
         self.release_placed(id);
         self.drop_landings(index);
+        self.spread_waiting.retain(|(run, _)| run != id);
+        if let Some(given) = self.given_back.remove(id)
+            && !self.runs[index].state().is_over()
+        {
+            let text = given.text();
+            self.runs[index].append(Event::Ended {
+                state: record::EndState::Failed,
+                failure: Some(Failure::new(
+                    FailureReason::InterruptedNotResumed,
+                    None,
+                    text.clone(),
+                )),
+                note: Some(text),
+            });
+        }
         self.runs[index].append(Event::Cancelled);
         self.hold(index);
         self.notify_drained();
@@ -2629,6 +2697,10 @@ impl<R: Runner> Runtime<R> {
     /// still waiting for its admission, or a start that has a session slot. A key waiting for its
     /// admission is asked again here, so a grant wakes the run.
     fn has_work(&mut self, index: usize, state: &RunState) -> bool {
+        // A run given back does nothing more until its cancel ends it.
+        if self.given_back.contains_key(&self.runs[index].id) {
+            return false;
+        }
         if !self.draining {
             let forced: Vec<NodeKey> = self.runs[index]
                 .pool_waiting
@@ -2647,6 +2719,14 @@ impl<R: Runner> Runtime<R> {
         }
         let free = self.limits.free_sessions(self.sessions_in_flight());
         for command in self.commands(index, state) {
+            // A spread that waits for its placement has nothing to do until the next tick.
+            if let Command::Spread { fan, .. } = &command
+                && self
+                    .spread_waits
+                    .contains(&(self.runs[index].id.clone(), fan.clone()))
+            {
+                continue;
+            }
             let Command::Start(key) = command else {
                 return true;
             };
@@ -2742,13 +2822,16 @@ impl<R: Runner> Runtime<R> {
                 continue;
             }
             self.drop_stale_waits(index, &state);
-            let mut stepped = self.start_forced(index);
+            // A run given back starts nothing and gets no command (its keys in flight still
+            // finish) until its cancel ends it.
+            let given_back = self.given_back.contains_key(&self.runs[index].id);
+            let mut stepped = !given_back && self.start_forced(index);
             let state = if stepped {
                 self.runs[index].state()
             } else {
                 state
             };
-            let commands = if self.run_held(index, &state) {
+            let commands = if given_back || self.run_held(index, &state) {
                 Vec::new()
             } else {
                 self.commands(index, &state)
@@ -2891,7 +2974,7 @@ impl<R: Runner> Runtime<R> {
                     note: None,
                 });
             }
-            Command::Spread { fan, keys } => self.spread(index, fan, keys),
+            Command::Spread { fan, keys } => return (true, self.spread(index, fan, keys)),
             Command::ChooseWidth {
                 fan,
                 min,
@@ -2937,53 +3020,91 @@ impl<R: Runner> Runtime<R> {
     /// Offers the spread `fan` of run `index` (branch keys `keys`) to the placement: placed, its
     /// `FanPlaced` is one write once the request exists; kept (a drain, no placement, what its
     /// node reads, its width, or a placement that refused or failed), its `FanKept` names why and
-    /// the next step starts its keys here.
-    fn spread(&mut self, index: usize, fan: NodeKey, keys: Vec<NodeKey>) {
-        match self.place_spread(index, &fan, &keys) {
+    /// the next step starts its keys here. A placement that could not place it now follows the
+    /// placement's answer instead: [`Placed::Wait`] records nothing and offers the spread again at
+    /// the next tick, [`Placed::GiveBack`] records the run's give-back ([`Self::given_back`]) and
+    /// offers the spread no more. A run given back offers no spread. Whether anything changed.
+    fn spread(&mut self, index: usize, fan: NodeKey, keys: Vec<NodeKey>) -> bool {
+        let id = self.runs[index].id.clone();
+        if self.given_back.contains_key(&id)
+            || self.spread_waits.contains(&(id.clone(), fan.clone()))
+        {
+            return false;
+        }
+        let placed = self.place_spread(index, &fan, &keys);
+        let waiting = (id.clone(), fan.clone());
+        if !matches!(placed, Err(Placed::Wait(_))) {
+            self.spread_waiting.remove(&waiting);
+        }
+        match placed {
             Ok(request) => {
                 // A run a retry reopened can place again: that placement is to be released too.
-                let id = self.runs[index].id.clone();
                 self.placement_released.remove(&id);
-                self.runs[index].append_all(vec![Event::FanPlaced { fan, request, keys }])
+                self.runs[index].append_all(vec![Event::FanPlaced { fan, request, keys }]);
+                true
             }
-            Err(reason) => {
-                log::info!(
-                    "workflows: run {} keeps the spread {fan} here: {reason}",
-                    self.runs[index].id
-                );
+            Err(Placed::Wait(reason)) => {
+                // Logged on the change into waiting; the placement says when it tries again.
+                if self.spread_waiting.insert(waiting.clone()) {
+                    log::info!("workflows: run {id} waits to place the spread {fan}: {reason}");
+                    #[cfg(test)]
+                    {
+                        self.waits_logged += 1;
+                    }
+                }
+                self.spread_waits.insert(waiting);
+                false
+            }
+            Err(Placed::GiveBack { class, reason }) => {
+                self.give_back(&id, class, reason);
+                false
+            }
+            Err(Placed::Kept(reason) | Placed::Request(reason)) => {
+                log::info!("workflows: run {id} keeps the spread {fan} here: {reason}");
                 self.runs[index].append(Event::FanKept { fan, reason });
+                true
             }
         }
     }
 
-    /// The request the placement placed the spread `fan` under, or why it stays here.
+    /// Records the give-back of run `id` (the first one stands).
+    fn give_back(&mut self, id: &str, class: String, reason: String) {
+        log::warn!("workflows: run {id} gives its task back ({class}): {reason}");
+        self.given_back
+            .entry(id.to_string())
+            .or_insert(GivenBack { class, reason });
+    }
+
+    /// The request the placement placed the spread `fan` under, or the placement's other answer
+    /// ([`Placed::Kept`] for each reason the runtime keeps it here itself).
     fn place_spread(
         &mut self,
         index: usize,
         fan: &NodeKey,
         keys: &[NodeKey],
-    ) -> Result<String, String> {
+    ) -> Result<String, Placed> {
         if self.draining {
-            return Err("workflows are draining".to_string());
+            return Err(Placed::Kept("workflows are draining".to_string()));
         }
         if self.fan_placement.is_none() {
-            return Err(NO_PLACEMENT_SEAM.to_string());
+            return Err(Placed::Kept(NO_PLACEMENT_SEAM.to_string()));
         }
-        let spec = self.fan_spec(index, fan, keys)?;
+        let spec = self.fan_spec(index, fan, keys).map_err(Placed::Kept)?;
         // A spread wider than the limit is kept only when it asks for `inside`; `over_limit`
         // `refuse` is the definition validator's, and the runtime keeps such a fan here as well.
-        fan_placement::size_check(keys.len(), fan_placement::spread_limit().as_ref())?;
+        fan_placement::size_check(keys.len(), fan_placement::spread_limit().as_ref())
+            .map_err(Placed::Kept)?;
         let placement = self
             .fan_placement
             .as_mut()
-            .ok_or_else(|| NO_PLACEMENT_SEAM.to_string())?;
+            .ok_or_else(|| Placed::Kept(NO_PLACEMENT_SEAM.to_string()))?;
         // A placement that fails keeps the fan here rather than taking the run down with it.
         let placed =
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| placement.place(spec)));
         match placed {
             Ok(Placed::Request(request)) => Ok(request),
-            Ok(Placed::Kept(reason)) => Err(reason),
-            Err(_) => Err("the placement failed".to_string()),
+            Ok(other) => Err(other),
+            Err(_) => Err(Placed::Kept("the placement failed".to_string())),
         }
     }
 
@@ -3051,6 +3172,36 @@ impl<R: Runner> Runtime<R> {
                 );
                 return false;
             }
+            FanNews::WaitedLong {
+                run,
+                request,
+                minutes,
+                policy,
+            } => {
+                log::info!(
+                    "workflows: request {request} of run {run} has waited {minutes} minutes for a hosted job and still waits (wait policy {policy})"
+                );
+                return false;
+            }
+            FanNews::GiveBack {
+                run,
+                request,
+                class,
+                reason,
+            } => {
+                let live = self
+                    .find(run)
+                    .is_some_and(|index| !self.runs[index].state().is_over());
+                if !live {
+                    log::warn!(
+                        "workflows: the give-back of request {request} of run {run}, which is not live, was dropped"
+                    );
+                    return false;
+                }
+                let (run, class, reason) = (run.clone(), class.clone(), reason.clone());
+                self.give_back(&run, class, format!("request {request}: {reason}"));
+                return false;
+            }
         };
         let placed = self.find(run).filter(|index| {
             let state = self.runs[*index].state();
@@ -3090,7 +3241,9 @@ impl<R: Runner> Runtime<R> {
             FanNews::Returned {
                 key, reason, lost, ..
             } => self.runs[index].append(Event::FanReturned { key, reason, lost }),
-            FanNews::Waited { .. } => return false,
+            FanNews::Waited { .. } | FanNews::WaitedLong { .. } | FanNews::GiveBack { .. } => {
+                return false;
+            }
         }
         true
     }

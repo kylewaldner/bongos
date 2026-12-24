@@ -398,6 +398,12 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
         let state = engine.as_ref()?.lifecycle().state(run)?;
         crate::status_doc::usage_limit_of(&state)
     });
+    // A hosted job gives the task back for a run whose fan placement asked it to.
+    crate::status_doc::add_give_backs(&mut doc, &|run| {
+        let lifecycle = engine.as_ref()?.lifecycle();
+        let given = lifecycle.runtime().given_back(run)?;
+        Some((given.class.clone(), given.reason.clone()))
+    });
     doc
 }
 
