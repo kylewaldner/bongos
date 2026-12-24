@@ -5,7 +5,7 @@
 //! queue is a fake held in memory.
 
 use std::os::unix::fs::PermissionsExt as _;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -169,6 +169,7 @@ fn job(world: &World, tree: &Path, checks: &[&str]) -> DetachedBuiltinJob {
         code_repository: world.tree.clone(),
         frozen: None,
         deadline: Duration::from_secs(150 * 60) + DEADLINE_GRACE,
+        max_minutes: Some(150),
     }
 }
 
@@ -228,20 +229,6 @@ fn pending_in(state: &StateWriter) -> Vec<String> {
         .into_iter()
         .map(|(signature, _)| signature)
         .collect()
-}
-
-/// Waits, without parking the scheduler, until `path` exists: a real process reached a point.
-fn when_exists(path: PathBuf) -> futures::channel::oneshot::Receiver<()> {
-    let (reached, reaching) = futures::channel::oneshot::channel();
-    std::thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(60);
-        while !path.exists() {
-            assert!(std::time::Instant::now() < deadline, "never reached");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        reached.send(()).ok();
-    });
-    reaching
 }
 
 #[gpui::test]
@@ -395,43 +382,59 @@ async fn a_frozen_history_over_the_threshold_is_not_accepted_as_the_same_run_is_
     );
 }
 
-#[gpui::test]
-async fn a_detached_run_cut_at_its_limit_fails_naming_the_branch_and_the_limit(
-    cx: &mut TestAppContext,
-) {
+/// Runs `slow` detached with `max_minutes` and a deadline three minutes past the grace, blocks
+/// its part, advances the clock to the cut and gives the failure's detail.
+fn cut_detail(cx: &mut TestAppContext, max_minutes: Option<u32>) -> String {
     cx.executor().allow_parking();
     let (world, clock, _queue) = world(cx);
     let node = node(&world, cx);
     let tree = linked_tree(&world, "branch-tree");
     std::fs::write(tree.join("block-at"), "1\n").unwrap();
-    let blocked = when_exists(tree.join("blocked-1"));
 
     let running = cx.update(|cx| {
         node.run(
             DetachedBuiltinJob {
                 deadline: Duration::from_secs(3 * 60) + DEADLINE_GRACE,
+                max_minutes,
                 ..job(&world, &tree, &["slow"])
             },
             cx,
         )
     });
-    blocked.await.unwrap();
-    // The limit is the node's max_minutes, the deadline less the grace.
+    settle_until(cx, "the part blocked", || tree.join("blocked-1").exists());
+    // The limit is the deadline less the grace.
     assert!(clock.sleeps().contains(&Duration::from_secs(180)));
     clock.advance(Duration::from_secs(180));
     let outcome = finish(cx, running);
 
     let failure = outcome.failure.expect("the run fails");
-    assert_eq!(
-        failure.detail,
-        "branch 2 of 'shard' stopped at its time limit of 3 min (max_minutes)"
-    );
     assert_eq!(outcome.result, None);
     assert_eq!(outcome.bundle, None);
     assert!(
         !world
             .engine
             .read_with(cx, |engine, _| engine.is_running(TASK))
+    );
+    failure.detail
+}
+
+#[gpui::test]
+fn a_detached_run_cut_at_its_limit_fails_naming_the_branch_and_the_limit(
+    cx: &mut TestAppContext,
+) {
+    assert_eq!(
+        cut_detail(cx, Some(3)),
+        "branch 2 of 'shard' stopped at its time limit of 3 min (max_minutes)"
+    );
+}
+
+#[gpui::test]
+fn a_detached_run_of_a_node_without_max_minutes_cut_names_the_deadline(
+    cx: &mut TestAppContext,
+) {
+    assert_eq!(
+        cut_detail(cx, None),
+        "branch 2 of 'shard' stopped at its time limit of 3 min (deadline)"
     );
 }
 

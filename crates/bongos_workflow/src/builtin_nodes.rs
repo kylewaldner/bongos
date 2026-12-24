@@ -173,6 +173,8 @@ pub struct DetachedBuiltinJob {
     pub frozen: Option<String>,
     /// How long the try may take in all.
     pub deadline: std::time::Duration,
+    /// The node's own `max_minutes`, when it sets one; else `deadline` is the caller's default.
+    pub max_minutes: Option<u32>,
 }
 
 /// What a detached try of a built-in ended in: exactly one of `result` and `failure`, and the

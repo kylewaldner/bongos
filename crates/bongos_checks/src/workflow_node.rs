@@ -543,6 +543,12 @@ impl DetachedBuiltin for ChecksNode {
             });
         }
         let limit = cut_limit(job.deadline);
+        // The limit the cut names: the node's `max_minutes`, else the deadline it was given.
+        let limit_name = if job.max_minutes.is_some() {
+            "max_minutes"
+        } else {
+            "deadline"
+        };
         let spec = EphemeralTask {
             task: job.task,
             repo: job.repo,
@@ -615,12 +621,17 @@ impl DetachedBuiltin for ChecksNode {
             if cut {
                 let minutes = limit.as_secs().div_ceil(60);
                 return failed(format!(
-                    "{label} stopped at its time limit of {minutes} min (max_minutes)"
+                    "{label} stopped at its time limit of {minutes} min ({limit_name})"
                 ));
             }
-            let records = state
-                .read(|read| scan_task_records(read, &task_id))
-                .unwrap_or_default();
+            let records = match state.read(|read| scan_task_records(read, &task_id)) {
+                Ok(records) => records,
+                Err(error) => {
+                    return failed(format!(
+                        "{label}: reading the evidence its checks wrote: {error:#}"
+                    ));
+                }
+            };
             let result = match ended {
                 None => node_result(&results, &records),
                 Some(Outcome::NoVerdict(summary)) => no_verdict_output(&summary),
@@ -641,7 +652,8 @@ impl DetachedBuiltin for ChecksNode {
     /// test the registry at master lists for the node's checks (`with.checks`, else the task's
     /// whole set), as [`detached_task::history_toml`] writes them; `None` when there are none
     /// or the request names no task. An unknown task, or one with no state store, cannot be
-    /// placed.
+    /// placed. The registry is read at the project's master pin (its master checkout's
+    /// `definitions/`), not from the branch's tree.
     fn freeze(
         &self,
         task: Option<&str>,
