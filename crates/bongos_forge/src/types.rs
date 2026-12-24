@@ -196,3 +196,63 @@ pub struct SelectedActions {
     pub verified_allowed: bool,
     pub patterns_allowed: Vec<String>,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IssueState {
+    Open,
+    Closed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueInfo {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub body: String,
+    pub state: IssueState,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+    /// The provider's timestamp text, for example `2026-12-17T10:00:00Z`.
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRequest {
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+}
+
+/// What a token can do on one repository, as a probe found it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenScope {
+    /// Issues can be read and written.
+    pub issues: bool,
+    pub contents_write: bool,
+    pub secrets_read: bool,
+    pub administration: bool,
+    /// The scopes a classic token lists (`repo`, `gist`, ...); empty for a fine-grained token.
+    pub classic_scopes: Vec<String>,
+    /// Some probe answer was not understood; the scope then counts as broader (fail closed).
+    pub unknown: bool,
+}
+
+impl TokenScope {
+    /// The token can do more than manage issues, or the probe could not tell.
+    pub fn broader(&self) -> bool {
+        self.contents_write
+            || self.secrets_read
+            || self.administration
+            || self.unknown
+            || self.classic_scopes.iter().any(|scope| {
+                matches!(scope.as_str(), "repo" | "public_repo" | "workflow")
+                    || scope.starts_with("admin:")
+            })
+    }
+
+    /// Issues are readable and writable on the repository.
+    pub fn usable(&self) -> bool {
+        self.issues
+    }
+}

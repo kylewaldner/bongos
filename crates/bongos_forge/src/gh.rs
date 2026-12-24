@@ -14,12 +14,13 @@ use serde::Deserialize;
 
 use crate::{
     ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError,
-    JobInfo, PrInfo, PrRequest, PrState, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions,
-    WorkflowInfo, WorkflowState, classify,
+    IssueInfo, IssueRequest, IssueState, JobInfo, PrInfo, PrRequest, PrState, RepoInfo, RepoRef,
+    RunInfo, SecretScope, SelectedActions, TokenScope, WorkflowInfo, WorkflowState, classify,
 };
 
 const PR_FIELDS: &str = "number,url,state,headRefName,baseRefName,mergeCommit";
 const RUN_FIELDS: &str = "databaseId,status,conclusion,attempt,url,createdAt,displayTitle";
+const ISSUE_FIELDS: &str = "number,url,title,body,state,labels,assignees,createdAt";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn s(value: &str) -> String {
@@ -258,6 +259,219 @@ pub fn selected_actions_args(repo: &RepoRef) -> Vec<String> {
         s("api"),
         format!("repos/{repo}/actions/permissions/selected-actions"),
     ]
+}
+
+pub fn issue_list_args(repo: &RepoRef, label: Option<&str>, limit: u32) -> Vec<String> {
+    let mut args = strings(["issue", "list", "--repo"]);
+    args.push(s(repo.as_str()));
+    args.extend(strings(["--state", "open"]));
+    if let Some(label) = label {
+        args.push(s("--label"));
+        args.push(s(label));
+    }
+    args.push(s("--limit"));
+    args.push(limit.to_string());
+    args.extend(strings(["--json", ISSUE_FIELDS]));
+    args
+}
+
+pub fn issue_view_args(repo: &RepoRef, number: u64) -> Vec<String> {
+    vec![
+        s("issue"),
+        s("view"),
+        number.to_string(),
+        s("--repo"),
+        s(repo.as_str()),
+        s("--json"),
+        s(ISSUE_FIELDS),
+    ]
+}
+
+/// Creates an issue. The body is not in the list: it goes through stdin.
+pub fn issue_open_args(repo: &RepoRef, request: &IssueRequest) -> Vec<String> {
+    let mut args = strings(["issue", "create", "--repo"]);
+    args.push(s(repo.as_str()));
+    args.push(s("--title"));
+    args.push(request.title.clone());
+    args.extend(strings(["--body-file", "-"]));
+    for label in &request.labels {
+        args.push(s("--label"));
+        args.push(label.clone());
+    }
+    for assignee in &request.assignees {
+        args.push(s("--assignee"));
+        args.push(assignee.clone());
+    }
+    args
+}
+
+/// Replaces an issue's body. The body goes through stdin.
+pub fn issue_edit_body_args(repo: &RepoRef, number: u64) -> Vec<String> {
+    vec![
+        s("issue"),
+        s("edit"),
+        number.to_string(),
+        s("--repo"),
+        s(repo.as_str()),
+        s("--body-file"),
+        s("-"),
+    ]
+}
+
+/// Adds a comment. The text goes through stdin.
+pub fn issue_comment_args(repo: &RepoRef, number: u64) -> Vec<String> {
+    vec![
+        s("issue"),
+        s("comment"),
+        number.to_string(),
+        s("--repo"),
+        s(repo.as_str()),
+        s("--body-file"),
+        s("-"),
+    ]
+}
+
+pub fn issue_close_args(repo: &RepoRef, number: u64) -> Vec<String> {
+    vec![
+        s("issue"),
+        s("close"),
+        number.to_string(),
+        s("--repo"),
+        s(repo.as_str()),
+    ]
+}
+
+pub fn label_ensure_args(repo: &RepoRef, label: &str) -> Vec<String> {
+    vec![
+        s("label"),
+        s("create"),
+        s(label),
+        s("--repo"),
+        s(repo.as_str()),
+        s("--force"),
+    ]
+}
+
+/// Reads the repository with response headers, for the scope header of a classic token.
+pub fn probe_scopes_args(repo: &RepoRef) -> Vec<String> {
+    vec![s("api"), s("-i"), format!("repos/{repo}")]
+}
+
+/// Creates a ref whose sha is all zeros, which no repository accepts: a permitted token gets a
+/// validation error, any other gets 403 or 404. The body goes through stdin.
+pub fn probe_ref_create_args(repo: &RepoRef) -> Vec<String> {
+    vec![
+        s("api"),
+        s("-X"),
+        s("POST"),
+        format!("repos/{repo}/git/refs"),
+        s("--input"),
+        s("-"),
+    ]
+}
+
+pub fn probe_ref_create_body() -> String {
+    format!(
+        "{{\"ref\":\"refs/heads/token-probe\",\"sha\":\"{}\"}}",
+        "0".repeat(40)
+    )
+}
+
+pub fn probe_secrets_key_args(repo: &RepoRef) -> Vec<String> {
+    vec![s("api"), format!("repos/{repo}/actions/secrets/public-key")]
+}
+
+pub fn probe_hooks_args(repo: &RepoRef) -> Vec<String> {
+    vec![s("api"), format!("repos/{repo}/hooks")]
+}
+
+pub fn probe_issues_args(repo: &RepoRef) -> Vec<String> {
+    vec![s("api"), format!("repos/{repo}/issues?per_page=1")]
+}
+
+/// What one probe request answered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ProbeAnswer {
+    /// The request succeeded.
+    Allowed,
+    /// HTTP 403 or 404: the token lacks the permission.
+    Missing,
+    /// HTTP 422: the request was permitted but its content refused.
+    Validation,
+    /// Any other answer.
+    Unknown,
+}
+
+/// Sorts one probe request's result. Offline, rate limited and rejected-credential results are
+/// not answers about the token and are returned as errors.
+pub(crate) fn probe_answer(result: Result<String, ForgeError>) -> Result<ProbeAnswer, ForgeError> {
+    match result {
+        Ok(_) => Ok(ProbeAnswer::Allowed),
+        Err(ForgeError::Forbidden | ForgeError::NotFound) => Ok(ProbeAnswer::Missing),
+        Err(ForgeError::Other(text)) if text.contains("422") => Ok(ProbeAnswer::Validation),
+        Err(ForgeError::Other(_) | ForgeError::Unsupported) => Ok(ProbeAnswer::Unknown),
+        Err(error) => Err(error),
+    }
+}
+
+/// The scopes in the `X-OAuth-Scopes` header of `gh api -i` output; empty when absent.
+pub(crate) fn scopes_from_headers(out: &str) -> Vec<String> {
+    out.lines()
+        .map(str::trim)
+        .take_while(|line| !line.is_empty())
+        .find_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            name.trim()
+                .eq_ignore_ascii_case("x-oauth-scopes")
+                .then_some(value)
+        })
+        .map(|value| {
+            value
+                .split(',')
+                .map(|scope| scope.trim().to_string())
+                .filter(|scope| !scope.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The answers of every probe request.
+pub(crate) struct ProbeAnswers {
+    pub scopes: ProbeAnswer,
+    pub classic_scopes: Vec<String>,
+    pub ref_create: ProbeAnswer,
+    pub secrets_key: ProbeAnswer,
+    pub hooks: ProbeAnswer,
+    pub issues: ProbeAnswer,
+}
+
+/// The token scope the probe answers show. An answer that is not understood sets `unknown`.
+pub(crate) fn scope_from_answers(answers: ProbeAnswers) -> TokenScope {
+    use ProbeAnswer::*;
+    let mut unknown = false;
+    let mut flag = |answer: ProbeAnswer, permitted: &[ProbeAnswer]| {
+        if answer == Unknown || !(permitted.contains(&answer) || answer == Missing) {
+            unknown = true;
+        }
+        permitted.contains(&answer)
+    };
+    let classic = flag(answers.scopes, &[Allowed]);
+    let contents_write = flag(answers.ref_create, &[Allowed, Validation]);
+    let secrets_read = flag(answers.secrets_key, &[Allowed]);
+    let administration = flag(answers.hooks, &[Allowed]);
+    let issues = flag(answers.issues, &[Allowed]);
+    TokenScope {
+        issues,
+        contents_write,
+        secrets_read,
+        administration,
+        classic_scopes: if classic {
+            answers.classic_scopes
+        } else {
+            Vec::new()
+        },
+        unknown,
+    }
 }
 
 /// Runs `gh`. Each call gets a fresh child environment: the call's token (if any) is the only
@@ -606,6 +820,60 @@ struct RawSelectedActions {
     patterns_allowed: Vec<String>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawIssue {
+    number: u64,
+    url: String,
+    title: String,
+    #[serde(default)]
+    body: String,
+    state: String,
+    #[serde(default)]
+    labels: Vec<RawName>,
+    #[serde(default)]
+    assignees: Vec<RawLogin>,
+    #[serde(default)]
+    created_at: String,
+}
+
+#[derive(Deserialize)]
+struct RawLogin {
+    login: String,
+}
+
+impl RawIssue {
+    fn into_info(self) -> IssueInfo {
+        IssueInfo {
+            number: self.number,
+            url: self.url,
+            title: self.title,
+            body: self.body,
+            state: if self.state.eq_ignore_ascii_case("closed") {
+                IssueState::Closed
+            } else {
+                IssueState::Open
+            },
+            labels: self.labels.into_iter().map(|label| label.name).collect(),
+            assignees: self.assignees.into_iter().map(|user| user.login).collect(),
+            created_at: self.created_at,
+        }
+    }
+}
+
+/// The number at the end of an issue URL, as `gh issue create` prints it.
+fn issue_number_from_output(output: &str) -> Option<u64> {
+    output
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.contains("/issues/"))?
+        .rsplit('/')
+        .next()?
+        .parse()
+        .ok()
+}
+
 /// The number at the end of a pull request URL, as `gh pr create` prints it.
 fn pr_number_from_output(output: &str) -> Option<u64> {
     output
@@ -936,5 +1204,97 @@ impl Forge for GhForge {
             verified_allowed: raw.verified_allowed,
             patterns_allowed: raw.patterns_allowed,
         })
+    }
+
+    fn issue_list(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        label: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<IssueInfo>, ForgeError> {
+        let raw: Vec<RawIssue> = self.json(opts, &issue_list_args(repo, label, limit))?;
+        Ok(raw.into_iter().map(RawIssue::into_info).collect())
+    }
+
+    fn issue_open(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        request: &IssueRequest,
+    ) -> Result<IssueInfo, ForgeError> {
+        let out = self.run(opts, &issue_open_args(repo, request), Some(&request.body))?;
+        let number = issue_number_from_output(&out).ok_or_else(|| {
+            ForgeError::Other("gh issue create did not print an issue URL".into())
+        })?;
+        let raw: RawIssue = self.json(opts, &issue_view_args(repo, number))?;
+        Ok(raw.into_info())
+    }
+
+    fn issue_edit_body(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        number: u64,
+        body: &str,
+    ) -> Result<(), ForgeError> {
+        self.run(opts, &issue_edit_body_args(repo, number), Some(body))
+            .map(drop)
+    }
+
+    fn issue_comment(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        number: u64,
+        body: &str,
+    ) -> Result<(), ForgeError> {
+        self.run(opts, &issue_comment_args(repo, number), Some(body))
+            .map(drop)
+    }
+
+    fn issue_close(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        number: u64,
+        comment: Option<&str>,
+    ) -> Result<(), ForgeError> {
+        if let Some(comment) = comment {
+            self.issue_comment(opts, repo, number, comment)?;
+        }
+        self.run(opts, &issue_close_args(repo, number), None)
+            .map(drop)
+    }
+
+    fn label_ensure(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        label: &str,
+    ) -> Result<(), ForgeError> {
+        self.run(opts, &label_ensure_args(repo, label), None)
+            .map(drop)
+    }
+
+    fn token_probe(&self, opts: &CallOptions, repo: &RepoRef) -> Result<TokenScope, ForgeError> {
+        let headers = self.run(opts, &probe_scopes_args(repo), None);
+        let classic_scopes = headers
+            .as_deref()
+            .map(scopes_from_headers)
+            .unwrap_or_default();
+        let ref_body = probe_ref_create_body();
+        Ok(scope_from_answers(ProbeAnswers {
+            scopes: probe_answer(headers)?,
+            classic_scopes,
+            ref_create: probe_answer(self.run(
+                opts,
+                &probe_ref_create_args(repo),
+                Some(&ref_body),
+            ))?,
+            secrets_key: probe_answer(self.run(opts, &probe_secrets_key_args(repo), None))?,
+            hooks: probe_answer(self.run(opts, &probe_hooks_args(repo), None))?,
+            issues: probe_answer(self.run(opts, &probe_issues_args(repo), None))?,
+        }))
     }
 }
