@@ -6,16 +6,12 @@ use gpui::{
 };
 use project::{Fs as _, Project, ProjectPath};
 use workspace::{
-    AppState, MultiWorkspace, Pane, SaveIntent, Workspace, WorkspaceHandle as _,
-    dock::{DockPosition, test::TestPanel},
-    pane_group::Member,
+    AppState, MultiWorkspace, Pane, SaveIntent, SplitDirection, Workspace, WorkspaceHandle as _,
+    item::ItemHandle, pane_group::Member,
 };
 
 use crate::actions::ToggleDeleteOtherWindows;
-use crate::test_support::{
-    add_editor, add_panel, add_terminal, add_zooming_panel, layout_snapshot, new_dock_pane,
-    split_center,
-};
+use crate::test_support::{add_editor, add_side_window, layout_snapshot, split_center};
 
 /// A workspace in a multi-workspace window on a project of three 40-line files, `one.txt`,
 /// `two.txt` and `three.txt`, none open yet.
@@ -105,7 +101,7 @@ fn zoomed_panes(panes: &[Entity<Pane>], cx: &mut VisualTestContext) -> Vec<bool>
     cx.update(|_, cx| panes.iter().map(|pane| pane.read(cx).is_zoomed()).collect())
 }
 
-/// How many tabs are open in every pane of the window, docks included.
+/// How many tabs are open in every pane of the window, side windows included.
 fn open_items(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> usize {
     cx.update(|_, cx| {
         workspace
@@ -239,56 +235,26 @@ async fn one_pane_does_nothing(cx: &mut TestAppContext) {
     assert_eq!(cx.update(|_, cx| layout_snapshot(&workspace, cx)), before);
 }
 
-/// A center pane with an editor, and a bottom dock whose pane shows a display-only terminal. The
-/// panel zooms with its pane, as the terminal panel does, when `zooms`; otherwise it never hears
-/// of a zoom.
-fn editor_and_terminal_dock(
+/// A center pane with an editor, and a side window along the bottom edge showing a surface
+/// buffer, with focus in the editor.
+fn editor_and_side_window(
     workspace: &Entity<Workspace>,
-    zooms: bool,
     cx: &mut VisualTestContext,
-) -> (Entity<Pane>, Entity<Pane>, Entity<TestPanel>) {
-    let result = cx.update(|window, cx| {
+) -> (Entity<Pane>, Entity<Pane>, Box<dyn ItemHandle>) {
+    let (center, editor, side, item) = cx.update(|window, cx| {
+        bongos_buffers_core::init(cx);
         let center = workspace.read(cx).active_pane().clone();
         let editor = add_editor(workspace, &center, window, cx);
-        let terminal_pane = new_dock_pane(workspace, window, cx);
-        add_terminal(workspace, &terminal_pane, window, cx);
-        let panel = if zooms {
-            add_zooming_panel(
-                workspace,
-                DockPosition::Bottom,
-                10,
-                terminal_pane.clone(),
-                true,
-                window,
-                cx,
-            )
-        } else {
-            add_panel(
-                workspace,
-                DockPosition::Bottom,
-                10,
-                Some(terminal_pane.clone()),
-                true,
-                window,
-                cx,
-            )
-        };
-        window.focus(&editor.focus_handle(cx), cx);
-        (center, terminal_pane, panel)
+        let (side, _, item) = add_side_window(workspace, SplitDirection::Down, window, cx);
+        (center, editor, side, item)
     });
     cx.run_until_parked();
-    result
+    focus_editor(&editor, cx);
+    (center, side, item)
 }
 
-fn panel_zoomed(panel: &Entity<TestPanel>, cx: &mut VisualTestContext) -> bool {
-    cx.update(|_, cx| panel.read(cx).zoomed)
-}
-
-fn focus_panel(panel: &Entity<TestPanel>, cx: &mut VisualTestContext) {
-    cx.update(|window, cx| {
-        let handle = panel.read(cx).focus_handle.clone();
-        window.focus(&handle, cx)
-    });
+fn focus_item(item: &dyn ItemHandle, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.focus(&item.item_focus_handle(cx), cx));
     cx.run_until_parked();
 }
 
@@ -307,35 +273,52 @@ fn echoed(cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 #[gpui::test]
-async fn a_focused_terminal_dock_zooms_through_its_pane_and_a_second_press_unzooms(
-    cx: &mut TestAppContext,
-) {
+async fn a_focused_side_window_zooms_and_a_second_press_unzooms(cx: &mut TestAppContext) {
     let (workspace, _, mut cx) = setup(cx).await;
     let cx = &mut cx;
-    let (center, _, panel) = editor_and_terminal_dock(&workspace, true, cx);
+    let (center, side, item) = editor_and_side_window(&workspace, cx);
     let items = open_items(&workspace, cx);
-    focus_panel(&panel, cx);
-    assert!(!panel_zoomed(&panel, cx));
+    focus_item(item.as_ref(), cx);
     toggle(cx);
-    assert!(panel_zoomed(&panel, cx));
     assert!(is_zoomed(&workspace, cx));
-    assert_eq!(zoomed_panes(std::slice::from_ref(&center), cx), vec![false]);
+    assert_eq!(
+        zoomed_panes(&[center.clone(), side.clone()], cx),
+        vec![false, true]
+    );
     assert_eq!(echoed(cx), Vec::<String>::new());
     toggle(cx);
-    assert!(!panel_zoomed(&panel, cx));
     assert!(!is_zoomed(&workspace, cx));
+    assert_eq!(zoomed_panes(&[center, side], cx), vec![false, false]);
     assert_eq!(open_items(&workspace, cx), items);
 }
 
 #[gpui::test]
-async fn a_dock_panel_that_does_not_zoom_says_so(cx: &mut TestAppContext) {
+async fn a_center_pane_beside_a_side_window_zooms(cx: &mut TestAppContext) {
     let (workspace, _, mut cx) = setup(cx).await;
     let cx = &mut cx;
-    let (_, _, panel) = editor_and_terminal_dock(&workspace, false, cx);
-    focus_panel(&panel, cx);
+    let (center, side, _) = editor_and_side_window(&workspace, cx);
+    toggle(cx);
+    assert!(is_zoomed(&workspace, cx));
+    assert_eq!(
+        zoomed_panes(&[center.clone(), side.clone()], cx),
+        vec![true, false]
+    );
+    assert_eq!(
+        cx.update(|_, cx| workspace.read(cx).center_panes()),
+        vec![center, side]
+    );
+}
+
+#[gpui::test]
+async fn a_side_window_that_cannot_toggle_zoom_says_so(cx: &mut TestAppContext) {
+    let (workspace, _, mut cx) = setup(cx).await;
+    let cx = &mut cx;
+    let (center, side, item) = editor_and_side_window(&workspace, cx);
+    cx.update(|_, cx| side.update(cx, |pane, cx| pane.set_can_toggle_zoom(false, cx)));
+    focus_item(item.as_ref(), cx);
     toggle(cx);
     assert!(!is_zoomed(&workspace, cx));
-    assert!(!panel_zoomed(&panel, cx));
+    assert_eq!(zoomed_panes(&[center, side], cx), vec![false, false]);
     assert_eq!(echoed(cx), vec!["This pane cannot be zoomed".to_string()]);
 }
 
@@ -356,7 +339,7 @@ async fn a_center_pane_that_cannot_toggle_zoom_says_so(cx: &mut TestAppContext) 
 async fn an_empty_center_pane_is_not_zoomed(cx: &mut TestAppContext) {
     let (workspace, _, mut cx) = setup(cx).await;
     let cx = &mut cx;
-    let (center, _, panel) = editor_and_terminal_dock(&workspace, true, cx);
+    let (center, side, _) = editor_and_side_window(&workspace, cx);
     let empty = cx.update(|window, cx| {
         let empty = workspace.update(cx, |workspace, cx| {
             workspace.split_pane(center.clone(), workspace::SplitDirection::Right, window, cx)
@@ -367,8 +350,10 @@ async fn an_empty_center_pane_is_not_zoomed(cx: &mut TestAppContext) {
     cx.run_until_parked();
     toggle(cx);
     assert!(!is_zoomed(&workspace, cx));
-    assert!(!panel_zoomed(&panel, cx));
-    assert_eq!(zoomed_panes(&[center, empty], cx), vec![false, false]);
+    assert_eq!(
+        zoomed_panes(&[center, empty, side], cx),
+        vec![false, false, false]
+    );
     assert_eq!(echoed(cx), vec!["This pane cannot be zoomed".to_string()]);
 }
 

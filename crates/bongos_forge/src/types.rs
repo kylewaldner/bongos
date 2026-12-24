@@ -157,6 +157,21 @@ pub struct FileContent {
     pub sha: String,
 }
 
+/// One file of a repository tree: its path from the root and its git blob sha.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeBlob {
+    pub path: String,
+    pub sha: String,
+}
+
+/// The error of a tree the provider answered only in part: a key computed from it would miss
+/// files, so it is a failure, never a shorter tree.
+pub fn truncated_tree_error(repo: &RepoRef, git_ref: &str) -> crate::ForgeError {
+    crate::ForgeError::Other(format!(
+        "the tree of {repo} at {git_ref} is truncated: the provider listed only part of it"
+    ))
+}
+
 /// Where a secret lives.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SecretScope {
@@ -195,4 +210,90 @@ pub struct SelectedActions {
     pub github_owned_allowed: bool,
     pub verified_allowed: bool,
     pub patterns_allowed: Vec<String>,
+}
+
+/// One GitHub Actions cache entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheEntry {
+    pub id: u64,
+    pub key: String,
+    /// The git ref the cache was saved for, such as `refs/heads/main`.
+    pub git_ref: String,
+    pub size_in_bytes: u64,
+    /// The provider's timestamp text, for example `2026-12-17T10:00:00Z`.
+    pub created_at: String,
+    /// The provider's timestamp text of the last use.
+    pub last_accessed_at: String,
+}
+
+/// How much of the repository's Actions cache quota is in use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheUsage {
+    pub active_caches_count: u64,
+    pub active_caches_size_in_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum IssueState {
+    Open,
+    Closed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueInfo {
+    pub number: u64,
+    pub url: String,
+    pub title: String,
+    pub body: String,
+    pub state: IssueState,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+    /// The provider's timestamp text, for example `2026-12-17T10:00:00Z`.
+    pub created_at: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssueRequest {
+    pub title: String,
+    pub body: String,
+    pub labels: Vec<String>,
+    pub assignees: Vec<String>,
+}
+
+/// What a token can do on one repository, as a probe found it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TokenScope {
+    /// Issues can be read and written.
+    pub issues: bool,
+    pub contents_write: bool,
+    pub secrets_read: bool,
+    pub administration: bool,
+    /// The scopes a classic token lists (`repo`, `gist`, ...); empty for a fine-grained token.
+    pub classic_scopes: Vec<String>,
+    /// Some probe answer was not understood; the scope then counts as broader (fail closed).
+    pub unknown: bool,
+}
+
+/// The classic scopes that only read who the token's user is. Every other classic scope reaches
+/// repositories, gists, packages or organizations, and counts as broader.
+pub const HARMLESS_CLASSIC_SCOPES: &[&str] = &["read:user", "user:email"];
+
+impl TokenScope {
+    /// The token can do more than manage issues, or the probe could not tell. A classic scope
+    /// counts as broader unless it is in [`HARMLESS_CLASSIC_SCOPES`].
+    pub fn broader(&self) -> bool {
+        self.contents_write
+            || self.secrets_read
+            || self.administration
+            || self.unknown
+            || self
+                .classic_scopes
+                .iter()
+                .any(|scope| !HARMLESS_CLASSIC_SCOPES.contains(&scope.as_str()))
+    }
+
+    /// Issues are readable and writable on the repository.
+    pub fn usable(&self) -> bool {
+        self.issues
+    }
 }

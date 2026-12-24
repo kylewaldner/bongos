@@ -62,12 +62,12 @@ fn inputs_reject_unknown_and_mistyped_fields() {
 }
 
 #[test]
-fn tools_are_fourteen_with_unique_names() {
-    assert_eq!(TOOLS.len(), 14);
+fn tools_are_sixteen_with_unique_names() {
+    assert_eq!(TOOLS.len(), 16);
     let mut names: Vec<_> = TOOLS.iter().map(|tool| tool.name).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 14);
+    assert_eq!(names.len(), 16);
 }
 
 #[test]
@@ -79,6 +79,8 @@ fn only_report_outcome_is_for_steps() {
             Callers::GroupStep
         } else if ["document_write", "queue_push"].contains(&tool.name) {
             Callers::ProjectStep
+        } else if ["record_append", "record_read"].contains(&tool.name) {
+            Callers::RecordsStep
         } else {
             Callers::Any
         };
@@ -98,6 +100,7 @@ fn write_flags_match_the_catalog() {
         "create_children",
         "document_write",
         "queue_push",
+        "record_append",
     ];
     for tool in &TOOLS {
         assert_eq!(tool.write, writes.contains(&tool.name), "{}", tool.name);
@@ -136,6 +139,7 @@ const READY: DispatchFlags = DispatchFlags {
     writes_disabled: false,
     initialized: true,
     project_writes: false,
+    records: false,
 };
 
 fn call_line(id: u64, name: &str, arguments: Value) -> String {
@@ -173,6 +177,7 @@ fn tools_need_initialize_unless_resumed() {
         writes_disabled: false,
         initialized: false,
         project_writes: false,
+        records: false,
     };
     let reply = reply_of(dispatch(&line, &chat(), &fresh));
     assert_eq!(reply["id"], json!(1));
@@ -195,6 +200,7 @@ fn write_toggle_refuses_writes_before_parsing() {
         writes_disabled: true,
         initialized: true,
         project_writes: false,
+        records: true,
     };
     let identity = step(Scope::Task);
     for tool in TOOLS.iter().filter(|tool| tool.write) {
@@ -207,7 +213,13 @@ fn write_toggle_refuses_writes_before_parsing() {
         );
     }
     for tool in TOOLS.iter().filter(|tool| !tool.write) {
-        let line = call_line(7, tool.name, json!({}));
+        // A read tool with a required field gets one; the rest take an empty object.
+        let arguments = if tool.name == "record_read" {
+            json!({ "name": "log" })
+        } else {
+            json!({})
+        };
+        let line = call_line(7, tool.name, arguments.clone());
         match dispatch(&line, &identity, &flags) {
             Dispatch::Call {
                 id,
@@ -216,7 +228,7 @@ fn write_toggle_refuses_writes_before_parsing() {
             } => {
                 assert_eq!(id, json!(7));
                 assert_eq!(called.name, tool.name);
-                assert_eq!(input, json!({}));
+                assert_eq!(input, arguments);
             }
             other => panic!("{} was not served: {other:?}", tool.name),
         }
@@ -240,6 +252,7 @@ fn chat_calling_report_outcome_with_writes_off_is_told_it_is_for_steps() {
         writes_disabled: true,
         initialized: true,
         project_writes: false,
+        records: false,
     };
     let line = call_line(3, "report_outcome", json!({ "kind": "none" }));
     let text = tool_error_text(dispatch(&line, &chat(), &flags));
@@ -459,7 +472,7 @@ fn propose_tasks_is_a_write_tool_for_any_caller_and_the_last_of_the_catalog() {
     assert_eq!(PROPOSE_TASKS.name, "propose_tasks");
     assert!(PROPOSE_TASKS.write);
     assert_eq!(PROPOSE_TASKS.callers, Callers::Any);
-    assert_eq!(TOOLS.len(), 14);
+    assert_eq!(TOOLS.len(), 16);
     assert_eq!(TOOLS[10].name, PROPOSE_TASKS.name);
 }
 
@@ -487,6 +500,7 @@ fn write_toggle_refuses_propose_tasks_without_parsing_it() {
         writes_disabled: true,
         initialized: true,
         project_writes: false,
+        records: false,
     };
     for identity in [chat(), step(Scope::Task)] {
         let line = call_line(
@@ -587,6 +601,7 @@ const WRITES_ON: DispatchFlags = DispatchFlags {
     writes_disabled: false,
     initialized: true,
     project_writes: true,
+    records: false,
 };
 
 fn listed_with(identity: &SessionIdentity, flags: &DispatchFlags) -> Vec<String> {
@@ -625,4 +640,28 @@ fn project_write_tools_are_refused_when_called_while_hidden() {
         dispatch(&line, &step(Scope::Task), &WRITES_ON),
         Dispatch::Call { tool, .. } if tool.name == "queue_push"
     ));
+}
+
+#[test]
+fn record_tools_are_listed_only_to_a_step_while_records_are_on() {
+    let on = DispatchFlags {
+        records: true,
+        ..READY
+    };
+    for name in ["record_append", "record_read"] {
+        assert!(
+            listed_with(&step(Scope::Task), &on)
+                .iter()
+                .any(|n| n == name)
+        );
+        assert!(
+            !listed_with(&step(Scope::Task), &READY)
+                .iter()
+                .any(|n| n == name)
+        );
+        assert!(!listed_with(&chat(), &on).iter().any(|n| n == name));
+    }
+    let line = call_line(7, "record_read", json!({ "name": "log" }));
+    let text = tool_error_text(dispatch(&line, &step(Scope::Task), &READY));
+    assert!(text.contains("records are off"), "{text}");
 }

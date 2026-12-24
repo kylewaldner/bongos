@@ -1,15 +1,12 @@
-use crate::{
-    ItemHandle, MultiWorkspace, Pane, SidebarSide, ToggleWorkspaceSidebar,
-    sidebar_side_context_menu,
-};
+use crate::{ItemHandle, Pane, STATUS_ITEM_HEIGHT};
 use gpui::{
-    Anchor, AnyElement, AnyView, App, Context, Decorations, Entity, IntoElement, ParentElement,
-    Pixels, Render, SharedString, Styled, Subscription, WeakEntity, Window, px,
+    AnyElement, AnyView, App, Context, Decorations, Entity, IntoElement, ParentElement, Pixels,
+    Render, SharedString, Styled, Subscription, Window, px,
 };
 use settings::{SettingsContent, update_settings_file};
 use std::{any::TypeId, sync::Arc};
 use theme::CLIENT_SIDE_DECORATION_ROUNDING;
-use ui::{ContextMenu, Divider, IconPosition, Tooltip, prelude::*, right_click_menu};
+use ui::{ContextMenu, Divider, IconPosition, prelude::*, right_click_menu};
 
 /// Where an item sits in the status bar. The bar draws placed items in the order of this enum,
 /// whatever order they were registered in. The variants are declared in drawing order.
@@ -38,6 +35,7 @@ pub enum StatusSlot {
     MergeConflict,
     FileName,
     VimMode,
+    Mode,
     Toolchain,
     Encoding,
     LineEnding,
@@ -98,7 +96,7 @@ pub const TASK_MIN_WIDTH: Pixels = px(230.);
 pub const STATUS_DIVIDER_HEIGHT: Pixels = px(14.);
 
 impl StatusSlot {
-    pub const ALL: [StatusSlot; 31] = [
+    pub const ALL: [StatusSlot; 32] = [
         StatusSlot::LeftDock,
         StatusSlot::BottomDock,
         StatusSlot::NeedsYou,
@@ -122,6 +120,7 @@ impl StatusSlot {
         StatusSlot::MergeConflict,
         StatusSlot::FileName,
         StatusSlot::VimMode,
+        StatusSlot::Mode,
         StatusSlot::Toolchain,
         StatusSlot::Encoding,
         StatusSlot::LineEnding,
@@ -140,7 +139,7 @@ impl StatusSlot {
             Task | SourceNote | Workflow | PromptsMode => StatusGroup::Task,
             KeyHint | ExtensionBuild | ExtensionOffer | KotlinServer | LanguageServer
             | LspServers | Activity | Mcp | Suggest | Slack | Diagnostics | Search
-            | MergeConflict | FileName | VimMode | Toolchain | Encoding | LineEnding
+            | MergeConflict | FileName | VimMode | Mode | Toolchain | Encoding | LineEnding
             | EditPrediction | ImageInfo => StatusGroup::System,
             Position | Language | RightDock => StatusGroup::Place,
         }
@@ -174,6 +173,7 @@ impl StatusSlot {
             MergeConflict => "merge-conflict",
             FileName => "file-name",
             VimMode => "vim-mode",
+            Mode => "mode",
             Toolchain => "toolchain",
             Encoding => "encoding",
             LineEnding => "line-ending",
@@ -279,33 +279,6 @@ trait StatusItemViewHandle: Send {
     fn is_shown(&self, cx: &App) -> bool;
 }
 
-#[derive(Default)]
-struct SidebarStatus {
-    open: bool,
-    side: SidebarSide,
-    has_notifications: bool,
-    show_toggle: bool,
-}
-
-impl SidebarStatus {
-    fn query(multi_workspace: &Option<WeakEntity<MultiWorkspace>>, cx: &App) -> Self {
-        multi_workspace
-            .as_ref()
-            .and_then(|mw| mw.upgrade())
-            .map(|mw| {
-                let mw = mw.read(cx);
-                let enabled = mw.multi_workspace_enabled(cx);
-                Self {
-                    open: mw.sidebar_open() && enabled,
-                    side: mw.sidebar_side(cx),
-                    has_notifications: mw.sidebar_has_notifications(cx),
-                    show_toggle: enabled,
-                }
-            })
-            .unwrap_or_default()
-    }
-}
-
 pub struct StatusBar {
     /// Items registered with [`StatusBar::add_item`], kept sorted by slot (stable, so a second
     /// item in a slot draws after the first).
@@ -315,13 +288,11 @@ pub struct StatusBar {
     left_items: Vec<Box<dyn StatusItemViewHandle>>,
     right_items: Vec<Box<dyn StatusItemViewHandle>>,
     active_pane: Entity<Pane>,
-    multi_workspace: Option<WeakEntity<MultiWorkspace>>,
     _observe_active_pane: Subscription,
 }
 
 impl Render for StatusBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sidebar = SidebarStatus::query(&self.multi_workspace, cx);
         let shown: Vec<(StatusSlot, usize)> = self
             .placed
             .iter()
@@ -339,16 +310,12 @@ impl Render for StatusBar {
             .map(|el| match window.window_decorations() {
                 Decorations::Server => el,
                 Decorations::Client { tiling, .. } => el
-                    .when(
-                        !(tiling.bottom || tiling.right)
-                            && !(sidebar.open && sidebar.side == SidebarSide::Right),
-                        |el| el.rounded_br(CLIENT_SIDE_DECORATION_ROUNDING),
-                    )
-                    .when(
-                        !(tiling.bottom || tiling.left)
-                            && !(sidebar.open && sidebar.side == SidebarSide::Left),
-                        |el| el.rounded_bl(CLIENT_SIDE_DECORATION_ROUNDING),
-                    )
+                    .when(!(tiling.bottom || tiling.right), |el| {
+                        el.rounded_br(CLIENT_SIDE_DECORATION_ROUNDING)
+                    })
+                    .when(!(tiling.bottom || tiling.left), |el| {
+                        el.rounded_bl(CLIENT_SIDE_DECORATION_ROUNDING)
+                    })
                     // This border is to avoid a transparent gap in the rounded corners
                     .mb(px(-1.))
                     .mt({
@@ -365,8 +332,8 @@ impl Render for StatusBar {
                     .border_b(px(1.0))
                     .border_color(cx.theme().colors().status_bar_background),
             })
-            .child(self.render_inner_row(&sidebar, &shown, cx))
-            .child(self.render_place(&sidebar, &shown, cx))
+            .child(self.render_inner_row(&shown, cx))
+            .child(self.render_place(&shown, cx))
     }
 }
 
@@ -376,19 +343,17 @@ impl StatusBar {
     /// its slot boxes and then clips, so the `Place` group is never clipped.
     fn render_inner_row(
         &self,
-        sidebar: &SidebarStatus,
         shown: &[(StatusSlot, usize)],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // The row keeps an item's height with nothing shown, so the bar does not collapse and
+        // the panes above it do not jump when the first item appears.
         h_flex()
             .flex_1()
             .gap_1()
             .min_w_0()
+            .min_h(STATUS_ITEM_HEIGHT)
             .overflow_x_hidden()
-            .when(
-                sidebar.show_toggle && !sidebar.open && sidebar.side == SidebarSide::Left,
-                |this| this.child(self.render_sidebar_toggle(sidebar, cx)),
-            )
             .children(self.render_groups(shown, |group| !group.is_after_gap(), cx))
             .children(self.left_items.iter().enumerate().map(|(index, item)| {
                 render_hideable_item("status-bar-left", index, item.as_ref(), cx)
@@ -402,11 +367,10 @@ impl StatusBar {
             .children(self.render_groups(shown, |group| group == StatusGroup::System, cx))
     }
 
-    /// The `Place` group, the unplaced right items (last registered first, as always) and the
-    /// sidebar toggle when the sidebar is on the right. It never shrinks.
+    /// The `Place` group and the unplaced right items (last registered first, as always). It
+    /// never shrinks.
     fn render_place(
         &self,
-        sidebar: &SidebarStatus,
         shown: &[(StatusSlot, usize)],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
@@ -436,10 +400,6 @@ impl StatusBar {
                     .map(|(index, item)| {
                         render_hideable_item("status-bar-right", index, item.as_ref(), cx)
                     }),
-            )
-            .when(
-                sidebar.show_toggle && !sidebar.open && sidebar.side == SidebarSide::Right,
-                |this| this.child(self.render_sidebar_toggle(sidebar, cx)),
             )
     }
 
@@ -482,60 +442,6 @@ impl StatusBar {
         }
         .child(item)
         .into_any_element()
-    }
-
-    fn render_sidebar_toggle(
-        &self,
-        sidebar: &SidebarStatus,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let on_right = sidebar.side == SidebarSide::Right;
-        let has_notifications = sidebar.has_notifications;
-
-        let toggle = sidebar_side_context_menu("sidebar-status-toggle-menu", cx)
-            .anchor(if on_right {
-                Anchor::BottomRight
-            } else {
-                Anchor::BottomLeft
-            })
-            .attach(if on_right {
-                Anchor::TopRight
-            } else {
-                Anchor::TopLeft
-            })
-            .trigger(move |_is_active, _window, _cx| {
-                IconButton::new(
-                    "toggle-workspace-sidebar",
-                    if on_right {
-                        IconName::ThreadsSidebarRightClosed
-                    } else {
-                        IconName::ThreadsSidebarLeftClosed
-                    },
-                )
-                .icon_size(IconSize::Small)
-                .when(has_notifications, |this| this.icon_color(Color::Accent))
-                .tooltip(move |_, cx| {
-                    Tooltip::for_action("Open Threads Sidebar", &ToggleWorkspaceSidebar, cx)
-                })
-                .on_click(move |_, window, cx| {
-                    if let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
-                        multi_workspace.update(cx, |multi_workspace, cx| {
-                            multi_workspace.toggle_sidebar(window, cx);
-                        });
-                    }
-                })
-            });
-
-        h_flex()
-            .flex_shrink_0()
-            .gap_0p5()
-            .when(on_right, |this| {
-                this.child(Divider::vertical().color(ui::DividerColor::Border))
-            })
-            .child(toggle)
-            .when(!on_right, |this| {
-                this.child(Divider::vertical().color(ui::DividerColor::Border))
-            })
     }
 }
 
@@ -583,33 +489,18 @@ pub fn add_hide_button_entry(menu: ContextMenu, hide: HideStatusItem) -> Context
 }
 
 impl StatusBar {
-    pub fn new(
-        active_pane: &Entity<Pane>,
-        multi_workspace: Option<WeakEntity<MultiWorkspace>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(active_pane: &Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             placed: Default::default(),
             left_items: Default::default(),
             right_items: Default::default(),
             active_pane: active_pane.clone(),
-            multi_workspace,
             _observe_active_pane: cx.observe_in(active_pane, window, |this, _, window, cx| {
                 this.update_active_pane_item(window, cx)
             }),
         };
         this.update_active_pane_item(window, cx);
         this
-    }
-
-    pub fn set_multi_workspace(
-        &mut self,
-        multi_workspace: WeakEntity<MultiWorkspace>,
-        cx: &mut Context<Self>,
-    ) {
-        self.multi_workspace = Some(multi_workspace);
-        cx.notify();
     }
 
     pub fn add_left_item<T>(&mut self, item: Entity<T>, window: &mut Window, cx: &mut Context<Self>)

@@ -312,6 +312,13 @@ fn one_read() -> bongos_hosted::dispatch::Records {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     };
     records.insert(
         request_record(&request.id()),
@@ -362,6 +369,8 @@ fn the_window_and_the_word_agree_on_one_read() {
         live: Some(live),
         limits: Default::default(),
         budget: Default::default(),
+        now: 0,
+        alerts: None,
     };
     let word_text = word(&loaded, false);
     let total = fixture.hosted.caps.total;

@@ -350,6 +350,23 @@ fn dispatch_verify_paths_include_the_fan_file_with_a_fan_cap() {
 }
 
 #[test]
+fn dispatch_verify_paths_for_holds_the_warm_file_only_when_asked() {
+    let warm = ".github/workflows/bongos-warm.yml".to_string();
+    let kinds = vec!["build".to_string()];
+    for fan_out in [0, 4] {
+        let with = verify_paths_for(&kinds, fan_out, true);
+        assert_eq!(with.last(), Some(&warm));
+        assert_eq!(with.iter().filter(|path| **path == warm).count(), 1);
+        assert!(!verify_paths_for(&kinds, fan_out, false).contains(&warm));
+        assert!(!verify_paths(&kinds, fan_out).contains(&warm));
+        assert_eq!(
+            verify_paths(&kinds, fan_out),
+            verify_paths_for(&kinds, fan_out, false)
+        );
+    }
+}
+
+#[test]
 fn dispatch_an_unverified_fan_file_starts_nothing() {
     let forge = forge();
     let store = FakeStore::new(&forge);
@@ -1150,4 +1167,94 @@ fn an_unreadable_pass_record_gives_no_planned_pick() {
     // No record.
     let empty = FakeStore::new(&FakeForge::new());
     assert_eq!(planned_pick_of(&empty, "hosted-build-1"), None);
+}
+
+/// Seams whose health and watchers steps answer the given reports.
+struct Answering {
+    health: SeamReport,
+    watchers: SeamReport,
+}
+
+impl PassSeams for Answering {
+    fn health(&mut self, _input: &SeamInput) -> SeamReport {
+        self.health.clone()
+    }
+
+    fn watchers(&mut self, _input: &SeamInput) -> SeamReport {
+        self.watchers.clone()
+    }
+}
+
+#[test]
+fn the_pass_merges_the_watch_alerts_and_records_the_fired_keys() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 1)], false), &["build"]);
+    let alert = WatchAlert {
+        watcher: "overrun".into(),
+        run: "6501".into(),
+        task: Some("t1".into()),
+        key: "overrun:6501:build".into(),
+        text: "run 6501 node build overran by silence".into(),
+        hard: true,
+    };
+    let mut seams = Answering {
+        health: SeamReport {
+            notes: vec!["health: halted task t1: trigger page pushed alerts#1".into()],
+            ..SeamReport::default()
+        },
+        watchers: SeamReport {
+            watch_alerts: vec![alert.clone()],
+            stops_fired: vec![alert.key.clone()],
+            ..SeamReport::default()
+        },
+    };
+    let report = run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert_eq!(report.seams.watch_alerts, vec![alert.clone()]);
+    assert!(report.seams.watch_complete());
+    let record = store.pass_record().unwrap();
+    assert_eq!(record.stops_fired, vec![alert.key.clone()]);
+
+    // A watchers step that judged nothing makes the pass's watch incomplete; the keys it carried
+    // are written as they were.
+    seams.watchers = SeamReport {
+        stops_fired: vec![alert.key.clone()],
+        watch_incomplete: true,
+        ..SeamReport::default()
+    };
+    let report = run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert!(!report.seams.watch_complete());
+    assert_eq!(store.pass_record().unwrap().stops_fired, vec![alert.key]);
+}
+
+#[test]
+fn a_pass_with_the_empty_seams_is_watch_complete_and_records_no_fired_keys() {
+    assert!(SeamReport::default().watch_complete());
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 1)], false), &["build"]);
+    let report = pass(&store, &forge, &ready(&[]), &opts).unwrap();
+    assert!(report.seams.watch_complete());
+    assert!(report.seams.watch_alerts.is_empty());
+    assert!(store.pass_record().unwrap().stops_fired.is_empty());
+}
+
+#[test]
+fn a_pass_record_without_fired_keys_parses_and_serializes_as_before() {
+    // A record written before the fired keys were kept.
+    let old = "at = 5\nstarted = []\npending = []\ngave_back = []\ncanceled = []\nskipped = [\"dispatch is off\"]\n";
+    let record = PassRecord::parse(old).expect("an older record parses");
+    assert!(record.stops_fired.is_empty());
+    assert_eq!(record.to_toml_string(), old, "byte-identical");
+
+    let with = PassRecord {
+        stops_fired: vec!["overrun:6501:build".into()],
+        ..record
+    };
+    let text = with.to_toml_string();
+    assert!(
+        text.contains("stops_fired = [\"overrun:6501:build\"]"),
+        "{text}"
+    );
+    assert_eq!(PassRecord::parse(&text), Some(with));
 }

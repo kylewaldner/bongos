@@ -11,6 +11,7 @@ mod identity;
 mod log;
 mod project_writes;
 pub mod propose;
+mod records;
 pub mod scope;
 #[cfg(unix)]
 mod socket;
@@ -24,6 +25,7 @@ pub use identity::*;
 pub use log::*;
 pub use project_writes::*;
 pub use propose::*;
+pub use records::*;
 pub use scope::ScopeTarget;
 #[cfg(unix)]
 pub use socket::*;

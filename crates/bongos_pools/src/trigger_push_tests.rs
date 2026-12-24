@@ -150,6 +150,7 @@ fn enable(on: bool, cx: &mut TestAppContext) {
                 status_refresh_seconds: 60,
                 fan_out: false,
                 job_budget: false,
+                fan_out_checks: false,
                 setup: Default::default(),
             },
             cx,

@@ -35,6 +35,8 @@ pub const SHIPPED_PROGRAMS: &[&str] = &[
     GROUP_FINISH_GUARD,
     DOCUMENT_WRITE,
     QUEUE_PUSH,
+    RECORD_APPEND,
+    RECORD_READ,
 ];
 
 /// The built-in that writes a document into the project repository.
@@ -42,6 +44,12 @@ pub const DOCUMENT_WRITE: &str = "document-write";
 
 /// The built-in that pushes an item onto a queue of the project.
 pub const QUEUE_PUSH: &str = "queue-push";
+
+/// The built-in that appends a record line to a log of the project.
+pub const RECORD_APPEND: &str = "record-append";
+
+/// The built-in that reads the latest lines of a log of the project.
+pub const RECORD_READ: &str = "record-read";
 
 /// The built-in a branch-owning group's finish runs before its pull request opens: every step of
 /// the group is cancelled or landed in the group branch.
@@ -155,6 +163,8 @@ pub struct Ceilings {
     pub max_passes: u32,
     pub retries: u32,
     pub program_max_minutes: u32,
+    /// The most minutes a spread branch node may declare.
+    pub spread_max_minutes: u32,
     pub allow_bypass_permissions: bool,
 }
 
@@ -167,6 +177,7 @@ impl Default for Ceilings {
             max_passes: 20,
             retries: 5,
             program_max_minutes: 120,
+            spread_max_minutes: 360,
             allow_bypass_permissions: false,
         }
     }
@@ -193,12 +204,16 @@ pub struct ValidationContext {
     pub files: BTreeSet<String>,
     /// The widest spread fan-out a route may declare, when there is a limit.
     pub spread_limit: Option<SpreadLimit>,
+    /// Whether a spread branch may be an agent, program or `checks` node.
+    pub spread_kinds: bool,
 }
 
 /// The limit on a spread fan-out's declared width.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpreadLimit {
     pub max_branches: u32,
+    /// The minutes a spread branch node may run, and the setting that holds them.
+    pub work_minutes: Option<(u32, String)>,
     /// The setting that holds the limit, named in the diagnostic.
     pub setting: String,
 }
@@ -218,6 +233,7 @@ impl Default for ValidationContext {
             dir_exists: true,
             files: BTreeSet::new(),
             spread_limit: None,
+            spread_kinds: true,
         }
     }
 }
@@ -728,14 +744,21 @@ impl<'a> Validator<'a> {
             ("max_cost_usd", cost, ceilings.max_cost_usd),
             ("max_minutes", minutes, f64::from(ceilings.max_minutes)),
         ];
+        let spread = self.is_spread_branch(name);
         for (key, value, ceiling) in caps {
             if let Some((value, line, inherited)) = value {
+                let (ceiling, ceiling_name) = if value_spread(key, inherited, spread) {
+                    let (minutes, setting) = self.spread_ceiling();
+                    (f64::from(minutes), setting)
+                } else {
+                    (ceiling, format!("workflows.ceilings.{key}"))
+                };
                 let cap = Cap {
                     key,
                     value,
                     inherited,
                     ceiling,
-                    ceiling_key: key,
+                    ceiling_name,
                 };
                 self.check_cap(name, line.unwrap_or(node.line), cap);
             }
@@ -774,13 +797,43 @@ impl<'a> Validator<'a> {
         }
     }
 
+    /// Whether `name` is the branch of a spread route, with the spread kinds on.
+    fn is_spread_branch(&self, name: &str) -> bool {
+        self.context.spread_kinds
+            && self.definition.nodes.iter().any(|node| {
+                node.routes.iter().any(|route| {
+                    let per_item = route
+                        .fan_out
+                        .as_ref()
+                        .is_some_and(|fan_out| fan_out.spread && fan_out.to == name);
+                    let listed = route.spread
+                        && matches!(&route.to, Some(Target::Many(targets))
+                            if targets.iter().any(|target| target == name));
+                    per_item || listed
+                })
+            })
+    }
+
+    /// The most minutes a spread branch may declare, and the setting that holds it: the smaller
+    /// of the user ceiling and the work limit.
+    fn spread_ceiling(&self) -> (u32, String) {
+        let user = self.context.ceilings.spread_max_minutes;
+        match &self.context.spread_limit {
+            Some(SpreadLimit {
+                work_minutes: Some((minutes, setting)),
+                ..
+            }) if *minutes < user => (*minutes, setting.clone()),
+            _ => (user, "workflows.ceilings.spread_max_minutes".to_string()),
+        }
+    }
+
     fn check_cap(&mut self, node: &str, line: usize, cap: Cap<'_>) {
         let Cap {
             key,
             value,
             inherited,
             ceiling,
-            ceiling_key,
+            ceiling_name,
         } = cap;
         if !value.is_finite() || value <= 0.0 {
             self.error(
@@ -794,7 +847,7 @@ impl<'a> Validator<'a> {
                 line,
                 format!(
                     "{key} {value}{} is above the ceiling {ceiling} \
-                     (workflows.ceilings.{ceiling_key})",
+                     ({ceiling_name})",
                     from_defaults(inherited)
                 ),
             );
@@ -965,12 +1018,21 @@ impl<'a> Validator<'a> {
         }
         if let Some(minutes) = node.settings.max_minutes {
             let line = node.settings.lines.max_minutes.unwrap_or(node.line);
+            let (ceiling, ceiling_name) = if self.is_spread_branch(name) {
+                let (minutes, setting) = self.spread_ceiling();
+                (f64::from(minutes), setting)
+            } else {
+                (
+                    f64::from(self.context.ceilings.program_max_minutes),
+                    "workflows.ceilings.program_max_minutes".to_string(),
+                )
+            };
             let cap = Cap {
                 key: "max_minutes",
                 value: f64::from(minutes),
                 inherited: false,
-                ceiling: f64::from(self.context.ceilings.program_max_minutes),
-                ceiling_key: "program_max_minutes",
+                ceiling,
+                ceiling_name,
             };
             self.check_cap(name, line, cap);
         }
@@ -986,8 +1048,9 @@ impl<'a> Validator<'a> {
                 Some(name),
                 line,
                 "a checks node's output is fixed: verdict (choice: pass, fail, no_verdict), \
-                 failing (list of text), scope (text), evidence (list of text), summary (text); \
-                 leave `output` out or declare exactly these fields",
+                 failing (list of text), scope (text), evidence (list of text), summary (text), \
+                 and the optional cleared (list of text); leave `output` out or declare exactly \
+                 these fields",
             );
         }
         let line = node
@@ -1266,6 +1329,28 @@ impl<'a> Validator<'a> {
         }
         if route.default && !route.when.is_empty() {
             self.error(Some(name), line, "a default route takes no `when`");
+        }
+
+        if route.spread {
+            if route.fan_out.is_some() {
+                self.error(
+                    Some(name),
+                    line,
+                    "a route takes `spread` with a `to` list, not with `fan_out`",
+                );
+            } else if !matches!(route.to, Some(Target::Many(_))) {
+                self.error(
+                    Some(name),
+                    line,
+                    "`spread` on a route needs a `to` list; a fan_out takes its own `spread`",
+                );
+            } else if !self.context.spread_kinds {
+                self.error(
+                    Some(name),
+                    line,
+                    "spread: a route with a `to` list cannot spread; spread kinds are off",
+                );
+            }
         }
 
         match &route.to {
@@ -1741,10 +1826,10 @@ impl<'a> Validator<'a> {
         graph: &Graph<'a>,
         source: &'a Node,
         route: &'a Route,
-        fan_out: &FanOut,
+        target: &str,
     ) {
         let nodes = &self.definition.nodes;
-        let Some(&branch) = graph.index.get(fan_out.to.as_str()) else {
+        let Some(&branch) = graph.index.get(target) else {
             return;
         };
         let (name, line) = (source.name.as_str(), route.line);
@@ -1775,7 +1860,21 @@ impl<'a> Validator<'a> {
         if node.gate.is_some() {
             refuse(self, "is a gate");
         }
-        if node.is_checks() {
+        if self.context.spread_kinds {
+            if node.use_node.is_some() && !node.is_checks() {
+                let builtin = node
+                    .use_node
+                    .as_ref()
+                    .map_or("", |used| used.value.as_str());
+                refuse(
+                    self,
+                    &format!(
+                        "is the builtin '{builtin}', which cannot write to the project in a \
+                         spread branch"
+                    ),
+                );
+            }
+        } else if node.is_checks() {
             refuse(self, "is a checks node");
         } else if node.use_node.is_some() {
             refuse(self, "is a builtin node");
@@ -1915,7 +2014,30 @@ impl<'a> Validator<'a> {
                 if let Some(fan_out) = &route.fan_out
                     && fan_out.spread
                 {
-                    self.check_spread_branch(graph, source_node, route, fan_out);
+                    self.check_spread_branch(graph, source_node, route, &fan_out.to);
+                }
+                if route.spread
+                    && self.context.spread_kinds
+                    && let Some(Target::Many(targets)) = &route.to
+                    && route.fan_out.is_none()
+                {
+                    for target in targets {
+                        let is_join = graph
+                            .index
+                            .get(target.as_str())
+                            .is_some_and(|&at| nodes[at].join.is_some());
+                        if is_join || self.definition.ends.iter().any(|end| end.name == *target) {
+                            // A join or an end gets no branch key, so the scheduler would run
+                            // the route as a plain fan.
+                            self.error(
+                                Some(&source_node.name),
+                                route.line,
+                                format!("spread: target '{target}' is a join/end, not a branch"),
+                            );
+                            continue;
+                        }
+                        self.check_spread_branch(graph, source_node, route, target);
+                    }
                 }
             }
         }
@@ -1960,7 +2082,13 @@ struct Cap<'k> {
     value: f64,
     inherited: bool,
     ceiling: f64,
-    ceiling_key: &'k str,
+    /// The setting that holds the ceiling, named in the diagnostic.
+    ceiling_name: String,
+}
+
+/// Whether a cap takes the spread ceiling: a minutes cap a spread branch sets itself.
+fn value_spread(key: &str, inherited: bool, spread: bool) -> bool {
+    spread && key == "max_minutes" && !inherited
 }
 
 fn from_defaults(inherited: bool) -> &'static str {

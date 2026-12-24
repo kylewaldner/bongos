@@ -46,6 +46,13 @@ fn request(indexes: Vec<IndexState>, rounds: Vec<Round>, age_minutes: u64) -> Fa
         },
         rounds,
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     }
 }
 
@@ -80,6 +87,7 @@ fn add_result(store: &mut FakeStore, request: &FanRequest, index: u32, round: u3
         cost_usd: 0.0,
         elapsed_ms: 1,
         failure: None,
+        evidence: None,
     };
     store.put(key, &result.to_toml_string());
 }
@@ -430,6 +438,11 @@ fn fan_pass_a_request_whose_driver_ended_past_the_limit_is_removed_with_its_refs
     let id = req.id();
     let mut store = store_with(&forge, &req);
     add_result(&mut store, &req, 0, 1);
+    // Index 1's job wrote its evidence and died before its result.
+    store.put(
+        bongos_hosted_model::fan::evidence_record(&id, 1, 1),
+        "schema = 1\n",
+    );
     forge.default_runs_list(Ok(vec![fan_run(9, &round_run_name(&id, 1), "in_progress")]));
     let (report, log, left) = cleanup_pass(&store, &forge, &opts(true), &id);
     assert_eq!(
@@ -438,11 +451,18 @@ fn fan_pass_a_request_whose_driver_ended_past_the_limit_is_removed_with_its_refs
             format!("list refs app {}", ref_prefix(&id)),
             format!("delete ref app {}", head_ref(&id)),
             format!("delete ref app {}branch-0-r1", ref_prefix(&id)),
-            format!("delete fan-{id}-0"),
+            format!("delete fan-{id}-0 fan-{id}-1-r1-evidence"),
             format!("delete fan-{id}"),
         ]
     );
     assert_eq!(left, vec!["refs/bongos/fan/fother/head".to_string()]);
+    assert!(
+        !store
+            .records
+            .borrow()
+            .keys()
+            .any(|key| hosted_name(key).ends_with("-evidence"))
+    );
     // The live round's run was canceled before anything was deleted.
     let calls = forge.calls();
     let cancel = calls.iter().position(|call| call.method == "run_cancel");
@@ -861,4 +881,35 @@ fn fan_pass_budget_a_request_with_no_rounds_is_marked_without_listing_runs() {
         (1, vec![0, 1, 2])
     );
     assert!(forge.calls().iter().all(|call| call.method != "runs_list"));
+}
+
+#[test]
+fn fan_pass_a_program_fan_above_caps_fan_out_waits_whole() {
+    let forge = forge();
+    // A program fan whose indexes run different program nodes: a request like an agent fan's.
+    let req = FanRequest {
+        nodes: vec!["lint".into(), "unit".into(), "unit".into()],
+        node: "lint".into(),
+        ..request(vec![IndexState::Requested; 3], Vec::new(), 1)
+    };
+    let id = req.id();
+    let store = store_with(&forge, &req);
+    let mut options = opts(false);
+    options.settings.caps.fan_out = 2;
+    run_pass(&store, &*forge, &mut EmptySeams, &ready(&[]), &options).unwrap();
+
+    assert!(fan_dispatches(&forge).is_empty(), "no part of it starts");
+    assert_eq!(
+        stored_request(&store, &id).unwrap().indexes,
+        vec![IndexState::Requested; 3]
+    );
+    let record = store.pass_record().unwrap();
+    assert!(record.fan_started.is_empty());
+    assert_eq!(
+        record.fan_waiting,
+        vec![FanWaiting {
+            request: id,
+            cap: "fan-out".to_string(),
+        }]
+    );
 }

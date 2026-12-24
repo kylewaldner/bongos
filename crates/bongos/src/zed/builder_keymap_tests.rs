@@ -99,7 +99,12 @@ async fn the_chat_terminal_binds_propose_and_keeps_its_interrupt(cx: &mut TestAp
     init_keymap_test(cx);
     for (default, emacs) in [LINUX, MACOS] {
         let (keymap, _) = load(&[default, emacs], cx);
-        let chat = ["Workspace", "ChatPanel", "Terminal"];
+        let chat = [
+            "Workspace",
+            "Pane",
+            "ChatBuffer major_mode=chat-mode",
+            "Terminal",
+        ];
         let (names, pending) = resolve(&keymap, "ctrl-c w B", &chat);
         assert_eq!(names.first(), Some(&"task::Propose"), "{emacs}");
         assert!(!pending, "{emacs}");

@@ -1,5 +1,5 @@
 //! Tests of the prompts mode in a real window: attach and detach, the rules in place of marker
-//! lines, the current and sent highlights, the mode line in the center and in the Chats panel's
+//! lines, the current and sent highlights, the mode line in the center and in the Chats list's
 //! session header, 5,000 blocks, and the index fed one merged range per row.
 
 use std::ops::Range;
@@ -504,31 +504,6 @@ async fn the_pane_provider_builds_a_plain_editor_while_disabled(cx: &mut TestApp
         .expect("an editor");
     assert!(!attached(&editor, cx), "no addon while off");
     assert!(display_text(&editor, cx).contains("=== prompt"));
-    assert_eq!(
-        cx.update(|_, cx| PromptsPaneProvider.mode_line(item.as_ref(), cx)),
-        None,
-        "no mode line in the header while off"
-    );
-}
-
-#[gpui::test]
-async fn the_pane_provider_gives_the_session_header_its_mode_line(cx: &mut TestAppContext) {
-    let (project, buffer) = open_buffer(cx, true, "prompts.txt", THREE).await;
-    let (_, cx) = cx.add_window_view(|_, _| gpui::Empty);
-    let item = cx.update(|window, cx| {
-        PromptsPaneProvider.build_item(buffer.clone(), project.clone(), window, cx)
-    });
-    cx.run_until_parked();
-    let editor = cx
-        .update(|_, cx| item.act_as::<Editor>(cx))
-        .expect("an editor");
-    assert!(attached(&editor, cx));
-    move_to(&editor, 2, cx);
-    assert_eq!(
-        cx.update(|_, cx| PromptsPaneProvider.mode_line(item.as_ref(), cx))
-            .as_deref(),
-        Some("prompt 2/4 · sent 14:02 · auto-submit on")
-    );
 }
 
 pub(crate) async fn workspace_on(
@@ -627,4 +602,36 @@ async fn opening_a_prompts_file_in_the_center_attaches(cx: &mut TestAppContext) 
     assert!(attached(&editor, cx));
     let display = display_text(&editor, cx);
     assert!(!display.contains("=== prompt"), "{display}");
+}
+
+#[gpui::test]
+fn prompts_txt_resolves_to_prompts_mode(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let _app_state = AppState::test(cx);
+        editor::init(cx);
+        crate::init(cx);
+        let mode_of = |path: &str, language: Option<&str>, cx: &gpui::App| {
+            bongos_buffers_core::modes::resolve_editor_mode(
+                &bongos_buffers_core::modes::ModeQuery {
+                    language: language.map(|language| language.to_string().into()),
+                    path: Some(Arc::from(std::path::Path::new(path))),
+                    tags: Vec::new(),
+                },
+                cx,
+            )
+        };
+        assert_eq!(mode_of("prompts.txt", None, cx).as_str(), "prompts-mode");
+        assert_eq!(
+            mode_of("dir/prompts.txt", None, cx).as_str(),
+            "prompts-mode"
+        );
+        assert_eq!(
+            mode_of("notes.txt", Some("Plain Text"), cx).as_str(),
+            "text-mode"
+        );
+        assert!(
+            cx.global::<bongos_buffers_core::modes::ModeRegistry>()
+                .contains(&bongos_buffers_model::ModeName::new("prompts-mode"))
+        );
+    });
 }

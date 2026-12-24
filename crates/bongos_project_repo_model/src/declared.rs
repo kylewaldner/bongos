@@ -206,11 +206,13 @@ pub fn declaration_problems(project: &ProjectFile) -> Vec<Problem> {
             }
         }
     }
-    reasons
+    let mut problems: Vec<Problem> = reasons
         .into_iter()
         .map(|reason| Problem {
             path: PROJECT_FILE.to_string(),
             reason,
         })
-        .collect()
+        .collect();
+    problems.extend(crate::records::records_problems(project));
+    problems
 }

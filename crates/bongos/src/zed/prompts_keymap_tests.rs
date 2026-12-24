@@ -39,8 +39,13 @@ const UNBOUND: &[&str] = &[
 
 const PROMPTS_EDITOR: [&str; 4] = ["Workspace", "Pane", "Editor mode=full", "prompts"];
 const PLAIN_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
-const CHAT_TERMINAL: [&str; 5] = ["Workspace", "Dock", "ChatPanel", "ChatSession", "Terminal"];
-const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
+const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> (Keymap, Vec<KeyBinding>) {
     cx.update(|cx| {
@@ -151,7 +156,7 @@ async fn the_chat_keys_still_work_in_a_prompts_editor(cx: &mut TestAppContext) {
         for (input, action) in [
             ("ctrl-c c e", "chat::FocusPrompts"),
             ("ctrl-c c n", "chat::New"),
-            ("ctrl-c w w", "work::TogglePanel"),
+            ("ctrl-c w w", "work::Show"),
         ] {
             let (names, pending) = resolve(&keymap, input, &PROMPTS_EDITOR);
             assert_eq!(names.first(), Some(&action), "{emacs}: {input}");

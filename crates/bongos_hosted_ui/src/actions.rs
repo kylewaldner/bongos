@@ -471,9 +471,8 @@ fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     };
     let repo = project.repo().clone();
     let job_budget = bongos_lanes::github_host::job_budget(cx);
-    // The run selected in the Runs panel, when the panel shows one.
-    let selected = workspace
-        .panel::<bongos_workflow_ui::RunsPanel>(cx)
+    // The run selected in the Runs view, when the view shows one.
+    let selected = workspace::buffers::surface::<bongos_workflow_ui::RunsPanel>(workspace, cx)
         .and_then(|panel| panel.read(cx).selected(cx));
     cx.spawn_in(window, async move |workspace, cx| {
         let open = |text: String, cx: &mut gpui::AsyncWindowContext| {

@@ -73,7 +73,7 @@ fn world(cx: &mut TestAppContext, clock: Rc<FakeClock>) -> (World, String) {
 /// Commits `marker.txt` saying `base of <name>` on `main`, then moves to a new branch `task` with
 /// a commit saying `tip of <name>`, an uncommitted edit and an untracked file. Returns `main`'s
 /// commit.
-fn branch_off(tree: &Path, name: &str) -> String {
+pub(crate) fn branch_off(tree: &Path, name: &str) -> String {
     write_file(tree, "marker.txt", &format!("base of {name}\n"));
     let ignored = std::fs::read_to_string(tree.join(".gitignore")).unwrap_or_default();
     write_file(tree, ".gitignore", &format!("{ignored}ignored/\n"));
@@ -148,6 +148,7 @@ fn params(tree: TreeKind, repeat: Option<u32>, items: &[&str]) -> Params {
         repeat_index: repeat,
         tree: Some(tree),
         at: None,
+        flaky_rerun: false,
     }
 }
 
@@ -166,7 +167,10 @@ fn record_folder(record: &EvidenceRecord) -> PathBuf {
 }
 
 /// The lines `where-log` wrote in part `part` of `record`, as `name=value` pairs.
-fn logged(record: &EvidenceRecord, part: u32) -> std::collections::BTreeMap<String, String> {
+pub(crate) fn logged(
+    record: &EvidenceRecord,
+    part: u32,
+) -> std::collections::BTreeMap<String, String> {
     let text =
         std::fs::read_to_string(record_folder(record).join(format!("part-{part}.log"))).unwrap();
     text.lines()
@@ -175,7 +179,7 @@ fn logged(record: &EvidenceRecord, part: u32) -> std::collections::BTreeMap<Stri
         .collect()
 }
 
-fn canonical(path: &Path) -> String {
+pub(crate) fn canonical(path: &Path) -> String {
     path.canonicalize().unwrap().to_string_lossy().into_owned()
 }
 

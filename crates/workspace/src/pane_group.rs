@@ -89,6 +89,42 @@ impl PaneGroup {
         self.mark_positions(cx);
     }
 
+    /// Adds `pane`, which is not in the group, along the whole border in `direction`, taking
+    /// `share` (between 0 and 1) of the group's size along that direction's axis.
+    pub fn add_at_border(
+        &mut self,
+        pane: &Entity<Pane>,
+        direction: SplitDirection,
+        share: f32,
+        cx: &mut App,
+    ) {
+        let share = share.clamp(0.05, 0.95);
+        let new_index = if direction.increasing() {
+            usize::MAX
+        } else {
+            0
+        };
+        match &mut self.root {
+            Member::Axis(root) if direction.axis() == root.axis => {
+                let idx = new_index.min(root.members.len());
+                root.insert_pane(idx, pane);
+                root.set_member_share(idx, share);
+            }
+            _ => {
+                let new = Member::Pane(pane.clone());
+                let (members, idx) = if direction.increasing() {
+                    (vec![self.root.clone(), new], 1)
+                } else {
+                    (vec![new, self.root.clone()], 0)
+                };
+                let axis = PaneAxis::new(direction.axis(), members);
+                axis.set_member_share(idx, share);
+                self.root = Member::Axis(axis);
+            }
+        }
+        self.mark_positions(cx);
+    }
+
     pub fn bounding_box_for_pane(&self, pane: &Entity<Pane>) -> Option<Bounds<Pixels>> {
         match &self.root {
             Member::Pane(_) => None,
@@ -417,7 +453,7 @@ impl PaneLeaderDecorator for PaneRenderContext<'_> {
                 None
             }
         });
-        let Some((leader_id, follower_state)) = follower_state else {
+        let Some((leader_id, _)) = follower_state else {
             return LeaderDecoration::default();
         };
 
@@ -426,12 +462,7 @@ impl PaneLeaderDecorator for PaneRenderContext<'_> {
             CollaboratorId::Agent => cx.theme().players().agent().cursor,
         };
 
-        let is_in_panel = follower_state.dock_pane.is_some();
-        if is_in_panel {
-            leader_color.fade_out(0.75);
-        } else {
-            leader_color.fade_out(0.3);
-        }
+        leader_color.fade_out(0.3);
 
         LeaderDecoration {
             status_box: None,
@@ -621,6 +652,18 @@ impl PaneAxis {
             }
         }
         false
+    }
+
+    /// Gives member `idx` `share` of the axis and splits the rest evenly among the others.
+    fn set_member_share(&self, idx: usize, share: f32) {
+        let count = self.members.len();
+        if count < 2 {
+            return;
+        }
+        let others = (1. - share) * count as f32 / (count - 1) as f32;
+        let mut flexes = self.flexes.lock();
+        *flexes = vec![others; count];
+        flexes[idx] = share * count as f32;
     }
 
     fn insert_pane(&mut self, idx: usize, new_pane: &Entity<Pane>) {

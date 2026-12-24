@@ -226,7 +226,7 @@ async fn test_file_history_action_uses_focused_project_panel_selection(
         let workspace = multi_workspace.workspace();
         workspace.update(cx, |workspace, cx| {
             let project_panel = ProjectPanel::new(workspace, window, cx);
-            workspace.add_panel(project_panel.clone(), window, cx);
+            workspace::buffers::test::show_in_center(workspace, project_panel.clone(), window, cx);
             project_panel
         })
     });
@@ -360,7 +360,7 @@ async fn test_file_history_action_does_not_fall_back_to_editor_when_focused_proj
         let workspace = multi_workspace.workspace();
         workspace.update(cx, |workspace, cx| {
             let project_panel = ProjectPanel::new(workspace, window, cx);
-            workspace.add_panel(project_panel.clone(), window, cx);
+            workspace::buffers::test::show_in_center(workspace, project_panel.clone(), window, cx);
             project_panel
         })
     });
@@ -781,7 +781,7 @@ async fn test_editing_files(cx: &mut gpui::TestAppContext) {
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -1187,7 +1187,7 @@ async fn test_rename_folder_with_dot_selects_whole_name(cx: &mut gpui::TestAppCo
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -1279,7 +1279,7 @@ async fn test_adding_directories_via_file(cx: &mut gpui::TestAppContext) {
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -1392,7 +1392,7 @@ async fn test_adding_directory_via_file(cx: &mut gpui::TestAppContext) {
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -2803,7 +2803,7 @@ async fn test_create_duplicate_items(cx: &mut gpui::TestAppContext) {
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -3009,7 +3009,7 @@ async fn test_create_duplicate_items_and_check_history(cx: &mut gpui::TestAppCon
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -3275,7 +3275,7 @@ async fn test_rename_item_and_check_history(cx: &mut gpui::TestAppContext) {
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -6040,7 +6040,7 @@ async fn test_reveal_in_project_panel_fallback(cx: &mut gpui::TestAppContext) {
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -6055,8 +6055,11 @@ async fn test_reveal_in_project_panel_fallback(cx: &mut gpui::TestAppContext) {
             .workspace
             .update(cx, |workspace, cx| {
                 assert!(
-                    workspace.active_item(cx).is_none(),
-                    "Workspace should not have an active item."
+                    workspace
+                        .active_item(cx)
+                        .and_then(|item| item.project_path(cx))
+                        .is_none(),
+                    "Workspace should not have an active file."
                 );
             })
             .unwrap();
@@ -6124,13 +6127,19 @@ async fn test_reveal_in_project_panel_fallback(cx: &mut gpui::TestAppContext) {
         );
     });
 
-    // Focus again on the center pane so we're sure that the focus doesn't
+    // Focus again on the editors' pane so we're sure that the focus doesn't
     // remain on the project panel, otherwise later assertions wouldn't matter.
     panel.update_in(cx, |panel, window, cx| {
         panel
             .workspace
             .update(cx, |workspace, cx| {
-                workspace.focus_center_pane(window, cx);
+                let editors = workspace
+                    .panes()
+                    .iter()
+                    .find(|pane| !pane.read(cx).is_dedicated())
+                    .cloned()
+                    .unwrap();
+                editors.update(cx, |pane, cx| pane.focus_active_item(window, cx));
             })
             .log_err();
 
@@ -6212,7 +6221,7 @@ async fn test_creating_excluded_entries(cx: &mut gpui::TestAppContext) {
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -6397,7 +6406,7 @@ async fn test_selection_restored_when_creation_cancelled(cx: &mut gpui::TestAppC
     let cx = &mut VisualTestContext::from_window(window.into(), cx);
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -8418,7 +8427,7 @@ async fn test_create_entries_without_selection(cx: &mut gpui::TestAppContext) {
 
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -8498,7 +8507,7 @@ async fn test_create_entries_without_selection_hide_root(cx: &mut gpui::TestAppC
 
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -8645,7 +8654,7 @@ async fn test_context_menu_new_file_in_empty_hidden_root(cx: &mut gpui::TestAppC
 
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -8741,7 +8750,7 @@ async fn test_create_entry_with_trailing_dot_windows(cx: &mut gpui::TestAppConte
 
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
     cx.run_until_parked();
@@ -10403,7 +10412,7 @@ async fn test_preserve_temporary_unfolded_active_index_on_blur_from_context_menu
 
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
 
@@ -10587,7 +10596,7 @@ async fn run_create_file_in_folded_path_case(
 
     let panel = workspace.update_in(cx, |workspace, window, cx| {
         let panel = ProjectPanel::new(workspace, window, cx);
-        workspace.add_panel(panel.clone(), window, cx);
+        workspace::buffers::test::show_in_center(workspace, panel.clone(), window, cx);
         panel
     });
 

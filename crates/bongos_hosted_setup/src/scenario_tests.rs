@@ -335,6 +335,8 @@ impl Machine<'_> {
                 live: None,
                 limits: ApiLimits::default(),
                 budget: Default::default(),
+                now: 0,
+                alerts: None,
             })
         };
         Ok(

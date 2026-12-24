@@ -11,6 +11,7 @@
 pub mod applied;
 pub mod approval;
 pub mod authoring;
+pub mod cache_facts;
 pub mod changes;
 pub mod cli_path;
 pub mod command_line;
@@ -158,6 +159,8 @@ fn sync(cx: &mut App) {
 mod applied_tests;
 #[cfg(test)]
 mod approval_tests;
+#[cfg(test)]
+mod cache_facts_tests;
 #[cfg(test)]
 mod confirmation_tests;
 #[cfg(test)]

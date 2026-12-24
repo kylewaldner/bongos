@@ -4,8 +4,9 @@
 //! The workflow runtime starts, polls and stops the node through [`ChecksNode`], which hands each
 //! request to a worker on the app's main thread; the worker runs the [`ChecksEngine`] with the
 //! node's parameters (`with`: `checks`, `items` or `items_from`, `item`, `repeat`, `tree`) and
-//! reports the fixed output (`verdict`, `failing`, `scope`, `evidence`, `summary`), on which the
-//! workflow routes. The node has no process of its own (pid 0 in the run's log); the processes are
+//! reports the fixed output (`verdict`, `failing`, `scope`, `evidence`, `summary`, and the
+//! optional `cleared` when flaky reruns cleared a failed run), on which the workflow
+//! routes. The node has no process of its own (pid 0 in the run's log); the processes are
 //! the check's parts, which the engine records and stops.
 //!
 //! - A check runs as long as it needs: no workflow time or output cap applies, and the key holds
@@ -22,34 +23,55 @@
 //!   the engine first follows the project's store, and again by [`BuiltinNode::recover`] for each
 //!   interrupted key a loaded run names.
 //! - In a fan-out branch the checks run in the branch's worktree, never the run's.
+//! - A branch of a spread fan-out runs elsewhere as a detached built-in ([`DetachedBuiltin`]):
+//!   its checks run on the branch's tree with an ephemeral task and a throwaway store, filing
+//!   nothing, and come back as an evidence bundle that the engine which started the run adopts
+//!   (records, output tails and rate history in one write) before it files their flaky tests.
 //! - While `task_checks.enabled` is false the node gives no verdict ("task checks are off"), which
 //!   holds the run unless the definition routes it.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
-use bongos_checks_model::decl::CheckDecl;
+use bongos_checks_model::bundle::{BundleOutput, EvidenceBundle, Fit};
+use bongos_checks_model::decl::{CheckDecl, FlakyPolicy};
 use bongos_checks_model::evidence::{
-    EvidenceRecord, Params, Scope, StartedBy, TreeKind, cleared_fail,
+    EvidenceRecord, Origin, Output, Params, Scope, StartedBy, TreeKind, cleared_fail,
 };
+use bongos_checks_model::flaky::{self, FlakeHistory, Registry};
 use bongos_checks_model::section::Live;
 use bongos_checks_model::verdict::Verdict;
+use bongos_project_repo::{MAIN_BRANCH, StateWriter};
+use bongos_workflow::builtin_nodes::{DetachedBuiltin, DetachedBuiltinJob, DetachedBuiltinOutcome};
+use bongos_workflow::detached::DEADLINE_GRACE;
 use bongos_workflow::runtime::Finish;
 use bongos_workflow::{
     BuiltinNode, BuiltinNodes, BuiltinStart, NodeStatus, NodeStatusSource, NodeStatusSources, RunId,
 };
 use bongos_workflow_model::definition::CHECKS_PROGRAM;
 use bongos_workflow_model::{Failure, FailureReason, NodeKey, RunState};
-use futures::StreamExt as _;
 use futures::channel::mpsc;
-use gpui::{App, AsyncApp, Entity, WeakEntity};
+use futures::{FutureExt as _, StreamExt as _, select_biased};
+use gpui::{App, AsyncApp, Entity, Task, WeakEntity};
 use serde_json::{Value, json};
 use settings::Settings as _;
 
-use crate::engine::{CheckResult, ChecksEngine, ChecksEvent, Refusal, RunChecksRequest, RunReport};
+use crate::detached_task::{self, EphemeralTask};
+use crate::engine::{
+    CheckResult, ChecksEngine, ChecksEvent, Refusal, RunChecksRequest, RunReport, plan_rows,
+};
+use crate::evidence_store::{EVIDENCE_NAMESPACE, record_key, scan_task_records, store_record};
+use crate::flaky_file::Filing;
+use crate::flaky_history::{append_outcomes_in, history_for};
+use crate::flaky_run::{registry_at, registry_in};
+use crate::output_view::read_output;
+use crate::pin::{Pin, master_definitions};
 use crate::settings::TaskChecksSettings;
+use crate::task_source::TaskChecks;
 
 /// A try of a key: `(run, key, try number)`.
 type TryId = (RunId, NodeKey, u32);
@@ -85,56 +107,45 @@ impl NodeJob {
             .definition
             .node(&key.node)
             .ok_or_else(|| failure(format!("no node '{}' in the definition", key.node)))?;
-        let with = &node.with;
-        let checks = with
-            .get("checks")
-            .map(text_list)
-            .transpose()
-            .map_err(|()| failure("`with.checks` must be a list of check names".to_string()))?;
-        let mut items = with
-            .get("items")
-            .map(text_list)
-            .transpose()
-            .map_err(|()| failure("`with.items` must be a list of text".to_string()))?;
-        if let Some(reference) = with.get("items_from").and_then(toml::Value::as_str) {
-            items = Some(items_from(start.state, key, reference).map_err(failure)?);
-        }
-        if let Some(item) = with.get("item").and_then(toml::Value::as_str) {
-            let item = if item.contains("{{item}}") {
-                let value = branch_item(start, key).ok_or_else(|| {
-                    failure("`with.item` names the fan-out item, but this key has none".to_string())
-                })?;
-                item.replace("{{item}}", &value)
-            } else {
-                item.to_string()
-            };
-            items.get_or_insert_with(Vec::new).push(item);
-        }
-        let repeat = match with.get("repeat") {
-            None => 1,
-            Some(value) => value
-                .as_integer()
-                .and_then(|count| u32::try_from(count).ok())
-                .filter(|count| *count >= 1)
-                .ok_or_else(|| failure("`with.repeat` must be a positive integer".to_string()))?,
-        };
-        let tree = match with.get("tree").and_then(toml::Value::as_str) {
-            None | Some("tip") => TreeKind::Tip,
-            Some("base") => TreeKind::Base,
-            Some(other) => {
-                return Err(failure(format!(
-                    "`with.tree` must be \"tip\" or \"base\", not \"{other}\""
-                )));
-            }
-        };
+        let with = read_with(
+            &node.with,
+            &|reference| items_from(start.state, key, reference),
+            &|| branch_item(start, key),
+        )
+        .map_err(failure)?;
         Ok(Self {
             run: start.run.to_string(),
             key: key.clone(),
             try_number: start.try_number,
-            checks,
-            items,
-            repeat,
-            tree,
+            checks: with.checks,
+            items: with.items,
+            repeat: with.repeat,
+            tree: with.tree,
+        })
+    }
+
+    /// Reads a detached branch's `with` as [`Self::read`] reads a node's, with the branch's
+    /// `item` for `{{item}}`. A detached branch has no run state, so `with.items_from` is
+    /// refused (a fan whose checks branch sets it runs inside the run). The job runs under the
+    /// constant run id of detached nodes, as the first try of the node's first pass.
+    pub fn read_detached(job: &DetachedBuiltinJob) -> Result<Self, String> {
+        let with = read_with(
+            &job.with,
+            &|reference| {
+                Err(format!(
+                    "`with.items_from` names {reference}, which a branch run elsewhere cannot read"
+                ))
+            },
+            &|| job.item.clone(),
+        )?;
+        Ok(Self {
+            run: DETACHED_RUN.to_string(),
+            key: NodeKey::new(job.node.clone(), 1),
+            try_number: 1,
+            checks: with.checks,
+            items: with.items,
+            repeat: with.repeat,
+            tree: with.tree,
         })
     }
 
@@ -150,6 +161,7 @@ impl NodeJob {
             repeat_index: (self.repeat > 1).then_some(repeat_index),
             tree: (self.tree == TreeKind::Base).then_some(TreeKind::Base),
             at: None,
+            flaky_rerun: false,
         });
         RunChecksRequest {
             task_id: task_id.to_string(),
@@ -167,6 +179,73 @@ impl NodeJob {
     fn try_id(&self) -> TryId {
         (self.run.clone(), self.key.clone(), self.try_number)
     }
+}
+
+/// The run id a detached branch runs under, as the workflow's detached nodes do.
+const DETACHED_RUN: &str = "detached";
+
+/// What a checks node's `with` asks for.
+struct WithParams {
+    checks: Option<Vec<String>>,
+    items: Option<Vec<String>>,
+    repeat: u32,
+    tree: TreeKind,
+}
+
+/// Reads `with`: `items_from` resolves a `with.items_from` reference, `item` gives the fan-out
+/// item `{{item}}` stands for.
+fn read_with(
+    with: &toml::Table,
+    items_from: &dyn Fn(&str) -> Result<Vec<String>, String>,
+    item: &dyn Fn() -> Option<String>,
+) -> Result<WithParams, String> {
+    let checks = with
+        .get("checks")
+        .map(text_list)
+        .transpose()
+        .map_err(|()| "`with.checks` must be a list of check names".to_string())?;
+    let mut items = with
+        .get("items")
+        .map(text_list)
+        .transpose()
+        .map_err(|()| "`with.items` must be a list of text".to_string())?;
+    if let Some(reference) = with.get("items_from").and_then(toml::Value::as_str) {
+        items = Some(items_from(reference)?);
+    }
+    if let Some(text) = with.get("item").and_then(toml::Value::as_str) {
+        let text = if text.contains("{{item}}") {
+            let value = item().ok_or_else(|| {
+                "`with.item` names the fan-out item, but this key has none".to_string()
+            })?;
+            text.replace("{{item}}", &value)
+        } else {
+            text.to_string()
+        };
+        items.get_or_insert_with(Vec::new).push(text);
+    }
+    let repeat = match with.get("repeat") {
+        None => 1,
+        Some(value) => value
+            .as_integer()
+            .and_then(|count| u32::try_from(count).ok())
+            .filter(|count| *count >= 1)
+            .ok_or_else(|| "`with.repeat` must be a positive integer".to_string())?,
+    };
+    let tree = match with.get("tree").and_then(toml::Value::as_str) {
+        None | Some("tip") => TreeKind::Tip,
+        Some("base") => TreeKind::Base,
+        Some(other) => {
+            return Err(format!(
+                "`with.tree` must be \"tip\" or \"base\", not \"{other}\""
+            ));
+        }
+    };
+    Ok(WithParams {
+        checks,
+        items,
+        repeat,
+        tree,
+    })
 }
 
 fn text_list(value: &toml::Value) -> Result<Vec<String>, ()> {
@@ -275,11 +354,24 @@ enum Message {
 pub struct ChecksNode {
     messages: mpsc::UnboundedSender<Message>,
     shared: Arc<Mutex<Shared>>,
+    /// The engine a detached branch runs in, and the one that adopts a branch's evidence.
+    engine: WeakEntity<ChecksEngine>,
+    /// The byte limit of a detached branch's evidence bundle.
+    evidence_bytes: AtomicUsize,
 }
+
+/// The byte limit of a detached branch's evidence bundle until [`ChecksNode::set_evidence_bytes`]
+/// sets it: the default of the hosted `fan.evidence_bytes`.
+pub const DEFAULT_EVIDENCE_BYTES: usize = 262_144;
 
 impl ChecksNode {
     fn shared(&self) -> std::sync::MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Sets the byte limit a detached branch fits its evidence bundle to (`fan.evidence_bytes`).
+    pub fn set_evidence_bytes(&self, bytes: usize) {
+        self.evidence_bytes.store(bytes, Ordering::Relaxed);
     }
 
     /// The built-in over `engine`, with its worker on the main thread; nothing is registered.
@@ -331,17 +423,37 @@ impl ChecksNode {
             engine: engine.downgrade(),
             worker,
         });
-        (Arc::new(Self { messages, shared }), status)
+        let node = Self {
+            messages,
+            shared,
+            engine: engine.downgrade(),
+            evidence_bytes: AtomicUsize::new(DEFAULT_EVIDENCE_BYTES),
+        };
+        (Arc::new(node), status)
     }
 
-    /// Registers the built-in and its status source for `use = "checks"`.
+    /// Registers the built-in and its status source for `use = "checks"`, and the built-in as
+    /// the detached one of `use = "checks"` branches.
     pub fn register(engine: &Entity<ChecksEngine>, cx: &mut App) -> Arc<Self> {
         let (node, status) = Self::new(engine, cx);
         BuiltinNodes::register(CHECKS_PROGRAM, node.clone(), cx);
+        BuiltinNodes::register_detached(CHECKS_PROGRAM, node.clone(), cx);
         NodeStatusSources::register(CHECKS_PROGRAM, status, cx);
+        cx.set_global(RegisteredChecksNode(node.clone()));
         node
     }
+
+    /// The built-in [`Self::register`] registered last, when it ran.
+    pub fn registered(cx: &App) -> Option<Arc<Self>> {
+        cx.try_global::<RegisteredChecksNode>()
+            .map(|registered| registered.0.clone())
+    }
 }
+
+/// The built-in of `use = "checks"` as registered, for a host that sets its evidence limit.
+struct RegisteredChecksNode(Arc<ChecksNode>);
+
+impl gpui::Global for RegisteredChecksNode {}
 
 impl BuiltinNode for ChecksNode {
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
@@ -394,6 +506,530 @@ impl BuiltinNode for ChecksNode {
             })
             .ok();
     }
+}
+
+/// The complete environment a detached branch's check processes start from: `base` (the job
+/// process's own) cut to the passed variables, with the job's edits applied
+/// ([`DetachedBuiltinJob::process_env`]). A variable that is not unicode is left out.
+pub(crate) fn branch_check_env(
+    job: &DetachedBuiltinJob,
+    base: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<(String, String)> {
+    let base = base
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
+    job.process_env(base)
+}
+
+/// A branch of a spread fan-out runs its checks detached, in a branch job: on the branch's own
+/// tree, with an ephemeral task whose records go to a throwaway store
+/// ([`crate::detached_task`]), filing nothing. The engine that started the run then adopts the
+/// evidence the branch brought back and files its flaky tests.
+impl DetachedBuiltin for ChecksNode {
+    /// Runs the job's checks with `file_flaky` off, cut at the node's `max_minutes` (the job's
+    /// deadline less the detached grace) on the engine's clock. A job that names no task or no
+    /// project fails, and never runs against the detached run's constant task. A finished run
+    /// reports the node's fixed output with a bundle of every record it wrote and the
+    /// rate-history entries it appended, fitted to the evidence byte limit.
+    fn run(&self, job: DetachedBuiltinJob, cx: &mut App) -> Task<DetachedBuiltinOutcome> {
+        let label = job.label.clone();
+        let key = NodeKey::new(job.node.clone(), 1);
+        let failed = move |detail: String| DetachedBuiltinOutcome {
+            failure: Some(Failure::new(
+                FailureReason::ProgramResultInvalid,
+                Some(key.clone()),
+                detail,
+            )),
+            ..DetachedBuiltinOutcome::default()
+        };
+        let Some(task_id) = job.task.clone().filter(|task| !task.is_empty()) else {
+            return Task::ready(failed(format!(
+                "{label} cannot run checks: the request names no task"
+            )));
+        };
+        if job.project.is_none() {
+            return Task::ready(failed(format!(
+                "{label} cannot run checks: the request names no project repository"
+            )));
+        }
+        let node_job = match NodeJob::read_detached(&job) {
+            Ok(node_job) => node_job,
+            Err(detail) => return Task::ready(failed(format!("{label}: {detail}"))),
+        };
+        let Some(engine) = self.engine.upgrade() else {
+            return Task::ready(failed(format!(
+                "{label} cannot run checks: the checks engine is not running"
+            )));
+        };
+        if !TaskChecksSettings::get_global(cx).enabled {
+            return Task::ready(DetachedBuiltinOutcome {
+                result: Some(no_verdict_output("task checks are off")),
+                ..DetachedBuiltinOutcome::default()
+            });
+        }
+        let limit = cut_limit(job.deadline);
+        // The limit the cut names: the node's `max_minutes`, else the deadline it was given.
+        let limit_name = if job.max_minutes.is_some() {
+            "max_minutes"
+        } else {
+            "deadline"
+        };
+        // The checks' processes start from the job's edited environment over the passed
+        // variables, never from this process's own, which holds the job's withheld secrets.
+        let env = branch_check_env(&job, std::env::vars_os());
+        let spec = EphemeralTask {
+            env: Some(env),
+            task: job.task,
+            repo: job.repo,
+            base_branch: job.base_branch,
+            tree: job.tree,
+            project: job.project,
+            code_repository: job.code_repository,
+            scratch: job.scratch,
+            history: job.frozen,
+        };
+        let prepared = match detached_task::open(spec, cx) {
+            Ok(prepared) => prepared,
+            Err(Refusal::NotPrepared { why, .. }) => {
+                return Task::ready(failed(format!("{label} cannot run checks: {why}")));
+            }
+            Err(refusal) => {
+                return Task::ready(failed(format!("{label} cannot run checks: {refusal}")));
+            }
+        };
+        let Some(state) = prepared.task.state.clone() else {
+            return Task::ready(failed(format!(
+                "{label} cannot run checks: its checks state is not open"
+            )));
+        };
+        let clock = engine.read(cx).clock.clone();
+        let decls: Vec<CheckDecl> = prepared
+            .task
+            .set
+            .judged()
+            .iter()
+            .map(|row| row.decl.clone())
+            .collect();
+        let evidence_bytes = self.evidence_bytes.load(Ordering::Relaxed);
+        cx.spawn(async move |cx| {
+            let mut timer = clock.sleep(limit).fuse();
+            let mut cut = false;
+            let mut results: Vec<CheckResult> = Vec::new();
+            let mut ended: Option<Outcome> = None;
+            for repeat_index in 1..=node_job.repeat {
+                let request = node_job.request(&task_id, repeat_index);
+                let run = engine.update(cx, |engine, cx| {
+                    engine.run_prepared(request, prepared.clone(), cx)
+                });
+                let mut run = run.fuse();
+                let report = select_biased! {
+                    report = run => report,
+                    () = timer => {
+                        cut = true;
+                        engine.update(cx, |engine, _| engine.cancel(&task_id));
+                        run.await
+                    }
+                };
+                results.extend(report.results().iter().cloned());
+                if cut {
+                    break;
+                }
+                match report.refusal() {
+                    Some(Refusal::UnknownCheck { check, .. }) => {
+                        ended = Some(Outcome::Failed(format!(
+                            "check {check} is not in the task's set"
+                        )));
+                        break;
+                    }
+                    Some(refusal) => {
+                        ended = Some(no_verdict(&refusal.to_string()));
+                        break;
+                    }
+                    None => {}
+                }
+                if report.cancelled() {
+                    ended = Some(Outcome::Failed(format!(
+                        "{label}: its checks were stopped before they ended"
+                    )));
+                    break;
+                }
+            }
+            if cut {
+                let minutes = limit.as_secs().div_ceil(60);
+                return failed(format!(
+                    "{label} stopped at its time limit of {minutes} min ({limit_name})"
+                ));
+            }
+            let records = match state.read(|read| scan_task_records(read, &task_id)) {
+                Ok(records) => records,
+                Err(error) => {
+                    return failed(format!(
+                        "{label}: reading the evidence its checks wrote: {error:#}"
+                    ));
+                }
+            };
+            let result = match ended {
+                None => node_result(&results, &records, &decls),
+                Some(Outcome::NoVerdict(summary)) => no_verdict_output(&summary),
+                Some(Outcome::Failed(detail)) => return failed(detail),
+            };
+            match branch_bundle(&state, records, &result, evidence_bytes) {
+                Ok(bundle) => DetachedBuiltinOutcome {
+                    result: Some(result),
+                    failure: None,
+                    bundle: Some(bundle),
+                },
+                Err(detail) => failed(format!("{label}: {detail}")),
+            }
+        })
+    }
+
+    /// The last `rate_window` rate-history entries, in the project's checks state, of every
+    /// test the registry at master lists for the node's checks (`with.checks`, else the task's
+    /// whole set), as [`detached_task::history_toml`] writes them; `None` when there are none
+    /// or the request names no task. An unknown task, or one with no state store, cannot be
+    /// placed. The registry is read at the project's master pin (its master checkout's
+    /// `definitions/`), not from the branch's tree.
+    fn freeze(
+        &self,
+        task: Option<&str>,
+        _node: &str,
+        with: &toml::Table,
+        cx: &mut App,
+    ) -> Result<Option<String>, String> {
+        let Some(task_id) = task.filter(|task| !task.is_empty()) else {
+            return Ok(None);
+        };
+        let engine = self
+            .engine
+            .upgrade()
+            .ok_or_else(|| "the checks engine is not running".to_string())?;
+        let checks = with
+            .get("checks")
+            .map(text_list)
+            .transpose()
+            .map_err(|()| "`with.checks` must be a list of check names".to_string())?;
+        let (task, writer) = engine
+            .read(cx)
+            .task_and_writer(task_id, cx)
+            .map_err(|refusal| refusal.to_string())?;
+        let rows = plan_rows(&task, checks.as_deref()).map_err(|refusal| refusal.to_string())?;
+        let Some(registry) = registry_in(&master_definitions(&task.project)) else {
+            return Ok(None);
+        };
+        let mut frozen = FlakeHistory::new();
+        for row in &rows {
+            let window = FlakyPolicy::resolve(row.decl.flaky.as_ref()).rate_window as usize;
+            let signatures: Vec<String> = registry
+                .tests
+                .iter()
+                .filter(|entry| entry.check == row.decl.name)
+                .map(|entry| flaky::signature(&entry.check, &entry.key))
+                .collect();
+            let history = history_for(&writer, signatures.iter().map(String::as_str));
+            for (signature, mut outcomes) in history {
+                let excess = outcomes.len().saturating_sub(window);
+                outcomes.drain(..excess);
+                if !outcomes.is_empty() {
+                    frozen.insert(signature, outcomes);
+                }
+            }
+        }
+        Ok((!frozen.is_empty()).then(|| detached_task::history_toml(&frozen)))
+    }
+
+    /// Takes the branch's records, with their output tails, and its rate-history entries into
+    /// the task's checks state in one write, then files the flaky outcomes of the records it
+    /// took (their pending rows are written in that same write, the queue is called after).
+    /// Needs the task and its state, not its tree, which may be gone. A record already present
+    /// is kept as it is, and a bundle with one present appends no history: adopting a bundle
+    /// again changes nothing. Each record is marked with the branch it came from, so it
+    /// satisfies no task row. Resolves with the result the branch reported.
+    fn adopt(
+        &self,
+        key: &NodeKey,
+        run_task: Option<&str>,
+        bundle: &str,
+        cx: &mut App,
+    ) -> Task<Result<Value, String>> {
+        let bundle = match EvidenceBundle::parse(bundle) {
+            Ok(bundle) => bundle,
+            Err(error) => {
+                return Task::ready(Err(format!("the evidence bundle does not parse: {error}")));
+            }
+        };
+        let result = match bundle.result.as_deref().map(serde_json::from_str::<Value>) {
+            Some(Ok(result)) => result,
+            Some(Err(error)) => {
+                return Task::ready(Err(format!(
+                    "the evidence bundle's result does not parse: {error}"
+                )));
+            }
+            None => return Task::ready(Err("the evidence bundle has no result".to_string())),
+        };
+        let Some(first) = bundle.records.first() else {
+            return Task::ready(Ok(result));
+        };
+        let task_id = first.task_id.clone();
+        if bundle
+            .records
+            .iter()
+            .any(|record| record.task_id != task_id)
+        {
+            return Task::ready(Err(
+                "the evidence bundle holds records of more than one task".to_string(),
+            ));
+        }
+        if let Some(run_task) = run_task
+            && run_task != task_id
+        {
+            return Task::ready(Err(format!(
+                "the evidence bundle is of task {task_id}, not of the run's task {run_task}"
+            )));
+        }
+        let Some(engine) = self.engine.upgrade() else {
+            return Task::ready(Err("the checks engine is not running".to_string()));
+        };
+        let (task, writer) = match engine.read(cx).task_and_writer(&task_id, cx) {
+            Ok(found) => found,
+            Err(refusal) => return Task::ready(Err(refusal.to_string())),
+        };
+        let filing = TaskChecksSettings::get_global(cx).flaky_registry;
+        let origin = origin_of(key);
+        cx.spawn(async move |cx| {
+            let registry = if filing {
+                adopted_registry(&task, &bundle.records).await
+            } else {
+                None
+            };
+            let present = writer
+                .read(|read| scan_task_records(read, &task_id))
+                .map_err(|error| format!("reading the task's evidence: {error:#}"))?
+                .into_iter()
+                .map(|record| record.id)
+                .collect::<BTreeSet<String>>();
+            let records = local_records(&task, &bundle, &present, origin)?;
+            let windows = rate_windows(&task, registry.as_ref());
+            engine.update(cx, |engine, cx| {
+                let filer = engine.flaky_filer(cx);
+                let project = task.project.location().id.clone();
+                let mut rows = Vec::new();
+                writer
+                    .transact(|tx| {
+                        rows.clear();
+                        let mut taken = Vec::new();
+                        let mut any_present = false;
+                        for record in &records {
+                            if tx
+                                .kv(EVIDENCE_NAMESPACE)
+                                .get(&record_key(record))?
+                                .is_some()
+                            {
+                                any_present = true;
+                                continue;
+                            }
+                            store_record(tx, record)?;
+                            taken.push(record);
+                        }
+                        if !any_present {
+                            for entry in &bundle.history {
+                                let window = windows
+                                    .get(&entry.signature)
+                                    .copied()
+                                    .unwrap_or(FlakyPolicy::PORTABLE.rate_window);
+                                let outcome = [(entry.signature.clone(), entry.flaked)];
+                                append_outcomes_in(tx, &outcome, window)?;
+                            }
+                        }
+                        if let Some(registry) = &registry {
+                            for record in taken {
+                                let Some(outcome) = &record.flaky else {
+                                    continue;
+                                };
+                                let owed = filer.owe_in(
+                                    tx,
+                                    &Filing {
+                                        project: &project,
+                                        state: &writer,
+                                        registry,
+                                        record,
+                                        outcome,
+                                    },
+                                    &rows,
+                                )?;
+                                rows.extend(owed);
+                            }
+                        }
+                        Ok(())
+                    })
+                    .map_err(|error| format!("writing the adopted evidence: {error:#}"))?;
+                filer.enter_rows(&project, &rows);
+                engine.work_flaky(&project, &writer, rows, cx);
+                cx.emit(ChecksEvent::Changed {
+                    task_id: task_id.clone(),
+                });
+                Ok::<(), String>(())
+            })?;
+            Ok(result)
+        })
+    }
+}
+
+/// When a detached run is cut: at the job's deadline less the grace the detached wait gives
+/// past the node's `max_minutes`, so the run ends naming its limit before the wait gives up.
+fn cut_limit(deadline: Duration) -> Duration {
+    deadline
+        .checked_sub(DEADLINE_GRACE)
+        .filter(|limit| !limit.is_zero())
+        .unwrap_or(deadline)
+}
+
+/// The fixed output of a node with no verdict, with `summary`.
+fn no_verdict_output(summary: &str) -> Value {
+    json!({
+        "verdict": "no_verdict",
+        "failing": [],
+        "scope": "",
+        "evidence": [],
+        "summary": summary,
+    })
+}
+
+/// The branch of `key` an adopted record came from: the key's text and its innermost fan-out
+/// index; a branch's records satisfy no task row.
+fn origin_of(key: &NodeKey) -> Origin {
+    Origin {
+        request: key.to_string(),
+        index: key.branch.last().map_or(0, |(_, index)| *index),
+        round: 0,
+    }
+}
+
+/// The bundle of a detached run whose throwaway store is `state`: its `records`, the tail of each
+/// one's output, the history entries it appended beyond the seed and the node's `result`,
+/// fitted to `limit` bytes by cutting output tails.
+fn branch_bundle(
+    state: &StateWriter,
+    records: Vec<EvidenceRecord>,
+    result: &Value,
+    limit: usize,
+) -> Result<String, String> {
+    let history = detached_task::appended(state)
+        .map_err(|error| format!("reading the appended flake history: {error:#}"))?;
+    let outputs = records
+        .iter()
+        .filter_map(|record| {
+            let text = read_output(record)?;
+            let start = text.len().saturating_sub(limit);
+            let start = (start..=text.len())
+                .find(|index| text.is_char_boundary(*index))
+                .unwrap_or(text.len());
+            Some(BundleOutput {
+                record: record.id.clone(),
+                tail: text[start..].to_string(),
+                truncated_bytes: start as u64,
+            })
+        })
+        .collect();
+    let mut bundle = EvidenceBundle {
+        result: Some(result.to_string()),
+        records,
+        outputs,
+        history,
+        ..EvidenceBundle::default()
+    };
+    let written = |error: toml::ser::Error| format!("writing its evidence: {error}");
+    match bundle.fit(limit).map_err(written)? {
+        Fit::Fits => bundle.to_toml().map_err(written),
+        Fit::TooLarge { bytes } => Err(format!(
+            "its evidence is {bytes} bytes with every output cut, above the limit of {limit} \
+             (fan.evidence_bytes)"
+        )),
+    }
+}
+
+/// The registry the adopted `records` were classified against: the one at their pin, else at
+/// master's; `None` when it has none.
+async fn adopted_registry(task: &TaskChecks, records: &[EvidenceRecord]) -> Option<Registry> {
+    let commit = records
+        .iter()
+        .find(|record| record.flaky.is_some())
+        .map_or(MAIN_BRANCH, |record| record.pin_commit.as_str());
+    let pin = match Pin::materialize(&task.project, commit).await {
+        Ok(pin) => pin,
+        Err(_) => Pin::materialize(&task.project, MAIN_BRANCH).await.ok()?,
+    };
+    registry_at(&pin)
+}
+
+/// Whether `id` is one plain path component: not empty, no separator, not `.` or `..`.
+fn is_plain_component(id: &str) -> bool {
+    let mut components = std::path::Path::new(id).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) && !id.contains(['/', '\\'])
+}
+
+/// The records of `bundle` as this engine keeps them: marked with `origin` (unless they carry
+/// one), their output tails written into the task's output folder. A record in `present` is
+/// left as it is, its output untouched.
+fn local_records(
+    task: &TaskChecks,
+    bundle: &EvidenceBundle,
+    present: &BTreeSet<String>,
+    origin: Origin,
+) -> Result<Vec<EvidenceRecord>, String> {
+    let mut records = Vec::with_capacity(bundle.records.len());
+    if let Some(bad) = bundle
+        .records
+        .iter()
+        .find(|record| !is_plain_component(&record.id))
+    {
+        return Err(format!(
+            "the evidence bundle holds a record id that is not a plain name: {:?}",
+            bad.id
+        ));
+    }
+    for record in &bundle.records {
+        let mut record = record.clone();
+        record.origin.get_or_insert_with(|| origin.clone());
+        let tail = bundle
+            .outputs
+            .iter()
+            .find(|output| output.record == record.id);
+        record.output = match tail {
+            Some(output) => {
+                let folder = task.output_dir.join(&record.id);
+                if !present.contains(&record.id) {
+                    std::fs::create_dir_all(&folder)
+                        .and_then(|()| std::fs::write(folder.join("part-1.log"), &output.tail))
+                        .map_err(|error| format!("writing the output of {}: {error}", record.id))?;
+                }
+                Output::Path(folder.to_string_lossy().into_owned())
+            }
+            None => Output::Deleted,
+        };
+        records.push(record);
+    }
+    Ok(records)
+}
+
+/// The `rate_window` of each registered test of the task's checks, by signature.
+fn rate_windows(task: &TaskChecks, registry: Option<&Registry>) -> BTreeMap<String, u32> {
+    let Some(registry) = registry else {
+        return BTreeMap::new();
+    };
+    let rows = plan_rows(task, None).unwrap_or_default();
+    registry
+        .tests
+        .iter()
+        .filter_map(|entry| {
+            let row = rows.iter().find(|row| row.decl.name == entry.check)?;
+            let window = FlakyPolicy::resolve(row.decl.flaky.as_ref()).rate_window;
+            Some((flaky::signature(&entry.check, &entry.key), window))
+        })
+        .collect()
 }
 
 /// A try waiting to start its next repeat, or running one.
@@ -649,13 +1285,7 @@ impl Worker {
         let job = &job.job;
         let outcome = match outcome {
             Ok(result) => Ok(result),
-            Err(Outcome::NoVerdict(summary)) => Ok(json!({
-                "verdict": "no_verdict",
-                "failing": [],
-                "scope": "",
-                "evidence": [],
-                "summary": summary,
-            })),
+            Err(Outcome::NoVerdict(summary)) => Ok(no_verdict_output(&summary)),
             Err(Outcome::Failed(detail)) => Err(Failure::new(
                 FailureReason::ProgramResultInvalid,
                 Some(job.key.clone()),
@@ -697,25 +1327,51 @@ fn no_verdict(summary: &str) -> Outcome {
 /// `fail` when any check failed, else `no_verdict` when any had none (or none ran), else `pass`.
 /// `failing` names the checks that did not pass, `evidence` the records, and `summary` says why
 /// there was no verdict, or how many checks passed.
+///
+/// A fail whose flaky reruns cleared it counts as a pass: a parameterized one ([`cleared_verdict`])
+/// and a whole run whose record clears (`cleared_fail`, with the check's decl in `decls`). The
+/// flaky note goes in `summary` and each cleared test in the optional `cleared` list, as
+/// `<check>: <key> (<items>)` for a parameterized run and `<check>: <key>` for a whole one.
 pub fn node_result(
     results: &[CheckResult],
     records: &[EvidenceRecord],
     decls: &[CheckDecl],
 ) -> Value {
+    let record_of = |result: &CheckResult| results_record(records, result);
+    let cleared_of: Vec<Option<Cleared>> = results
+        .iter()
+        .map(|result| {
+            (result.verdict == Verdict::Fail)
+                .then(|| record_of(result).and_then(cleared_verdict))
+                .flatten()
+        })
+        .collect();
     // A failed result whose record's failures were all cleared as registered flakes is satisfied.
-    let cleared = |result: &CheckResult| {
+    let whole_cleared = |result: &CheckResult| {
         result.verdict == Verdict::Fail
-            && result
-                .record_id
-                .as_deref()
-                .and_then(|id| records.iter().find(|record| record.id == id))
+            && record_of(result)
                 .zip(decls.iter().find(|decl| decl.name == result.check))
                 .is_some_and(|(record, decl)| cleared_fail(decl, record))
     };
-    let satisfied = |result: &CheckResult| result.verdict.is_pass() || cleared(result);
-    let failed = results
+    let cleared_flags: Vec<bool> = results
         .iter()
-        .any(|result| result.verdict == Verdict::Fail && !cleared(result));
+        .zip(&cleared_of)
+        .map(|(result, cleared)| cleared.is_some() || whole_cleared(result))
+        .collect();
+    let owned: Vec<CheckResult> = results
+        .iter()
+        .zip(&cleared_flags)
+        .map(|(result, cleared)| CheckResult {
+            verdict: if *cleared {
+                Verdict::Pass
+            } else {
+                result.verdict.clone()
+            },
+            ..result.clone()
+        })
+        .collect();
+    let results = owned.as_slice();
+    let failed = results.iter().any(|result| result.verdict == Verdict::Fail);
     let first_no_verdict = results.iter().find_map(|result| match &result.verdict {
         Verdict::NoVerdict(reason) => Some((result.check.as_str(), reason.text())),
         _ => None,
@@ -728,7 +1384,7 @@ pub fn node_result(
         "pass"
     };
     let mut failing: Vec<&str> = Vec::new();
-    for result in results.iter().filter(|result| !satisfied(result)) {
+    for result in results.iter().filter(|result| !result.verdict.is_pass()) {
         if !failing.contains(&result.check.as_str()) {
             failing.push(&result.check);
         }
@@ -756,29 +1412,105 @@ pub fn node_result(
         ("no_verdict", Some((_, reason))) => reason,
         ("no_verdict", None) => "no check ran".to_string(),
         _ => {
-            let passed = results.iter().filter(|result| satisfied(result)).count();
+            let passed = results
+                .iter()
+                .filter(|result| result.verdict.is_pass())
+                .count();
             let mut summary = format!("{passed} of {} checks passed", results.len());
             let mut notes: Vec<String> = Vec::new();
-            for result in results.iter().filter(|result| cleared(result)) {
-                let note = results_record(records, result)
+            for (result, _) in results
+                .iter()
+                .zip(&cleared_flags)
+                .filter(|(_, cleared)| **cleared)
+            {
+                let note = record_of(result)
                     .and_then(|record| record.flaky.as_ref().map(|outcome| outcome.note()))
+                    .filter(|note| !note.is_empty())
+                    .map(|note| format!("{}: {note}", result.check))
                     .unwrap_or_default();
                 if !note.is_empty() && !notes.contains(&note) {
                     notes.push(note);
                 }
             }
             if !notes.is_empty() {
-                summary = format!("{summary} ({})", notes.join("; "));
+                summary = format!("{summary}; {}", notes.join("; "));
             }
             summary
         }
     };
-    json!({
+    let mut output = json!({
         "verdict": verdict,
         "failing": failing,
         "scope": scopes.join("; "),
         "evidence": evidence,
         "summary": summary,
+    });
+    // Each cleared test: a parameterized record's with its items, a whole run's as its key.
+    let mut cleared: Vec<String> = Vec::new();
+    for ((result, parameterized), whole) in results.iter().zip(&cleared_of).zip(&cleared_flags) {
+        let tests: Vec<String> = match parameterized {
+            Some(parameterized) => parameterized.tests.clone(),
+            None if *whole => record_of(result)
+                .map(|record| {
+                    record
+                        .failing
+                        .iter()
+                        .map(|key| format!("{}: {key}", record.check))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        for test in tests {
+            if !cleared.contains(&test) {
+                cleared.push(test);
+            }
+        }
+    }
+    if !cleared.is_empty() {
+        output["cleared"] = json!(cleared);
+    }
+    output
+}
+
+/// What a parameterized record's flaky reruns cleared.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Cleared {
+    pub check: String,
+    /// The outcome's note, such as `pass, 1 flaky (rerun and passed)`.
+    pub note: String,
+    /// One `<check>: <key> (<item>)` per cleared test, the record's items joined.
+    pub tests: Vec<String>,
+}
+
+/// The cleared flakes of `record` when it is a parameterized fail whose flaky outcome clears every
+/// failing test; `None` for anything else, a whole run included (`node_result` clears a whole run
+/// itself through `cleared_fail`).
+pub fn cleared_verdict(record: &EvidenceRecord) -> Option<Cleared> {
+    let params = record.variant.params.as_ref()?;
+    let outcome = record.flaky.as_ref()?;
+    if record.verdict != Verdict::Fail
+        || record.failing.is_empty()
+        || !outcome.clears(&record.failing)
+    {
+        return None;
+    }
+    let items = params.items.join(", ");
+    let tests = record
+        .failing
+        .iter()
+        .map(|key| {
+            if items.is_empty() {
+                format!("{}: {key}", record.check)
+            } else {
+                format!("{}: {key} ({items})", record.check)
+            }
+        })
+        .collect();
+    Some(Cleared {
+        check: record.check.clone(),
+        note: outcome.note(),
+        tests,
     })
 }
 

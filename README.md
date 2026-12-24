@@ -612,6 +612,30 @@ every such write off, and a write then fails "project writes are off".
   failures of the same cause fold into it. It needs `workflows.project_writes` on and the
   project's self-healing on.
 
+## Workflow records
+
+A workflow may keep record logs in the project repository: append-only logs of small JSON records,
+such as the timings of a test suite. They are on by default: `workflows.records` (default `true`)
+set to `false` turns every append and read off, and a record append then fails "records are off".
+
+- **`record-append`** is a built-in step that appends one record to a log. Its `with` keys are
+  `name` (the log: 1 to 64 characters of `a-z`, `0-9` and `-`, starting with a letter) and exactly
+  one of `fields` (a table) or `json` (a template that renders to a JSON object). The fields may
+  hold at most 4096 bytes; a larger record is refused, and the failure names the log. It answers
+  `record`, the `seq` and `at` of the line that landed.
+- **`record-read`** is a built-in step that reads a log back. Its `with` keys are `name` and at
+  most one of `last` (the newest n records) or `since` (an RFC 3339 time). It answers `records`,
+  oldest first, and their `count`.
+- **`bongos records list <name>`** (also `bongos-headless records list`) prints the records of a log from the command line, oldest
+  first, one line each: `seq`, time and fields. `--last N` keeps the newest N (20 by default, at
+  most 200), `--since` takes an RFC 3339 time or an age such as `7d`, and `--json` prints an
+  array. It needs no running window.
+- **Retention.** A record is kept 90 days. `[records]` in `project.toml` sets `retention_days` for
+  the project and `[records.retention]` sets the days of one log (1 to 365); a record past its
+  retention is no longer listed or read.
+- **Agent tools.** A workflow agent step is offered the record tools only while
+  `workflows.records` is on.
+
 ## Slack
 
 Read Slack conversations in a buffer, post from the editor, and let workflows and chat agents read
@@ -1886,7 +1910,7 @@ as if they had run in the run.
 
   `workflow: validate` refuses a spread whose branch is not exactly one node with one route, to the
   join; whose branch has a fan-out of its own, or a route with `max_passes`; or whose branch node
-  is a gate, a `checks` node or a builtin (`use`) node; and a spread in a dispatcher workflow. A
+  is a gate or a builtin (`use`) node other than `checks`; and a spread in a dispatcher workflow. A
   spread whose `width` is above the spread limit is refused too, unless the route sets
   `over_limit = "inside"`, which keeps such a fan inside the run. `over_limit` needs `spread`.
 - **The size limit.** The spread limit is `min(fan.max_branches, caps.fan_out, caps.total)` of
@@ -1917,6 +1941,63 @@ as if they had run in the run.
   runs inside its run. On your own machine, or wherever no placement is installed (local
   authority, `switches.dispatch` off, `caps.fan_out` 0), a spread fan runs inside the run as any
   fan-out does.
+
+#### Spreading checks and programs
+
+A spread branch may be an agent node, a program node or a `checks` node, and one fan may mix them.
+The user setting `github_lanes.fan_out_checks` (on by default) allows the program and checks kinds;
+with it off a spread program or checks branch is refused by `workflow: validate` and kept inside the
+run.
+
+- **Branch kinds.** A per-item `fan_out` runs its one node per item. A list route spreads each
+  listed node as a branch of its own, in list order; each target follows the one-node rules above:
+
+  ```toml
+  [nodes.prepare]
+  kind = "program"
+  script = "prepare.py"
+  language = "python"
+  output = { shards = { type = "list", of = "text" } }
+  routes = [{ to = ["unit_suite", "lint_pass", "doc_review"], spread = true }]
+
+  [nodes.unit_suite]
+  kind = "program"
+  use = "checks"
+  with = { checks = ["unit"] }
+  max_minutes = 150
+  routes = [{ to = "gather" }]
+  ```
+
+  A per-item fan of a checks node passes the item with `with = { item = "{{item}}" }`, so each
+  branch runs the checks scoped to its shard, for example `orchard-3`.
+- **The branch state document.** A spread program branch reads a frozen state document, on your
+  own machine and in a branch job alike, so both give the same verdicts: every input of the run,
+  the results of the nodes upstream of the fan in the usual `results` shape, and the run's id,
+  workflow, task and branches. It has no `todo`, its `task_dir` is the branch's scratch folder,
+  `passes` is empty, `cost_usd` is 0 and `graph_edits` is empty. A script that read the run's cost
+  or a result that is not upstream of the fan reads less than it did inside the run.
+- **The ceiling.** The `max_minutes` of a spread branch is checked against the smaller of
+  `workflows.ceilings.spread_max_minutes` (360) and `fan.job_minutes` of `github.toml`, and the
+  error names whichever is smaller ("max_minutes 200 is above the ceiling 180 (fan.job_minutes)").
+  Leave room under `fan.job_minutes`: the branch job also fetches, sets up and pushes, so a
+  150-minute shard fits a 180-minute job. A checks node that is not a spread branch
+  ignores `max_minutes`. A branch cut at its limit fails naming the branch and the limit. Only the
+  hosted (detached) path cuts a branch: a spread checks fan that falls back to running inside the
+  run is not cut at its `max_minutes`.
+- **Checks in a branch.** A checks branch runs its checks on the branch's tree with a task of its
+  own and a throwaway state, and files nothing itself. Its evidence records, output tails and the
+  rate history it appended come back as one bundle (at most `fan.evidence_bytes`, 262144), which
+  the run's own engine adopts before the branch finishes; that engine files the flaky sightings,
+  so a flaky test seen in three branches gets one fix item with three pieces of evidence.
+- **Flaky tests in branches.** A registered flaky test that fails in a branch is rerun inside that
+  branch and passes it with a note, and the run view shows one line, "flaky tests cleared: 2
+  (unit: orchard::pruning (orchard-3); ...)". With `task_checks.flaky_parameterized` (on by
+  default) a parameterized run, such as a shard of a fan, is classified per test too. The rate
+  threshold is judged against the history from before the fan, frozen into the request, so
+  sibling branches of one fan do not see each other's sightings; they count from the next run on.
+  An unregistered failing test fails its branch and the run, with that branch's evidence.
+- **Kept local.** A checks branch whose `with.items_from` names an earlier node's list keeps its
+  whole fan inside the run, as the branch job cannot read the run's state.
 
 ### Hosted job budget
 
@@ -2009,6 +2090,38 @@ start all at once or not at all, as before.
   the dispatcher now limits each round. `github status` says `fan file: regeneration pending`
   until `github: regenerate workflows` writes it; then run the verify job again, as dispatch waits
   for a verify of the changed file. Turning the setting off changes it back the same way.
+
+### Warm caches
+
+A cache whose entry carries `key_files_in` is keyed: its key comes from the blob shas of those
+folders' files at a commit, so a lane restores the newest cache for the code it checks out. Only
+the warm job writes it. A relative path is under the warm repository's clone, and a cache with
+one is warmed by the warm job only: lanes and fan branches restore only the caches whose paths
+are all outside the repository clone. Keyed caches are on by default.
+
+- **The `[cache]` table** of `github.toml`. `keyed` (default `true`; `false` turns keyed caches
+  off, and a profile that declares one is then refused), `quota_gb` (default 10, the most cache
+  storage the project may hold) and `restore_minutes` (default 5, the longest a restore may take
+  before the job goes on cold).
+- **A keyed cache** in the profile's `[[cache]]` list takes `name`, `paths`, `key_files_in`,
+  `restore_prefixes` (prefixes tried in order when the exact key is missing), `writer` (must be
+  `"warm"`), `keep` and `budget`. It sets neither `save`, `key_files` nor `key_env`.
+- **`[warm]`.** `run` (what the warm job runs), `repository` (the declared code repository whose
+  tree gives the keys), and optionally `every_hours` (default 24), `minutes` and `env`.
+- **When the warm job starts.** The dispatcher checks each warm profile and starts a run when the
+  profile has never warmed (`first warm`), when a `budget = "first"` cache has no entry for its
+  current key, which a commit to the repository's default branch that changes the key files does
+  (`key changed`), or when `every_hours` have passed since the last run (`timer`). It starts none
+  while one is queued or running, and none that repeats a key set it ran within `every_hours`.
+- **Pruning.** After a run the newest `keep` saved versions of each keyed cache stay (default 3;
+  `keep` is 1 to 10) and older ones are deleted, except an entry whose key is a current one.
+  Plain caches and other keys are never pruned.
+- **Budget order.** `budget` is `"first"` (the default) or `"last"`. A `first` cache always saves.
+  A `last` cache saves only while its newest size added to the usage stays under 90% of
+  `quota_gb` (under half the quota when it has no entry yet), and not at all when the usage is
+  unknown, so at a short quota the `last` caches are skipped first.
+- **Secrets.** A cache path that reaches a secrets path, such as `{home}/.ssh`, is refused when
+  the profile loads, because a cache is not scrubbed.
 
 ### Hosted self-healing
 
@@ -2139,6 +2252,82 @@ itself. Their stops are filed as items marked "a person must act".
 - A fix queue without `dedupe = "signature"` leaves a watcher row owed with nobody told.
 - Owed watcher rows are not surfaced after self-healing is turned off.
 - Overlapping passes can file one row twice.
+
+### Person alerts
+
+When a hosted task stops and only a person can answer, the dispatcher can open a GitHub issue for it
+instead of leaving the stop to be found in `github status`. `[alerts]` in `github.toml` turns it on;
+without the table nothing is written anywhere and `github status` ends with `alerts: off`:
+
+```toml
+[alerts]
+issue_repository = "my-org/watch-desk"
+assignees = ["night-owl"]
+token = "ALERT_TOKEN"
+update_every_hours = 24
+```
+
+- `issue_repository` is the `owner/name` of the repository whose issues carry the alerts. With it
+  unset, alerts are off.
+- `token` is the secret name of the alert token, required once `issue_repository` is set. It must be a
+  name of its own: the file does not validate when it is also a name in `[tokens]` or the token of a
+  code repository. The dispatcher reads the token from the environment under that name; add it as a
+  secret of that name, then regenerate the workflows (`bongos github regenerate`) so the dispatcher
+  workflow carries it.
+- `assignees` are GitHub logins the issues are assigned to. Empty leaves them unassigned; a login the
+  host refuses opens the issue unassigned and says so.
+- `update_every_hours` (default 24) is the longest a need that is still open goes without a follow-up
+  comment. A comment is also added at once when the need's evidence changes.
+
+The table is a hosted declaration like `[self_healing]`: it is read from the project's main branch and
+only a person's commit changes it. It needs no other hosted setting, but it only sees what the
+dispatcher's pass sees: a halted task no fix holds, a fix a person must answer or that ran out of
+repair attempts, a failed verify, a held dispatch or a pause past its limit, and a watcher alert the
+pass may not cancel. A task that self-healing or a retry will answer is never an alert.
+
+An issue has the label `bongos-alert`, a title that names the need (`Needs you: task <id>`), the reason,
+how many passes saw it, up to eight lines of evidence, and the one command that clears it. The same need
+never opens a second issue, however many passes see it; when the need is gone the next pass adds a note
+and closes the issue. Nothing in an issue holds a secret, a token, or the name of the project repository
+or a code repository: they read `<secret>` and `<repository N>`.
+
+#### The token
+
+Make a fine-grained personal access token for a person or a bot account that can reach the alert
+repository, with the alert repository as its only repository and one permission, Issues: read and
+write. Nothing on any other repository: no contents, no secrets, no administration, no workflows, and
+no classic token (a classic scope other than a read of who the token is counts as broader). Once a day
+the pass probes what the token can do on the alert repository, the project repository and every code
+repository. A token that can do more than manage issues anywhere, or cannot list the alert
+repository's issues, is refused: nothing is written, and `github status` says `alerts: refused
+(<repository>): <permission> on <repository N>` until a day passed and the token is fixed.
+
+#### Clearing an alert
+
+The command in the issue is the one that clears it; `github status` lists the open alerts with theirs.
+
+- `bongos github release <task>` releases a task kept halted so a lane takes it again.
+- `bongos queue close <item> --reason "<what you did>"` closes a fix item a person had to answer.
+- `bongos github set-up` repairs the hosted files after a failed or stale verify.
+- `bongos github clear-pause` deletes a recorded pause that ran past its limit.
+- `gh run cancel <run>` cancels a run a watcher found stuck.
+
+You never close an issue by hand: when the need is gone the next dispatcher pass closes it with a note.
+An issue closed by a person while its need stands is opened again by the next pass.
+
+#### Before you turn it on
+
+- On a public repository the alert issues are public, and `github status` warns when the alert
+  repository is public and the project repository private. They name tasks and quote evidence, so use a
+  separate private repository for alerts, one only the people who answer them can read, not the
+  project repository or a code repository.
+- With the sync unreachable (the host down, the token revoked) the pass still dispatches, and `github
+  status` says `alerts: unreachable (<repository>, since <time>)`; the issues are not changed.
+- Turning alerts off leaves the open issues open. Close them by hand, or leave them until you turn
+  alerts on again, when the next pass closes the ones whose needs are gone.
+- Every engine (the dispatcher's runner and every lane's) must be on this release before you turn
+  alerts on: an older engine does not read the table, so the pass it runs opens no issue and closes
+  none, and two engines on different releases would disagree about the alerts.
 
 ## Headless binary
 
@@ -3356,6 +3545,27 @@ mv "$inbox/tmp/$name" "$inbox/new/$name"
 ```
 
 Bongos ships no helper program for posting: the file format above is the interface.
+
+## Everything is a buffer
+
+The project tree, outline, git view, terminals, Work, chats and the like are buffers: each lives in
+the buffer list whether or not a window shows it, and none of them is a panel in a dock.
+
+- The keys that used to toggle a panel no longer toggle. The same key shows the buffer in a window
+  (`work: show`, `chat: show list`, and the matching commands of the other views), or selects its
+  window if it is already shown. `C-x 0` hides it, as for every buffer, because a buffer has no
+  toggle state.
+- Closing a tab hides the buffer instead of killing it. This holds for every way of closing a tab,
+  including `ctrl-w` in the vscode and vim profiles and any binding of `pane::CloseActiveItem`: the
+  binding is unchanged, but it hides. The buffer stays alive, keeps its place and any unsaved text,
+  and is listed in the buffer list (`C-x b`); kill it with `C-x k` or from the switcher. A modified
+  file is asked about at quit and at `C-x k`, not at close.
+  Two settings tune this:
+  - `buffers.max_hidden_live_processes` (8): how many hidden buffers may keep a running process
+    (a terminal or a chat), kept between 1 and 64.
+  - `buffers.keep_parsed_hidden_files` (32): how many hidden clean file buffers keep their parsed state.
+
+  Both are on the Editor page of the settings window.
 
 ## Languages
 

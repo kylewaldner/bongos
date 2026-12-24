@@ -20,6 +20,8 @@ anyhow.workspace = true
 bongos_approvals.workspace = true
 bongos_approvals_model.workspace = true
 bongos_authority.workspace = true
+bongos_buffers_core.workspace = true
+bongos_buffers_model.workspace = true
 bongos_emacs.workspace = true
 bongos_minibuffer.workspace = true
 bongos_project_repo.workspace = true
@@ -55,6 +57,9 @@ which.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_buffers.workspace = true
+bongos_navigation.workspace = true
+bongos_window = { workspace = true, features = ["test-support"] }
 bongos_wait_graph_model.workspace = true
 bongos_work_engine = { workspace = true, features = ["test-support"] }
 bongos_work_model ={ workspace = true, features = ["test-support"] }

@@ -37,7 +37,9 @@ pub struct CheckInput<'a> {
     pub(crate) changed: &'a [crate::builtin_checks::ChangedFile],
     /// The document write recorded for the change, when it is one.
     pub(crate) document: Option<&'a crate::document_checks::DocumentWrite>,
-    /// The git and repository a check that reads commits (a document check) reads.
+    /// The record append recorded for the change, when it is one.
+    pub(crate) record: Option<&'a crate::record_checks::RecordAppend>,
+    /// The git and repository a check that reads commits (a document or record check) reads.
     pub(crate) git: &'a crate::git::Git,
     pub(crate) repository: &'a Path,
 }

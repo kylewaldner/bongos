@@ -21,7 +21,7 @@ const SERVER_KEYS: &[(&str, &str)] = &[
     ("ctrl-x 5 o", "window::Other"),
     ("ctrl-x 5 l", "window::List"),
     ("ctrl-x ctrl-c", "bongos::Quit"),
-    ("ctrl-x k", "buffer::Kill"),
+    ("ctrl-x k", "buffer::KillBuffer"),
 ];
 
 /// The keys only a waited buffer binds.

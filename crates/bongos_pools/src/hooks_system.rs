@@ -375,6 +375,7 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
         mode: *mode,
         trees: Vec::new(),
         git_credential: None,
+        branch_label: None,
     })
 }
 

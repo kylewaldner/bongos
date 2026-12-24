@@ -32,6 +32,8 @@ fn loaded() -> Loaded {
         live: None,
         limits: Default::default(),
         budget: Default::default(),
+        now: NOW,
+        alerts: None,
     }
 }
 
@@ -104,6 +106,51 @@ fn the_verbs_that_are_not_built_yet_say_so_under_github_authority() {
 }
 
 #[test]
+fn cache_key_is_a_verb_and_says_where_it_runs_without_a_host() {
+    assert!(VERBS.contains(&"cache-key"));
+    let forge = FakeForge::new();
+    let refusal = answer(
+        "cache-key",
+        &no_args(),
+        false,
+        || Ok(loaded()),
+        forge.as_ref(),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert_eq!(
+        refusal.message,
+        format!("github cache-key {}", crate::cache_words::CACHE_KEY_PROCESS)
+    );
+}
+
+#[test]
+fn warm_is_a_verb_and_says_where_it_runs_without_a_host() {
+    assert!(VERBS.contains(&"warm"));
+    let forge = FakeForge::new();
+    let refusal = answer("warm", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert_eq!(
+        refusal.message,
+        format!("github warm {}", crate::warm_job::WARM_PROCESS)
+    );
+}
+
+#[test]
+fn cache_budget_and_cache_prune_are_verbs_and_say_where_they_run_without_a_host() {
+    for (verb, process) in [
+        ("cache-budget", crate::cache_words::CACHE_BUDGET_PROCESS),
+        ("cache-prune", crate::cache_words::CACHE_PRUNE_PROCESS),
+    ] {
+        assert!(VERBS.contains(&verb));
+        let forge = FakeForge::new();
+        let refusal = answer(verb, &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+        assert_eq!(refusal.code, 1);
+        assert_eq!(refusal.message, format!("github {verb} {process}"));
+    }
+}
+
+#[test]
 fn finish_says_where_it_runs_without_a_host() {
     let forge = FakeForge::new();
     let refusal = answer("finish", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
@@ -145,6 +192,8 @@ fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
         "cancel-check",
         "firing",
         "planned-pick",
+        "release",
+        "clear-pause",
     ] {
         let refusal = answer(verb, &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
         assert_eq!(refusal.code, 1, "{verb}");
@@ -152,6 +201,21 @@ fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
     }
     let refusal = answer("job", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
     assert_eq!(refusal.message, format!("github job {JOB_PROCESS}"));
+}
+
+#[test]
+fn release_and_clear_pause_are_verbs_the_unknown_verb_message_lists() {
+    assert!(VERBS.contains(&"release"));
+    assert!(VERBS.contains(&"clear-pause"));
+    let forge = FakeForge::new();
+    let refusal = answer("nope", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.code, 2);
+    assert!(refusal.message.contains("release"), "{}", refusal.message);
+    assert!(
+        refusal.message.contains("clear-pause"),
+        "{}",
+        refusal.message
+    );
 }
 
 #[test]
@@ -294,6 +358,13 @@ fn fan_request(dispatched: u32, requested: u32) -> FanRequest {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     }
 }
 
@@ -328,6 +399,7 @@ pub fn live_records(lanes: u32) -> Records {
         cost_usd: 0.0,
         elapsed_ms: 1,
         failure: None,
+        evidence: None,
     };
     records.insert(result_record(&id, 0), stored(&result.to_toml_string()));
     records
@@ -482,6 +554,8 @@ fn private_host_loaded() -> Loaded {
         live: None,
         limits: Default::default(),
         budget: Default::default(),
+        now: NOW,
+        alerts: None,
     }
 }
 
@@ -833,4 +907,198 @@ fn a_job_above_a_lowered_cap_is_counted_in_the_live_counts() {
         !status_keys(&[("implement".to_string(), 2)], &BTreeMap::new())
             .contains(&lane_key("implement", 6).unwrap())
     );
+}
+
+mod alerts {
+    use super::{NOW, loaded};
+    use crate::github_words::{AlertsView, Loaded, status_text};
+    use bongos_hosted_model::Alerts;
+    use bongos_hosted_model::alerts::{
+        AlertsRecord, OpenIssue, SyncFacts, SyncOutcome, TokenCheck, Visibility,
+    };
+
+    const REPO: &str = "owner/alerts";
+
+    fn issue(number: u64, task: &str) -> OpenIssue {
+        OpenIssue {
+            key: format!("needs-you/{task}"),
+            number,
+            url: format!("https://github.com/{REPO}/issues/{number}"),
+            title: format!("Needs you: task {task}"),
+            clear: format!("bongos github release {task}"),
+            opened_at: NOW - 3 * 3600 - 120,
+            ..OpenIssue::default()
+        }
+    }
+
+    fn record(outcome: SyncOutcome, reason: &str, open: Vec<OpenIssue>) -> AlertsRecord {
+        let at = match outcome {
+            SyncOutcome::Unreachable => NOW - 20 * 60,
+            _ => NOW - 5 * 60,
+        };
+        AlertsRecord {
+            repository: REPO.to_string(),
+            sync: SyncFacts {
+                at,
+                outcome,
+                reason: reason.to_string(),
+            },
+            open,
+            ..AlertsRecord::default()
+        }
+    }
+
+    fn with(record: Option<AlertsRecord>) -> Loaded {
+        let mut loaded = loaded();
+        loaded.hosted.alerts = Alerts::on_for_tests(REPO);
+        loaded.alerts = AlertsView::build(&loaded.hosted.alerts, record.as_ref());
+        loaded
+    }
+
+    fn json_of(loaded: &Loaded) -> serde_json::Value {
+        serde_json::from_str(&status_text(loaded, true)).unwrap()
+    }
+
+    #[test]
+    fn off_without_an_issue_repository() {
+        let loaded = loaded();
+        let text = status_text(&loaded, false);
+        assert!(text.ends_with("alerts: off\n"), "{text}");
+        assert!(text.contains("limits: provider job"), "{text}");
+        assert_eq!(json_of(&loaded)["alerts"]["state"], "off");
+        assert!(json_of(&loaded)["alerts"]["repository"].is_null());
+    }
+
+    #[test]
+    fn not_synced_yet_without_a_record() {
+        let loaded = with(None);
+        assert!(status_text(&loaded, false).ends_with("alerts: not synced yet\n"));
+        let json = json_of(&loaded);
+        assert_eq!(json["alerts"]["state"], "not_synced");
+        assert_eq!(json["alerts"]["repository"], REPO);
+        assert_eq!(json["alerts"]["open"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn a_record_for_another_repository_is_ignored() {
+        let mut other = record(SyncOutcome::Ok, "", vec![issue(1, "t-1")]);
+        other.repository = "owner/elsewhere".to_string();
+        let loaded = with(Some(other.clone()));
+        assert!(status_text(&loaded, false).ends_with("alerts: not synced yet\n"));
+        // Even a view built by hand with the wrong record is not shown.
+        let mut loaded = with(None);
+        loaded.alerts = Some(AlertsView {
+            repository: REPO.to_string(),
+            record: Some(other),
+        });
+        assert!(status_text(&loaded, false).ends_with("alerts: not synced yet\n"));
+        assert_eq!(json_of(&loaded)["alerts"]["state"], "not_synced");
+    }
+
+    #[test]
+    fn none_open() {
+        let loaded = with(Some(record(SyncOutcome::Ok, "", Vec::new())));
+        let text = status_text(&loaded, false);
+        assert!(
+            text.ends_with("alerts: none open (owner/alerts, synced 5 min ago)\n"),
+            "{text}"
+        );
+        let json = json_of(&loaded);
+        assert_eq!(json["alerts"]["state"], "ok");
+        assert_eq!(json["alerts"]["synced_at"], NOW - 300);
+        assert_eq!(json["alerts"]["open"], serde_json::json!([]));
+        assert!(json["alerts"]["warning"].is_null());
+    }
+
+    #[test]
+    fn two_open_with_age_link_and_command() {
+        let loaded = with(Some(record(
+            SyncOutcome::Ok,
+            "",
+            vec![issue(41, "t-12"), issue(42, "t-13")],
+        )));
+        let text = status_text(&loaded, false);
+        let tail = "alerts: 2 open (owner/alerts, synced 5 min ago)\n\
+            alert: Needs you: task t-12, open 3 h, https://github.com/owner/alerts/issues/41, clear: bongos github release t-12\n\
+            alert: Needs you: task t-13, open 3 h, https://github.com/owner/alerts/issues/42, clear: bongos github release t-13\n";
+        assert!(text.ends_with(tail), "{text}");
+        let json = json_of(&loaded);
+        let open = json["alerts"]["open"].as_array().unwrap();
+        assert_eq!(open.len(), 2);
+        assert_eq!(open[0]["title"], "Needs you: task t-12");
+        assert_eq!(open[0]["url"], "https://github.com/owner/alerts/issues/41");
+        assert_eq!(open[0]["clear"], "bongos github release t-12");
+        assert_eq!(open[0]["age_seconds"], 3 * 3600 + 120);
+    }
+
+    #[test]
+    fn unreachable_lists_the_last_known_alerts() {
+        let loaded = with(Some(record(
+            SyncOutcome::Unreachable,
+            "offline",
+            vec![issue(41, "t-12")],
+        )));
+        let text = status_text(&loaded, false);
+        let tail = "alerts: unreachable (owner/alerts, since 20 min ago): offline\n\
+            alert: Needs you: task t-12, open 3 h, https://github.com/owner/alerts/issues/41, clear: bongos github release t-12\n";
+        assert!(text.ends_with(tail), "{text}");
+        let json = json_of(&loaded);
+        assert_eq!(json["alerts"]["state"], "unreachable");
+        assert_eq!(json["alerts"]["token"], "offline");
+        assert_eq!(json["alerts"]["open"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn refused_names_the_token_reason() {
+        let reason = "token broader than issues: contents write on <repository 1>";
+        let mut refused = record(SyncOutcome::Refused, "refused", vec![issue(41, "t-12")]);
+        refused.token = TokenCheck {
+            checked_at: NOW,
+            ok: false,
+            reason: reason.to_string(),
+            probed: String::new(),
+        };
+        let loaded = with(Some(refused));
+        let text = status_text(&loaded, false);
+        assert!(
+            text.ends_with(&format!("alerts: refused (owner/alerts): {reason}\n")),
+            "{text}"
+        );
+        let json = json_of(&loaded);
+        assert_eq!(json["alerts"]["state"], "refused");
+        assert_eq!(json["alerts"]["token"], reason);
+    }
+
+    #[test]
+    fn the_warning_needs_a_public_alert_repository_and_a_private_project() {
+        let warning = "alerts: warning: owner/alerts is public and the project repository is private; issues show task names\n";
+        for (alert_public, project_private) in
+            [(true, true), (true, false), (false, true), (false, false)]
+        {
+            let mut synced = record(SyncOutcome::Ok, "", Vec::new());
+            synced.visibility = Visibility {
+                checked_at: NOW,
+                alert_public,
+                project_private,
+            };
+            let loaded = with(Some(synced));
+            let text = status_text(&loaded, false);
+            let json = json_of(&loaded);
+            if alert_public && project_private {
+                assert!(text.ends_with(warning), "{text}");
+                assert!(json["alerts"]["warning"].is_string());
+            } else {
+                assert!(!text.contains("warning"), "{text}");
+                assert!(json["alerts"]["warning"].is_null());
+            }
+        }
+    }
+
+    #[test]
+    fn ages_come_from_the_loaded_clock() {
+        let mut loaded = with(Some(record(SyncOutcome::Ok, "", Vec::new())));
+        loaded.now = NOW + 55 * 60;
+        let text = status_text(&loaded, false);
+        assert!(text.contains("synced 60 min ago"), "{text}");
+    }
 }

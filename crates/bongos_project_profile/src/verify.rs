@@ -218,8 +218,24 @@ impl ProfileLaneSource {
             requirements.extend(recorded);
             let requirements = select(requirements, &scope);
             let slug = inputs.slug;
+            let profile = inputs.profile.clone();
             let checker = cx.update(|cx| this.checker(&project, scripts, cx));
             let mut results = run(requirements, &checker, cx).await;
+            if !matches!(scope, VerifyScope::Lane(_)) {
+                let reading = if crate::cache_facts::keyed_names(&profile).is_empty() {
+                    None
+                } else {
+                    cx.update(|cx| crate::cache_facts::start(&project, &slug, cx))
+                };
+                let facts = match reading {
+                    Some(reading) => Some(reading.await),
+                    None => None,
+                };
+                results.extend(crate::cache_facts::cache_results(
+                    &profile,
+                    facts.as_deref(),
+                ));
+            }
             if let Some(message) = unanswered {
                 results.push(RequirementResult {
                     id: STORE_REQUIREMENT.to_string(),

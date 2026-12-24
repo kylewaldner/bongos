@@ -72,7 +72,8 @@ use crate::channel_server::{ChannelServer, Registration};
 use crate::cleanup::{Cleanup, cleanup_verdict_with_reports};
 use crate::launch::{self, LaunchError, LaunchRequest, Prepared};
 use crate::{
-    ChatHealth, ChatSessions, ChatStore, ChatsSettings, find_program, fix_not_found, fix_not_probed,
+    ChatHealth, ChatSessions, ChatStore, ChatStoreEvent, ChatsSettings, find_program,
+    fix_not_found, fix_not_probed,
 };
 
 /// Without a report server there is nothing to register with.
@@ -190,6 +191,10 @@ pub struct LiveChat {
     capture_on_exit: bool,
     /// The never-prompted cleanup already looked at this run of the chat.
     cleanup_checked: bool,
+    /// The process was ended by [`ChatRuntime::kill`], not by itself.
+    killed: bool,
+    /// Why the chat could not be started again, when it could not.
+    launch_error: Option<String>,
     /// This launch's channel token while it is registered; never written anywhere.
     token: Option<Token>,
     /// Keeps the token registered with the report server; dropping it forgets the token.
@@ -213,6 +218,11 @@ impl LiveChat {
     /// Why the launch has no channel, while its channel is off.
     pub fn channel_off_reason(&self) -> Option<&str> {
         self.off_reason.as_deref()
+    }
+
+    /// Why the chat could not be started again, when it could not.
+    pub fn launch_error(&self) -> Option<&str> {
+        self.launch_error.as_deref()
     }
 
     /// Where the state comes from.
@@ -447,6 +457,12 @@ impl ChatSessions for RuntimeSessions {
 impl ChatRuntime {
     /// `home` is where `~/.bongos` and the agents' own session files are.
     pub fn new(store: Entity<ChatStore>, home: PathBuf, cx: &mut Context<Self>) -> Self {
+        // A chat deleted elsewhere takes its buffer with it.
+        let buffers = cx.subscribe(&store, |_, store, event, cx| {
+            let ChatStoreEvent::Changed = event;
+            // Deferred: closing a view reads the runtime, which is being updated here.
+            cx.defer(move |cx| crate::buffer::drop_buffers_of_deleted_chats(&store, cx));
+        });
         Self {
             store,
             home,
@@ -463,10 +479,13 @@ impl ChatRuntime {
             stats: RuntimeStats::default(),
             clock: Clock::new(),
             early_exit: EARLY_EXIT,
-            _subscriptions: vec![cx.observe_global::<SettingsStore>(|this, cx| {
-                this.end_when_disabled(cx);
-                this.channels_off_when_disabled(cx);
-            })],
+            _subscriptions: vec![
+                cx.observe_global::<SettingsStore>(|this, cx| {
+                    this.end_when_disabled(cx);
+                    this.channels_off_when_disabled(cx);
+                }),
+                buffers,
+            ],
         }
     }
 
@@ -685,6 +704,88 @@ impl ChatRuntime {
         if let Some(chat) = self.live.get_mut(chat_id) {
             chat.last_active = at;
         }
+    }
+
+    /// Adds a running chat of `record` over `terminal` (a display-only terminal: no process), as a
+    /// launch would once its terminal started, for a test that runs no CLI. Its terminal's bell,
+    /// output and title reach the reducer as a launched chat's do. With `token`, the chat has a
+    /// pending channel whose reports [`ChatRuntime::on_report`] accepts.
+    #[cfg(all(test, unix))]
+    pub(crate) fn insert_test_chat(
+        &mut self,
+        record: &bongos_chat_model::ChatRecord,
+        record_path: PathBuf,
+        terminal: Entity<Terminal>,
+        token: Option<Token>,
+        cx: &mut Context<Self>,
+    ) {
+        let chat_id = record.id.clone();
+        let subscription = cx.subscribe(&terminal, {
+            let chat_id = chat_id.clone();
+            move |this, terminal, event, cx| this.on_terminal_event(&chat_id, &terminal, event, cx)
+        });
+        let (registration, keeper) = match (
+            &token,
+            bongos_chat_model::channel::report::ChatId::new(&chat_id),
+        ) {
+            (Some(token), Some(chat)) => {
+                let (registration, keeper) =
+                    crate::channel_server::test_registration(chat, token.clone());
+                (Some(registration), Some(keeper))
+            }
+            _ => (None, None),
+        };
+        let status = if registration.is_some() {
+            ChannelStatus::Pending
+        } else {
+            ChannelStatus::Off
+        };
+        let agent = record.known_agent().unwrap_or(Agent::Claude);
+        let live = ChatLive::start(status, ChannelCoverage::claude(), self.clock.now_ms());
+        let initial_state = live.state;
+        let seen_inputs = terminal.read(cx).keyboard_input_count();
+        let chat = LiveChat {
+            terminal,
+            agent,
+            live,
+            off_reason: None,
+            clock: self.clock.clone(),
+            title: None,
+            started: SystemTime::now(),
+            given: Vec::new(),
+            fallbacks: Vec::new(),
+            missing_skills: Vec::new(),
+            record_path,
+            cwd: record.cwd.clone(),
+            command: agent.as_str().to_string(),
+            session_id: record.session_id.clone(),
+            prompted: record.prompted,
+            fresh: false,
+            prompt_reported: false,
+            prompt_submits: 0,
+            sent: false,
+            auto_named: true,
+            seen_inputs,
+            last_report_seen: None,
+            last_active_write: Some(self.clock.now_ms()),
+            written_state: initial_state,
+            last_active: bongos_work_model::now(),
+            pending_active_write: None,
+            capture_on_exit: false,
+            cleanup_checked: false,
+            killed: false,
+            launch_error: None,
+            token: registration.as_ref().and(token),
+            registration,
+            launched: Instant::now(),
+            relaunch: None,
+            extras_guard: keeper,
+            _tasks: Vec::new(),
+            _subscriptions: vec![subscription],
+        };
+        self.live.insert(chat_id.clone(), chat);
+        cx.emit(ChatRuntimeEvent::Changed(chat_id));
+        cx.notify();
     }
 
     /// A send pressed Enter in `chat_id`: it is active now, and the record says so at once.
@@ -1180,6 +1281,8 @@ impl ChatRuntime {
             pending_active_write: None,
             capture_on_exit: false,
             cleanup_checked: false,
+            killed: false,
+            launch_error: None,
             token: channel.token,
             registration: channel.registration,
             launched: Instant::now(),
@@ -1206,7 +1309,15 @@ impl ChatRuntime {
         match event {
             TerminalEvent::Bell => {
                 let now = self.clock.now_ms();
+                let before = self.live.get(chat_id).map(|chat| chat.live.state);
                 self.step(chat_id, Input::Bell { now }, false, cx);
+                let after = self.live.get(chat_id).map(|chat| chat.live.state);
+                // Only the bell that makes the chat waiting is told; another bell while it waits
+                // is the same wait.
+                if after == Some(ChatState::Waiting) && before != after {
+                    let chat_id = chat_id.to_string();
+                    cx.defer(move |cx| crate::inbox_bridge::bell_waiting(&chat_id, cx));
+                }
             }
             TerminalEvent::BreadcrumbsChanged => {
                 let title = terminal.read(cx).breadcrumb_text.trim().to_string();
@@ -1402,8 +1513,28 @@ impl ChatRuntime {
             return;
         }
         let capture = std::mem::take(&mut chat.capture_on_exit);
+        // An error exit the user did not ask for keeps the chat so the error stays readable; the
+        // cleanup judges it when the user closes it.
+        let errored = code.is_some_and(|code| code != 0) && !chat.killed;
+        if errored {
+            let content = chat.terminal.read(cx).get_content();
+            let mut tail: Vec<&str> = content
+                .lines()
+                .map(str::trim_end)
+                .filter(|line| !line.trim().is_empty())
+                .rev()
+                .take(10)
+                .collect();
+            tail.reverse();
+            log::warn!(
+                "chats: {chat_id} exited with code {code:?}; last output:\n{}",
+                tail.join("\n")
+            );
+        }
         self.write_active_now(chat_id, cx);
-        self.clean_up(chat_id, cx);
+        if !errored {
+            self.clean_up(chat_id, cx);
+        }
         if capture {
             let chat_id = chat_id.to_string();
             cx.spawn(async move |this, cx| {
@@ -1431,29 +1562,61 @@ impl ChatRuntime {
         let Some(project) = project.upgrade().filter(|_| exited) else {
             return;
         };
-        self.live.remove(chat_id);
+        let Some(first) = self.live.remove(chat_id) else {
+            return;
+        };
         let off = Fallback::ChannelOff(ChannelOff::ExitedEarly);
         if !request.force.contains(&off) {
             request.force.push(off);
         }
         self.stats.relaunches += 1;
-        let launch = self.launch(request, &[project], cx);
+        let launch = match self.begin_launch(request, &[project], cx) {
+            Ok(task) => task,
+            Err(error) => {
+                self.keep_after_failed_relaunch(chat_id, first, &error, cx);
+                return;
+            }
+        };
         cx.emit(ChatRuntimeEvent::Changed(chat_id.to_string()));
         cx.notify();
-        cx.spawn(async move |_, _| {
+        let id = chat_id.to_string();
+        cx.spawn(async move |this, cx| {
             if let Err(error) = launch.await {
-                log::warn!("chats: the relaunch without reports failed: {error}");
+                this.update(cx, |this, cx| {
+                    this.keep_after_failed_relaunch(&id, first, &error, cx)
+                })
+                .ok();
             }
         })
         .detach();
     }
 
+    /// Puts the first chat back, exited, with the reason its relaunch failed.
+    fn keep_after_failed_relaunch(
+        &mut self,
+        chat_id: &str,
+        mut first: LiveChat,
+        error: &LaunchError,
+        cx: &mut Context<Self>,
+    ) {
+        log::warn!("chats: the relaunch without reports failed: {error}");
+        if self.live.contains_key(chat_id) {
+            return;
+        }
+        first.cleanup_checked = false;
+        first.launch_error = Some(format!("Could not start again without reports: {error}"));
+        self.live.insert(chat_id.to_string(), first);
+        cx.emit(ChatRuntimeEvent::Changed(chat_id.to_string()));
+        cx.notify();
+    }
+
     /// Ends the chat's process (its foreground process group and the process itself). The chat
     /// stays live, exited, so its last output can still be shown. Returns whether it was live.
     pub fn kill(&mut self, chat_id: &str, cx: &mut Context<Self>) -> bool {
-        let Some(chat) = self.live.get(chat_id) else {
+        let Some(chat) = self.live.get_mut(chat_id) else {
             return false;
         };
+        chat.killed = true;
         chat.terminal
             .update(cx, |terminal, _| terminal.kill_active_task());
         true
@@ -1573,7 +1736,7 @@ impl ChatRuntime {
     }
 
     /// The app is quitting (design D18): ends every running chat's process and writes its
-    /// `last_active`, so the Chats panel lists the chats after the next launch and `chat: open`
+    /// `last_active`, so the Chats list lists the chats after the next launch and `chat: open`
     /// resumes them. The records stay open, and the never-prompted cleanup does not run. The
     /// future resolves once the writes are on disk. It waits on the writer's own reply channels
     /// only, never on a main-thread task: `App::shutdown` blocks the main thread on it, and

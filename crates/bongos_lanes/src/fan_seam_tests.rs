@@ -14,14 +14,15 @@ use bongos_hosted::dispatch::{PassWrite, Records, Stored};
 use bongos_hosted::fan::{CANCELLED, FanClock, FanGit, FanStore};
 use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{
-    FAN_FILE, FanRequest, FanResult, IndexState, branch_job_name, branch_ref, head_ref,
-    mark_dispatched, request_record, result_record, round_run_name,
+    FAN_FILE, FanRequest, FanResult, IndexState, branch_job_name, branch_ref, evidence_key,
+    evidence_record, head_ref, mark_dispatched, request_id, request_id_with_nodes, request_record,
+    result_record, round_run_name,
 };
 use bongos_hosted_model::note::HostedRun;
 use bongos_hosted_model::{HostedSettings, WaitPolicy};
 use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, Progress};
 use bongos_project_repo_model::authority::RecordKey;
-use bongos_workflow::fan_placement::{FanPlacement, FanSpec, Placed};
+use bongos_workflow::fan_placement::{FanNews, FanPlacement, FanSpec, Placed};
 use bongos_workflow::lifecycle::RUN_FILE;
 use bongos_workflow::runtime::fake::FakeRunner;
 use bongos_workflow::runtime::{RunBinding, RunSpec, Runtime};
@@ -158,6 +159,7 @@ impl World {
             cost_usd: 0.25,
             elapsed_ms: 1200,
             failure: None,
+            evidence: None,
         };
         self.refs
             .lock()
@@ -488,11 +490,11 @@ fn assert_runs_inside(conditions: Conditions, unmet: &str) {
     assert!(slot.seam().is_none());
     settle(&mut runtime);
 
-    // With no seam the runtime offers no spread for placement: the fan is a plain one.
+    // With no seam the runtime places nothing: it keeps the fan here, naming why.
     let events = events(&runtime);
     assert!(placed_requests(&events).is_empty());
     assert!(
-        !events
+        events
             .iter()
             .any(|event| matches!(event, Event::FanKept { .. }))
     );
@@ -862,6 +864,106 @@ fn a_project_run_whose_record_names_no_definition_commit_keeps_its_fan() {
     assert!(world.requests().is_empty());
 }
 
+/// A checks node's frozen flake-rate history, as the checks node freezes it.
+const HISTORY: &str = "[history]\n\"unit::flaky\" = [\"pass\", \"fail\"]\n";
+
+#[test]
+fn a_mixed_list_fan_is_placed_carrying_its_nodes_identity_and_frozen_history() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, slot, _id) = placed(&root, &world);
+    let mut seam = slot.seam().unwrap().clone();
+    let nodes = vec!["lint".to_string(), "verify".to_string()];
+    let mixed = seam.place(FanSpec {
+        run: RUN.to_string(),
+        attempt: 1,
+        workflow: "spread".to_string(),
+        layer: "shipped".to_string(),
+        definition_commit: None,
+        fan: NodeKey::new("split", 2),
+        node: "lint".to_string(),
+        nodes: nodes.clone(),
+        items: vec![json!("lint"), json!("verify")],
+        keys: vec![NodeKey::new("lint", 0), NodeKey::new("verify", 1)],
+        inputs: BTreeMap::new(),
+        upstream: BTreeMap::new(),
+        results: BTreeMap::new(),
+        branch: "run-branch".to_string(),
+        task_id: "t-7".to_string(),
+        task_branch: "task-branch".to_string(),
+        repository: "acme/app".to_string(),
+        base_branch: "main".to_string(),
+        frozen: BTreeMap::from([("verify".to_string(), HISTORY.to_string())]),
+        started_by: None,
+    });
+    let Placed::Request(id) = mixed else {
+        panic!("kept: {mixed:?}");
+    };
+    assert_eq!(
+        id,
+        request_id_with_nodes(
+            RUN,
+            1,
+            &NodeKey::new("split", 2).to_string(),
+            "lint",
+            HEAD,
+            &nodes
+        )
+    );
+    let request = world.request(&id);
+    assert_eq!(request.nodes, nodes);
+    assert_eq!(request.task.as_deref(), Some("t-7"));
+    assert_eq!(request.branch, "task-branch");
+    assert_eq!(request.run_branch, "run-branch");
+    assert_eq!(request.base_branch, "main");
+    assert_eq!(
+        request.frozen,
+        BTreeMap::from([("verify".to_string(), HISTORY.to_string())])
+    );
+}
+
+#[test]
+fn a_per_item_fan_request_names_no_nodes_so_its_id_is_unchanged() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, _slot, id) = placed(&root, &world);
+    let request = world.request(&id);
+    assert!(request.nodes.is_empty());
+    assert_eq!(
+        id,
+        request_id(RUN, 1, &NodeKey::new("split", 1).to_string(), "each", HEAD)
+    );
+    // The run's binding: its run branch, and no task branch or base.
+    assert_eq!(request.run_branch, "run-branch");
+    assert_eq!(request.base_branch, "");
+}
+
+#[test]
+fn a_checks_result_passes_its_bundle_on_to_the_run() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, slot, id) = placed(&root, &world);
+    world.dispatch(&id, &[0, 1, 2]);
+    let bundle = "schema = 1\nresult = \"{}\"\n".to_string();
+    world.put(evidence_record(&id, 1, 1), bundle.clone());
+    world.finish(&id, 1);
+    let mut result =
+        FanResult::parse(&world.records.lock().unwrap()[&result_record(&id, 1)].body).unwrap();
+    result.evidence = Some(evidence_key(&id, 1, 1));
+    world.put(result_record(&id, 1), result.to_toml_string());
+    let mut seam = slot.seam().unwrap().clone();
+    seam.poll_now(RUN);
+    let news = seam.news();
+    let bundles: Vec<(NodeKey, Option<String>)> = news
+        .iter()
+        .filter_map(|news| match news {
+            FanNews::Finished { key, bundle, .. } => Some((key.clone(), bundle.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(bundles, vec![(each(1), Some(bundle))]);
+}
+
 #[test]
 fn a_request_still_being_ended_is_not_placed_again() {
     let root = TempDir::new().unwrap();
@@ -883,12 +985,18 @@ fn a_request_still_being_ended_is_not_placed_again() {
         definition_commit: None,
         fan: NodeKey::new("split", 1),
         node: "each".to_string(),
+        nodes: vec!["each".to_string(); 3],
         items: vec![json!("a"), json!("b"), json!("c")],
         keys: (0..3).map(each).collect(),
         inputs: BTreeMap::new(),
         upstream: BTreeMap::new(),
+        results: BTreeMap::new(),
         branch: "run-branch".to_string(),
+        task_id: String::new(),
+        task_branch: String::new(),
         repository: "acme/app".to_string(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
         started_by: None,
     });
     match again {
@@ -1113,12 +1221,18 @@ fn spread_spec(items: Vec<serde_json::Value>) -> FanSpec {
         definition_commit: None,
         fan: NodeKey::new("split", 1),
         node: "each".to_string(),
+        nodes: Vec::new(),
         keys: (0..items.len() as u32).map(each).collect(),
         items,
         inputs: BTreeMap::new(),
         upstream: BTreeMap::new(),
+        results: BTreeMap::new(),
         branch: "run-branch".to_string(),
+        task_id: String::new(),
+        task_branch: String::new(),
         repository: "acme/app".to_string(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
         started_by: None,
     }
 }

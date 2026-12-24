@@ -11,14 +11,7 @@ crates/agent/src/agent.rs 6 permanent: "Zed Agent" is the stored native agent id
 crates/agent/src/db.rs 2 permanent: internal temp directory prefix
 crates/agent/src/thread.rs 1 permanent: internal temp directory prefix
 crates/agent_servers/src/acp.rs 2 permanent: test fixtures: the agent id zed-test
-crates/agent_ui/src/agent_panel.rs 3 permanent: a doc comment naming the native "Zed Agent" by its stored id, and the stored zed:/// mention scheme in a test
-crates/agent_ui/src/buffer_codegen.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/agent_ui/src/conversation_view.rs 1 permanent: test fixture: an error message naming a codex-acp release download URL
-crates/agent_ui/src/conversation_view/thread_view.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/agent_ui/src/language_model_selector.rs 38 permanent: test fixtures with the stored provider id "zed"
-crates/agent_ui/src/message_editor.rs 14 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/agent_ui/src/model_selector.rs 25 permanent: test fixtures with the stored provider id "zed"
-crates/agent_ui/src/thread_metadata_store.rs 18 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/bongos/src/visual_test_runner.rs 17 permanent: visual test fixture paths
 crates/bongos/src/zed.rs 2 permanent: the zed namespace in test_action_namespaces stays
 crates/bongos/src/zed/app_menus.rs 1 permanent: the no-Import-Zed-Settings menu test names Zed

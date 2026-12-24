@@ -45,6 +45,10 @@ struct Fake {
     replies: Replies,
     log: RefCell<Vec<String>>,
     sent: Rc<RefCell<Vec<Value>>>,
+    /// The process environment the command reads, when set; the real one otherwise.
+    vars: Option<std::collections::BTreeMap<String, String>>,
+    /// The provider the command calls itself, when set.
+    forge: Option<std::sync::Arc<bongos_forge::FakeForge>>,
 }
 
 fn project(id: &str, folder: &str) -> ProjectRef {
@@ -99,6 +103,8 @@ impl Fake {
             replies: Rc::new(|command| Ok(json!({ "message": format!("ok {command}") }))),
             log: RefCell::new(Vec::new()),
             sent: Rc::default(),
+            vars: None,
+            forge: None,
         }
     }
 
@@ -222,6 +228,20 @@ impl Env for Fake {
     fn record_miss(&self, line: &str) -> Result<(), String> {
         self.misses.borrow_mut().push(line.to_string());
         Ok(())
+    }
+
+    fn var(&self, name: &str) -> Option<String> {
+        match &self.vars {
+            Some(vars) => vars.get(name).cloned(),
+            None => std::env::var(name).ok(),
+        }
+    }
+
+    fn forge(&self) -> std::sync::Arc<dyn bongos_forge::Forge> {
+        match &self.forge {
+            Some(forge) => forge.clone(),
+            None => std::sync::Arc::new(bongos_forge::FakeForge::default()),
+        }
     }
 }
 
@@ -2164,7 +2184,7 @@ fn a_start_word_for_a_checkout_starts_a_host() {
     );
 }
 
-const GITHUB_VERBS: [&str; 8] = [
+const GITHUB_VERBS: [&str; 14] = [
     "requirements",
     "status",
     "dispatch",
@@ -2173,6 +2193,12 @@ const GITHUB_VERBS: [&str; 8] = [
     "prepare",
     "verify-job",
     "branch",
+    "cache-key",
+    "warm",
+    "cache-budget",
+    "cache-prune",
+    "release",
+    "clear-pause",
 ];
 
 #[test]
@@ -2181,8 +2207,8 @@ fn the_github_verbs_of_the_word_are_the_hosted_verbs() {
 }
 
 #[test]
-fn there_are_thirteen_words_and_the_usage_lists_each() {
-    assert_eq!(WORDS.len(), 13);
+fn there_are_fourteen_words_and_the_usage_lists_each() {
+    assert_eq!(WORDS.len(), 14);
     let usage = usage();
     for word in WORDS {
         assert!(is_lanes_word(Some(word)), "{word}");
@@ -2200,7 +2226,9 @@ fn the_github_word_is_refused_while_its_setting_is_off() {
     let mut fake = Fake::new();
     fake.github = false;
     for verb in GITHUB_VERBS {
-        let outcome = fake.run(&format!("github {verb}"));
+        // `release` names its task, or it is a usage error first.
+        let task = if verb == "release" { " t1" } else { "" };
+        let outcome = fake.run(&format!("github {verb}{task}"));
         assert_eq!(outcome.code, EXIT_REFUSED, "{verb}");
         assert_eq!(outcome.stderr, format!("{GITHUB_OFF}\n"), "{verb}");
     }
@@ -2292,13 +2320,24 @@ fn the_runner_settings_are_those_of_the_one_profile_listing_the_label() {
 fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
     // `job`, `dispatch`, `verify-job`, `finish` and `branch` are process modes of their own: they
-    // start the host (see below).
+    // start the host (see below). `release` and `clear-pause` write through the host (see
+    // `github_release_and_clear_pause_write_through_the_host`).
     let verbs: Vec<&str> = GITHUB_VERBS
         .into_iter()
         .filter(|verb| {
             !matches!(
                 *verb,
-                "job" | "dispatch" | "verify-job" | "finish" | "branch"
+                "job"
+                    | "dispatch"
+                    | "verify-job"
+                    | "finish"
+                    | "branch"
+                    | "cache-key"
+                    | "warm"
+                    | "cache-budget"
+                    | "cache-prune"
+                    | "release"
+                    | "clear-pause"
             )
         })
         .collect();
@@ -2316,6 +2355,57 @@ fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
     fake.run("github requirements --json");
     assert_eq!(fake.log(), ["read_mode p1 github requirements --json"]);
+}
+
+#[test]
+fn github_release_and_clear_pause_write_through_the_host() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("github release t1");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let outcome = fake.run("github clear-pause");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "release");
+    assert_eq!(payload["task"], "t1");
+    let (namespace, payload) = extension_of(&sent[1]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "clear-pause");
+}
+
+#[test]
+fn a_bare_github_release_is_a_usage_error_that_asks_nothing() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("github release");
+    assert_eq!(outcome.code, EXIT_USAGE, "{outcome:?}");
+    assert!(fake.sent().is_empty(), "{:?}", fake.sent());
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+#[test]
+fn a_refusal_of_the_host_to_release_or_clear_exits_one_with_its_text() {
+    let fake = Fake::new()
+        .with_writer(host_writer())
+        .replying(|_| Err(RequestError::Refused("task t1 is not halted".to_string())));
+    let outcome = fake.run("github release t1");
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert!(
+        outcome.stderr.contains("task t1 is not halted"),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn github_help_lists_release_and_clear_pause() {
+    let help = LanesCli::command()
+        .find_subcommand_mut("github")
+        .unwrap()
+        .render_help()
+        .to_string();
+    assert!(help.contains("release"), "{help}");
+    assert!(help.contains("clear-pause"), "{help}");
 }
 
 #[test]
@@ -2402,6 +2492,304 @@ fn github_verify_job_with_no_writer_starts_a_host_for_the_job() {
         "{:?}",
         fake.log()
     );
+}
+
+#[test]
+fn github_cache_key_needs_a_profile_and_starts_nothing_without_one() {
+    let fake = Fake::new();
+    let outcome = fake.run("github cache-key");
+    assert_eq!(outcome.code, EXIT_USAGE);
+    assert!(outcome.stderr.contains("--profile"), "{}", outcome.stderr);
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+const CACHE_TOKEN: &str = "s3cr3t-app-token";
+
+/// The engine host's answer to `cache-key` for one keyed cache over `crates` in `owner/app`.
+fn cache_key_answer() -> Value {
+    use bongos_hosted::cache_words::{KeyRequest, KeyedCacheRequest, WarmRepository};
+    let request = KeyRequest {
+        profile: "ci".into(),
+        warm: Ok(WarmRepository {
+            name: "app".into(),
+            url: "https://github.com/owner/app.git".into(),
+            token: "APP_TOKEN".into(),
+        }),
+        caches: vec![KeyedCacheRequest {
+            name: "cargo".into(),
+            key_files: Vec::new(),
+            key_files_in: vec!["crates".into()],
+            restore: vec!["bongos.ci.cargo.".into()],
+            ..KeyedCacheRequest::default()
+        }],
+        quota_bytes: 0,
+    };
+    json!({ "request": serde_json::to_value(request).unwrap() })
+}
+
+/// A machine whose writer answers `cache-key` with `answer`, whose environment holds the app
+/// token and an output file in `dir`, and whose provider has the `crates` tree.
+fn cache_key_fake(dir: &Path, answer: Result<Value, RequestError>) -> Fake {
+    let forge = bongos_forge::FakeForge::new();
+    forge.default_repo_view(Ok(bongos_forge::RepoInfo {
+        default_branch: "trunk".into(),
+        visibility: "private".into(),
+        private: true,
+        allow_merge_commit: false,
+        allow_squash_merge: true,
+        allow_rebase_merge: false,
+    }));
+    forge.set_tree(vec![bongos_forge::TreeBlob {
+        path: "crates/a.rs".into(),
+        sha: "sha-a".into(),
+    }]);
+    let mut fake = Fake::new().with_writer(host_writer()).replying(move |_| {
+        answer
+            .clone()
+            .map(|answer| json!({ "message": answer.to_string() }))
+    });
+    fake.vars = Some(std::collections::BTreeMap::from([
+        ("APP_TOKEN".to_string(), CACHE_TOKEN.to_string()),
+        (
+            "GITHUB_OUTPUT".to_string(),
+            dir.join("output").display().to_string(),
+        ),
+    ]));
+    fake.forge = Some(forge);
+    fake
+}
+
+#[test]
+fn github_cache_key_reads_the_tree_and_writes_outputs_with_its_own_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = cache_key_fake(dir.path(), Ok(cache_key_answer()));
+    let outcome = fake.run("github cache-key --profile ci");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    // The host is asked for the profile only: no token and no output path go to it.
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "cache-key");
+    assert_eq!(payload["profile"], "ci");
+    let sent_text = format!("{sent:?}");
+    assert!(!sent_text.contains(CACHE_TOKEN), "{sent_text}");
+    assert!(!sent_text.contains("output"), "{sent_text}");
+    // This process read the tree with the token of its own environment and wrote its own file.
+    let forge = fake.forge.as_ref().unwrap();
+    let calls = forge.calls();
+    let methods: Vec<&str> = calls.iter().map(|call| call.method).collect();
+    assert_eq!(methods, ["repo_view", "tree"]);
+    assert!(
+        calls
+            .iter()
+            .all(|call| call.had_token && call.args[0] == "owner/app"),
+        "{calls:?}"
+    );
+    let written = std::fs::read_to_string(dir.path().join("output")).unwrap();
+    let key = bongos_hosted_model::cache_key::key("ci", "cargo", [("crates/a.rs", "sha-a")]);
+    assert!(written.starts_with(&format!("key-0={key}\n")), "{written}");
+    assert!(outcome.stdout.contains(&key), "{outcome:?}");
+    for text in [&written, &outcome.stdout, &outcome.stderr] {
+        assert!(!text.contains(CACHE_TOKEN), "{text}");
+    }
+}
+
+#[test]
+fn github_cache_key_a_plan_that_does_not_load_writes_nothing_and_exits_zero() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = cache_key_fake(dir.path(), Ok(json!({ "plan_error": "profile.toml: bad" })));
+    let outcome = fake.run("github cache-key --profile ci");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert!(
+        outcome.stdout.contains("plan could not be loaded"),
+        "{outcome:?}"
+    );
+    assert!(!dir.path().join("output").exists());
+    assert!(fake.forge.as_ref().unwrap().calls().is_empty());
+}
+
+#[test]
+fn github_cache_key_a_refusal_or_an_unreadable_answer_exits_non_zero_with_nothing_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = cache_key_fake(
+        dir.path(),
+        Err(RequestError::Refused("refused: in a transaction".into())),
+    );
+    let outcome = refused.run("github cache-key --profile ci");
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert!(refused.forge.as_ref().unwrap().calls().is_empty());
+    assert!(!dir.path().join("output").exists());
+
+    let other = Fake::new().with_writer(host_writer());
+    let outcome = other.run("github cache-key --profile ci");
+    assert_eq!(outcome.code, EXIT_PROTOCOL, "{outcome:?}");
+    assert!(outcome.stderr.contains("not JSON"), "{outcome:?}");
+}
+
+#[test]
+fn github_cache_key_with_no_writer_starts_a_host() {
+    let fake = Fake::new();
+    fake.run("github cache-key --profile ci");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github cache-key hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_cache_budget_and_prune_need_a_profile_and_start_nothing_without_one() {
+    for word in ["cache-budget", "cache-prune"] {
+        let fake = Fake::new();
+        let outcome = fake.run(&format!("github {word}"));
+        assert_eq!(outcome.code, EXIT_USAGE, "{word}");
+        assert!(outcome.stderr.contains("--profile"), "{}", outcome.stderr);
+        assert!(fake.log().is_empty(), "{:?}", fake.log());
+    }
+}
+
+#[test]
+fn github_cache_budget_and_prune_ask_the_host_for_the_profile_and_exit_zero() {
+    for word in ["cache-budget", "cache-prune"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut fake = cache_key_fake(dir.path(), Ok(cache_key_answer()));
+        fake.vars
+            .as_mut()
+            .unwrap()
+            .insert("GITHUB_REPOSITORY".to_string(), "owner/app".to_string());
+        let outcome = fake.run(&format!("github {word} --profile ci"));
+        assert_eq!(outcome.code, EXIT_DONE, "{word}: {outcome:?}");
+        let sent = fake.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        let (_, payload) = extension_of(&sent[0]);
+        assert_eq!(payload["verb"], word);
+        assert_eq!(payload["profile"], "ci");
+        let written = std::fs::read_to_string(dir.path().join("output")).unwrap_or_default();
+        if word == "cache-budget" {
+            assert_eq!(written, "save-0=true\n");
+        } else {
+            assert!(written.is_empty(), "{written}");
+        }
+    }
+}
+
+#[test]
+fn github_warm_needs_a_profile_and_a_phase_and_starts_nothing_without_them() {
+    for words in [
+        "github warm",
+        "github warm --profile ci",
+        "github warm --phase build",
+        "github warm --profile ci --phase nap",
+    ] {
+        let fake = Fake::new();
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_USAGE, "{words}");
+        assert!(
+            outcome.stderr.contains("--p"),
+            "{words}: {}",
+            outcome.stderr
+        );
+        assert!(fake.log().is_empty(), "{words}: {:?}", fake.log());
+    }
+}
+
+/// A machine whose writer answers `warm` with `answer`, whose environment holds a token and an
+/// output file in `dir`.
+fn warm_fake(dir: &Path, answer: Result<Value, RequestError>) -> Fake {
+    let mut fake = Fake::new().with_writer(host_writer()).replying(move |_| {
+        answer
+            .clone()
+            .map(|answer| json!({ "message": answer.to_string() }))
+    });
+    fake.vars = Some(std::collections::BTreeMap::from([
+        ("APP_TOKEN".to_string(), CACHE_TOKEN.to_string()),
+        (
+            "GITHUB_OUTPUT".to_string(),
+            dir.join("output").display().to_string(),
+        ),
+    ]));
+    fake
+}
+
+#[test]
+fn github_warm_asks_the_host_for_the_profile_alone_and_fails_on_a_plan_that_does_not_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = warm_fake(dir.path(), Ok(json!({ "plan_error": "profile.toml: bad" })));
+    let outcome = fake.run("github warm --profile ci --phase checkout");
+    assert_ne!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert!(
+        outcome.stderr.contains("plan could not be loaded"),
+        "{outcome:?}"
+    );
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "warm");
+    assert_eq!(payload["profile"], "ci");
+    let sent_text = format!("{sent:?}");
+    assert!(!sent_text.contains(CACHE_TOKEN), "{sent_text}");
+    assert!(!sent_text.contains("output"), "{sent_text}");
+    assert!(!dir.path().join("output").exists());
+}
+
+#[test]
+fn github_warm_a_refusal_or_an_unreadable_answer_exits_non_zero_with_nothing_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = warm_fake(
+        dir.path(),
+        Err(RequestError::Refused("refused: in a transaction".into())),
+    );
+    let outcome = refused.run("github warm --profile ci --phase build");
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert!(!dir.path().join("output").exists());
+
+    let other = Fake::new().with_writer(host_writer());
+    let outcome = other.run("github warm --profile ci --phase checkout");
+    assert_eq!(outcome.code, EXIT_PROTOCOL, "{outcome:?}");
+    assert!(outcome.stderr.contains("not JSON"), "{outcome:?}");
+}
+
+#[test]
+fn github_warm_with_no_writer_starts_a_host() {
+    let fake = Fake::new();
+    fake.run("github warm --profile ci --phase checkout");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github warm hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_warm_parses_with_the_project_profile_and_phase() {
+    let args = std::iter::once("bongos")
+        .chain("github warm --project /p --profile ci --phase build".split_whitespace());
+    let parsed = LanesCli::try_parse_from(args).unwrap();
+    assert_eq!(parsed.project.as_deref(), Some("/p"));
+    let Word::Github {
+        verb: GithubWord::Warm { args },
+    } = parsed.word
+    else {
+        panic!("not a warm word");
+    };
+    assert_eq!(args, ["--profile", "ci", "--phase", "build"]);
+}
+
+#[test]
+fn github_cache_key_parses_with_the_project_and_profile() {
+    let args = std::iter::once("bongos")
+        .chain("github cache-key --project /p --profile ci".split_whitespace());
+    let parsed = LanesCli::try_parse_from(args).unwrap();
+    assert_eq!(parsed.project.as_deref(), Some("/p"));
+    let Word::Github {
+        verb: GithubWord::CacheKey { args },
+    } = parsed.word
+    else {
+        panic!("not a cache key");
+    };
+    assert_eq!(args, ["--profile", "ci"]);
 }
 
 #[test]
@@ -2506,8 +2894,13 @@ fn github_branch_prepares_the_writer_then_sends_the_branch() {
     assert_eq!(payload["request"], "f0123456789abcdef0123");
     assert_eq!(payload["round"], 2);
     assert_eq!(payload["index"], 3);
-    // The node may run for an hour: the answer is waited for longer than that.
-    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(3600));
+    // The answer outlasts the longest branch job, so a node at its full limit is answered.
+    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(152 * 60));
+    let longest = bongos_hosted_model::HostedSettings::default()
+        .timing
+        .provider_job_limit_minutes;
+    assert_eq!(u64::from(longest), github_branch::BRANCH_JOB_LIMIT_MINUTES);
+    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(u64::from(longest) * 60));
     assert!(
         !fake.log().iter().any(|line| line.starts_with("start_host")),
         "{:?}",
@@ -2606,8 +2999,12 @@ fn a_hosted_process_on_a_checkout_under_local_authority_is_refused_before_any_ho
         "github job --kind build",
         "github dispatch",
         "github verify-job --nonce n",
+        "github cache-key --profile ci",
+        "github warm --profile ci --phase checkout",
         "github finish",
         "github branch --request f0123456789abcdef0123 --round 1 --index 0",
+        "github release t1",
+        "github clear-pause",
     ] {
         let mut fake = Fake::new();
         fake.under_github = Some(false);

@@ -39,6 +39,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::documents::{DocumentFolder, DocumentPath, TaskFolder};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, TASK_FILE, TASKS_DIR};
+use bongos_project_repo_model::records::RECORD_DIR;
 use bongos_project_repo_model::{AuthorKind, DefinitionNode, DefinitionTree, EdgeChange, EdgeKind};
 use bongos_workflow::definitions::shipped_definition_text;
 use bongos_workflow_model::definition::Scope;
@@ -47,6 +48,7 @@ use bongos_workflow_model::{Definition, Layer, parse};
 
 use crate::documents::writable_folder;
 use crate::edits::{GRAPH_NAMESPACE, submitted_key};
+use crate::records::RECORDS_WRITER;
 
 /// Why the change of a run this process's engine does not hold (or that ended) waits.
 pub const UNKNOWN_RUN: &str = "unknown run";
@@ -459,6 +461,36 @@ impl GraphEditsScope {
     }
 }
 
+/// The approval of a record append (`records.rs`), when the change is one: authored by
+/// [`RECORDS_WRITER`] with no run, touching no task, and changing only files under
+/// `definitions/records/`. The landing checks then hold it to what the engine recorded: an
+/// unrecorded change there is refused by `records-by-append`, a recorded one is confined to one
+/// line of its log by `record-confined` and to the log it read by `record-unchanged`. `None` for
+/// any other change.
+fn record_append(input: &ApprovalInput) -> Option<ApprovalOpinion> {
+    let author = &input.meta.author;
+    if author.name != RECORDS_WRITER || author.run.is_some() {
+        return None;
+    }
+    let summary = input.summary;
+    let no_task = summary.touches_no_task()
+        && summary.edges_added.is_empty()
+        && summary.edges_removed.is_empty()
+        && summary.retagged.is_empty()
+        && summary.reparented.is_empty()
+        && summary.todos_changed.is_empty();
+    let records = RECORD_DIR
+        .strip_prefix(&format!("{DEFINITIONS_DIR}/"))
+        .map(|dir| format!("{dir}/"))?;
+    let confined = !summary.files.is_empty()
+        && summary
+            .files
+            .iter()
+            .all(|(path, _)| path.starts_with(&records));
+    (no_task && confined)
+        .then(|| ApprovalOpinion::Approve(format!("record append inside {RECORD_DIR}/")))
+}
+
 impl ApprovalHook for GraphEditsScope {
     fn name(&self) -> &str {
         Self::NAME
@@ -475,6 +507,9 @@ impl ApprovalHook for GraphEditsScope {
         }
         // A document write is no graph edit: it is judged whether graph edits are on or not.
         if let Some(approved) = self.document_write(input) {
+            return approved;
+        }
+        if let Some(approved) = record_append(input) {
             return approved;
         }
         if !(self.on)() {

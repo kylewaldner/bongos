@@ -13,6 +13,8 @@ path = "src/bongos_prompts.rs"
 doctest = false
 
 [dependencies]
+bongos_buffers_core.workspace = true
+bongos_buffers_model.workspace = true
 bongos_chat.workspace = true
 bongos_prompts_model.workspace = true
 bongos_work.workspace = true

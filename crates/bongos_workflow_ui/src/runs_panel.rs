@@ -1,20 +1,18 @@
-//! The Runs panel: the runs of every task in the bottom dock, key context `RunsPanel`. Each
-//! row says the state, the task, the todo, the nodes now running or at a gate, the time, the cost
-//! and the outcomes. The task, project and state filters cycle with `t`, `p` and `s` (`c` clears
-//! them); `enter` opens the run view. The panel exists only while `workflows.enabled` is true:
-//! [`init_panel`] adds and removes it as the setting changes. What the rows hold and how they are
+//! The Runs view: the runs of every task, a surface buffer in a window at the bottom, key context
+//! `RunsPanel`. Each row says the state, the task, the todo, the nodes now running or at a gate,
+//! the time, the cost and the outcomes. The task, project and state filters cycle with `t`, `p` and
+//! `s` (`c` clears them); `enter` opens the run view. The view is made only while `workflows.enabled` is true:
+//! [`init_surface`] makes it as the setting changes. What the rows hold and how they are
 //! filtered and sorted is [`RunRow`] and [`Filters`] of [`bongos_workflow::runs_panel`], which
 //! need no window.
 
 use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Pixels, Render, Styled as _, Subscription, WeakEntity,
-    Window, div, px,
+    App, Context, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Render, Styled as _, Subscription, WeakEntity, Window, div,
 };
 use settings::{Settings as _, SettingsStore};
-use ui::{Color, IconName, Label, LabelCommon as _, LabelSize, h_flex, prelude::*, v_flex};
+use ui::{Color, Label, LabelCommon as _, LabelSize, h_flex, prelude::*, v_flex};
 use workspace::Workspace;
-use workspace::dock::{DockPosition, Panel, PanelEvent};
 
 use crate::actions::{show_toast, workflow};
 use bongos_workflow::WorkflowsSettings;
@@ -25,9 +23,6 @@ use bongos_workflow::run_view::{format_cost, format_ms, unattended_text};
 use bongos_workflow::runs_panel::{Filters, RunRow, cap_label};
 use bongos_workflow::wait_arrival;
 
-/// The key under which the dock remembers the panel.
-const PANEL_KEY: &str = "RunsPanel";
-
 /// The panel. One per workspace; every one shows the same runs.
 pub struct RunsPanel {
     workspace: WeakEntity<Workspace>,
@@ -36,8 +31,6 @@ pub struct RunsPanel {
     selected: Option<RunId>,
     _subscription: Subscription,
 }
-
-impl EventEmitter<PanelEvent> for RunsPanel {}
 
 impl RunsPanel {
     pub fn new(workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
@@ -289,7 +282,15 @@ impl Render for RunsPanel {
         };
         v_flex()
             .id("runs-panel")
-            .key_context("RunsPanel")
+            .key_context({
+                let mut context = gpui::KeyContext::new_with_defaults();
+                bongos_buffers_core::modes::apply(
+                    &mut context,
+                    &bongos_buffers_model::ModeName::new(crate::surface::RUNS_MODE),
+                    &[],
+                );
+                context
+            })
             .track_focus(&self.focus_handle)
             .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| this.select_offset(1, cx)))
             .on_action(
@@ -322,76 +323,33 @@ impl Focusable for RunsPanel {
     }
 }
 
-impl Panel for RunsPanel {
-    fn persistent_name() -> &'static str {
-        "Runs Panel"
-    }
-
-    fn panel_key() -> &'static str {
-        PANEL_KEY
-    }
-
-    fn position(&self, _: &Window, _: &App) -> DockPosition {
-        DockPosition::Bottom
-    }
-
-    fn position_is_valid(&self, position: DockPosition) -> bool {
-        position == DockPosition::Bottom
-    }
-
-    fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn default_size(&self, _: &Window, _: &App) -> Pixels {
-        px(240.)
-    }
-
-    fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
-        Some(IconName::PlayOutlined)
-    }
-
-    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
-        Some("Runs Panel")
-    }
-
-    fn toggle_action(&self) -> Box<dyn gpui::Action> {
-        Box::new(workflow::ShowRuns)
-    }
-
-    fn activation_priority(&self) -> u32 {
-        8
-    }
-}
-
-/// Adds the Runs panel to `workspace` while `workflows.enabled` is true and removes it while
-/// false, now and whenever the settings change.
-pub fn init_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    sync_panel(workspace, window, cx);
+/// Makes the Runs view a surface buffer (hidden) in `workspace` while `workflows.enabled` is true,
+/// now and whenever the settings change.
+pub fn init_surface(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    sync_surface(workspace, window, cx);
     cx.observe_global_in::<SettingsStore>(window, |workspace, window, cx| {
-        sync_panel(workspace, window, cx)
+        sync_surface(workspace, window, cx)
     })
     .detach();
 }
 
-fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let enabled = WorkflowsSettings::get_global(cx).enabled;
-    match (enabled, workspace.panel::<RunsPanel>(cx)) {
-        (true, None) => {
-            let weak = cx.entity().downgrade();
-            let panel = cx.new(|cx| RunsPanel::new(weak, cx));
-            workspace.add_panel(panel, window, cx);
-        }
-        (false, Some(panel)) => workspace.remove_panel(&panel, window, cx),
-        _ => {}
+fn sync_surface(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    crate::surface::register_runs_surface(cx);
+    if WorkflowsSettings::get_global(cx).enabled {
+        let this = cx.entity();
+        window.defer(cx, move |window, cx| {
+            bongos_buffers_core::surface::create_hidden(&this, window, cx)
+        });
     }
 }
 
-/// `workflow: show runs`: focuses the Runs panel, or hides it when it already has focus.
+/// `workflow: show runs`: shows the Runs view in a window at the bottom.
 pub(crate) fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &workflow::ShowRuns, window, cx| {
         if !WorkflowsSettings::get_global(cx).enabled {
             show_toast(workspace, OFF_MESSAGE.to_string(), cx);
             return;
         }
-        workspace.toggle_panel_focus::<RunsPanel>(window, cx);
+        workspace::buffers::show_surface::<RunsPanel>(workspace, true, window, cx);
     });
 }

@@ -1,6 +1,5 @@
-//! Tests of the Runs panel's rows and filters. A child of the view tests, so it shares the
-//! engine's test world, definitions and scripted runner. The panel being absent while `workflows.enabled` is
-//! false is tested in the app, where the panel is added.
+//! Tests of the Runs view's rows and filters. A child of the view tests, so it shares the
+//! engine's test world, definitions and scripted runner.
 
 use bongos_work_model::store::Task;
 

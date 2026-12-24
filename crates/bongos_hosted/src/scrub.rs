@@ -6,6 +6,8 @@
 //! - [`for_plan`] builds the scrub of a loaded hosted plan from the environment it is given: the
 //!   values of the secrets the plan names, the `owner/name` slugs of the project repository and
 //!   of every code repository, and the workflow host's slug.
+//! - [`for_alerts`] builds the scrub of the texts written to the alert repository: the same
+//!   secrets and the alert token's value, and every repository but the alert repository.
 
 use bongos_forge::RepoRef;
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
@@ -33,35 +35,9 @@ pub fn for_plan(
     project_repository: Option<&RepoRef>,
     env: impl Fn(&str) -> Option<String>,
 ) -> Scrub {
-    // The actions token is among the secrets unless it is the job token, which the plan leaves
-    // out; its value is scrubbed all the same.
-    // The job token lives in the variables the generated workflows set for it.
-    let job_token_names = if plan.tokens.actions_uses_job_token() {
-        vec![GITHUB_TOKEN_ENV, ACTIONS_API_ENV]
-    } else {
-        Vec::new()
-    };
-    let secrets: Vec<String> = plan
-        .secrets
-        .iter()
-        .filter(|secret| secret.role != SecretRole::ProjectRepository)
-        .map(|secret| secret.name.as_str())
-        .chain(job_token_names)
-        .filter_map(&env)
-        .filter(|value| !value.is_empty())
-        .collect();
-    let project = project_repository.map(RepoRef::to_string).or_else(|| {
-        let url = env(plan.tokens.project_repository.as_deref()?)?;
-        repo_ref_of_url(&url).map(|slug| slug.to_string())
-    });
-    let slug_of =
-        |url: &str| repo_ref_of_url(url).map_or_else(|| url.to_string(), |slug| slug.to_string());
-    let mut repositories: Vec<String> = project.iter().cloned().collect();
-    repositories.extend(
-        plan.repositories
-            .iter()
-            .map(|repository| slug_of(&repository.url)),
-    );
+    let secrets = plan_secrets(plan, &env);
+    let project = project_slug(plan, project_repository, &env);
+    let repositories = plan_repositories(plan, project.as_deref());
     let host = match &plan.host {
         // The project repository hosts the workflows, and is unknown: every code repository is
         // still private, and no host form is kept.
@@ -81,6 +57,77 @@ pub fn for_plan(
             .map(|repository| slug_of(&repository.url)),
     };
     Scrub::new(secrets, repositories, host.as_deref())
+}
+
+/// The scrub of the texts written to the alert repository `alert_repository` (`owner/name`):
+/// the values `env` gives for every secret the plan names (as [`for_plan`] finds them) and for
+/// the alert token, named `alert_token` (its secret NAME, never its value); and every
+/// repository of the project (the project repository, found as [`for_plan`] finds it, and every
+/// code repository) reads `<repository N>`, whatever the workflow host. The alert repository is
+/// the one name kept, even when it is also one of the project's repositories.
+pub fn for_alerts(
+    plan: &HostedPlan,
+    project_repository: Option<&RepoRef>,
+    alert_repository: &str,
+    alert_token: Option<&str>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Scrub {
+    let mut secrets = plan_secrets(plan, &env);
+    if let Some(value) = alert_token.and_then(&env).filter(|value| !value.is_empty()) {
+        secrets.push(value);
+    }
+    let project = project_slug(plan, project_repository, &env);
+    let repositories = plan_repositories(plan, project.as_deref());
+    Scrub::new(secrets, repositories, Some(alert_repository))
+}
+
+/// The values `env` gives for every secret the plan names, except the project repository's
+/// URL (a name, not a credential); unset or empty ones are skipped. The actions token is among
+/// them unless it is the job token, which the plan leaves out; its value is scrubbed all the
+/// same, from the variables the generated workflows set for it.
+fn plan_secrets(plan: &HostedPlan, env: &impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let job_token_names = if plan.tokens.actions_uses_job_token() {
+        vec![GITHUB_TOKEN_ENV, ACTIONS_API_ENV]
+    } else {
+        Vec::new()
+    };
+    plan.secrets
+        .iter()
+        .filter(|secret| secret.role != SecretRole::ProjectRepository)
+        .map(|secret| secret.name.as_str())
+        .chain(job_token_names)
+        .filter_map(env)
+        .filter(|value| !value.is_empty())
+        .collect()
+}
+
+/// The project repository's slug: `project_repository`, else the one of the URL `env` gives for
+/// `tokens.project_repository`.
+fn project_slug(
+    plan: &HostedPlan,
+    project_repository: Option<&RepoRef>,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Option<String> {
+    project_repository.map(RepoRef::to_string).or_else(|| {
+        let url = env(plan.tokens.project_repository.as_deref()?)?;
+        repo_ref_of_url(&url).map(|slug| slug.to_string())
+    })
+}
+
+/// The slug of a code repository's URL, or the URL as written when it gives none.
+fn slug_of(url: &str) -> String {
+    repo_ref_of_url(url).map_or_else(|| url.to_string(), |slug| slug.to_string())
+}
+
+/// The project repository's slug, when known, then every code repository's.
+fn plan_repositories(plan: &HostedPlan, project: Option<&str>) -> Vec<String> {
+    let mut repositories: Vec<String> = project.iter().map(|slug| slug.to_string()).collect();
+    repositories.extend(
+        plan.repositories
+            .iter()
+            .map(|repository| slug_of(&repository.url)),
+    );
+    repositories
 }
 
 /// One repository form the scrub looks for.

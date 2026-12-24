@@ -42,11 +42,17 @@ pub struct TaskChecks {
     /// The primary checkouts of the configured code repositories: a task's trees are trusted
     /// only as linked worktrees of one of them (see [`crate::task_git`]).
     pub code_repositories: Vec<PathBuf>,
+    /// The writer the task's checks state goes to instead of the project's: a branch job's
+    /// throwaway store. `None` for a task of the Work tree.
+    pub state: Option<Arc<StateWriter>>,
 }
 
 impl TaskChecks {
-    /// The writer of the project's state store.
+    /// The writer of the task's checks state: [`Self::state`] when set, else the project's.
     pub fn writer(&self) -> Option<Arc<StateWriter>> {
+        if let Some(state) = &self.state {
+            return Some(state.clone());
+        }
         self.project.state()?.writer().cloned()
     }
 }
@@ -99,7 +105,7 @@ impl TaskSource for WorkTaskSource {
         let task = tree.task_by_id(task_id)?;
         let file = task.file.as_ref()?;
         let project = bongos_work::project_repo_of(task, cx)?;
-        let set = effective_set_in(&master_definitions(&project), task_id, &|id| {
+        let set = effective_set_of(&project, task_id, &|id| {
             tree.task_by_id(id).is_some_and(|other| {
                 matches!(derive::state(other, &tree), State::Done | State::Cancelled)
             })
@@ -122,6 +128,7 @@ impl TaskSource for WorkTaskSource {
             index_dir: settings.scratch_folder().join(TREE_KEYS_FOLDER),
             code_repositories: self.code_repositories(cx),
             project,
+            state: None,
         })
     }
 
@@ -170,6 +177,16 @@ impl TaskSource for WorkTaskSource {
             })
             .unwrap_or_default()
     }
+}
+
+/// The effective set of `task_id` in the master definitions of `project`, `done` saying which
+/// tasks are Done or cancelled; `None` when they do not parse.
+pub(crate) fn effective_set_of(
+    project: &ProjectRepo,
+    task_id: &str,
+    done: &dyn Fn(&str) -> bool,
+) -> Option<EffectiveSet> {
+    effective_set_in(&master_definitions(project), task_id, done)
 }
 
 /// The effective set of `task_id` in the definitions at `definitions`; `None` when they do not

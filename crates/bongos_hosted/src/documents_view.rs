@@ -305,9 +305,57 @@ impl ProjectDocuments {
         commit: &str,
         folder: &TaskFolder,
     ) -> Result<Vec<(String, Vec<u8>)>, DocumentsFetchError> {
-        let prefix = format!("{DEFINITIONS_DIR}/{folder}/{DOCUMENTS_DIR}/");
+        self.read_tree(
+            commit,
+            &format!("{DEFINITIONS_DIR}/{folder}/{DOCUMENTS_DIR}/"),
+        )
+        .await
+    }
+
+    /// The file `path` (from the repository root) at `commit` (fetched by [`Self::fetch_main`]),
+    /// or `None` when the commit has no such file (a link or a directory is none).
+    pub async fn read_file(
+        &self,
+        commit: &str,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>, DocumentsFetchError> {
         let listed = self
-            .run(&["ls-tree", "-r", "-z", "--full-tree", commit, "--", &prefix])
+            .run(&["ls-tree", "-z", "--full-tree", commit, "--", path])
+            .await?;
+        let text = String::from_utf8_lossy(&listed.stdout).into_owned();
+        for entry in text.split('\0').filter(|entry| !entry.is_empty()) {
+            let Some((meta, listed_path)) = entry.split_once('\t') else {
+                continue;
+            };
+            let mut parts = meta.split_whitespace();
+            let (Some(mode), Some(kind), Some(object)) = (parts.next(), parts.next(), parts.next())
+            else {
+                continue;
+            };
+            if listed_path == path && kind == "blob" && mode != "120000" {
+                return Ok(Some(self.run(&["cat-file", "blob", object]).await?.stdout));
+            }
+        }
+        Ok(None)
+    }
+
+    /// The files under `prefix` (a directory path from the repository root; a trailing `/` is
+    /// optional) at `commit` (fetched by [`Self::fetch_main`]), by their path relative to the
+    /// prefix, in git's path order; empty when the commit has nothing there. Only these blobs are
+    /// downloaded. Links and non-blobs are skipped.
+    pub async fn read_tree(
+        &self,
+        commit: &str,
+        prefix: &str,
+    ) -> Result<Vec<(String, Vec<u8>)>, DocumentsFetchError> {
+        let prefix = if prefix.ends_with('/') {
+            prefix.to_string()
+        } else {
+            format!("{prefix}/")
+        };
+        let prefix = prefix.as_str();
+        let listed = self
+            .run(&["ls-tree", "-r", "-z", "--full-tree", commit, "--", prefix])
             .await?;
         let text = String::from_utf8_lossy(&listed.stdout).into_owned();
         let mut files = Vec::new();
@@ -320,7 +368,7 @@ impl ProjectDocuments {
             else {
                 continue;
             };
-            let Some(rel) = path.strip_prefix(&prefix) else {
+            let Some(rel) = path.strip_prefix(prefix) else {
                 continue;
             };
             // A link is never followed or copied into the view.

@@ -19,6 +19,7 @@ fn pending(kind: &str) -> PendingRow {
         task: "t1".to_string(),
         run: None,
         evidence: "r1".to_string(),
+        earlier: Vec::new(),
         first_time: true,
         note: Some("seen twice".to_string()),
         queue: None,

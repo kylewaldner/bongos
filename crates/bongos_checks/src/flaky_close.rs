@@ -364,6 +364,7 @@ impl Closer {
                 repeat_index: Some(run),
                 tree: Some(TreeKind::Base),
                 at: Some(target.at.clone()),
+                flaky_rerun: false,
             };
             let ran = cx
                 .update(|cx| self.repeats.run(&task, &entry.check, params.clone(), cx))

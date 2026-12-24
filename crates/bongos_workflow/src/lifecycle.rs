@@ -1863,12 +1863,20 @@ impl<R: Runner> Lifecycle<R> {
         std::mem::take(&mut self.new_decisions)
     }
 
-    /// One pass of the run loop ([`Runtime::tick`]); whether anything changed.
+    /// One pass of the run loop ([`Runtime::tick`]); whether anything changed. With no app to
+    /// freeze in, a fan with a node running a detached built-in stays here.
     pub fn tick(&mut self) -> bool {
-        let mut changed = self.runtime.tick();
+        let detached = self.runtime.detached_programs().clone();
+        self.tick_with(&mut crate::fan_placement::freeze_without_app(&detached))
+    }
+
+    /// [`Self::tick`], freezing a placed fan's built-in nodes with `freeze`
+    /// ([`Runtime::tick_with`]).
+    pub fn tick_with(&mut self, freeze: &mut crate::fan_placement::Freeze) -> bool {
+        let mut changed = self.runtime.tick_with(freeze);
         // A run that ended may free an instance for a queued run of its workflow.
         if self.release_instances() {
-            self.runtime.tick();
+            self.runtime.tick_with(freeze);
             changed = true;
         }
         if changed {
@@ -1878,16 +1886,17 @@ impl<R: Runner> Lifecycle<R> {
     }
 
     /// Ends the landing of a field of held key `key` of `run` with `receipt`
-    /// ([`Runtime::graph_edits_ended`]), then ticks so the run goes on at once. Whether the key
-    /// was held.
+    /// ([`Runtime::graph_edits_ended`]), then ticks so the run goes on at once, a fan placed in
+    /// that tick carrying what `freeze` froze ([`Self::tick_with`]). Whether the key was held.
     pub fn graph_edits_ended(
         &mut self,
         run: &str,
         key: &NodeKey,
         receipt: crate::graph_edits::GraphEditReceipt,
+        freeze: &mut crate::fan_placement::Freeze,
     ) -> bool {
         let held = self.runtime.graph_edits_ended(run, key, receipt);
-        self.tick();
+        self.tick_with(freeze);
         self.note_all();
         held
     }

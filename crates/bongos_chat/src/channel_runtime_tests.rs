@@ -1163,3 +1163,204 @@ async fn test_the_estimated_tag_names_each_reason(cx: &mut TestAppContext) {
     let off = c.start(c.request(Agent::Claude, "2.1.319"), cx).await;
     assert_eq!(c.estimate_reason(&off, cx).as_deref(), Some(REPORTS_OFF));
 }
+
+/// Writes an executable `name` into the harness directory and returns its path. It runs `script`
+/// (POSIX sh) for a chat launch; the probes (`--version`, `--help`, `auth`) that run it when it
+/// becomes the Claude program go to `fake-claude`, so they answer and never run `script`.
+fn write_program(c: &Channels, name: &str, script: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt as _;
+    let program = c.h.base.join(name);
+    write(
+        &program,
+        &format!(
+            "#!/bin/sh\ncase \"${{1:-}}\" in\n  --version | --help | -h | auth) exec '{}' \"$@\" ;;\n\
+             esac\n{script}",
+            fixture("fake-claude").display()
+        ),
+    );
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o755)).unwrap();
+    program
+}
+
+impl Channels {
+    /// Waits until the store ran everything queued before (a cleanup too), by queueing a write of
+    /// `keep`'s record after it.
+    async fn settle(&self, keep: &str, cx: &mut TestAppContext) {
+        cx.run_until_parked();
+        let path = record_path(&self.h.scope, keep);
+        let write = self
+            .h
+            .store
+            .update(cx, |store, cx| store.update(path, |_| Ok(()), cx));
+        write.await.unwrap();
+        cx.run_until_parked();
+    }
+
+    fn relaunches(&self, cx: &mut TestAppContext) -> usize {
+        self.h
+            .runtime
+            .read_with(cx, |runtime, _| runtime.stats().relaunches)
+    }
+}
+
+/// A Claude that logs its start and token, makes the FIFO `quit`, prints `ready`, and exits with
+/// `code` by itself, with no input typed into its terminal, once [`release`] wrote to `quit`. It
+/// blocks on the FIFO, so it starts no process while it waits.
+fn quits_when_told(c: &Channels, quit: &Path, code: i32) -> PathBuf {
+    write_program(
+        c,
+        &format!("quits-with-{code}"),
+        &format!(
+            "printf 'claude start\\nclaude env BONGOS_CHAT_TOKEN=%s\\n' \
+             \"$BONGOS_CHAT_TOKEN\" >> \"$FAKE_CLI_LOG\"\nmkfifo '{quit}'\nprintf 'ready\\r\\n'\n\
+             read go < '{quit}'\nexit {code}\n",
+            quit = quit.display()
+        ),
+    )
+}
+
+/// Lets a program blocked reading the FIFO `fifo` go on, from a helper thread (opening a FIFO for
+/// writing waits for its reader).
+fn release(fifo: &Path) {
+    let fifo = fifo.to_path_buf();
+    std::thread::spawn(move || {
+        use std::io::Write as _;
+        let mut writer = std::fs::OpenOptions::new().write(true).open(&fifo).unwrap();
+        writer.write_all(b"go\n").ok();
+    });
+}
+
+#[gpui::test]
+async fn test_a_never_prompted_chat_that_exits_with_an_error_is_kept(cx: &mut TestAppContext) {
+    let c = channels(cx).await;
+    let (other, _) = c.start_live(cx).await;
+
+    // A Claude that goes live (reports its session start) and then exits 3 by itself. It reported,
+    // so the exit is not an early one and no relaunch happens.
+    let quit = c.h.base.join("quit");
+    set_claude_program(cx, &quits_when_told(&c, &quit, 3));
+    let id = c.start(c.request(Agent::Claude, "2.1.319"), cx).await;
+    let token = c.env("BONGOS_CHAT_TOKEN").pop().unwrap();
+    assert_eq!(c.report(&id, &token, 1, cx).await, OK);
+    c.wait_live_state(&id, ChatState::Idle, Source::Exact, cx)
+        .await;
+    assert_eq!(c.channel(&id, cx), Some(ChannelStatus::Live));
+    assert!(c.h.runtime.read_with(cx, |runtime, _| {
+        !runtime.live(&id).unwrap().prompt_reported()
+    }));
+
+    release(&quit);
+    wait_for(cx, "the exit", STARTUP, |cx| {
+        c.h.state(&id, cx) == ChatState::Exited { code: Some(3) }
+    })
+    .await;
+    c.settle(&other, cx).await;
+
+    // The error stays readable: the record, the chat and its terminal are kept.
+    assert!(
+        record_path(&c.h.scope, &id).exists(),
+        "the record of a chat that exited with an error is kept"
+    );
+    assert_eq!(c.h.state(&id, cx), ChatState::Exited { code: Some(3) });
+    c.h.wait_content(&id, "ready", cx).await;
+    assert_eq!(c.cleanups(cx), 0);
+    assert_eq!(c.relaunches(cx), 0);
+
+    // Closing it by hand cleans it up.
+    c.close_and_settle(&id, &other, cx).await;
+    assert!(!record_path(&c.h.scope, &id).exists());
+    assert_eq!(c.cleanups(cx), 1);
+    assert!(record_path(&c.h.scope, &other).exists());
+}
+
+#[gpui::test]
+async fn test_a_never_prompted_chat_that_exits_cleanly_is_still_cleaned_up(
+    cx: &mut TestAppContext,
+) {
+    let c = channels(cx).await;
+    let (other, _) = c.start_live(cx).await;
+
+    // A Claude that goes live (reports its session start) and then exits 0 by itself. A relaunch
+    // cannot happen: it is not an error exit.
+    let quit = c.h.base.join("quit");
+    set_claude_program(cx, &quits_when_told(&c, &quit, 0));
+    let id = c.start(c.request(Agent::Claude, "2.1.319"), cx).await;
+    let token = c.env("BONGOS_CHAT_TOKEN").pop().unwrap();
+    assert_eq!(c.report(&id, &token, 1, cx).await, OK);
+    c.wait_live_state(&id, ChatState::Idle, Source::Exact, cx)
+        .await;
+    assert_eq!(c.channel(&id, cx), Some(ChannelStatus::Live));
+    assert_eq!(c.cleanups(cx), 0);
+
+    release(&quit);
+    wait_for(cx, "the cleanup", STARTUP, |cx| {
+        !record_path(&c.h.scope, &id).exists() && c.cleanups(cx) == 1
+    })
+    .await;
+    c.settle(&other, cx).await;
+    assert_eq!(c.cleanups(cx), 1);
+    assert_eq!(c.relaunches(cx), 0);
+    assert!(!record_path(&c.h.scope, &id).exists());
+    assert!(record_path(&c.h.scope, &other).exists());
+}
+
+#[gpui::test]
+async fn test_a_failed_relaunch_without_the_channel_keeps_the_first_chat_and_shows_the_error(
+    cx: &mut TestAppContext,
+) {
+    let c = channels(cx).await;
+    // Every exit before a report counts as early, however slow the machine.
+    c.h.runtime.update(cx, |runtime, _| {
+        runtime.set_early_exit(Duration::from_secs(24 * 60 * 60))
+    });
+    // The first launch (with the channel) prints its error and, once released (after the launch
+    // finished starting it), removes the program and exits 1 before any report, so the relaunch
+    // without the channel cannot find the program.
+    let quit = c.h.base.join("quit");
+    let wrapper = write_program(
+        &c,
+        "vanishes",
+        &format!(
+            "mkfifo '{quit}'\nprintf 'boom\\r\\n'\nread go < '{quit}'\n\
+             rm -f \"$0\"\nexit 1\n",
+            quit = quit.display()
+        ),
+    );
+    set_claude_program(cx, &wrapper);
+
+    let request = c.request(Agent::Claude, "2.1.319");
+    let id = request.record.id.clone();
+    c.h.launch(request, &c.h.project, cx).await.unwrap();
+    c.h.wait_content(&id, "boom", cx).await;
+    assert_eq!(c.channel(&id, cx), Some(ChannelStatus::Pending));
+    release(&quit);
+    wait_for(cx, "the relaunch", STARTUP, |cx| c.relaunches(cx) == 1).await;
+    assert!(!wrapper.exists());
+    // The relaunch fails as it starts (the program is gone); the first chat stays until then.
+    wait_for(cx, "the relaunch to fail", STARTUP, |cx| {
+        c.h.runtime.read_with(cx, |runtime, _| {
+            runtime
+                .live(&id)
+                .is_none_or(|chat| chat.launch_error().is_some())
+        })
+    })
+    .await;
+    c.settle(&id, cx).await;
+
+    assert!(
+        c.h.runtime
+            .read_with(cx, |runtime, _| runtime.live(&id).is_some()),
+        "the first chat is kept when its relaunch fails"
+    );
+    assert!(
+        c.h.runtime.read_with(cx, |runtime, _| {
+            runtime.live(&id).unwrap().launch_error().is_some()
+        }),
+        "the chat shows why the relaunch failed"
+    );
+    assert_eq!(c.h.state(&id, cx), ChatState::Exited { code: Some(1) });
+    c.h.wait_content(&id, "boom", cx).await;
+    assert!(record_path(&c.h.scope, &id).exists());
+    assert_eq!(c.cleanups(cx), 0);
+    assert_eq!(c.relaunches(cx), 1);
+}

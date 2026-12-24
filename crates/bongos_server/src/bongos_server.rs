@@ -20,7 +20,7 @@ pub mod tray;
 mod wait;
 pub mod windows;
 
-pub use kill::{CANCEL_KEY, DISCARD_KEY, Kill, SAVE_KEY};
+pub use kill::Kill;
 pub use login::{
     LOGIN_OFFERED_KEY, LOGIN_QUESTION, LoginConfig, LoginHost, Platform, SystemLoginHost,
     Systemctl, ToggleStartAtLogin, offer_login_at_first_window, set_login,

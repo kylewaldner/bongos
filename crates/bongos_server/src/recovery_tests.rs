@@ -238,3 +238,66 @@ async fn test_quitting_writes_a_pending_buffer_at_once(cx: &mut TestAppContext) 
         Some(vec!["xalpha\nsecond\n".into()])
     );
 }
+
+#[gpui::test]
+async fn test_the_link_names_the_recovery_file_of_a_dirty_file(cx: &mut TestAppContext) {
+    let (app_state, harness) = init_harness(cx).await;
+    set_server_enabled(true, cx);
+    let window = open_window(&app_state, cx).await;
+    let (_editor, buffer) = open_editor(&window, "a.txt", cx).await;
+    let path = PathBuf::from(path!("/root/a.txt"));
+    let key_for = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let store = RecoveryStore::global(cx).expect("the store");
+            let link = super::recovery::Link(store.downgrade());
+            bongos_buffers::restore::RecoveryLink::key_for(&link, &path, cx)
+        })
+    };
+    assert_eq!(key_for(cx), None, "no recovery file holds a clean buffer");
+
+    edit(&buffer, "x", cx);
+    advance(RECOVERY_DEBOUNCE, cx);
+    let key = key_for(cx).expect("the recovery file holds the text");
+    assert_eq!(key, crate::recovery::path_key(&path));
+    let files = recovery_files(&harness.recovery_dir()).expect("the file is written");
+    assert_eq!(files[0].0, format!("{key}.json"));
+}
+
+#[test]
+fn test_a_restored_text_is_not_offered_again() {
+    let dir = tempfile::tempdir().expect("a temporary directory");
+    let record = |text: &str| RecoveryRecord {
+        path: Some(PathBuf::from("/root/a.txt")),
+        text: text.to_string(),
+        base_mtime: None,
+        saved_at: std::time::SystemTime::UNIX_EPOCH,
+    };
+    let write = |name: &str, text: &str| {
+        let contents = serde_json::to_vec(&record(text)).expect("a record serializes");
+        std::fs::write(dir.path().join(name), contents).expect("written");
+    };
+    write("abc.json", "restored");
+    write("abc-1.json", "restored");
+    write("abc-2.json", "another edit");
+    write("abcd.json", "restored");
+    write("other.json", "restored");
+
+    crate::recovery::drop_restored(dir.path(), "abc", "restored");
+
+    let mut left = std::fs::read_dir(dir.path())
+        .expect("the directory reads")
+        .map(|entry| {
+            entry
+                .expect("an entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    left.sort();
+    assert_eq!(
+        left,
+        vec!["abc-2.json", "abcd.json", "other.json"],
+        "only the copies of the key holding the restored text go"
+    );
+}

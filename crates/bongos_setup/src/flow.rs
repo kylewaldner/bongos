@@ -814,10 +814,10 @@ impl SetupFlowView {
     }
 }
 
-/// Opens the Work panel and focuses it, when the workspace has one.
+/// Shows the Work view and focuses it, when the workspace has one.
 fn open_work_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    if workspace.panel::<WorkPanel>(cx).is_some() {
-        workspace.focus_panel::<WorkPanel>(window, cx);
+    if workspace::buffers::surface::<WorkPanel>(workspace, cx).is_some() {
+        workspace::buffers::show_surface::<WorkPanel>(workspace, true, window, cx);
     }
 }
 

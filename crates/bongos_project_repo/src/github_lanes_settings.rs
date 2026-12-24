@@ -13,6 +13,9 @@ pub struct GithubLanesSettings {
     pub fan_out: bool,
     /// Whether hosted jobs are shared out by a budget of the account's concurrent jobs.
     pub job_budget: bool,
+    /// Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
+    /// several hosted jobs.
+    pub fan_out_checks: bool,
     /// The headless setup of a hosted project.
     pub setup: GithubLanesSetup,
 }
@@ -80,6 +83,7 @@ impl Settings for GithubLanesSettings {
                 .max(1),
             fan_out: settings.fan_out.unwrap_or(true),
             job_budget: settings.job_budget.unwrap_or(true),
+            fan_out_checks: settings.fan_out_checks.unwrap_or(true),
             setup: {
                 let setup = settings.setup.unwrap_or_default();
                 GithubLanesSetup {
@@ -194,6 +198,18 @@ mod tests {
         assert!(
             !settings_from(r#"{ "github_lanes": { "enabled": true, "job_budget": false } }"#)
                 .job_budget
+        );
+    }
+
+    #[test]
+    fn fan_out_checks_is_on_by_default_and_can_be_turned_off() {
+        assert!(settings_from(r#"{ "github_lanes": { "enabled": true } }"#).fan_out_checks);
+        let content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        assert!(GithubLanesSettings::from_settings(&content).fan_out_checks);
+        assert!(
+            !settings_from(r#"{ "github_lanes": { "enabled": true, "fan_out_checks": false } }"#)
+                .fan_out_checks
         );
     }
 

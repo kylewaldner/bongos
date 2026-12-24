@@ -57,9 +57,15 @@ pub struct WorkflowsSettings {
     /// The secret patterns the tool-call policy hook stops on: `project_repository.secret_patterns`
     /// and `unattended_runs.unattended.secret_patterns`, each named by its list.
     pub policy_secret_patterns: Vec<PatternList>,
+    /// `github_lanes.fan_out_checks`: while on, validation lets a program node spread (the
+    /// spread kinds and their limits are checked).
+    pub fan_out_checks: bool,
     /// `workflows.project_writes`: whether workflows may write documents and push queue items
     /// (default true).
     pub project_writes: bool,
+    /// `workflows.records`: whether workflows may append to and read the project's record logs
+    /// (default true).
+    pub records: bool,
 }
 
 impl WorkflowsSettings {
@@ -74,6 +80,7 @@ impl WorkflowsSettings {
     pub fn validation_context_with(&self, limit: Option<SpreadLimit>) -> ValidationContext {
         ValidationContext {
             spread_limit: limit,
+            spread_kinds: self.fan_out_checks,
             ceilings: self.ceilings.clone(),
             fan_out_width: self.limits.fan_out_width,
             loop_bound: Some(self.limits.loop_bound),
@@ -104,11 +111,13 @@ impl Default for WorkflowsSettings {
             },
             env_waits: true,
             project_writes: true,
+            records: true,
             usage_limit_patterns: ["usage limit", "rate limit", "limit reached", "resets at"]
                 .iter()
                 .map(|pattern| pattern.to_string())
                 .collect(),
             unattended_rules: UnattendedRules::default(),
+            fan_out_checks: true,
             policy_secret_patterns: vec![
                 PatternList::new(
                     secrets::PROJECT_LIST,
@@ -148,7 +157,13 @@ impl Settings for WorkflowsSettings {
             .unwrap_or_default();
         let unattended_patterns = limits.secret_patterns.clone().unwrap_or_default();
         Self {
+            fan_out_checks: content
+                .github_lanes
+                .as_ref()
+                .and_then(|lanes| lanes.fan_out_checks)
+                .unwrap_or(true),
             project_writes: workflows.project_writes.unwrap_or(true),
+            records: workflows.records.unwrap_or(true),
             policy_secret_patterns: vec![
                 PatternList::new(secrets::PROJECT_LIST, &project_patterns),
                 PatternList::new(secrets::UNATTENDED_LIST, &unattended_patterns),
@@ -207,6 +222,9 @@ impl Settings for WorkflowsSettings {
                 program_max_minutes: ceilings
                     .program_max_minutes
                     .unwrap_or(ceiling_defaults.program_max_minutes),
+                spread_max_minutes: ceilings
+                    .spread_max_minutes
+                    .unwrap_or(ceiling_defaults.spread_max_minutes),
                 allow_bypass_permissions: ceilings
                     .allow_bypass_permissions
                     .unwrap_or(ceiling_defaults.allow_bypass_permissions),
@@ -304,5 +322,38 @@ pub fn unsandboxed_mode(setting: WorkflowUnsandboxed) -> Mode {
         WorkflowUnsandboxed::Ask => Mode::Ask,
         WorkflowUnsandboxed::Refuse => Mode::Refuse,
         WorkflowUnsandboxed::Allow => Mode::Allow,
+    }
+}
+
+#[cfg(test)]
+mod spread_ceiling_tests {
+    use super::*;
+    use settings::RootUserSettings as _;
+
+    fn from_default_json(spread: Option<u32>) -> WorkflowsSettings {
+        let mut content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let ceilings = content
+            .workflows
+            .as_mut()
+            .unwrap()
+            .ceilings
+            .get_or_insert_with(Default::default);
+        ceilings.spread_max_minutes = spread;
+        WorkflowsSettings::from_settings(&content)
+    }
+
+    #[test]
+    fn spread_max_minutes_defaults_to_360() {
+        assert_eq!(from_default_json(None).ceilings.spread_max_minutes, 360);
+        let content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let declared = content.workflows.unwrap().ceilings.unwrap();
+        assert_eq!(declared.spread_max_minutes, Some(360));
+    }
+
+    #[test]
+    fn spread_max_minutes_override_applies() {
+        assert_eq!(from_default_json(Some(45)).ceilings.spread_max_minutes, 45);
     }
 }

@@ -937,7 +937,7 @@ impl WorkflowEngine {
     /// One tick of the runs: the runner's snapshot is refreshed, then the lifecycle ticks under
     /// the current settings. Does nothing (and reads nothing) while no run is loaded, after a
     /// quit, or while workflows are off. Whether anything changed; the caller publishes.
-    fn tick_runs(&self, cx: &App) -> bool {
+    fn tick_runs(&self, cx: &mut App) -> bool {
         if self.ticker.stopped() {
             return false;
         }
@@ -956,13 +956,19 @@ impl WorkflowEngine {
                 .is_some_and(|settings| settings.enabled),
             Ordering::SeqCst,
         );
+        let fan_out_checks = bongos_project_repo::GithubLanesSettings::try_get(cx)
+            .is_some_and(|settings| settings.fan_out_checks);
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
+        lifecycle.runtime_mut().set_fan_out_checks(fan_out_checks);
         lifecycle
             .runtime_mut()
             .set_start_gates(crate::env_waits::NodeStartGates::any(cx));
-        lifecycle.tick()
+        lifecycle
+            .runtime_mut()
+            .set_detached_programs(crate::builtin_nodes::DetachedBuiltins::global(cx).names());
+        lifecycle.tick_with(&mut app_freeze(cx))
     }
 
     /// Loads the runs on disk once, at the first work tree the app's engine sees. A run that
@@ -1041,7 +1047,44 @@ impl WorkflowEngine {
         if self.tick_runs(cx) {
             self.publish(cx);
         }
+        self.start_adoptions(cx);
         true
+    }
+
+    /// Adopts the bundles of finished placed keys through their detached built-ins
+    /// ([`crate::builtin_nodes::DetachedBuiltin::adopt`]); each adoption's end is handed back to
+    /// the runtime, which appends the key's finish at the next tick, and the runs are woken.
+    fn start_adoptions(&self, cx: &mut App) {
+        let adoptions = self.lifecycle().runtime_mut().take_adoptions();
+        if adoptions.is_empty() {
+            return;
+        }
+        let builtins = crate::builtin_nodes::DetachedBuiltins::global(cx);
+        for adoption in adoptions {
+            let builtin = adoption
+                .program
+                .as_deref()
+                .and_then(|program| builtins.get(program));
+            let run_task = self.lifecycle().task_of(&adoption.run).map(str::to_string);
+            let task = match builtin {
+                Some(builtin) => {
+                    builtin.adopt(&adoption.key, run_task.as_deref(), &adoption.bundle, cx)
+                }
+                None => gpui::Task::ready(Err(format!(
+                    "no built-in '{}' is registered to adopt it",
+                    adoption.program.as_deref().unwrap_or_default()
+                ))),
+            };
+            let engine = self.clone();
+            cx.spawn(async move |cx| {
+                let result = task.await;
+                cx.update(|cx| {
+                    engine.lifecycle().runtime_mut().adopted(&adoption, result);
+                    engine.wake(cx);
+                });
+            })
+            .detach();
+        }
     }
 
     /// Starts the engine's tick loop unless one runs already: every [`TICK_INTERVAL`] it loads
@@ -1269,6 +1312,7 @@ impl WorkflowEngine {
         if self.tick_runs(cx) {
             self.publish(cx);
         }
+        self.start_adoptions(cx);
     }
 
     /// The id of the project run `run` belongs to, once it was placed.
@@ -1427,6 +1471,34 @@ impl WorkflowEngine {
             },
             cx,
         )
+    }
+
+    /// Appends one line to the record log `name` through the record sink, as the request `id`
+    /// (the sink lands a line once per id). On a hosted job the strings of `fields` are scrubbed
+    /// first; a local run stores them as given. Needs no node: what the `record-append` built-in
+    /// and the record agent tools share.
+    pub fn append_record(
+        &self,
+        id: String,
+        name: String,
+        fields: serde_json::Value,
+        cx: &mut App,
+    ) -> gpui::Task<
+        Result<crate::project_writes::RecordReceipt, crate::project_writes::RecordRefusal>,
+    > {
+        crate::builtin_records::append(id, name, fields, false, cx)
+    }
+
+    /// The lines of the record log `name` that `query` selects at `now`, oldest first, read from
+    /// the project's records source. An error is why they could not be read, naming the log.
+    pub async fn read_records(
+        &self,
+        name: &bongos_project_repo_model::records::LogName,
+        query: bongos_project_repo_model::records::Query,
+        now: chrono::DateTime<chrono::Utc>,
+        cx: &gpui::AsyncApp,
+    ) -> Result<Vec<bongos_project_repo_model::records::RecordLine>, String> {
+        crate::builtin_records::read(name, query, now, cx).await
     }
 
     /// Builds the documents view of `run`'s new attempt when `workflows.project_writes` is on and
@@ -2984,6 +3056,24 @@ impl LiveRunIndex {
     }
 }
 
+/// The [`crate::fan_placement::Freeze`] of every tick the app runs: a fan placed elsewhere
+/// carries what its detached built-in nodes froze in `cx`, frozen as it is placed. A freeze that
+/// fails or panics keeps the fan here rather than taking the runs down with it.
+pub(crate) fn app_freeze(
+    cx: &mut App,
+) -> impl FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + '_ {
+    let builtins = crate::builtin_nodes::DetachedBuiltins::global(cx);
+    move |program, task, node, with| {
+        let Some(builtin) = builtins.get(program) else {
+            return Ok(None);
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            builtin.freeze(task, node, with, cx)
+        }))
+        .unwrap_or_else(|_| Err(format!("the freeze of '{program}' failed")))
+    }
+}
+
 /// The index of the engine of this process, set once the engine is made.
 static LIVE_RUN_INDEX: Mutex<Option<LiveRunIndex>> = Mutex::new(None);
 
@@ -3010,7 +3100,9 @@ impl WorkflowEngine {
                     change: None,
                     cause,
                 };
-                engine.lifecycle().graph_edits_ended(&run, &key, receipt);
+                engine
+                    .lifecycle()
+                    .graph_edits_ended(&run, &key, receipt, &mut app_freeze(cx));
                 engine.publish(cx);
             };
             let Some(sink) = GraphEditSinks::get(cx) else {
@@ -3050,7 +3142,13 @@ impl WorkflowEngine {
             cx.spawn(async move |cx| {
                 let receipt = receipt.await;
                 cx.update(|cx| {
-                    if !engine.lifecycle().graph_edits_ended(&run, &key, receipt) {
+                    let held = engine.lifecycle().graph_edits_ended(
+                        &run,
+                        &key,
+                        receipt,
+                        &mut app_freeze(cx),
+                    );
+                    if !held {
                         log::warn!(
                             "workflows: run {run}, {key}: graph edits ended after the key was let go"
                         );

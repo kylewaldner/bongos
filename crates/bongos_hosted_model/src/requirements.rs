@@ -13,9 +13,10 @@ use serde::Serialize;
 use bongos_project_profile_model::format::Variable;
 use bongos_project_repo_model::DeclaredRepository;
 
-use crate::fan::branch_dropped;
+use crate::fan::{BranchKind, branch_dropped};
 use crate::plan::{
-    HostedPlan, PlanRepository, PlanSecret, SecretHome, SecretReceiver, SecretRole, WorkflowHost,
+    HostedPlan, KeyedCache, PlanRepository, PlanSecret, SecretHome, SecretReceiver, SecretRole,
+    WorkflowHost,
 };
 use crate::{FanSettings, HostedSettings};
 
@@ -258,6 +259,14 @@ pub fn receiver_nodes(receivers: &[SecretReceiver]) -> Vec<String> {
     nodes
 }
 
+/// What a keyed cache's row says: the warm job writes it and the newest versions stay.
+fn keyed_note(keyed: &KeyedCache) -> String {
+    format!(
+        "written by the warm job, keeps {}",
+        crate::prune::keep(keyed)
+    )
+}
+
 /// Every requirement of a plan. A plan with no hosted declaration gives one entry that says so
 /// and names the first key to add.
 pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
@@ -357,7 +366,9 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
             "the Actions cache of the workflow host",
         );
         r.nodes = cache.kinds.clone();
-        if cache.saved_by.is_empty() {
+        if let Some(keyed) = &cache.keyed {
+            r = r.note(keyed_note(keyed));
+        } else if cache.saved_by.is_empty() {
             r = r.note("restored only; never saved");
         } else {
             r = r.note(format!("saved by {}", cache.saved_by.join(", ")));
@@ -752,7 +763,7 @@ pub fn fan_dropped_variables(plan: &HostedPlan) -> Vec<(String, Vec<Variable>)> 
             let variables = kind_variables(plan, &kind.name);
             (
                 kind.name.clone(),
-                branch_dropped(&settings, &repositories, &variables).dropped,
+                branch_dropped(&settings, &repositories, &variables, BranchKind::Agent).dropped,
             )
         })
         .collect()

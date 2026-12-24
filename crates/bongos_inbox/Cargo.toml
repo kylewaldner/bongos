@@ -14,6 +14,8 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_buffers_core.workspace = true
+bongos_buffers_model.workspace = true
 bongos_inbox_engine.workspace = true
 bongos_inbox_model.workspace = true
 bongos_minibuffer.workspace = true
@@ -36,6 +38,10 @@ util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_buffers.workspace = true
+bongos_emacs.workspace = true
+bongos_navigation.workspace = true
+bongos_window = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }

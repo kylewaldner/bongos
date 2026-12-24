@@ -37,15 +37,6 @@ const STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full extension=md"],
     &["Workspace", "Pane", "Editor mode=full extension=svg"],
     &PANE_TERMINAL,
-    &["Workspace", "Dock", "AgentPanel"],
-    &["Workspace", "Dock", "AgentPanel", "AcpThread"],
-    &[
-        "Workspace",
-        "Dock",
-        "AgentPanel",
-        "AcpThread",
-        "Editor mode=full",
-    ],
     &[
         "Workspace",
         "Pane",
@@ -368,7 +359,7 @@ async fn every_swallowed_surface_stays_reachable(cx: &mut TestAppContext) {
     let menus = menu_actions(cx);
     let dropped = swallowed_rows();
     // Rows a Meta chord takes leave this set for `drop_taken`, so it shrinks as Meta rows are added.
-    assert!(dropped.len() > 40, "only {} rows dropped", dropped.len());
+    assert!(dropped.len() > 30, "only {} rows dropped", dropped.len());
     // The examples of the design: each is bound only on its swallowed chord.
     for (context, keys, action) in [
         (
@@ -701,8 +692,7 @@ async fn swallow_rule_keys_exist_only_under_command_as_meta(cx: &mut TestAppCont
         Some("emacs::CopyFromAbove")
     );
     const SETTINGS_MENU: [&str; 2] = ["SettingsWindow", "menu"];
-    const SURFACE_MENUS: [[&str; 2]; 5] = [
-        ["AcpThread", "menu"],
+    const SURFACE_MENUS: [[&str; 2]; 4] = [
         ["ProjectSearchBar", "menu"],
         ["ProjectSearchView", "menu"],
         ["ImageViewer", "menu"],

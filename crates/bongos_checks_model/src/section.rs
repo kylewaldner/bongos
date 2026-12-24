@@ -214,11 +214,11 @@ fn row_line(
     let name = &row.decl.name;
     let status = row_status(row, records, current, set, task_id);
     let state = current.checks.get(name);
-    // The latest finished, non-parameterized record of this check, fresh or not.
+    // The latest finished record of this check that counts for rows, fresh or not.
     let latest = records
         .iter()
         .rev()
-        .find(|r| &r.check == name && r.is_finished() && r.variant.params.is_none());
+        .find(|r| &r.check == name && r.is_finished() && r.counts_for_rows());
     // The record the row's result is about: the one that satisfied it, else the latest.
     let shown = match &status {
         RowStatus::Satisfied {
@@ -305,7 +305,7 @@ fn row_line(
             let real = records.iter().rev().find(|r| {
                 &r.check == name
                     && r.is_finished()
-                    && r.variant.params.is_none()
+                    && r.counts_for_rows()
                     && !matches!(r.verdict, Verdict::NoVerdict(_))
             });
             if let Some(real) = real {

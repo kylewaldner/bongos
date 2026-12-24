@@ -1,4 +1,4 @@
-mod outline_panel_settings;
+pub mod outline_panel_settings;
 
 use anyhow::Context as _;
 use collections::{BTreeSet, HashMap, HashSet};
@@ -41,7 +41,7 @@ use std::{
     u32,
 };
 
-use outline_panel_settings::{DockSide, OutlinePanelSettings, ShowIndentGuides};
+use outline_panel_settings::{OutlinePanelSettings, ShowIndentGuides};
 use project::{File, Fs, GitEntry, GitTraversal, Project, ProjectItem};
 use search::{BufferSearchBar, ProjectSearchView};
 use serde::{Deserialize, Serialize};
@@ -50,13 +50,12 @@ use theme::SyntaxTheme;
 use theme_settings::ThemeSettings;
 use ui::{
     ContextMenu, FluentBuilder, HighlightedLabel, IconButton, IconButtonShape, IndentGuideColors,
-    IndentGuideLayout, KeyBinding, ListItem, ScrollAxes, Scrollbars, Tab, Tooltip, WithScrollbar,
-    prelude::*,
+    IndentGuideLayout, ListItem, ScrollAxes, Scrollbars, Tab, Tooltip, WithScrollbar, prelude::*,
 };
 use util::{RangeExt, ResultExt, TryFutureExt, debug_panic, rel_path::RelPath};
 use workspace::{
-    OpenInTerminal, WeakItemHandle, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    OpenInTerminal, OpenTarget, WeakItemHandle, Workspace,
+    buffers::SurfaceEvent,
     item::ItemHandle,
     searchable::{SearchEvent, SearchableItem},
 };
@@ -97,10 +96,8 @@ actions!(
         ToggleActiveEditorPin,
         /// Unfolds the selected directory.
         UnfoldDirectory,
-        /// Toggles the outline panel.
+        /// Toggles the outline panel: shows the outline, focused, in its side window.
         Toggle,
-        /// Toggles focus on the outline panel.
-        ToggleFocus,
     ]
 );
 
@@ -111,7 +108,6 @@ type Outline = OutlineItem<language::Anchor>;
 type HighlightStyleData = Arc<OnceLock<Vec<(Range<usize>, HighlightStyle)>>>;
 
 pub struct OutlinePanel {
-    fs: Arc<dyn Fs>,
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
     active: bool,
@@ -652,13 +648,8 @@ struct SerializedOutlinePanel {
 
 pub fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut Workspace, _, _| {
-        workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
-            workspace.toggle_panel_focus::<OutlinePanel>(window, cx);
-        });
         workspace.register_action(|workspace, _: &Toggle, window, cx| {
-            if !workspace.toggle_panel_focus::<OutlinePanel>(window, cx) {
-                workspace.close_panel::<OutlinePanel>(window, cx);
-            }
+            workspace::buffers::show_surface::<OutlinePanel>(workspace, true, window, cx);
         });
     })
     .detach();
@@ -704,8 +695,45 @@ impl OutlinePanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
-        let project = workspace.project().clone();
-        let workspace_handle = cx.entity().downgrade();
+        let panel = Self::build(
+            cx.entity(),
+            workspace.project().clone(),
+            workspace.app_state().fs.clone(),
+            serialized,
+            window,
+            cx,
+        );
+        if let Some((item, editor)) = workspace_active_editor(workspace, cx) {
+            panel.update(cx, |panel, cx| {
+                panel.replace_active_editor(item, editor, window, cx)
+            });
+        }
+        panel
+    }
+
+    /// Makes a panel for `workspace` without reading it, so a panel can be made while the
+    /// workspace is being updated. The panel shows the outline of the workspace's active editor
+    /// from its next change, or once the panel is made active.
+    pub fn new_detached(
+        workspace: WeakEntity<Workspace>,
+        project: Entity<Project>,
+        fs: Arc<dyn Fs>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<Self>> {
+        let workspace = workspace.upgrade()?;
+        Some(Self::build(workspace, project, fs, None, window, cx))
+    }
+
+    fn build(
+        workspace: Entity<Workspace>,
+        project: Entity<Project>,
+        _fs: Arc<dyn Fs>,
+        serialized: Option<&SerializedOutlinePanel>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let workspace_handle = workspace.downgrade();
 
         cx.new(|cx| {
             let filter_editor = cx.new(|cx| {
@@ -726,10 +754,7 @@ impl OutlinePanel {
             let focus_handle = cx.focus_handle();
             let focus_subscription = cx.on_focus(&focus_handle, window, Self::focus_in);
             let workspace_subscription = cx.subscribe_in(
-                &workspace
-                    .weak_handle()
-                    .upgrade()
-                    .expect("have a &mut Workspace"),
+                &workspace,
                 window,
                 move |outline_panel, workspace, event, window, cx| {
                     if let workspace::Event::ActiveItemChanged = event {
@@ -855,13 +880,12 @@ impl OutlinePanel {
 
             let scroll_handle = UniformListScrollHandle::new();
 
-            let mut outline_panel = Self {
+            let outline_panel = Self {
                 mode: ItemsDisplayMode::Outline,
                 active: serialized.and_then(|s| s.active).unwrap_or(false),
                 pinned: false,
                 workspace: workspace_handle,
                 project,
-                fs: workspace.app_state().fs.clone(),
                 max_width_item_index: None,
                 scroll_handle,
                 rendered_entries_len: 0,
@@ -896,9 +920,6 @@ impl OutlinePanel {
                 ],
                 outline_children_cache: HashMap::default(),
             };
-            if let Some((item, editor)) = workspace_active_editor(workspace, cx) {
-                outline_panel.replace_active_editor(item, editor, window, cx);
-            }
             outline_panel
         })
     }
@@ -4500,7 +4521,8 @@ impl OutlinePanel {
         }
     }
 
-    fn active_editor(&self) -> Option<Entity<Editor>> {
+    /// The editor whose outline the panel shows.
+    pub fn active_editor(&self) -> Option<Entity<Editor>> {
         self.active_item.as_ref()?.active_editor.upgrade()
     }
 
@@ -4643,30 +4665,6 @@ impl OutlinePanel {
                             .child(Label::new(query)),
                     )
                 })
-                .child(
-                    h_flex()
-                        .gap_1()
-                        .justify_center()
-                        .child(Label::new("Toggle Panel With").color(Color::Muted))
-                        .child({
-                            let key_binding = match self.position(window, cx) {
-                                DockPosition::Left => {
-                                    KeyBinding::for_action(&workspace::ToggleLeftDock, cx)
-                                        .into_any_element()
-                                }
-                                DockPosition::Bottom => {
-                                    KeyBinding::for_action(&workspace::ToggleBottomDock, cx)
-                                        .into_any_element()
-                                }
-                                DockPosition::Right => {
-                                    KeyBinding::for_action(&workspace::ToggleRightDock, cx)
-                                        .into_any_element()
-                                }
-                            };
-
-                            key_binding
-                        }),
-                )
         } else {
             let list_contents = {
                 let items_len = self.cached_entries.len();
@@ -4908,11 +4906,16 @@ impl OutlinePanel {
     }
 }
 
+/// The editor the outline follows: the active item of the pane files open in. While a dedicated
+/// pane is active (one showing this panel, say), that is the most recent other center pane.
 fn workspace_active_editor(
     workspace: &Workspace,
     cx: &App,
 ) -> Option<(Box<dyn ItemHandle>, Entity<Editor>)> {
-    let active_item = workspace.active_item(cx)?;
+    let active_item = match workspace.open_target(workspace.active_pane(), cx) {
+        OpenTarget::Pane(pane) => pane.read(cx).active_item()?,
+        OpenTarget::SplitRightOf(_) => return None,
+    };
     let active_editor = active_item
         .act_as::<Editor>(cx)
         .filter(|editor| editor.read(cx).mode().is_full())?;
@@ -4953,59 +4956,9 @@ fn file_name(path: &Path) -> String {
     }
 }
 
-impl Panel for OutlinePanel {
-    fn persistent_name() -> &'static str {
-        "Outline Panel"
-    }
-
-    fn panel_key() -> &'static str {
-        OUTLINE_PANEL_KEY
-    }
-
-    fn position(&self, _: &Window, cx: &App) -> DockPosition {
-        match OutlinePanelSettings::get_global(cx).dock {
-            DockSide::Left => DockPosition::Left,
-            DockSide::Right => DockPosition::Right,
-        }
-    }
-
-    fn position_is_valid(&self, position: DockPosition) -> bool {
-        matches!(position, DockPosition::Left | DockPosition::Right)
-    }
-
-    fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
-        settings::update_settings_file(self.fs.clone(), cx, move |settings, _| {
-            let dock = match position {
-                DockPosition::Left | DockPosition::Bottom => DockSide::Left,
-                DockPosition::Right => DockSide::Right,
-            };
-            settings.outline_panel.get_or_insert_default().dock = Some(dock);
-        });
-    }
-
-    fn default_size(&self, _: &Window, cx: &App) -> Pixels {
-        OutlinePanelSettings::get_global(cx).default_width
-    }
-
-    fn icon(&self, _: &Window, cx: &App) -> Option<IconName> {
-        OutlinePanelSettings::get_global(cx)
-            .button
-            .then_some(IconName::ListTree)
-    }
-
-    fn icon_tooltip(&self, _window: &Window, _: &App) -> Option<&'static str> {
-        Some("Outline Panel")
-    }
-
-    fn toggle_action(&self) -> Box<dyn Action> {
-        Box::new(ToggleFocus)
-    }
-
-    fn starts_open(&self, _window: &Window, _: &App) -> bool {
-        self.active
-    }
-
-    fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
+impl OutlinePanel {
+    /// Whether the outline follows the active editor; the surface sets it as it is shown or hidden.
+    pub fn set_active(&mut self, active: bool, window: &mut Window, cx: &mut Context<Self>) {
         cx.spawn_in(window, async move |outline_panel, cx| {
             outline_panel
                 .update_in(cx, |outline_panel, window, cx| {
@@ -5041,16 +4994,6 @@ impl Panel for OutlinePanel {
         })
         .detach()
     }
-
-    fn activation_priority(&self) -> u32 {
-        6
-    }
-
-    fn hide_button_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
-        Some(workspace::HideStatusItem::new(|settings| {
-            settings.outline_panel.get_or_insert_default().button = Some(false);
-        }))
-    }
 }
 
 impl Focusable for OutlinePanel {
@@ -5061,7 +5004,7 @@ impl Focusable for OutlinePanel {
 
 impl EventEmitter<Event> for OutlinePanel {}
 
-impl EventEmitter<PanelEvent> for OutlinePanel {}
+impl EventEmitter<SurfaceEvent> for OutlinePanel {}
 
 impl Render for OutlinePanel {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -6762,13 +6705,19 @@ outline: struct OutlineEntryExcerpt
             .await
             .expect("Failed to load outline panel");
 
-        window
-            .update(cx, |multi_workspace, window, cx| {
-                multi_workspace.workspace().update(cx, |workspace, cx| {
-                    workspace.add_panel(outline_panel, window, cx);
-                });
-            })
-            .unwrap();
+        // The panel stands in as the workspace's outline surface.
+        cx.update(|cx| {
+            let view: gpui::AnyView = outline_panel.into();
+            let (find, show) = (view.clone(), view);
+            workspace::buffers::set_surface_hook::<OutlinePanel>(
+                workspace::buffers::SurfaceHook {
+                    find: std::rc::Rc::new(move |_, _| Some(find.clone())),
+                    show: std::rc::Rc::new(move |_, _, _, _| Some(show.clone())),
+                    close: std::rc::Rc::new(|_, _, _| {}),
+                },
+                cx,
+            );
+        });
         (window, workspace)
     }
 
@@ -6777,9 +6726,7 @@ outline: struct OutlineEntryExcerpt
         cx: &mut VisualTestContext,
     ) -> Entity<OutlinePanel> {
         workspace.update_in(cx, |workspace, _window, cx| {
-            workspace
-                .panel::<OutlinePanel>(cx)
-                .expect("no outline panel")
+            workspace::buffers::surface::<OutlinePanel>(workspace, cx).expect("no outline panel")
         })
     }
 

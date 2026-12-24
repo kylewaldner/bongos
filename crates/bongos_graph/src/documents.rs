@@ -241,7 +241,7 @@ fn state_of(repo: &ProjectRepo, row: &ChangeRow) -> DocumentWriteState {
 /// The changes of the key (whatever their state) whose working copy name is `base`, or `base`
 /// made free with a number, made by a workflow (of the run `run`, when it is given): a change a
 /// person or another run named alike is never taken for the write's.
-fn earlier_changes(
+pub(crate) fn earlier_changes(
     repo: &ProjectRepo,
     base: &str,
     run: Option<&str>,
@@ -505,7 +505,7 @@ enum Change {
 /// Lets go of the change `row` of an earlier try, as a resubmitted graph edit does: abandoned, so
 /// no working copy remains, once any landing of it ended. `Some(commit)` when it landed after
 /// all: its document is in main, and that landing is the write's.
-async fn let_go_of(
+pub(crate) async fn let_go_of(
     repo: &ProjectRepo,
     row: &ChangeRow,
     cx: &mut AsyncApp,

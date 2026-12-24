@@ -17,6 +17,7 @@ pub mod builtin_merge;
 pub mod builtin_nodes;
 pub mod builtin_publish;
 pub mod builtin_queue_push;
+pub mod builtin_records;
 pub mod builtin_run;
 pub mod builtin_wait;
 pub mod commands;
@@ -49,6 +50,7 @@ pub mod process;
 pub mod project_sources;
 mod project_unattended;
 pub mod project_writes;
+pub mod records_read;
 pub mod remote;
 pub mod repo_access;
 pub mod repo_trees;
@@ -180,6 +182,8 @@ mod builtin_publish_tests;
 #[cfg(test)]
 mod builtin_queue_push_tests;
 #[cfg(test)]
+mod builtin_records_tests;
+#[cfg(test)]
 mod builtin_run_tests;
 #[cfg(test)]
 mod builtin_wait_tests;
@@ -228,6 +232,8 @@ mod project_writes_tests;
 #[cfg(test)]
 mod readme_tests;
 #[cfg(test)]
+mod records_read_tests;
+#[cfg(test)]
 mod repo_access_tests;
 #[cfg(test)]
 mod reports_tests;
@@ -253,6 +259,8 @@ mod shipped_review_tests;
 mod shipped_tests;
 #[cfg(test)]
 mod start_gate_tests;
+#[cfg(test)]
+mod summary_tests;
 #[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]

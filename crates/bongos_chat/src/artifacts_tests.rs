@@ -18,9 +18,7 @@ use editor::Editor;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use workspace::Workspace;
 
-use crate::commands_tests::{
-    answer, command_window, dispatch, has_modal, panel_of, shown, toast_shown,
-};
+use crate::commands_tests::{answer, command_window, dispatch, has_modal, show_chat, toast_shown};
 use crate::runtime_tests::{Harness, STARTUP, harness, wait_for, write};
 use crate::{ROW_NOTE, STALE_LINE, artifacts_text, is_stale, stale_chat, type_files};
 
@@ -99,7 +97,7 @@ async fn closed_chat(h: &Harness, cx: &mut TestAppContext) -> ChatRecord {
     record
 }
 
-/// A running chat, shown in the panel.
+/// A running chat, shown as a chat buffer.
 async fn running_chat(
     h: &Harness,
     workspace: &Entity<Workspace>,
@@ -110,8 +108,7 @@ async fn running_chat(
         h.store.read_with(cx, |store, _| store.find(&id).is_some())
     })
     .await;
-    let panel = panel_of(workspace, cx);
-    assert!(panel.update_in(cx, |panel, window, cx| panel.show_chat(&id, window, cx)));
+    show_chat(workspace, &id, cx);
     id
 }
 
@@ -128,6 +125,20 @@ fn editors(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> Vec<Entity
 
 /// Dispatches `chat: show artifacts` and returns the text of the buffer it opens.
 async fn view_text(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    // An earlier view covers the chat buffer in the active window: show the chat again.
+    let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+    let shown = workspace.read_with(cx, |workspace, cx| crate::shown_chat(workspace, cx));
+    pane.update_in(cx, |pane, window, cx| {
+        if shown.is_some() {
+            return;
+        }
+        let chat = pane
+            .items()
+            .position(|item| crate::buffer::chat_of_item(item.as_ref(), cx).is_some());
+        if let Some(ix) = chat {
+            pane.activate_item(ix, true, true, window, cx);
+        }
+    });
     let before = editors(workspace, cx).len();
     dispatch(cx, "chat::ShowArtifacts");
     for _ in 0..400 {
@@ -205,7 +216,7 @@ fn test_the_list_text_and_the_digest_comparison() {
 async fn test_a_running_chat_shows_exactly_the_list_it_was_given(cx: &mut TestAppContext) {
     let h = ready(cx).await;
     let (workspace, cx) = command_window(&h, cx).await;
-    running_chat(&h, &workspace, cx).await;
+    let id = running_chat(&h, &workspace, cx).await;
     let text = view_text(&workspace, cx).await;
     let design = h.scope.join("docs/design.md");
     let extra = h.scope.join(EXTRA_PATH);
@@ -215,7 +226,6 @@ async fn test_a_running_chat_shows_exactly_the_list_it_was_given(cx: &mut TestAp
     assert!(!text.contains(STALE_LINE), "{text}");
     no_human_only(&text);
     // The Chats list's note: not stale.
-    let id = shown(&workspace, cx).unwrap();
     assert!(!cx.update(|_, cx| stale_chat(&id, cx)).await);
     // The view wrote nothing: the record is what it was before the view, once a write that was
     // already on its way has landed.
@@ -283,10 +293,7 @@ async fn test_a_closed_chat_shows_the_next_starts_list_and_no_human_only_artifac
     let record = closed_chat(&h, cx).await;
     let path = record_path(&h.scope, &record.id);
     let before = std::fs::read(&path).unwrap();
-    let panel = panel_of(&workspace, cx);
-    assert!(panel.update_in(cx, |panel, window, cx| {
-        panel.show_chat(&record.id, window, cx)
-    }));
+    show_chat(&workspace, &record.id, cx);
 
     let text = view_text(&workspace, cx).await;
     assert!(text.contains(&h.scope.join("docs/design.md").display().to_string()));
@@ -441,12 +448,7 @@ async fn test_a_handoff_fork_is_labeled_in_the_view_and_a_native_one_is_not_a_ha
     let (workspace, cx) = command_window(&h, cx).await;
     let parent = closed_chat(&h, cx).await;
     let handoff = closed_fork(&h, &parent, Fork::Handoff, cx).await;
-    let panel = panel_of(&workspace, cx);
-    assert!(panel.update_in(cx, |panel, window, cx| panel.show_chat(
-        &handoff.id,
-        window,
-        cx
-    )));
+    show_chat(&workspace, &handoff.id, cx);
     write_manifest(&h, false, EXTRA_DESCRIPTION);
     let text = view_text(&workspace, cx).await;
     assert!(
@@ -461,16 +463,12 @@ async fn test_a_handoff_fork_is_labeled_in_the_view_and_a_native_one_is_not_a_ha
     no_human_only(&text);
 
     let native = closed_fork(&h, &parent, Fork::Native, cx).await;
-    assert!(panel.update_in(cx, |panel, window, cx| {
-        panel.show_chat(&native.id, window, cx)
-    }));
+    show_chat(&workspace, &native.id, cx);
     let text = view_text(&workspace, cx).await;
     assert!(text.contains("forked from Usage audit"), "{text}");
     assert!(!text.contains("handoff"), "{text}");
     // A chat that is no fork has no such line.
-    assert!(panel.update_in(cx, |panel, window, cx| {
-        panel.show_chat(&parent.id, window, cx)
-    }));
+    show_chat(&workspace, &parent.id, cx);
     let text = view_text(&workspace, cx).await;
     assert!(!text.contains("forked"), "{text}");
 }
@@ -502,8 +500,7 @@ async fn test_a_used_fallback_is_labeled_in_the_view_without_naming_a_hidden_art
             .collect()
     });
     assert!(!used.is_empty(), "the launch used no fallback");
-    let panel = panel_of(&workspace, cx);
-    assert!(panel.update_in(cx, |panel, window, cx| panel.show_chat(&id, window, cx)));
+    show_chat(&workspace, &id, cx);
     write_manifest(&h, false, EXTRA_DESCRIPTION);
     let text = view_text(&workspace, cx).await;
     for label in &used {

@@ -4,11 +4,11 @@ use gpui::{AppContext as _, Entity, EntityId, TestAppContext, VisualTestContext,
 use language::{Capability, Point};
 use project::{Fs as _, Project, ProjectPath, WorktreeId};
 use workspace::{
-    AppState, MultiWorkspace, OpenTarget, Pane, Workspace, WorkspaceHandle as _, dock::DockPosition,
+    AppState, MultiWorkspace, OpenTarget, Pane, SplitDirection, Workspace, WorkspaceHandle as _,
 };
 
 use crate::actions::ToggleWindowDedication;
-use crate::test_support::{add_editor, add_panel, add_terminal, new_dock_pane, split_center};
+use crate::test_support::{add_editor, add_terminal, split_center};
 
 /// A workspace in a multi-workspace window on a project of three 40-line files, `one.txt`,
 /// `two.txt` and `three.txt`, none open yet.
@@ -164,29 +164,18 @@ async fn toggling_marks_and_unmarks_the_focused_window(cx: &mut TestAppContext) 
         ]
     );
 
-    // A dock's pane is dedicated the same way.
-    let (dock_pane, panel) = cx.update(|window, cx| {
-        let dock_pane = new_dock_pane(&workspace, window, cx);
-        add_terminal(&workspace, &dock_pane, window, cx);
-        let panel = add_panel(
-            &workspace,
-            DockPosition::Bottom,
-            10,
-            Some(dock_pane.clone()),
-            true,
-            window,
-            cx,
-        );
-        (dock_pane, panel)
+    // A pane along an edge of the center, such as a terminal's, is dedicated the same way.
+    let edge_pane = cx.update(|window, cx| {
+        let edge_pane = workspace.update(cx, |workspace, cx| {
+            workspace.split_pane_at_edge(SplitDirection::Down, 0.25, window, cx)
+        });
+        add_terminal(&workspace, &edge_pane, window, cx);
+        edge_pane
     });
     cx.run_until_parked();
-    cx.update(|window, cx| {
-        let handle = panel.read(cx).focus_handle.clone();
-        window.focus(&handle, cx)
-    });
-    cx.run_until_parked();
+    focus_in_order(&[&edge_pane], cx);
     toggle(cx);
-    assert!(is_dedicated(&dock_pane, cx));
+    assert!(is_dedicated(&edge_pane, cx));
     assert!(!is_dedicated(&panes[0], cx));
     assert!(!is_dedicated(&panes[1], cx));
     assert_eq!(echoed(cx)[0], "Window dedicated");

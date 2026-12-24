@@ -91,6 +91,7 @@ fn settings() -> TaskChecksSettings {
         live_write_ms: 1000,
         confine: false,
         flaky_registry: false,
+        flaky_parameterized: false,
         flaky_land_retries: 3,
     }
 }

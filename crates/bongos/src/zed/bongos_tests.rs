@@ -82,7 +82,6 @@ const KEPT_ACTIONS: &[&str] = &[
     "editor::Undo",
     "workspace::Save",
     "workspace::NewFile",
-    "workspace::ToggleLeftDock",
     "command_palette::Toggle",
     "file_finder::Toggle",
     "bongos::OpenSettings",
@@ -1682,10 +1681,7 @@ async fn inbox_commands_dispatch_by_name(cx: &mut TestAppContext) {
             ("inbox::Filter", "inbox: filter"),
         ];
         #[cfg(debug_assertions)]
-        {
-            names.push(("inbox::DumpView", "inbox: dump view"));
-            names.push(("inbox::OpenAsSidebar", "inbox: open as sidebar"));
-        }
+        names.push(("inbox::DumpView", "inbox: dump view"));
         for (name, humanized) in names {
             let action = cx
                 .build_action(name, None)
@@ -1828,51 +1824,77 @@ async fn task_mode_chat_reaches_the_real_chat_new(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(&dir).ok();
 }
 
-/// A workspace in a default configuration (nothing sets `chats.enabled`) has the Chats panel.
+/// The Chats panel is gone: its toggle action no longer exists, so a keymap that names it binds
+/// nothing, while the Chats list action stays.
 #[gpui::test]
-async fn default_workspace_has_the_chats_panel(cx: &mut TestAppContext) {
-    use std::sync::Arc;
-
-    use gpui::VisualTestContext;
-    use project::Project;
-    use workspace::MultiWorkspace;
-
-    let app_state = super::tests::init_test(cx);
-    cx.executor().allow_parking();
-    let dir = std::env::temp_dir().join(format!(
-        "bongos-default-chats-{}-{}",
-        std::process::id(),
-        uuid::Uuid::new_v4()
-    ));
+async fn chat_toggle_panel_action_is_not_registered(cx: &mut TestAppContext) {
+    super::tests::init_test(cx);
     cx.update(|cx| {
-        let fs = Arc::new(fs::RealFs::new(None, cx.background_executor().clone()));
-        bongos_work::init(fs, bongos_work::WorkDirs::for_test(dir.join("work")), cx);
-        bongos_chat::init(
-            bongos_chat::ChatDirs {
-                types_root: dir.join("chat-types"),
-                runtime: dir.join("runtime"),
-            },
-            bongos_chat::ChannelConfig {
-                reporter: vec!["true".to_string()],
-            },
-            cx,
+        assert!(
+            cx.build_action("chat::TogglePanel", None).is_err(),
+            "chat::TogglePanel is not an action"
         );
+        assert!(cx.build_action("chat::ShowList", None).is_ok());
     });
+}
 
-    let project = Project::test(app_state.fs.clone(), [], cx).await;
-    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let workspace = window
-        .read_with(cx, |multi, _| multi.workspace().clone())
-        .unwrap();
-    let cx = &mut VisualTestContext::from_window(window.into(), cx);
-    cx.run_until_parked();
-    assert!(
-        workspace.read_with(cx, |workspace, cx| workspace
-            .panel::<bongos_chat::ChatPanel>(cx)
-            .is_some()),
-        "the Chats panel is in a workspace with default settings"
-    );
-    std::fs::remove_dir_all(&dir).ok();
+/// The Work panel is gone: its toggle action no longer exists, so a keymap that names it binds
+/// nothing, while the Work view action stays.
+#[gpui::test]
+async fn work_toggle_panel_action_is_not_registered(cx: &mut TestAppContext) {
+    super::tests::init_test(cx);
+    cx.update(|cx| {
+        assert!(
+            cx.build_action("work::TogglePanel", None).is_err(),
+            "work::TogglePanel is not an action"
+        );
+        assert!(cx.build_action("work::Show", None).is_ok());
+    });
+}
+
+/// The inbox sidebar is gone: its action is not registered, while the inbox view actions stay.
+#[gpui::test]
+async fn inbox_open_as_sidebar_action_is_not_registered(cx: &mut TestAppContext) {
+    super::tests::init_test(cx);
+    cx.update(|cx| {
+        assert!(
+            cx.build_action("inbox::OpenAsSidebar", None).is_err(),
+            "inbox::OpenAsSidebar is not an action"
+        );
+        assert!(cx.build_action("inbox::Open", None).is_ok());
+    });
+}
+
+/// No keymap of the app names an action that was removed with a panel.
+#[test]
+fn no_keymap_names_a_removed_action() {
+    const REMOVED: &[&str] = &[
+        "inbox::OpenAsSidebar",
+        "work::TogglePanel",
+        "chat::TogglePanel",
+    ];
+    fn visit(dir: &std::path::Path, found: &mut usize) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "json") {
+                *found += 1;
+                let text = std::fs::read_to_string(&path).unwrap();
+                for action in REMOVED {
+                    assert!(
+                        !text.contains(action),
+                        "{} still names {action}",
+                        path.display()
+                    );
+                }
+            }
+        }
+    }
+    let keymaps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps");
+    let mut found = 0;
+    visit(&keymaps, &mut found);
+    assert!(found >= 5, "the keymaps were read");
 }
 
 /// C-g in an idle full editor runs no other action: the quit propagates, and with Zed's

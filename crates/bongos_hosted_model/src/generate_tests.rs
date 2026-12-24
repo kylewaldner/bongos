@@ -1011,9 +1011,12 @@ fn assert_fan_golden(files: &[GeneratedFile], plain: &[(&str, &str)], golden: &[
     let mut expected: Vec<&str> = plain
         .iter()
         .map(|(path, _)| *path)
-        .filter(|path| *path != WAKE_FILE)
+        .filter(|path| *path != WAKE_FILE && *path != WARM_FILE)
         .collect();
     expected.push(FAN_PATH);
+    if plain.iter().any(|(path, _)| *path == WARM_FILE) {
+        expected.push(WARM_FILE);
+    }
     if plain.iter().any(|(path, _)| *path == WAKE_FILE) {
         expected.push(WAKE_FILE);
     }
@@ -1408,6 +1411,61 @@ fn generate_dispatcher_env_gains_the_code_repository_tokens_only_with_a_fan_cap(
     }
 }
 
+/// The lines of a file without its header's hash, which follows the body.
+fn body_lines(content: &str) -> Vec<&str> {
+    content
+        .lines()
+        .filter(|line| !line.starts_with("# bongos-generated: sha256="))
+        .collect()
+}
+
+#[test]
+fn generate_alerts_on_adds_only_the_alert_token_to_the_dispatcher_env() {
+    for (fixture, fan_out) in [
+        (host_is_project(), 0),
+        (private_with_host(), 0),
+        (host_is_project(), 3),
+        (private_with_host(), 5),
+    ] {
+        let (_, off) = with_fan_out(fixture.clone(), fan_out);
+        let mut on = fixture;
+        on.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+        let (plan, on) = with_fan_out(on, fan_out);
+        assert!(validate(&plan, &options()).is_ok());
+
+        let paths = |files: &[GeneratedFile]| {
+            files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&on), paths(&off));
+        for (on, off) in on.iter().zip(&off) {
+            if on.path != DISPATCH_FILE {
+                assert_eq!(on, off, "{} changed with alerts on", on.path);
+                assert!(!on.content.contains("ALERTS_TOKEN"), "{}", on.path);
+                continue;
+            }
+            // The dispatcher gains exactly the env line, and nothing else of its body moves.
+            let (on_lines, off_lines) = (body_lines(&on.content), body_lines(&off.content));
+            assert_eq!(on_lines.len(), off_lines.len() + 1);
+            let at = on_lines
+                .iter()
+                .position(|line| line.contains("ALERTS_TOKEN"))
+                .expect("the alert token is in the dispatcher env");
+            assert_eq!(
+                on_lines[at],
+                "      ALERTS_TOKEN: ${{ secrets.ALERTS_TOKEN }}"
+            );
+            let mut without = on_lines.clone();
+            without.remove(at);
+            assert_eq!(without, off_lines);
+            assert!(job_env(&on.content).contains(&"ALERTS_TOKEN".to_string()));
+            assert_eq!(on.content.matches("ALERTS_TOKEN").count(), 2);
+        }
+    }
+}
+
 /// A group branch, the workflows of its design and finish jobs and a child goal: values that
 /// live in the project's private settings and never reach a generated file.
 const GROUP_BRANCH: &str = "group/zebra-harbor-migration";
@@ -1538,4 +1596,679 @@ fn generate_job_budget_fan_file_decision_matches_the_derived_fan_out() {
             derived.fan_out.number > 0
         );
     }
+}
+
+// ---- keyed caches ----
+
+/// A keyed cache (saved by `implement`, which a lane file ignores), a plain one, and a keyed one
+/// in the warm repository's clone, which only the warm file restores.
+const KEYED_PROFILE: &str = r#"
+schema = 1
+name = "ci"
+[runner]
+labels = ["ubuntu-24.04"]
+[[cache]]
+name = "cargo"
+paths = ["{home}/.cargo/registry", "/opt/cargo-bin"]
+key_files = ["Cargo.lock"]
+key_files_in = ["crates"]
+restore_prefixes = ["{cache}", "bongos.ci.old."]
+writer = "implement"
+save = ["implement"]
+[[cache]]
+name = "npm"
+paths = ["{home}/.npm"]
+key_files = ["package-lock.json"]
+save = ["implement"]
+[[cache]]
+name = "target"
+paths = ["{home}/.cargo/git", "target"]
+key_files = ["Cargo.lock"]
+key_files_in = ["crates"]
+writer = "warm"
+[warm]
+run = "cargo build"
+repository = "app"
+every_hours = 6
+"#;
+
+/// A second profile on the same label, with a keyed cache of its own.
+const KEYED_PROFILE_TWO: &str = r#"
+schema = 1
+name = "web"
+[runner]
+labels = ["ubuntu-24.04"]
+[[cache]]
+name = "node"
+paths = ["{home}/.node"]
+key_files_in = ["web"]
+writer = "warm"
+"#;
+
+/// `host_is_project` with the keyed profile, the switch on and `app` on github.com.
+fn keyed_fixture() -> Fixture {
+    let mut fixture = host_is_project();
+    fixture.profiles =
+        vec![bongos_project_profile_model::parse_profile("profile.toml", KEYED_PROFILE).unwrap()];
+    fixture.hosted.cache.keyed = true;
+    fixture.project = toml::from_str(
+        "title = \"Solo\"\nrepositories = [\"app\"]\n[release]\nversion = \"0.4.7\"\n[code_repository.app]\nurl = \"https://github.com/owner/app.git\"\ntoken = \"APP_TOKEN\"\n",
+    )
+    .unwrap();
+    fixture
+}
+
+fn keyed() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(keyed_fixture(), 0)
+}
+
+fn keyed_fan() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(keyed_fixture(), 3)
+}
+
+const GOLDEN_KEYED: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/host_is_project_keyed/bongos-dispatch.yml"),
+    ),
+    (
+        TIMER_FILE,
+        include_str!("golden/host_is_project_keyed/bongos-timer.yml"),
+    ),
+    (
+        VERIFY_FILE,
+        include_str!("golden/host_is_project_keyed/bongos-verify.yml"),
+    ),
+    (
+        ".github/workflows/bongos-lane-implement.yml",
+        include_str!("golden/host_is_project_keyed/bongos-lane-implement.yml"),
+    ),
+    (
+        WARM_FILE,
+        include_str!("golden/host_is_project_keyed/bongos-warm.yml"),
+    ),
+];
+
+const GOLDEN_KEYED_FAN: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/host_is_project_keyed_fan/bongos-dispatch.yml"),
+    ),
+    (
+        FAN_PATH,
+        include_str!("golden/host_is_project_keyed_fan/bongos-fan.yml"),
+    ),
+];
+
+/// The steps of a file, each as its lines.
+fn step_blocks(content: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut in_steps = false;
+    for line in content.lines() {
+        if line == "    steps:" {
+            in_steps = true;
+            continue;
+        }
+        if !in_steps {
+            continue;
+        }
+        if line.starts_with("      - ") {
+            blocks.push(String::new());
+        }
+        if let Some(block) = blocks.last_mut() {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    blocks
+}
+
+/// The lane and fan files of a set of files.
+fn lane_and_fan(files: &[GeneratedFile]) -> Vec<&GeneratedFile> {
+    files
+        .iter()
+        .filter(|file| file.path.contains("bongos-lane-") || file.path == FAN_PATH)
+        .collect()
+}
+
+#[test]
+fn generate_golden_files_of_a_project_with_a_keyed_cache() {
+    let (plan, files) = keyed();
+    assert!(plan.caches[0].keyed.is_some() && plan.caches[1].keyed.is_none());
+    assert_golden(&files, GOLDEN_KEYED);
+    let (_, files) = keyed_fan();
+    assert_fan_golden(&files, GOLDEN_KEYED, GOLDEN_KEYED_FAN);
+}
+
+#[test]
+fn generate_keyed_cache_steps_come_after_the_clone_and_plain_ones_before_the_install() {
+    for (_, files) in [keyed(), keyed_fan()] {
+        for file in lane_and_fan(&files) {
+            let content = &file.content;
+            let order = [
+                "Restore cache ci/npm",
+                "Install bongos-headless",
+                "Clone the project repository",
+                "id: bongos-cache-keys\n",
+                "Restore cache ci/cargo",
+                "Clean cache ci/cargo",
+                "Cache ci/cargo miss",
+            ];
+            let positions: Vec<usize> = order
+                .iter()
+                .map(|needle| {
+                    content
+                        .find(needle)
+                        .unwrap_or_else(|| panic!("{}: no {needle}", file.path))
+                })
+                .collect();
+            assert!(
+                positions.windows(2).all(|pair| pair[0] < pair[1]),
+                "{}: {positions:?}",
+                file.path
+            );
+            assert!(content.contains(
+                "'/tmp/bongos-hosted/headless/bin/bongos-headless' github cache-key --project '/tmp/bongos-hosted/project' --profile 'ci'\n"
+            ));
+            assert_env_keys_unique(file);
+        }
+    }
+}
+
+#[test]
+fn generate_keyed_cache_is_never_saved_from_a_lane_or_fan_file() {
+    for (plan, files) in [keyed(), keyed_fan()] {
+        assert!(plan.caches[0].saved_by.contains(&"implement".to_string()));
+        for file in lane_and_fan(&files) {
+            for block in step_blocks(&file.content) {
+                if block.contains(CACHE_SAVE.action) {
+                    // Only the plain cache is saved.
+                    assert!(
+                        block.contains("Save cache ci/npm"),
+                        "{}: {block}",
+                        file.path
+                    );
+                }
+            }
+            assert!(
+                !file.content.contains("Save cache ci/cargo"),
+                "{}",
+                file.path
+            );
+            assert!(
+                !file.content.contains("Cache key ci/cargo"),
+                "{}",
+                file.path
+            );
+            assert!(!file.content.contains("bongos-ci-cargo-"), "{}", file.path);
+        }
+    }
+}
+
+#[test]
+fn generate_keyed_restore_steps_may_fail_and_time_out_after_restore_minutes() {
+    for minutes in [5, 7] {
+        let mut fixture = keyed_fixture();
+        fixture.hosted.cache.restore_minutes = minutes;
+        let (_, files) = with_fan_out(fixture, 2);
+        let mut seen = 0;
+        for file in lane_and_fan(&files) {
+            for block in step_blocks(&file.content) {
+                if !block.contains("outputs.key-") || !block.contains(CACHE_RESTORE.action) {
+                    continue;
+                }
+                seen += 1;
+                assert!(
+                    block.contains("        continue-on-error: true\n"),
+                    "{block}"
+                );
+                assert!(
+                    block.contains(&format!("        timeout-minutes: {minutes}\n")),
+                    "{block}"
+                );
+                assert!(
+                    block.contains(&format!(
+                        "          SEGMENT_DOWNLOAD_TIMEOUT_MINS: {minutes}\n"
+                    )),
+                    "{block}"
+                );
+                assert!(block.contains(
+                    "          key: ${{ steps.bongos-cache-keys.outputs.key-0 }}\n          restore-keys: ${{ steps.bongos-cache-keys.outputs.restore-0 }}\n"
+                ));
+            }
+        }
+        // The lane file and the fan file.
+        assert_eq!(seen, 2);
+    }
+}
+
+#[test]
+fn generate_cache_key_step_holds_only_the_warm_repository_token() {
+    for (_, files) in [keyed(), keyed_fan()] {
+        for file in lane_and_fan(&files) {
+            let block = step_blocks(&file.content)
+                .into_iter()
+                .find(|block| block.contains("id: bongos-cache-keys\n"))
+                .unwrap();
+            assert!(block.contains(
+                "        continue-on-error: true\n        env:\n          APP_TOKEN: ${{ secrets.APP_TOKEN }}\n        run: |\n"
+            ), "{block}");
+        }
+    }
+}
+
+#[test]
+fn generate_keyed_caches_of_two_profiles_get_a_key_step_each() {
+    let mut fixture = keyed_fixture();
+    fixture.profiles.push(
+        bongos_project_profile_model::parse_profile("profile.toml", KEYED_PROFILE_TWO).unwrap(),
+    );
+    let (_, files) = with_fan_out(fixture, 2);
+    for file in lane_and_fan(&files) {
+        let content = &file.content;
+        assert!(content.contains("id: bongos-cache-keys\n"), "{}", file.path);
+        assert!(
+            content.contains("id: bongos-cache-keys-2\n"),
+            "{}",
+            file.path
+        );
+        assert!(content.contains("--profile 'web'\n"));
+        // Each profile's caches count from 0 in its own step's outputs.
+        assert!(content.contains("key: ${{ steps.bongos-cache-keys.outputs.key-0 }}\n"));
+        assert!(content.contains("key: ${{ steps.bongos-cache-keys-2.outputs.key-0 }}\n"));
+        assert!(content.contains("id: bongos-cache-restore-2\n"));
+        assert_env_keys_unique(file);
+    }
+}
+
+#[test]
+fn generate_keyed_cache_clean_step_quotes_its_paths_and_refuses_the_home_directory() {
+    assert_eq!(
+        shell_path("{home}/.cargo/registry").as_deref(),
+        Some("\"$HOME\"'/.cargo/registry'")
+    );
+    assert_eq!(shell_path("~/.npm").as_deref(), Some("\"$HOME\"'/.npm'"));
+    assert_eq!(shell_path("target").as_deref(), Some("'target'"));
+    assert_eq!(shell_path("it's").as_deref(), Some(r"'it'\''s'"));
+    for refused in ["", "  ", "/", "{home}", "{home}/", "~", "~/"] {
+        assert_eq!(shell_path(refused), None, "{refused:?}");
+    }
+    let (_, files) = keyed();
+    let lane = &get(&files, &lane_file("implement")).content;
+    assert!(lane.contains(
+        "        if: steps.bongos-cache-restore-1.outcome == 'failure'\n        run: |\n"
+    ));
+    assert!(lane.contains(
+        "          rm -rf -- \"$HOME\"'/.cargo/registry'\n          rm -rf -- '/opt/cargo-bin'\n"
+    ));
+    let warm = &get(&files, WARM_FILE).content;
+    assert!(warm.contains(
+        "          rm -rf -- \"$HOME\"'/.cargo/git'\n          rm -rf -- \"$HOME\"'/.local/state/bongos/repositories/app/target'\n"
+    ));
+    assert!(lane.contains("          echo 'cache `cargo`: cache miss, building cold'\n"));
+}
+
+#[test]
+fn generate_keyed_cache_relative_paths_are_under_the_warm_clone_in_every_file() {
+    let root = "{home}/.local/state/bongos/repositories/app";
+    assert_eq!(in_clone(root, "target"), format!("{root}/target"));
+    assert_eq!(in_clone(root, "./out/bin"), format!("{root}/out/bin"));
+    assert_eq!(in_clone(root, "!target/tmp"), format!("!{root}/target/tmp"));
+    for kept in ["/opt/cache", "~/.npm", "{home}/.cargo", "!~/.npm/x", ""] {
+        assert_eq!(in_clone(root, kept), kept, "{kept:?}");
+    }
+    // The warm job restores and saves a cache in its clone under the clone's paths.
+    let paths = "          path: |\n            ~/.cargo/git\n            ~/.local/state/bongos/repositories/app/target\n";
+    let (plan, files) = keyed();
+    let warm = &get(&files, WARM_FILE).content;
+    assert_eq!(warm.matches(paths).count(), 2, "{warm}");
+    assert!(warm.contains("Restore cache ci/target"));
+    assert!(warm.contains("Save cache ci/target"));
+    assert!(!lane_restores(&plan, &plan.caches[2]));
+    assert!(lane_restores(&plan, &plan.caches[0]));
+    // A lane or fan file prepares the clone itself, which removes what a restore put there, so
+    // it restores only the caches outside the clone, under the same paths as the warm job.
+    for (_, files) in [keyed(), keyed_fan()] {
+        let warm = &get(&files, WARM_FILE).content;
+        let cargo =
+            "          path: |\n            ~/.cargo/registry\n            /opt/cargo-bin\n";
+        assert_eq!(warm.matches(cargo).count(), 2, "{warm}");
+        for file in lane_and_fan(&files) {
+            let content = &file.content;
+            assert_eq!(content.matches(cargo).count(), 1, "{}", file.path);
+            assert!(!content.contains("ci/target"), "{}", file.path);
+            assert!(!content.contains(".local/state"), "{}", file.path);
+            assert!(!content.contains("key-1"), "{}", file.path);
+        }
+    }
+}
+
+#[test]
+fn generate_keyed_fan_steps_hold_only_on_the_labels_of_the_cache() {
+    let (_, files) = keyed_fan();
+    let fan = &get(&files, FAN_PATH).content;
+    assert!(
+        fan.contains("        id: bongos-cache-keys\n        if: inputs.label == 'ubuntu-24.04'\n")
+    );
+    assert!(fan.contains(
+        "        if: (inputs.label == 'ubuntu-24.04') && (steps.bongos-cache-keys.outputs.key-0 != '')\n"
+    ));
+    assert!(fan.contains(
+        "        if: (inputs.label == 'ubuntu-24.04') && (steps.bongos-cache-restore-1.outcome == 'failure')\n"
+    ));
+    // With `fan.cache = none` the fan file restores no keyed cache either.
+    let mut fixture = keyed_fixture();
+    fixture.hosted.fan.cache = crate::FanCache::None;
+    let (_, files) = with_fan_out(fixture, 2);
+    let fan = &get(&files, FAN_PATH).content;
+    assert!(!fan.contains("cache-key"));
+    assert!(!fan.contains(CACHE_RESTORE.action));
+}
+
+#[test]
+fn generate_unkeyed_caches_are_unchanged_with_keyed_caches_on() {
+    for (fixture, plain) in [
+        (host_is_project(), GOLDEN_SOLO),
+        (private_with_host(), GOLDEN_PRIVATE),
+    ] {
+        let mut on = fixture;
+        on.hosted.cache.keyed = true;
+        on.hosted.cache.restore_minutes = 7;
+        let (_, files) = with_fan_out(on, 0);
+        assert_golden(&files, plain);
+    }
+}
+
+// ---- the warm file ----
+
+/// Two keyed caches outside the warm clone, both saved by the warm run only.
+const KEYED_TWO_PROFILE: &str = r#"
+schema = 1
+name = "ci"
+[runner]
+labels = ["ubuntu-24.04"]
+[[cache]]
+name = "cargo"
+paths = ["{home}/.cargo/registry"]
+key_files = ["Cargo.lock"]
+key_files_in = ["crates"]
+writer = "warm"
+[[cache]]
+name = "npm"
+paths = ["{home}/.npm"]
+key_files = ["package-lock.json"]
+key_files_in = ["web"]
+writer = "warm"
+[warm]
+run = "cargo build"
+repository = "app"
+every_hours = 6
+minutes = 45
+"#;
+
+fn keyed_two_fixture() -> Fixture {
+    let mut fixture = keyed_fixture();
+    fixture.profiles = vec![
+        bongos_project_profile_model::parse_profile("profile.toml", KEYED_TWO_PROFILE).unwrap(),
+    ];
+    fixture
+}
+
+fn keyed_two() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(keyed_two_fixture(), 0)
+}
+
+#[test]
+fn generate_warm_file_only_with_a_warm_profile() {
+    let (plan, files) = keyed();
+    assert_eq!(plan.warm.len(), 1);
+    assert!(files.iter().any(|file| file.path == WARM_FILE));
+    for (_, files) in [solo(), private(), solo_fan(), private_fan()] {
+        assert!(files.iter().all(|file| file.path != WARM_FILE));
+    }
+    let mut fixture = keyed_fixture();
+    fixture.profiles[0].warm = None;
+    let (plan, files) = with_fan_out(fixture, 0);
+    assert!(plan.warm.is_empty());
+    assert!(files.iter().all(|file| file.path != WARM_FILE));
+}
+
+#[test]
+fn generate_warm_job_has_no_secret_in_its_env_and_none_on_the_build_step() {
+    for (_, files) in [keyed(), keyed_two()] {
+        let warm = &get(&files, WARM_FILE).content;
+        let env = job_env(warm);
+        assert!(!env.is_empty());
+        for name in &env {
+            assert!(!is_secret_name_of(warm, name), "{name}");
+        }
+        assert!(!warm.contains("    env:\n      APP_TOKEN"));
+        let blocks = step_blocks(warm);
+        let build = blocks
+            .iter()
+            .find(|block| block.contains("id: bongos-warm-build\n"))
+            .unwrap();
+        assert!(!build.contains("secrets."), "{build}");
+        assert!(!build.contains("env:"), "{build}");
+        // Only the steps that read a secret hold one.
+        for block in &blocks {
+            if block.contains("secrets.") {
+                assert!(
+                    block.contains("Mask the project")
+                        || block.contains("Clone the project")
+                        || block.contains("Warm checkout")
+                        || block.contains("Prune caches"),
+                    "{block}"
+                );
+            }
+        }
+        assert_env_keys_unique(get(&files, WARM_FILE));
+    }
+}
+
+/// Whether the job-level `env` of `content` maps `name` to a secret.
+fn is_secret_name_of(content: &str, name: &str) -> bool {
+    content.contains(&format!("      {name}: ${{{{ secrets."))
+}
+
+#[test]
+fn generate_warm_job_header_inputs_and_concurrency() {
+    let (_, files) = keyed_two();
+    let warm = &get(&files, WARM_FILE).content;
+    assert!(warm.contains("run-name: bongos warm ${{ inputs.profile }} ${{ inputs.key }}\n"));
+    assert!(warm.contains("        type: choice\n        options:\n          - ci\n      key:\n"));
+    assert!(warm.contains("      key:\n"));
+    assert!(
+        warm.contains("  warm-ci:\n    if: inputs.profile == 'ci'\n    runs-on: ubuntu-24.04\n")
+    );
+    assert!(warm.contains(
+        "    concurrency:\n      group: bongos-warm-ci\n      cancel-in-progress: false\n    timeout-minutes: 45\n"
+    ));
+    assert!(warm.contains("permissions:\n  actions: write\n"));
+    // `[warm] minutes` unset: 120 minutes, within the provider's job limit.
+    let (plan, files) = keyed();
+    assert!(plan.timing.provider_job_limit_minutes >= DEFAULT_WARM_MINUTES);
+    let warm = &get(&files, WARM_FILE).content;
+    assert!(warm.contains("    cancel-in-progress: false\n    timeout-minutes: 120\n"));
+    assert_eq!(DEFAULT_WARM_MINUTES, 120);
+}
+
+#[test]
+fn generate_warm_steps_come_in_order_and_save_by_budget() {
+    let (_, files) = keyed_two();
+    let warm = &get(&files, WARM_FILE).content;
+    let order = [
+        "Mask the project repository",
+        "Install bongos-headless",
+        "Clone the project repository",
+        "id: bongos-cache-keys\n",
+        "id: bongos-cache-restore-1\n",
+        "id: bongos-cache-restore-2\n",
+        "id: bongos-warm-build\n",
+        "id: bongos-cache-budget\n",
+        "Save cache ci/cargo",
+        "Save cache ci/npm",
+        "id: bongos-cache-prune\n",
+    ];
+    let positions: Vec<usize> = order
+        .iter()
+        .map(|needle| warm.find(needle).unwrap_or_else(|| panic!("no {needle}")))
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}"
+    );
+    assert!(warm.contains("--profile 'ci' --phase checkout\n"));
+    assert!(warm.contains("--profile 'ci' --phase build\n"));
+    // The build runs when some restore did not hit its exact key.
+    assert!(warm.contains(
+        "        id: bongos-warm-build\n        if: steps.bongos-cache-restore-1.outputs.cache-hit != 'true' || steps.bongos-cache-restore-2.outputs.cache-hit != 'true'\n"
+    ));
+    // The second cache reads its own outputs.
+    assert!(warm.contains("key: ${{ steps.bongos-cache-keys.outputs.key-1 }}\n"));
+    assert!(warm.contains(
+        "if: steps.bongos-warm-build.outcome == 'success' && steps.bongos-cache-budget.outputs.save-1 == 'true' && steps.bongos-cache-restore-2.outputs.cache-hit != 'true'\n"
+    ));
+    for block in step_blocks(warm) {
+        if block.contains(CACHE_SAVE.action) {
+            assert!(
+                block.contains("        continue-on-error: true\n"),
+                "{block}"
+            );
+        }
+    }
+    let budget = step_blocks(warm)
+        .into_iter()
+        .find(|block| block.contains("id: bongos-cache-budget\n"))
+        .unwrap();
+    assert!(budget.contains("GITHUB_REPOSITORY: ${{ github.repository }}"));
+    assert!(budget.contains("GITHUB_TOKEN: ${{ github.token }}"));
+    assert!(
+        budget
+            .contains("github cache-budget --project '/tmp/bongos-hosted/project' --profile 'ci'")
+    );
+}
+
+#[test]
+fn generate_warm_prune_step_carries_the_warm_repository_token() {
+    let (_, files) = keyed();
+    let warm = &get(&files, WARM_FILE).content;
+    let prune = step_blocks(warm)
+        .into_iter()
+        .find(|block| block.contains("id: bongos-cache-prune\n"))
+        .unwrap();
+    assert!(prune.contains("if: always() && steps.bongos-cache-keys.outcome == 'success'\n"));
+    assert!(prune.contains("APP_TOKEN: ${{ secrets.APP_TOKEN }}"));
+    assert!(prune.contains("GITHUB_REPOSITORY: ${{ github.repository }}"));
+    assert!(prune.contains("GITHUB_TOKEN: ${{ github.token }}"));
+    let checkout = step_blocks(warm)
+        .into_iter()
+        .find(|block| block.contains("id: bongos-cache-keys\n"))
+        .unwrap();
+    assert!(checkout.contains("APP_TOKEN: ${{ secrets.APP_TOKEN }}"));
+    assert!(!checkout.contains("continue-on-error"));
+}
+
+#[test]
+fn generate_only_the_warm_file_saves_a_cache_when_every_cache_is_keyed() {
+    for (_, files) in [keyed_two(), with_fan_out(keyed_two_fixture(), 3)] {
+        for file in &files {
+            let saves = file.content.contains(CACHE_SAVE.action);
+            assert_eq!(saves, file.path == WARM_FILE, "{}", file.path);
+        }
+    }
+}
+
+#[test]
+fn generate_dispatcher_env_names_the_warm_repository_token_without_a_fan_cap() {
+    let (plan, files) = keyed();
+    assert_eq!(plan.caps.fan_out, 0);
+    assert!(dispatch_env(&files).iter().any(|name| name == "APP_TOKEN"));
+    // A plan with no warm profile renders the same dispatcher as before.
+    let mut fixture = keyed_fixture();
+    fixture.profiles[0].warm = None;
+    let (_, files) = with_fan_out(fixture, 0);
+    assert!(!dispatch_env(&files).iter().any(|name| name == "APP_TOKEN"));
+}
+
+#[test]
+fn generate_warm_file_names_no_private_name_and_is_found_when_inserted() {
+    let (plan, mut files) = keyed();
+    let project = ProjectIdentity::from_url(SOLO_URL).unwrap();
+    assert_eq!(private_names(&files, &plan, &project), []);
+    let warm = files.iter_mut().find(|f| f.path == WARM_FILE).unwrap();
+    warm.content.push_str(&format!("# {}\n", project.name));
+    let lines = warm.content.lines().count();
+    assert_eq!(
+        private_names(&files, &plan, &project),
+        [PrivateName {
+            path: WARM_FILE.into(),
+            line: lines,
+            part: RepositoryPart::Name,
+        }]
+    );
+}
+
+#[test]
+fn generate_warm_safety_steps_are_read_from_each_warm_job() {
+    let (_, files) = keyed();
+    let warm = &get(&files, WARM_FILE).content;
+    assert_eq!(warm_safety_steps(warm, &["ci"]), Vec::<&str>::new());
+    assert_eq!(
+        warm_safety_steps(&warm.replace("bongos-warm-build", "other"), &["ci"]),
+        [WARM_BUILD_STEP]
+    );
+    assert_eq!(warm_safety_steps(warm, &["web"]), WARM_SAFETY_STEPS);
+}
+
+#[test]
+fn generate_keyed_second_cache_reads_its_own_outputs() {
+    let (plan, files) = keyed_two();
+    assert_eq!(keyed_index(&plan, &plan.caches[0]), 0);
+    assert_eq!(keyed_index(&plan, &plan.caches[1]), 1);
+    let lane = &get(&files, &lane_file("implement")).content;
+    assert!(lane.contains(
+        "          key: ${{ steps.bongos-cache-keys.outputs.key-0 }}\n          restore-keys: ${{ steps.bongos-cache-keys.outputs.restore-0 }}\n"
+    ));
+    assert!(lane.contains(
+        "          key: ${{ steps.bongos-cache-keys.outputs.key-1 }}\n          restore-keys: ${{ steps.bongos-cache-keys.outputs.restore-1 }}\n"
+    ));
+    assert!(lane.contains("id: bongos-cache-restore-2\n"));
+    // A lane that restores only the second cache still reads index 1.
+    let mut plan = plan;
+    plan.caches[0].kinds.clear();
+    let files = generate(&plan, &options());
+    let lane = &get(&files, &lane_file("implement")).content;
+    assert!(!lane.contains("Restore cache ci/cargo"));
+    assert!(lane.contains("id: bongos-cache-restore-1\n"));
+    assert!(lane.contains(
+        "          key: ${{ steps.bongos-cache-keys.outputs.key-1 }}\n          restore-keys: ${{ steps.bongos-cache-keys.outputs.restore-1 }}\n"
+    ));
+    assert!(lane.contains("steps.bongos-cache-keys.outputs.key-1 != ''"));
+}
+
+#[test]
+fn generate_keyed_clean_step_refuses_globs_exclusions_and_parent_folders() {
+    for refused in [
+        "target/**",
+        "a/*.o",
+        "!target",
+        "../x",
+        "a/../b",
+        "{home}/..",
+        "a?b",
+        "[a]",
+    ] {
+        assert_eq!(shell_path(refused), None, "{refused:?}");
+    }
+    assert_eq!(shell_path("a..b").as_deref(), Some("'a..b'"));
+}
+
+#[test]
+fn generate_keyed_cold_line_also_logs_a_failed_restore() {
+    let (_, files) = keyed();
+    let lane = &get(&files, &lane_file("implement")).content;
+    assert!(lane.contains(
+        "if: steps.bongos-cache-keys.outputs.key-0 == '' || steps.bongos-cache-restore-1.outcome == 'failure' || (steps.bongos-cache-restore-1.outcome == 'success'"
+    ));
 }

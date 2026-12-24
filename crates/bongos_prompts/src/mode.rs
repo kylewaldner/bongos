@@ -7,6 +7,8 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use bongos_buffers_core::modes::{self, Mode, ModeKind, ModeQuery, ModeRegistry};
+use bongos_buffers_model::ModeName;
 use bongos_prompts_model::{
     BlockInfo, IndexedMarker, PromptIndex, RowEdit, merge_row_edits, split_rows,
 };
@@ -34,6 +36,37 @@ pub struct ModeStats {
     pub remove_blocks_calls: usize,
     pub skip_moves: usize,
     pub guard_reverts: usize,
+}
+
+/// The major mode name of a prompts file in the buffer list.
+pub const MODE_NAME: &str = "prompts-mode";
+
+/// Whether a buffer with `query` is a prompts file: the `Prompts` language, or a file called
+/// `prompts.txt`.
+fn resolve_major_mode(query: &ModeQuery) -> Option<ModeName> {
+    let by_language = query.language.as_deref() == Some(LANGUAGE_NAME);
+    let by_name = query
+        .path
+        .as_deref()
+        .and_then(|path| path.file_name())
+        .is_some_and(|name| name == crate::FILE_NAME);
+    (by_language || by_name).then(|| ModeName::new(MODE_NAME))
+}
+
+/// Registers `prompts-mode` and the editor mode resolver that picks it for a prompts file.
+fn register_major_mode(cx: &mut App) {
+    let name = ModeName::new(MODE_NAME);
+    let registry = cx.default_global::<ModeRegistry>();
+    if !registry.contains(&name) {
+        registry
+            .register(Mode::new(
+                name,
+                ModeKind::Major,
+                "A file of prompts for a chat",
+            ))
+            .ok();
+        modes::register_editor_resolver(cx, resolve_major_mode);
+    }
 }
 
 /// The state of the mode in one editor.
@@ -115,6 +148,7 @@ pub fn last_focused(cx: &App) -> Option<Entity<Editor>> {
 /// Watches every new full editor on a single buffer: it gets the mode when its buffer is (or
 /// becomes) a `Prompts` buffer while `prompts.enabled` is true.
 pub(crate) fn init(cx: &mut App) {
+    register_major_mode(cx);
     cx.observe_new(|editor: &mut Editor, window, cx: &mut Context<Editor>| {
         if !editor.mode().is_full() || !editor.buffer().read(cx).is_singleton() {
             return;
