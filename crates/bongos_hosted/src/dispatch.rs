@@ -548,7 +548,7 @@ fn kind_slot<'a>(rest: &str, kinds: &'a [String]) -> Option<(&'a str, u32)> {
 
 /// The highest slot of each kind named by a listed run that has not completed or by a task
 /// claim's engine: a job above a lowered cap is still read, so nothing loses sight of it.
-fn high_water(records: &Records, runs: &[RunInfo], kinds: &[String]) -> BTreeMap<String, u32> {
+pub fn high_water(records: &Records, runs: &[RunInfo], kinds: &[String]) -> BTreeMap<String, u32> {
     let mut high: BTreeMap<String, u32> = BTreeMap::new();
     let mut note = |found: Option<(&str, u32)>| {
         if let Some((kind, slot)) = found {
