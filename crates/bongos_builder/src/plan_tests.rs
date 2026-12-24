@@ -120,7 +120,6 @@ struct Harness {
     _temp: TempDir,
     log: PathBuf,
     runtime_root: PathBuf,
-    format_path: PathBuf,
     /// The directory of the task `t1`.
     scope: PathBuf,
     /// The directory of the group `big`.
@@ -252,7 +251,6 @@ async fn harness(
             _temp: temp,
             log,
             runtime_root,
-            format_path: dirs.format_path(),
             scope,
             big,
         },
@@ -486,10 +484,9 @@ async fn task_plan_starts_a_plan_chat_on_the_task_at_point_and_shows_it_the_seco
 
     // The opening line is pasted and, with auto-submit on, submitted.
     // The fake logs the paste with its bracketed-paste markers, once its Enter arrives.
-    let expected = format!(
-        "input \x1b[200~Plan this task and write proposal 1 at {}.\x1b[201~",
-        h.scope.join("proposals/1.proposal.txt").display()
-    );
+    let expected =
+        "input \x1b[200~Plan this task and propose it with the propose_tasks tool.\x1b[201~"
+            .to_string();
     wait_for_in(cx, "the opening line in the fake's log", STARTUP, |_| {
         h.log_lines("claude").contains(&expected)
     })
@@ -497,7 +494,7 @@ async fn task_plan_starts_a_plan_chat_on_the_task_at_point_and_shows_it_the_seco
     assert_eq!(
         h.log_lines("claude")
             .iter()
-            .filter(|line| line.contains("Plan this task and write proposal"))
+            .filter(|line| line.contains("Plan this task and propose it"))
             .count(),
         1,
         "pasted once"
@@ -526,7 +523,7 @@ async fn task_plan_starts_a_plan_chat_on_the_task_at_point_and_shows_it_the_seco
     assert_eq!(
         h.log_lines("claude")
             .iter()
-            .filter(|line| line.contains("Plan this task and write proposal"))
+            .filter(|line| line.contains("Plan this task and propose it"))
             .count(),
         1,
         "the opening line is not pasted again"
@@ -578,26 +575,25 @@ async fn a_plan_chat_gets_the_plan_section_and_an_implement_chat_the_pointer(
         plan_context.contains("do not make a leaf for tests unless")
             || plan_context.contains("Do not make a leaf for tests unless")
     );
-    assert!(plan_context.contains(bongos_builder_model::help::FORMAT));
-    assert!(plan_context.contains(&h.format_path.display().to_string()));
-    assert!(plan_context.contains(&format!(
-        "{}",
-        h.scope.join("proposals/1.proposal.txt").display()
-    )));
-    assert!(plan_context.contains("by chat $BONGOS_CHAT_ID"));
-    assert!(plan_context.contains("for t1"), "the printed subtree");
-    assert!(plan_context.contains("task backfill: Backfill usage events"));
-    assert!(plan_context.contains("todo plan | role plans"));
+    assert!(!plan_context.contains(bongos_builder_model::help::FORMAT));
+    assert!(plan_context.contains("Propose with the propose_tasks tool"));
+    assert!(
+        plan_context.contains("the `root` argument"),
+        "the printed subtree"
+    );
+    assert!(
+        plan_context.contains("\"label\": \"Backfill usage events\"")
+            || plan_context.contains("Backfill usage events")
+    );
 
     // The implement chat: only the pointer.
     assert!(
         implement_context.contains("## Task builder"),
         "{implement_context}"
     );
-    assert!(implement_context.contains(&h.format_path.display().to_string()));
-    assert!(implement_context.contains("write a proposal"));
+    assert!(implement_context.contains("propose_tasks tool"));
     assert!(!implement_context.contains("Splitting test"));
-    assert!(!implement_context.contains("for t1"));
+    assert!(!implement_context.contains("the `root` argument"));
     assert!(!implement_context.contains(bongos_builder_model::help::FORMAT));
 
     // No hidden artifact path, file name or description in either chat's launch, and the shared
@@ -675,7 +671,7 @@ async fn a_printed_subtree_over_200_lines_becomes_the_pointer(cx: &mut TestAppCo
         context.contains("Splitting test"),
         "the rest of the section stays"
     );
-    assert!(context.contains("`task: propose`"), "{context}");
+    assert!(context.contains("too long to print here"), "{context}");
     assert!(
         !context.contains("Child number 050"),
         "the subtree is not printed"
@@ -742,4 +738,79 @@ fn neither_section_names_an_artifact() {
             }
         }
     }
+}
+
+fn listed_plan_section() -> String {
+    crate::context::tool_plan_section(Some(crate::view_tests::LAYERS))
+}
+
+#[test]
+fn a_plan_section_with_the_tool_listed_names_it_holds_json_and_no_format() {
+    let section = listed_plan_section();
+    assert!(section.contains("Splitting test:"), "{section}");
+    assert!(section.contains("Rules:"), "{section}");
+    assert!(
+        section.contains("propose with the propose_tasks tool; do not write proposal files")
+            || section.contains("Propose with the propose_tasks tool; do not write proposal files"),
+        "{section}"
+    );
+    assert!(section.contains("````json\n{"), "{section}");
+    assert!(section.contains("\"label\""), "{section}");
+    assert!(!section.contains(bongos_builder_model::help::FORMAT));
+    assert!(section.contains("proposal"), "{section}");
+    assert!(section.trim_end().ends_with(crate::context::TOOL_FALLBACK));
+}
+
+#[test]
+fn a_pointer_section_with_the_tool_listed_ends_with_the_fallback_line() {
+    let section = crate::context::tool_pointer_section();
+    assert!(section.contains("propose_tasks tool"), "{section}");
+    assert!(section.contains("apply at once"), "{section}");
+    assert!(section.trim_end().ends_with(
+        "If propose_tasks is not in your tool list, tell Kyle the tasks you found instead."
+    ));
+    assert!(!section.contains("format.txt"));
+}
+
+#[test]
+fn the_opening_line_names_the_tool_when_it_is_listed() {
+    let path = Path::new("/work/backfill/proposals/3.proposal.txt");
+    assert_eq!(
+        crate::plan::opening_text(true, 3, path),
+        "Plan this task and propose it with the propose_tasks tool."
+    );
+}
+
+#[test]
+fn the_format_note_replaces_the_format_when_the_tool_is_listed() {
+    let note = crate::format_file::format_text(true);
+    assert_eq!(note, crate::format_file::FORMAT_NOTE);
+    assert!(note.contains("no longer get"), "{note}");
+    assert!(note.contains("header comments"), "{note}");
+    assert!(!note.contains(bongos_builder_model::help::FORMAT));
+}
+
+#[test]
+fn with_the_tool_unlisted_every_text_is_as_before() {
+    // The catalog lists the tool, so the live switch is on; the text of an unlisted catalog is
+    // still kept for it.
+    assert!(crate::context::tool_listed());
+    let path = Path::new("/work/backfill/proposals/3.proposal.txt");
+    assert_eq!(
+        crate::plan::opening_text(false, 3, path),
+        "Plan this task and write proposal 3 at /work/backfill/proposals/3.proposal.txt."
+    );
+    assert_eq!(
+        crate::format_file::format_text(false),
+        bongos_builder_model::help::FORMAT
+    );
+    let task = fixture_task("/work/backfill");
+    let format_path = Path::new("/home/.bongos/task-builder/format.txt");
+    let plan = plan_section(format_path, &task, 3, None);
+    assert!(plan.contains(bongos_builder_model::help::FORMAT));
+    assert!(plan.contains("write a proposal"));
+    assert!(!plan.contains("propose_tasks"));
+    let pointer = pointer_section(format_path);
+    assert!(pointer.contains("`proposals/` directory"));
+    assert!(!pointer.contains("propose_tasks"));
 }

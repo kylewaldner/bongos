@@ -1464,7 +1464,20 @@ impl WorkspaceDb {
         ret
     }
 
+    #[cfg(test)]
     pub(crate) async fn save_workspace(&self, workspace: SerializedWorkspace) {
+        self.save_workspace_keeping_sessions(workspace, None).await
+    }
+
+    /// Saves a workspace row. Older rows for the same folders are deleted,
+    /// except, when `kept_sessions` holds the current session id and the
+    /// previous one, rows of those two sessions: windows sharing one project
+    /// each keep their own row. Garbage collection still removes older rows.
+    pub(crate) async fn save_workspace_keeping_sessions(
+        &self,
+        workspace: SerializedWorkspace,
+        kept_sessions: Option<(String, Option<String>)>,
+    ) {
         let paths = workspace.paths.serialize();
         let identity_paths = workspace.identity_paths.map(|paths| paths.serialize());
         log::debug!("Saving workspace at location: {:?}", workspace.location);
@@ -1560,7 +1573,27 @@ impl WorkspaceDb {
                 // Clear out old workspaces with the same paths.
                 // Skip this for empty workspaces - they are identified by workspace_id, not paths.
                 // Multiple empty workspaces with different content should coexist.
-                if !paths.paths.is_empty() {
+                if !paths.paths.is_empty()
+                    && let Some((current_session, previous_session)) = kept_sessions.as_ref()
+                {
+                    conn.exec_bound(sql!(
+                        DELETE
+                        FROM workspaces
+                        WHERE
+                            workspace_id != ?1 AND
+                            paths IS ?2 AND
+                            remote_connection_id IS ?3 AND
+                            (session_id IS NULL OR
+                                (session_id != ?4 AND session_id IS NOT ?5))
+                    ))?((
+                        workspace.id,
+                        paths.paths.clone(),
+                        remote_connection_id,
+                        current_session.clone(),
+                        previous_session.clone(),
+                    ))
+                    .context("clearing out old locations")?;
+                } else if !paths.paths.is_empty() {
                     conn.exec_bound(sql!(
                         DELETE
                         FROM workspaces
@@ -1849,7 +1882,7 @@ impl WorkspaceDb {
         }
     }
 
-    fn session_workspaces(
+    pub(crate) fn session_workspaces(
         &self,
         session_id: String,
     ) -> Result<
@@ -4125,6 +4158,91 @@ mod tests {
                 paths: PathList::default(),
                 window_id: Some(WindowId::from(9u64)),
             }
+        );
+    }
+
+    #[gpui::test]
+    async fn test_restore_skips_saved_remote_workspace_and_keeps_its_row(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fs = fs::FakeFs::new(cx.executor());
+        let local_dir = Path::new(util::path!("/local-project"));
+        fs.insert_tree(local_dir, json!({ "main.kt": "" })).await;
+        let db = WorkspaceDb::open_test_db(
+            "test_restore_skips_saved_remote_workspace_and_keeps_its_row",
+        )
+        .await;
+
+        let remote_options = RemoteConnectionOptions::Ssh(SshConnectionOptions {
+            host: "saved-host".into(),
+            username: Some("saved-user".to_string()),
+            ..Default::default()
+        });
+        db.get_or_create_remote_connection(remote_options.clone())
+            .await
+            .unwrap();
+
+        let workspace = |id: i64, paths: PathList, location, window_id| SerializedWorkspace {
+            id: WorkspaceId(id),
+            paths,
+            identity_paths: None,
+            location,
+            center_group: Default::default(),
+            window_bounds: Default::default(),
+            display: Default::default(),
+            docks: Default::default(),
+            centered_layout: false,
+            session_id: Some("saved-session".to_owned()),
+            bookmarks: Default::default(),
+            breakpoints: Default::default(),
+            window_id: Some(window_id),
+            user_toolchains: Default::default(),
+        };
+        db.save_workspace(workspace(
+            1,
+            PathList::new(&[Path::new("/home/user/remote-project")]),
+            SerializedWorkspaceLocation::Remote(remote_options.clone()),
+            1,
+        ))
+        .await;
+        db.save_workspace(workspace(
+            2,
+            PathList::new(&[local_dir]),
+            SerializedWorkspaceLocation::Local,
+            2,
+        ))
+        .await;
+
+        let restored =
+            crate::last_session_workspace_locations(&db, "saved-session", None, fs.as_ref())
+                .await
+                .expect("restoring a session with a saved remote workspace must not fail");
+        assert_eq!(
+            restored,
+            vec![SessionWorkspace {
+                workspace_id: WorkspaceId(2),
+                location: SerializedWorkspaceLocation::Local,
+                paths: PathList::new(&[local_dir]),
+                window_id: Some(WindowId::from(2u64)),
+            }]
+        );
+
+        let (last_id, last_location, last_paths) =
+            crate::last_opened_workspace_location(&db, fs.as_ref())
+                .await
+                .expect("the local workspace is the last opened one");
+        assert_eq!(last_id, WorkspaceId(2));
+        assert_eq!(last_location, SerializedWorkspaceLocation::Local);
+        assert_eq!(last_paths, PathList::new(&[local_dir]));
+
+        let rows = db
+            .recent_project_workspaces_ungrouped(fs.as_ref())
+            .await
+            .unwrap();
+        assert!(
+            rows.iter().any(|row| row.workspace_id == WorkspaceId(1)
+                && row.location == SerializedWorkspaceLocation::Remote(remote_options.clone())),
+            "the saved remote workspace row must stay in the database"
         );
     }
 

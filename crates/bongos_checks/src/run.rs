@@ -100,7 +100,7 @@ pub const PARAMETERIZED_ITEMS: &str = "the items the run was given";
 pub const SUPERSEDED: &str = "superseded by a clean run";
 
 /// The items file of a run with `items` in scope, in the record's output folder.
-const ITEMS_FILE: &str = "items.txt";
+pub(crate) const ITEMS_FILE: &str = "items.txt";
 
 /// A further tree a check runs in, for a check that declares several repositories.
 #[derive(Clone, Debug)]
@@ -906,6 +906,7 @@ impl CheckRun {
             scope_reason: None,
             started_by: self.started_by.clone(),
             parts: Vec::new(),
+            flaky: None,
             output: Output::Path(folder.to_string_lossy().into_owned()),
             cut: 0,
         }

@@ -1,0 +1,10 @@
+#!/bin/sh
+# A stand-in for the Claude CLI of the freeform diagram smoke scenario: an interactive session that
+# records every byte it is sent in $FREEFORM_WORLD/fake-claude-input.txt (three octal digits each)
+# and the arguments it was started with in $FREEFORM_WORLD/fake-cli.log, and answers --version,
+# --help and the rest like the fake Claude of the chat tests.
+here=$(cd "$(dirname "$0")" && pwd)
+FAKE_CLI_LOG="$FREEFORM_WORLD/fake-cli.log"
+FAKE_CLI_INPUT="$FREEFORM_WORLD/fake-claude-input.txt"
+export FAKE_CLI_LOG FAKE_CLI_INPUT
+exec "$here/../../../crates/bongos_chat/test-fixtures/fake-claude" "$@"

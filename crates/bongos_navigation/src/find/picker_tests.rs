@@ -282,7 +282,10 @@ async fn find_previews_the_match_in_the_resolved_pane_and_cancel_leaves_the_worl
     let slot = cx
         .read(|cx| pane.read(cx).preview().cloned())
         .expect("the resolved pane previews");
-    let editor = slot.downcast::<Editor>().expect("a transient editor");
+    let frame = slot
+        .downcast::<crate::preview::PreviewFrame>()
+        .expect("a transient editor under a header");
+    let editor = cx.read(|cx| frame.read(cx).editor().clone());
     assert_eq!(file_name(&editor, cx), "a.txt");
     assert_eq!(
         selections(&editor, cx),

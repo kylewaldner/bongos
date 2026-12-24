@@ -7,7 +7,9 @@
 //! the claim's `last_slot` and history entry still keep its slot from firing again. Rows under a
 //! trigger's record (a pending condition) are not exported either, and a restore removes them. A
 //! restore with no `triggers.toml` leaves every trigger unrecorded. An import reads every record
-//! before it replaces anything, so a malformed snapshot leaves the state alone.
+//! before it replaces anything, so a malformed snapshot leaves the state alone. A merge
+//! ([`StateExporter::import_missing`]) only adds the records of the triggers the state lacks and
+//! touches nothing else: no record it has, no marker and no pending condition.
 
 use std::sync::Arc;
 
@@ -62,34 +64,7 @@ impl StateExporter for TriggersExporter {
     }
 
     fn import(&self, tx: &mut StateTx, files: &[(RelPathBuf, String)]) -> Result<()> {
-        let mut records: Vec<(String, TriggerRecord)> = Vec::new();
-        for (path, text) in files {
-            let shown = path.as_unix_str();
-            if shown != TRIGGERS_STATE_FILE {
-                bail!("{shown} is not a file of the triggers state");
-            }
-            let mut table: toml::Table =
-                toml::from_str(text).with_context(|| format!("reading {shown}"))?;
-            match table.remove(TRIGGER_TABLE) {
-                None => {}
-                Some(toml::Value::Table(found)) => {
-                    for (name, value) in found {
-                        if !is_record_key(&name) {
-                            bail!("{shown}: `{name}` is not a trigger name");
-                        }
-                        let mut record: TriggerRecord = value.try_into().with_context(|| {
-                            format!("{shown}: the record of trigger {name} cannot be read")
-                        })?;
-                        record.firing = None;
-                        records.push((name, record));
-                    }
-                }
-                Some(_) => bail!("{shown}: `{TRIGGER_TABLE}` is not a table"),
-            }
-            if let Some(unknown) = table.keys().next() {
-                bail!("{shown} has the unknown key `{unknown}`");
-            }
-        }
+        let records = read_files(files)?;
         // The restored state is exactly the snapshot's: no record, marker or pending condition of
         // the replaced state.
         tx.kv(TRIGGERS_NAMESPACE).clear()?;
@@ -98,4 +73,50 @@ impl StateExporter for TriggersExporter {
         }
         Ok(())
     }
+
+    fn import_missing(&self, tx: &mut StateTx, files: &[(RelPathBuf, String)]) -> Result<()> {
+        let records = read_files(files)?;
+        // Only the triggers the state lacks: every record it has, with its marker, and every
+        // pending condition stay as they are.
+        for (name, record) in records {
+            if tx.kv(TRIGGERS_NAMESPACE).get(&name)?.is_none() {
+                put_record(tx, &name, &record)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The records of the snapshot files `files`, by trigger name, each without its `firing`
+/// marker; refused when a file is not `triggers.toml` or does not read.
+fn read_files(files: &[(RelPathBuf, String)]) -> Result<Vec<(String, TriggerRecord)>> {
+    let mut records: Vec<(String, TriggerRecord)> = Vec::new();
+    for (path, text) in files {
+        let shown = path.as_unix_str();
+        if shown != TRIGGERS_STATE_FILE {
+            bail!("{shown} is not a file of the triggers state");
+        }
+        let mut table: toml::Table =
+            toml::from_str(text).with_context(|| format!("reading {shown}"))?;
+        match table.remove(TRIGGER_TABLE) {
+            None => {}
+            Some(toml::Value::Table(found)) => {
+                for (name, value) in found {
+                    if !is_record_key(&name) {
+                        bail!("{shown}: `{name}` is not a trigger name");
+                    }
+                    let mut record: TriggerRecord = value.try_into().with_context(|| {
+                        format!("{shown}: the record of trigger {name} cannot be read")
+                    })?;
+                    record.firing = None;
+                    records.push((name, record));
+                }
+            }
+            Some(_) => bail!("{shown}: `{TRIGGER_TABLE}` is not a table"),
+        }
+        if let Some(unknown) = table.keys().next() {
+            bail!("{shown} has the unknown key `{unknown}`");
+        }
+    }
+    Ok(records)
 }

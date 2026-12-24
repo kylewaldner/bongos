@@ -1,0 +1,1466 @@
+use super::*;
+use crate::actions::is_pinned;
+use crate::plan::fixtures::{Fixture, host_is_project, private_with_host};
+
+const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
+const SOLO_URL: &str = "https://example.com/solo-org/solo-definitions.git";
+const PRIVATE_URL: &str = "https://example.com/private-org/private-definitions.git";
+
+fn options() -> GenerateOptions {
+    GenerateOptions {
+        definitions_commit: COMMIT.into(),
+    }
+}
+
+/// A fixture's plan with `caps.fan_out` set, and its files.
+fn with_fan_out(fixture: Fixture, fan_out: u32) -> (HostedPlan, Vec<GeneratedFile>) {
+    let mut fixture = fixture;
+    fixture.hosted.caps.fan_out = fan_out;
+    let plan = fixture.build().unwrap();
+    let files = generate(&plan, &options());
+    (plan, files)
+}
+
+/// The fixtures with no fan file (`caps.fan_out = 0`): the plain golden files.
+fn solo() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(host_is_project(), 0)
+}
+
+fn private() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(private_with_host(), 0)
+}
+
+fn both() -> Vec<(HostedPlan, Vec<GeneratedFile>)> {
+    vec![solo(), private()]
+}
+
+/// The fixtures with a fan cap, so the fan file is generated.
+fn solo_fan() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(host_is_project(), 3)
+}
+
+fn private_fan() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(private_with_host(), 5)
+}
+
+fn both_fan() -> Vec<(HostedPlan, Vec<GeneratedFile>)> {
+    vec![solo_fan(), private_fan()]
+}
+
+fn get<'a>(files: &'a [GeneratedFile], path: &str) -> &'a GeneratedFile {
+    files
+        .iter()
+        .find(|file| file.path == path)
+        .unwrap_or_else(|| panic!("no file {path}"))
+}
+
+const GOLDEN_SOLO: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/host_is_project/bongos-dispatch.yml"),
+    ),
+    (
+        TIMER_FILE,
+        include_str!("golden/host_is_project/bongos-timer.yml"),
+    ),
+    (
+        VERIFY_FILE,
+        include_str!("golden/host_is_project/bongos-verify.yml"),
+    ),
+    (
+        ".github/workflows/bongos-lane-implement.yml",
+        include_str!("golden/host_is_project/bongos-lane-implement.yml"),
+    ),
+];
+
+const GOLDEN_PRIVATE: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/private_with_host/bongos-dispatch.yml"),
+    ),
+    (
+        TIMER_FILE,
+        include_str!("golden/private_with_host/bongos-timer.yml"),
+    ),
+    (
+        VERIFY_FILE,
+        include_str!("golden/private_with_host/bongos-verify.yml"),
+    ),
+    (
+        ".github/workflows/bongos-lane-implement.yml",
+        include_str!("golden/private_with_host/bongos-lane-implement.yml"),
+    ),
+    (
+        ".github/workflows/bongos-lane-finish.yml",
+        include_str!("golden/private_with_host/bongos-lane-finish.yml"),
+    ),
+    (
+        WAKE_FILE,
+        include_str!("golden/private_with_host/bongos-wake.yml"),
+    ),
+];
+
+fn assert_golden(files: &[GeneratedFile], golden: &[(&str, &str)]) {
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let expected: Vec<&str> = golden.iter().map(|(path, _)| *path).collect();
+    assert_eq!(paths, expected);
+    for (file, (path, content)) in files.iter().zip(golden) {
+        assert_eq!(
+            file.content, *content,
+            "{path} differs from its golden file"
+        );
+    }
+}
+
+#[test]
+fn generate_golden_files_of_a_project_that_hosts_its_workflows() {
+    let (_, files) = solo();
+    assert_golden(&files, GOLDEN_SOLO);
+    assert!(
+        files
+            .iter()
+            .all(|file| file.target == FileTarget::WorkflowHost)
+    );
+}
+
+#[test]
+fn generate_golden_files_of_a_private_project_with_a_declared_host() {
+    let (_, files) = private();
+    assert_golden(&files, GOLDEN_PRIVATE);
+    let wake = get(&files, WAKE_FILE);
+    assert_eq!(wake.target, FileTarget::ProjectRepository);
+    assert!(
+        wake.content
+            .contains("/repos/owner/actions-host/dispatches")
+    );
+    assert!(wake.content.contains("${{ secrets.WAKE_TOKEN }}"));
+    assert!(wake.content.contains(DEFINITIONS_PATHS));
+    // It installs nothing and reads no state.
+    assert!(!wake.content.contains("bongos-headless"));
+    assert!(!wake.content.contains(HOSTED_ROOT));
+}
+
+#[test]
+fn generate_a_plan_with_no_hosted_kind_gives_only_dispatch_timer_and_verify() {
+    let files = generate(&HostedPlan::default(), &options());
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(paths, [DISPATCH_FILE, TIMER_FILE, VERIFY_FILE]);
+    // Even with a separate host, no kind means no lane and no wake file.
+    let plan = HostedPlan {
+        host: WorkflowHost::Repository("actions-host".into()),
+        ..HostedPlan::default()
+    };
+    assert_eq!(generate(&plan, &options()).len(), 3);
+}
+
+/// The keys of the lane job's `env`.
+fn job_env(content: &str) -> Vec<String> {
+    let mut lines = content.lines().skip_while(|line| *line != "    env:");
+    lines.next().expect("the job has env");
+    lines
+        .take_while(|line| line.starts_with("      ") && !line.starts_with("       "))
+        .map(|line| line.trim().split(':').next().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn generate_lane_env_is_exactly_the_declared_secrets_and_seven_bongos_names() {
+    for (plan, files) in both() {
+        for kind in &plan.kinds {
+            let lane = get(&files, &lane_file(&kind.name));
+            let mut expected: Vec<String> = plan
+                .lane_env_names()
+                .into_iter()
+                .map(String::from)
+                .collect();
+            expected.extend(HOSTED_ENV_NAMES.iter().map(|name| name.to_string()));
+            assert_eq!(job_env(&lane.content), expected, "{}", lane.path);
+            for name in plan.lane_env_names() {
+                assert!(
+                    lane.content
+                        .contains(&format!("      {name}: ${{{{ secrets.{name} }}}}\n"))
+                );
+            }
+            assert!(lane.content.contains(&format!(
+                "      BONGOS_ENGINE_ID: hosted-{}-${{{{ inputs.slot }}}}\n",
+                kind.name
+            )));
+        }
+    }
+    let bongos: Vec<&str> = HOSTED_ENV_NAMES
+        .iter()
+        .copied()
+        .filter(|name| name.starts_with("BONGOS_"))
+        .collect();
+    assert_eq!(bongos.len(), 7);
+}
+
+/// Lines with a URL whose authority carries a credential or an expression.
+fn credential_urls(content: &str) -> Vec<&str> {
+    content
+        .lines()
+        .filter(|line| {
+            line.contains("x-access-token")
+                || line.match_indices("://").any(|(index, _)| {
+                    let authority: String = line[index + 3..]
+                        .chars()
+                        .take_while(|c| !matches!(c, '/' | ' ' | '"' | '\''))
+                        .collect();
+                    authority.contains('@') || authority.contains('$')
+                })
+        })
+        .collect()
+}
+
+#[test]
+fn generate_no_url_carries_a_credential() {
+    for (_, files) in both() {
+        for file in &files {
+            assert_eq!(
+                credential_urls(&file.content),
+                Vec::<&str>::new(),
+                "{}",
+                file.path
+            );
+        }
+    }
+    // The check itself finds one.
+    assert_eq!(
+        credential_urls("git clone https://x-access-token:${{ secrets.T }}@github.com/o/r").len(),
+        1
+    );
+    assert_eq!(credential_urls("https://${TOKEN}@example.com/o/r").len(), 1);
+}
+
+fn top_level_permissions(content: &str) -> String {
+    let mut lines = content
+        .lines()
+        .skip_while(|line| !line.starts_with("permissions:"));
+    let first = lines.next().expect("permissions are set");
+    let mut out = vec![first.to_string()];
+    out.extend(
+        lines
+            .take_while(|line| line.starts_with(' '))
+            .map(String::from),
+    );
+    out.join("\n")
+}
+
+#[test]
+fn generate_permissions_hold_only_what_the_actions_token_needs() {
+    // The job's own token: actions write and nothing else.
+    let (_, files) = solo();
+    for file in &files {
+        assert_eq!(
+            top_level_permissions(&file.content),
+            "permissions:\n  actions: write",
+            "{}",
+            file.path
+        );
+    }
+    // An Actions secret: the job's token needs nothing.
+    let (_, files) = private();
+    for file in &files {
+        assert_eq!(
+            top_level_permissions(&file.content),
+            "permissions: {}",
+            "{}",
+            file.path
+        );
+        assert!(!file.content.contains("github.token"));
+    }
+}
+
+#[test]
+fn generate_no_artifact_upload_and_no_pull_request_or_workflow_run_trigger() {
+    for (_, files) in both() {
+        for file in &files {
+            for banned in [
+                "upload-artifact",
+                "pull_request",
+                "pull_request_target",
+                "workflow_run",
+            ] {
+                assert!(!file.content.contains(banned), "{} has {banned}", file.path);
+            }
+        }
+    }
+}
+
+#[test]
+fn generate_every_uses_is_pinned_to_a_commit() {
+    let mut seen = 0;
+    for (_, files) in both() {
+        for file in &files {
+            for line in file.content.lines() {
+                let line = line.trim_start().trim_start_matches("- ");
+                if let Some(uses) = line.strip_prefix("uses:") {
+                    seen += 1;
+                    assert!(is_pinned(uses.trim()), "{}: {line}", file.path);
+                    let (action, _) = uses.trim().split_once('@').unwrap();
+                    assert!(crate::actions::ALL.iter().any(|a| a.action == action));
+                }
+            }
+        }
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn generate_run_name_carries_the_kind_and_the_slot() {
+    for (plan, files) in both() {
+        for kind in &plan.kinds {
+            let lane = get(&files, &lane_file(&kind.name));
+            assert!(lane.content.contains(&format!(
+                "\nrun-name: bongos {}-${{{{ inputs.slot }}}}\n",
+                kind.name
+            )));
+            assert!(lane.content.contains(&format!(
+                "  group: bongos-lane-{}-${{{{ inputs.slot }}}}\n  cancel-in-progress: false\n",
+                kind.name
+            )));
+            assert!(
+                lane.content
+                    .contains(&format!("    runs-on: {}\n", kind.label))
+            );
+            let trigger = plan.trigger_kind.as_deref() == Some(kind.name.as_str());
+            assert_eq!(lane.content.contains("      firing:\n"), trigger);
+        }
+    }
+}
+
+#[test]
+fn generate_lane_steps_come_in_order() {
+    let (_, files) = solo();
+    let lane = &get(&files, &lane_file("implement")).content;
+    let order = [
+        "Mask the project repository",
+        "Restore cache ci/cargo",
+        "Install bongos-headless",
+        "Clone the project repository",
+        "id: bongos-job",
+        "id: bongos-finish",
+        "Save cache ci/cargo",
+    ];
+    let positions: Vec<usize> = order
+        .iter()
+        .map(|needle| lane.find(needle).unwrap_or_else(|| panic!("no {needle}")))
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}"
+    );
+    assert!(lane.contains("        id: bongos-finish\n        if: always()\n"));
+    assert!(lane.contains("--git-credential PROJECT_TOKEN"));
+    assert!(lane.contains("github job --project '/tmp/bongos-hosted/project' --kind 'implement'"));
+    // A cache that is never saved has no save step.
+    let (_, files) = private();
+    let lane = &get(&files, &lane_file("finish")).content;
+    assert!(lane.contains("Restore cache ci/npm"));
+    assert!(!lane.contains("Save cache"));
+}
+
+#[test]
+fn generate_install_checks_the_sum_of_the_pinned_or_newest_release() {
+    let (_, files) = solo();
+    let lane = &get(&files, &lane_file("implement")).content;
+    assert!(lane.contains("version='0.4.7'\n"));
+    assert!(lane.contains("source='https://example.com/owner/repo/releases'\n"));
+    let check = lane.find("sha256sum --check --strict").unwrap();
+    let unpack = lane.find("tar -xzf").unwrap();
+    assert!(check < unpack);
+    assert!(lane.contains("archive=\"bongos-headless-$version-linux-x86_64.tar.gz\""));
+    let (_, files) = private();
+    let lane = &get(&files, &lane_file("implement")).content;
+    assert!(lane.contains("version=''\n"));
+    assert!(lane.contains("sort -V | tail -n 1"));
+}
+
+#[test]
+fn generate_dispatch_triggers() {
+    let (_, files) = solo();
+    let dispatch = &get(&files, DISPATCH_FILE).content;
+    for needle in [
+        "  workflow_dispatch:\n",
+        "  repository_dispatch:\n    types:\n      - bongos-dispatch\n",
+        "  schedule:\n    - cron: '23 * * * *'\n",
+        "  push:\n    paths:\n      - 'definitions/**'\n",
+        "github dispatch --project",
+    ] {
+        assert!(dispatch.contains(needle), "{needle}");
+    }
+    // With a separate host, the wake file carries the push instead.
+    let (_, files) = private();
+    let dispatch = &get(&files, DISPATCH_FILE).content;
+    assert!(!dispatch.contains("  push:"));
+    assert!(dispatch.contains("  repository_dispatch:"));
+}
+
+fn watching(repository: &str, branch: &str) -> crate::plan::PushBranch {
+    crate::plan::PushBranch {
+        repository: repository.into(),
+        branch: branch.into(),
+    }
+}
+
+#[test]
+fn generate_dispatch_wakes_on_a_push_to_the_watched_branch_of_the_host() {
+    let plan = private_with_host().build().unwrap();
+    let plain = generate(&plan, &options());
+    let plan = plan.with_push_branches([
+        watching("actions-host", "release/1"),
+        watching("actions-host", "main"),
+        watching("actions-host", "main"),
+        // Another repository's branch is not the host's: a push there wakes nothing.
+        watching("app", "trunk"),
+    ]);
+    let files = generate(&plan, &options());
+    let dispatch = &get(&files, DISPATCH_FILE).content;
+    let event = "  push:\n    branches:\n      - 'main'\n      - 'release/1'\n";
+    assert!(dispatch.contains(event), "{dispatch}");
+    assert!(!dispatch.contains("trunk"));
+    assert!(!dispatch.contains("definitions/**"));
+    // Only the dispatch file differs.
+    for file in &files {
+        if file.path != DISPATCH_FILE {
+            assert_eq!(
+                file.content,
+                get(&plain, &file.path).content,
+                "{}",
+                file.path
+            );
+        }
+    }
+    // The dispatch file is the plain one with the push event added after the schedule.
+    let before = &get(&plain, DISPATCH_FILE).content;
+    assert!(!before.contains("  push:"));
+    assert_eq!(
+        dispatch.replacen(event, "", 1).lines().count(),
+        before.lines().count()
+    );
+}
+
+#[test]
+fn generate_dispatch_ignores_push_branches_when_the_project_repository_hosts() {
+    let plan = solo().0.with_push_branches([watching("app", "main")]);
+    let files = generate(&plan, &options());
+    let (_, plain) = solo();
+    assert_eq!(
+        get(&files, DISPATCH_FILE).content,
+        get(&plain, DISPATCH_FILE).content
+    );
+    assert!(plan.host_push_branches().is_empty());
+}
+
+#[test]
+fn generate_refuses_a_push_branch_that_holds_an_expression() {
+    let plan = private_with_host()
+        .build()
+        .unwrap()
+        .with_push_branches([watching("actions-host", "${{ secrets.X }}")]);
+    assert!(matches!(
+        generate_checked(&plan, &options()),
+        Err(GenerateError::Expression(_))
+    ));
+}
+
+#[test]
+fn generate_timer_waits_in_its_environment_and_only_starts_the_dispatcher() {
+    for (_, files) in both() {
+        let timer = &get(&files, TIMER_FILE).content;
+        assert!(timer.contains("    environment: bongos-timer\n"));
+        assert!(timer.contains("/actions/workflows/bongos-dispatch.yml/dispatches"));
+        assert_eq!(timer.matches("      - name:").count(), 1);
+        assert!(!timer.contains("bongos-headless"));
+    }
+}
+
+#[test]
+fn generate_verify_takes_a_nonce() {
+    let (_, files) = solo();
+    let verify = &get(&files, VERIFY_FILE).content;
+    assert!(verify.contains("      nonce:\n"));
+    assert!(
+        verify.contains(
+            "github verify-job --project '/tmp/bongos-hosted/project' --nonce \"$NONCE\""
+        )
+    );
+    assert!(verify.contains("NONCE: ${{ inputs.nonce }}"));
+}
+
+#[test]
+fn generate_push_trigger_helper() {
+    assert_eq!(
+        render_push_trigger(&["trunk", "release/1"], &["definitions/**"]),
+        "  push:\n    branches:\n      - 'trunk'\n      - 'release/1'\n    paths:\n      - 'definitions/**'\n"
+    );
+    assert_eq!(render_push_trigger(&[], &[]), "  push:\n");
+    assert_eq!(
+        render_push_trigger(&["it's"], &[]),
+        "  push:\n    branches:\n      - 'it''s'\n"
+    );
+}
+
+#[test]
+fn generate_sha256_matches_known_vectors() {
+    assert_eq!(
+        sha256_hex(""),
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    );
+    assert_eq!(
+        sha256_hex("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}
+
+#[test]
+fn generate_header_names_the_version_commit_and_hash() {
+    for (_, files) in both() {
+        for file in &files {
+            let mut lines = file.content.lines();
+            let first = lines.next().unwrap();
+            assert!(first.contains(&format!("workflow generator {GENERATOR_VERSION}")));
+            assert!(first.contains(COMMIT));
+            let hash = header_hash(&file.content).unwrap();
+            assert_eq!(hash.len(), 64);
+            assert!(!is_edited(&file.content), "{}", file.path);
+        }
+    }
+}
+
+#[test]
+fn generate_an_edited_body_is_detected() {
+    let (_, files) = solo();
+    let content = &get(&files, &lane_file("implement")).content;
+    assert!(!is_edited(content));
+    let edited = content.replace("cancel-in-progress: false", "cancel-in-progress: true");
+    assert!(is_edited(&edited));
+    // An appended line is an edit too.
+    assert!(is_edited(&format!("{content}# more\n")));
+    // A file without the header is not a generated one.
+    assert!(is_edited("name: x\n"));
+    assert_eq!(header_hash("name: x\n"), None);
+    // A header with a short hash is no header.
+    assert_eq!(header_hash(&format!("{HASH_MARKER}abc\nname: x\n")), None);
+    // Changing only the commit line keeps the body's hash.
+    let other = content.replacen(COMMIT, "fedcba", 1);
+    assert!(!is_edited(&other));
+}
+
+#[test]
+fn generate_a_lane_without_its_finish_step_is_detected() {
+    for (plan, files) in both() {
+        for kind in &plan.kinds {
+            let lane = &get(&files, &lane_file(&kind.name)).content;
+            assert!(safety_steps(lane).is_empty());
+            let removed = lane.replace("id: bongos-finish", "id: something-else");
+            assert_eq!(safety_steps(&removed), [FINISH_STEP]);
+            let commented = lane.replace("        id: bongos-job", "#        id: bongos-job");
+            assert_eq!(safety_steps(&commented), [JOB_STEP]);
+        }
+    }
+    assert_eq!(safety_steps(""), SAFETY_STEPS);
+    let minimal = "jobs:\n  lane:\n    steps:\n      - name: a\n        id: \"bongos-job\"\n      - id: 'bongos-finish'\n        if: always()\n";
+    assert!(safety_steps(minimal).is_empty());
+}
+
+#[test]
+fn generate_safety_steps_read_step_keys_not_script_lines() {
+    // An `id:` line inside a run script is not a step's id.
+    let in_script = "jobs:\n  lane:\n    steps:\n      - name: a\n        run: |\n          id: bongos-job\n          - id: bongos-finish\n";
+    assert_eq!(safety_steps(in_script), SAFETY_STEPS);
+    // Nor is one in a nested mapping.
+    let nested = "jobs:\n  lane:\n    steps:\n      - name: a\n        with:\n          id: bongos-job\n      - name: b\n        id: bongos-finish\n        if: always()\n";
+    assert_eq!(safety_steps(nested), [JOB_STEP]);
+    // A key after a block scalar in the same step still counts.
+    let after_block = "jobs:\n  lane:\n    steps:\n      - run: |\n          echo\n        id: bongos-job\n      - id: bongos-finish\n        if: always()\n";
+    assert!(safety_steps(after_block).is_empty());
+}
+
+#[test]
+fn generate_safety_steps_ignore_fake_steps_in_a_block_scalar() {
+    let steps =
+        "    steps:\n      - id: bongos-job\n      - id: bongos-finish\n        if: always()\n";
+    // A whole fake step list inside a block scalar, at a job's key or deeper.
+    for (key, indent) in [
+        ("    run: |", "      "),
+        ("    note: >-", "      "),
+        ("    text: |2 # c", "    "),
+    ] {
+        let fake: String = steps
+            .lines()
+            .map(|line| format!("{indent}{line}\n"))
+            .collect();
+        let content = format!("jobs:\n  lane:\n{key}\n{fake}    runs-on: x\n");
+        assert_eq!(safety_steps(&content), SAFETY_STEPS, "{content}");
+    }
+    // At the top level too: a block scalar before `jobs:` hides nothing real.
+    let top =
+        format!("description: |\n  jobs:\n    lane:\n{steps}jobs:\n  lane:\n    runs-on: x\n");
+    assert_eq!(safety_steps(&top), SAFETY_STEPS);
+    // A `steps:` that is not directly beneath the job does not count.
+    let deeper = format!(
+        "jobs:\n  lane:\n    with:\n  {}",
+        steps.replace('\n', "\n  ")
+    );
+    assert_eq!(safety_steps(&deeper), SAFETY_STEPS);
+}
+
+#[test]
+fn generate_safety_steps_count_only_the_lane_job() {
+    let steps =
+        "    steps:\n      - id: bongos-job\n      - id: bongos-finish\n        if: always()\n";
+    let other = format!("jobs:\n  other:\n    runs-on: x\n{steps}  lane:\n    runs-on: x\n");
+    assert_eq!(safety_steps(&other), SAFETY_STEPS);
+    // Split between the lane and a second job, the second job's step does not count.
+    let split = "jobs:\n  lane:\n    steps:\n      - id: bongos-job\n  other:\n    steps:\n      - id: bongos-finish\n        if: always()\n";
+    assert_eq!(safety_steps(split), [FINISH_STEP]);
+    let lane = format!("jobs:\n  lane:\n    runs-on: x\n{steps}  other:\n    runs-on: x\n");
+    assert!(safety_steps(&lane).is_empty());
+}
+
+#[test]
+fn generate_a_finish_step_that_may_be_skipped_is_reported() {
+    for (_, files) in both() {
+        for file in files.iter().filter(|f| f.path.contains("bongos-lane-")) {
+            let lane = &file.content;
+            assert!(lane.contains("        if: always()\n"));
+            let disabled = lane.replacen("        if: always()\n", "        if: false\n", 1);
+            assert_eq!(safety_steps(&disabled), [FINISH_STEP]);
+            let removed = lane.replacen("        if: always()\n", "", 1);
+            assert_eq!(safety_steps(&removed), [FINISH_STEP]);
+        }
+    }
+}
+
+#[test]
+fn generate_private_names_are_absent_and_found_when_inserted() {
+    for ((plan, mut files), url) in both().into_iter().zip([SOLO_URL, PRIVATE_URL]) {
+        let project = ProjectIdentity::from_url(url).unwrap();
+        assert_eq!(private_names(&files, &plan, &project), []);
+
+        let lane = files
+            .iter_mut()
+            .find(|f| f.path.contains("bongos-lane-"))
+            .unwrap();
+        let path = lane.path.clone();
+        lane.content
+            .push_str(&format!("# {url}\n# {}\n", project.name.to_uppercase()));
+        let lines = lane.content.lines().count();
+        let found = private_names(&files, &plan, &project);
+        assert_eq!(
+            found,
+            [
+                PrivateName {
+                    path: path.clone(),
+                    line: lines - 1,
+                    part: RepositoryPart::Url,
+                },
+                PrivateName {
+                    path: path.clone(),
+                    line: lines - 1,
+                    part: RepositoryPart::Name,
+                },
+                PrivateName {
+                    path,
+                    line: lines,
+                    part: RepositoryPart::Name,
+                },
+            ]
+        );
+    }
+}
+
+#[test]
+fn generate_private_names_match_whole_words_only() {
+    let (plan, files) = solo();
+    // `app` and `implement` are common words; they appear only inside longer words or not at all.
+    let project = ProjectIdentity::from_url("git@example.com:lane/app.git").unwrap();
+    assert_eq!(project.owner, "lane");
+    assert_eq!(project.name, "app");
+    let found = private_names(&files, &plan, &project);
+    // `lane` is a word of the lane file (the job's name), but an owner alone is not reported.
+    assert_eq!(found, []);
+    let project = ProjectIdentity::from_url("https://example.com/someone/app").unwrap();
+    assert_eq!(private_names(&files, &plan, &project), []);
+    assert!(contains_word("x app y", "app"));
+    assert!(contains_word("owner/app.git", "app"));
+    assert!(!contains_word("apply application", "app"));
+    assert!(!contains_word("my-app", "app"));
+    // Overlapping occurrences: the second one is a whole word.
+    assert!(contains_word("aaa aa", "aa"));
+    assert!(contains_word("xaa aa", "aa"));
+    assert!(!contains_word("aaa", "aa"));
+    assert!(contains_word("é aa", "aa"));
+    // The release source's owner is the fixtures' `owner`: a sibling repository under it is not
+    // named (the slug and the bare name are covered by the shared-owner test).
+    let project = ProjectIdentity::from_url("https://example.com/owner/defs.git").unwrap();
+    assert_eq!(private_names(&files, &plan, &project), []);
+}
+
+#[test]
+fn generate_private_names_do_not_report_a_shared_owner_alone() {
+    // The release source lives under the fixtures' `owner`, which a sibling repository shares.
+    let project = ProjectIdentity::from_url("https://example.com/owner/defs.git").unwrap();
+    for (plan, mut files) in both() {
+        assert_eq!(private_names(&files, &plan, &project), []);
+        let lane = files
+            .iter_mut()
+            .find(|f| f.path.contains("bongos-lane-"))
+            .unwrap();
+        let path = lane.path.clone();
+        lane.content.push_str("# see Owner/Defs here\n");
+        let line = lane.content.lines().count();
+        let slug = PrivateName {
+            path: path.clone(),
+            line,
+            part: RepositoryPart::Url,
+        };
+        // The slug line also holds the name as a whole word.
+        let name_on_slug_line = PrivateName {
+            path: path.clone(),
+            line,
+            part: RepositoryPart::Name,
+        };
+        assert_eq!(
+            private_names(&files, &plan, &project),
+            [slug, name_on_slug_line]
+        );
+
+        let lane = files.iter_mut().find(|f| f.path == path).unwrap();
+        lane.content.push_str("# the DEFS repository\n");
+        let name = PrivateName {
+            path,
+            line: line + 1,
+            part: RepositoryPart::Name,
+        };
+        assert_eq!(private_names(&files, &plan, &project).last(), Some(&name));
+    }
+}
+
+#[test]
+fn generate_private_names_skip_the_wake_file_in_the_project_repository() {
+    let (plan, files) = private();
+    // The host shares the owner of the wake file's target, which lives in the project repository.
+    let project = ProjectIdentity::from_url("https://example.com/x/actions-host.git").unwrap();
+    assert_eq!(private_names(&files, &plan, &project), []);
+}
+
+#[test]
+fn generate_identity_from_urls() {
+    assert_eq!(ProjectIdentity::from_url("app"), None);
+    let id = ProjectIdentity::from_url("https://example.com/o/r/").unwrap();
+    assert_eq!((id.owner.as_str(), id.name.as_str()), ("o", "r"));
+}
+
+#[test]
+fn generate_private_names_find_a_url_with_a_trailing_slash() {
+    let (plan, mut files) = solo();
+    let project = ProjectIdentity::from_url("https://example.com/zed-org/zed-defs.git/").unwrap();
+    let lane = files
+        .iter_mut()
+        .find(|f| f.path.contains("bongos-lane-"))
+        .unwrap();
+    lane.content
+        .push_str("# https://example.com/zed-org/zed-defs\n");
+    let found = private_names(&files, &plan, &project);
+    assert!(
+        found.iter().any(|f| f.part == RepositoryPart::Url),
+        "{found:?}"
+    );
+}
+
+/// Every `env:` block of a file has each key once.
+fn assert_env_keys_unique(file: &GeneratedFile) {
+    let lines: Vec<&str> = file.content.lines().collect();
+    for (index, line) in lines.iter().enumerate() {
+        if line.trim() != "env:" {
+            continue;
+        }
+        let indent = line.len() - line.trim_start().len();
+        let mut keys = Vec::new();
+        for next in &lines[index + 1..] {
+            let next_indent = next.len() - next.trim_start().len();
+            if next_indent != indent + 2 {
+                if next_indent > indent + 2 || next.is_empty() {
+                    continue;
+                }
+                break;
+            }
+            keys.push(next.trim().split(':').next().unwrap());
+        }
+        let mut sorted = keys.clone();
+        sorted.sort_unstable();
+        sorted.dedup();
+        assert_eq!(sorted.len(), keys.len(), "{}: {keys:?}", file.path);
+    }
+}
+
+#[test]
+fn generate_a_secret_shared_by_project_and_actions_tokens_appears_once() {
+    let mut fixture = host_is_project();
+    fixture.hosted.tokens.project = Some("SHARED_TOKEN".into());
+    fixture.hosted.tokens.actions = Some("SHARED_TOKEN".into());
+    let plan = fixture.build().unwrap();
+    let files = generate_checked(&plan, &options()).unwrap();
+    for file in &files {
+        assert_env_keys_unique(file);
+    }
+    let dispatch = get(&files, DISPATCH_FILE);
+    assert_eq!(
+        dispatch.content.matches("      SHARED_TOKEN: ").count(),
+        1,
+        "{}",
+        dispatch.content
+    );
+}
+
+#[test]
+fn generate_refuses_names_that_are_not_safe_to_write() {
+    let (plan, _) = solo();
+    assert!(generate_checked(&plan, &options()).is_ok());
+    for bad in [
+        "A\"B", "A$(id)", "A B", "A}}", "1A", "", "A-B", "A\nB", "A'B",
+    ] {
+        let mut changed = plan.clone();
+        changed.tokens.project = Some(bad.into());
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::InvalidSecretName(bad.into())),
+            "{bad:?}"
+        );
+        assert_eq!(generate(&changed, &options()), []);
+
+        let mut changed = plan.clone();
+        changed.secrets[0].name = bad.into();
+        assert!(generate_checked(&changed, &options()).is_err(), "{bad:?}");
+    }
+    let mut changed = plan;
+    changed.tokens.wake = Some("WAKE}}".into());
+    assert!(generate_checked(&changed, &options()).is_err());
+
+    // The workflow host's owner and name reach a URL.
+    let (mut plan, _) = private();
+    for url in [
+        "https://example.com/own er/host.git",
+        "https://example.com/owner/ho$(id).git",
+        "https://example.com/owner/ho\"st.git",
+    ] {
+        for repository in &mut plan.repositories {
+            if repository.name == "actions-host" {
+                repository.url = url.into();
+            }
+        }
+        assert!(
+            matches!(
+                generate_checked(&plan, &options()),
+                Err(GenerateError::InvalidName(_))
+            ),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn generate_refuses_a_definitions_commit_that_is_not_40_hex() {
+    let (plan, _) = solo();
+    for bad in ["", "abc", &"g".repeat(40), &format!("{COMMIT}0"), "x\ny"] {
+        let options = GenerateOptions {
+            definitions_commit: bad.into(),
+        };
+        assert_eq!(
+            generate_checked(&plan, &options),
+            Err(GenerateError::InvalidDefinitionsCommit(bad.into()))
+        );
+        assert_eq!(generate(&plan, &options), []);
+    }
+}
+
+#[test]
+fn generate_refuses_a_cache_profile_or_name_that_is_not_plain() {
+    let (plan, _) = solo();
+    assert!(!plan.caches.is_empty());
+    for bad in ["a b", "a:b", "a'b", "a\nb", "", "a}"] {
+        let mut changed = plan.clone();
+        changed.caches[0].profile = bad.into();
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::InvalidName(bad.into())),
+            "{bad:?}"
+        );
+        let mut changed = plan.clone();
+        changed.caches[0].name = bad.into();
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::InvalidName(bad.into())),
+            "{bad:?}"
+        );
+    }
+    let mut changed = plan;
+    changed.caches[0].key_env = vec!["A$(id)".into()];
+    assert!(generate_checked(&changed, &options()).is_err());
+}
+
+#[test]
+fn generate_refuses_a_secret_named_like_a_generated_variable() {
+    let (plan, _) = solo();
+    for name in HOSTED_ENV_NAMES.iter().chain(&STEP_ENV_NAMES) {
+        let mut changed = plan.clone();
+        changed.secrets[0].name = (*name).into();
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::ReservedSecretName((*name).into())),
+            "{name}"
+        );
+        let mut changed = plan.clone();
+        changed.tokens.wake = Some((*name).into());
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::ReservedSecretName((*name).into())),
+            "{name}"
+        );
+    }
+    // Every step-level variable the files set is in the list.
+    for (_, files) in both() {
+        for file in &files {
+            let mut in_step_env = false;
+            for line in file.content.lines() {
+                if line == "        env:" {
+                    in_step_env = true;
+                    continue;
+                }
+                if in_step_env && line.starts_with("          ") && !line.starts_with("           ")
+                {
+                    let name = line.trim().split(':').next().unwrap();
+                    assert!(STEP_ENV_NAMES.contains(&name), "{}: {name}", file.path);
+                } else {
+                    in_step_env = false;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn generate_refuses_an_expression_in_any_written_string() {
+    let (plan, _) = solo();
+    let bad = "x${{ github.token }}";
+    let edits: Vec<Box<dyn Fn(&mut HostedPlan)>> = vec![
+        Box::new(|p| p.release_source = Some(bad.into())),
+        Box::new(|p| p.release_pin = Some(bad.into())),
+        Box::new(|p| p.kinds[0].label = bad.into()),
+        Box::new(|p| p.kinds[0].name = bad.into()),
+        Box::new(|p| p.caches[0].profile = bad.into()),
+        Box::new(|p| p.caches[0].name = bad.into()),
+        Box::new(|p| p.caches[0].paths.push(bad.into())),
+        Box::new(|p| p.caches[0].key_files.push(bad.into())),
+        Box::new(|p| p.caches[0].key_env.push(bad.into())),
+    ];
+    for (index, edit) in edits.iter().enumerate() {
+        let mut changed = plan.clone();
+        edit(&mut changed);
+        assert_eq!(
+            generate_checked(&changed, &options()),
+            Err(GenerateError::Expression(bad.into())),
+            "edit {index}"
+        );
+        assert_eq!(generate(&changed, &options()), []);
+    }
+    let (mut plan, _) = private();
+    for repository in &mut plan.repositories {
+        repository.url = format!("https://example.com/o/{bad}");
+    }
+    assert_eq!(
+        generate_checked(&plan, &options()),
+        Err(GenerateError::Expression(format!(
+            "https://example.com/o/{bad}"
+        )))
+    );
+}
+
+// ---- the fan file ----
+
+const FAN_PATH: &str = ".github/workflows/bongos-fan.yml";
+
+const GOLDEN_SOLO_FAN: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/host_is_project_fan/bongos-dispatch.yml"),
+    ),
+    (
+        FAN_PATH,
+        include_str!("golden/host_is_project_fan/bongos-fan.yml"),
+    ),
+];
+
+const GOLDEN_PRIVATE_FAN: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/private_with_host_fan/bongos-dispatch.yml"),
+    ),
+    (
+        FAN_PATH,
+        include_str!("golden/private_with_host_fan/bongos-fan.yml"),
+    ),
+];
+
+/// The files with a fan cap are the plain ones with the fan file after the lane files, and only
+/// the dispatcher and the fan file differ from the plain golden files.
+fn assert_fan_golden(files: &[GeneratedFile], plain: &[(&str, &str)], golden: &[(&str, &str)]) {
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    let mut expected: Vec<&str> = plain
+        .iter()
+        .map(|(path, _)| *path)
+        .filter(|path| *path != WAKE_FILE)
+        .collect();
+    expected.push(FAN_PATH);
+    if plain.iter().any(|(path, _)| *path == WAKE_FILE) {
+        expected.push(WAKE_FILE);
+    }
+    assert_eq!(paths, expected);
+    for file in files {
+        let content = golden
+            .iter()
+            .chain(plain)
+            .find(|(path, _)| *path == file.path)
+            .map(|(_, content)| *content)
+            .unwrap();
+        assert_eq!(
+            file.content, content,
+            "{} differs from its golden file",
+            file.path
+        );
+    }
+}
+
+#[test]
+fn generate_fan_golden_files_of_a_project_that_hosts_its_workflows() {
+    assert_eq!(fan_file(), FAN_PATH);
+    let (_, files) = solo_fan();
+    assert_fan_golden(&files, GOLDEN_SOLO, GOLDEN_SOLO_FAN);
+    assert_eq!(get(&files, FAN_PATH).target, FileTarget::WorkflowHost);
+}
+
+#[test]
+fn generate_fan_golden_files_of_a_private_project_with_a_declared_host() {
+    let (_, files) = private_fan();
+    assert_fan_golden(&files, GOLDEN_PRIVATE, GOLDEN_PRIVATE_FAN);
+    assert_eq!(get(&files, FAN_PATH).target, FileTarget::WorkflowHost);
+}
+
+#[test]
+fn generate_no_fan_file_without_a_fan_cap_or_a_hosted_kind() {
+    for (plan, files) in both() {
+        assert!(!plan.has_fan_file());
+        assert!(files.iter().all(|file| file.path != FAN_PATH));
+    }
+    // The default cap with no hosted kind: still no fan file.
+    let plan = HostedPlan::default();
+    assert!(plan.caps.fan_out > 0);
+    assert!(!plan.has_fan_file());
+    assert!(
+        generate(&plan, &options())
+            .iter()
+            .all(|file| file.path != FAN_PATH)
+    );
+    for (plan, files) in both_fan() {
+        assert!(plan.has_fan_file());
+        assert_eq!(files.iter().filter(|f| f.path == FAN_PATH).count(), 1);
+    }
+}
+
+#[test]
+fn generate_fan_env_is_exactly_the_branch_secrets_and_no_node_variable() {
+    let expected: [&[&str]; 2] = [
+        &[
+            "AGENT_TOKEN",
+            "APP_TOKEN",
+            "PROJECT_REPOSITORY",
+            "PROJECT_TOKEN",
+        ],
+        &[
+            "APP_TOKEN",
+            "HOST_TOKEN",
+            "PROJECT_REPOSITORY",
+            "PROJECT_TOKEN",
+        ],
+    ];
+    for ((_, files), secrets) in both_fan().into_iter().zip(expected) {
+        let fan = &get(&files, FAN_PATH).content;
+        let mut names: Vec<String> = secrets.iter().map(|name| name.to_string()).collect();
+        names.extend(HOSTED_ENV_NAMES.iter().map(|name| name.to_string()));
+        assert_eq!(job_env(fan), names);
+        for name in secrets {
+            assert!(fan.contains(&format!("      {name}: ${{{{ secrets.{name} }}}}\n")));
+        }
+        // No node variable, Actions credential, read token or wake token.
+        for absent in [
+            "GH_TOKEN",
+            "DEPLOY_KEY",
+            "DEPLOY_TOKEN",
+            "ACTIONS_TOKEN",
+            "APP_READ_TOKEN",
+            "WAKE_TOKEN",
+            "github.token",
+            ACTIONS_API_ENV,
+            GITHUB_TOKEN_ENV,
+        ] {
+            assert!(!fan.contains(absent), "{absent}");
+        }
+        assert!(fan.contains(
+            "      BONGOS_ENGINE_ID: hosted-branch-${{ inputs.request }}-${{ matrix.index }}\n"
+        ));
+        assert!(fan.contains("      BONGOS_HOSTED_ROLE: branch\n"));
+        assert_env_keys_unique(get(&files, FAN_PATH));
+    }
+}
+
+/// A branch job's engine holds what a lane job's engine holds for the same fixture, and no more:
+/// the fan job's `env` is each lane job's `env` less exactly its Actions credential, read tokens
+/// and profile secrets (which only the lane's own credentials and nodes use). Every code
+/// repository's token and the agent credential stay, as the lane job gives them, and nothing is
+/// added.
+#[test]
+fn generate_fan_env_is_the_lane_env_less_its_lane_only_credentials() {
+    // The names each fixture's lane job holds and its fan job does not.
+    let lane_only: [&[&str]; 2] = [&[], &["ACTIONS_TOKEN", "APP_READ_TOKEN", "DEPLOY_TOKEN"]];
+    for ((plan, files), lane_only) in both_fan().into_iter().zip(lane_only) {
+        let fan: BTreeSet<String> = job_env(&get(&files, FAN_PATH).content)
+            .into_iter()
+            .collect();
+        let by_role: BTreeSet<String> = plan
+            .secrets
+            .iter()
+            .filter(|secret| secret.in_lane_env)
+            .filter(|secret| {
+                matches!(
+                    secret.role,
+                    SecretRole::Actions
+                        | SecretRole::Wake
+                        | SecretRole::RepositoryReadToken
+                        | SecretRole::Profile
+                )
+            })
+            .map(|secret| secret.name.clone())
+            .collect();
+        let lane_only: BTreeSet<String> = lane_only.iter().map(|name| name.to_string()).collect();
+        assert_eq!(by_role, lane_only);
+        for kind in &plan.kinds {
+            let lane: BTreeSet<String> = job_env(&get(&files, &lane_file(&kind.name)).content)
+                .into_iter()
+                .collect();
+            let declared: BTreeSet<String> = plan
+                .lane_env_names()
+                .into_iter()
+                .chain(HOSTED_ENV_NAMES.iter().copied())
+                .map(String::from)
+                .collect();
+            assert_eq!(lane, declared, "{}", kind.name);
+            assert_eq!(
+                fan.difference(&lane).collect::<Vec<_>>(),
+                Vec::<&String>::new(),
+                "{}",
+                kind.name
+            );
+            assert_eq!(
+                lane.difference(&fan).cloned().collect::<BTreeSet<_>>(),
+                lane_only,
+                "{}",
+                kind.name
+            );
+        }
+    }
+}
+
+#[test]
+fn generate_fan_label_is_a_choice_of_the_hosted_labels() {
+    let expected: [&[&str]; 2] = [&["ubuntu-24.04"], &["ubuntu-24.04", "ubuntu-latest"]];
+    for ((plan, files), labels) in both_fan().into_iter().zip(expected) {
+        let fan = &get(&files, FAN_PATH).content;
+        let options: String = labels
+            .iter()
+            .map(|label| format!("          - {label}\n"))
+            .collect();
+        assert!(fan.contains(&format!(
+            "      label:\n        description: The runner label of the branch jobs\n        required: true\n        type: choice\n        options:\n{options}permissions:\n"
+        )));
+        let lane_labels: BTreeSet<&str> = plan.kinds.iter().map(|k| k.label.as_str()).collect();
+        assert_eq!(lane_labels, labels.iter().copied().collect());
+        assert!(fan.contains("    runs-on: '${{ inputs.label }}'\n"));
+    }
+    // Two kinds on one label list it once.
+    let (mut plan, _) = private_fan();
+    plan.kinds[1].label = plan.kinds[0].label.clone();
+    assert_eq!(hosted_labels(&plan), ["ubuntu-24.04"]);
+}
+
+#[test]
+fn generate_fan_inputs_and_run_name_carry_only_ids() {
+    for (_, files) in both_fan() {
+        let fan = &get(&files, FAN_PATH).content;
+        assert!(
+            fan.contains("\nrun-name: bongos fan ${{ inputs.request }} r${{ inputs.round }}\n")
+        );
+        // Every input is an id, a number or a label; none is task or node text.
+        let inputs: BTreeSet<&str> = fan
+            .lines()
+            .skip_while(|line| *line != "    inputs:")
+            .skip(1)
+            .take_while(|line| line.starts_with("      "))
+            .filter(|line| !line.starts_with("       "))
+            .map(|line| line.trim().trim_end_matches(':'))
+            .collect();
+        assert_eq!(
+            inputs,
+            ["indexes", "label", "request", "round"]
+                .into_iter()
+                .collect()
+        );
+        for (index, _) in fan.match_indices("${{ inputs.") {
+            let rest = &fan[index + "${{ inputs.".len()..];
+            let name = rest.split(' ').next().unwrap();
+            assert!(
+                ["request", "round", "indexes", "label"].contains(&name),
+                "{name}"
+            );
+        }
+        // Inputs reach the script through env, never interpolated.
+        let run = fan.find("        run: |\n          '/tmp/bongos-hosted/headless/bin/bongos-headless' github branch").unwrap();
+        let script_line = fan[run..].lines().nth(1).unwrap();
+        assert!(!script_line.contains("${{"), "{script_line}");
+        assert!(script_line.contains(
+            "github branch --project '/tmp/bongos-hosted/project' --request \"$FAN_REQUEST\" --round \"$FAN_ROUND\" --index \"$FAN_INDEX\""
+        ));
+    }
+}
+
+#[test]
+fn generate_fan_job_has_no_concurrency_and_reads_only_contents() {
+    for (plan, files) in both_fan() {
+        let fan = &get(&files, FAN_PATH).content;
+        assert!(!fan.contains("concurrency"));
+        assert_eq!(top_level_permissions(fan), "permissions:\n  contents: read");
+        assert!(fan.contains(&format!(
+            "  branch:\n    name: 'branch ${{{{ matrix.index }}}}'\n    runs-on: '${{{{ inputs.label }}}}'\n    strategy:\n      fail-fast: false\n      max-parallel: {}\n      matrix:\n        index: ${{{{ fromJSON(inputs.indexes) }}}}\n    timeout-minutes: {}\n",
+            plan.caps.fan_out, plan.fan.job_minutes
+        )));
+        assert_eq!(fan.matches("  branch:\n").count(), 1);
+    }
+}
+
+#[test]
+fn generate_fan_steps_come_in_order_and_never_save_a_cache() {
+    for (_, files) in both_fan() {
+        let fan = &get(&files, FAN_PATH).content;
+        let order = [
+            "Mask the project repository",
+            "Restore cache ci/",
+            "Install bongos-headless",
+            "Clone the project repository",
+            "id: bongos-branch",
+        ];
+        let positions: Vec<usize> = order
+            .iter()
+            .map(|needle| fan.find(needle).unwrap_or_else(|| panic!("no {needle}")))
+            .collect();
+        assert!(
+            positions.windows(2).all(|pair| pair[0] < pair[1]),
+            "{positions:?}"
+        );
+        assert!(!fan.contains("Save cache"));
+        assert!(!fan.contains(CACHE_SAVE.action));
+        assert!(fan.contains(&CACHE_RESTORE.uses()));
+        assert!(!fan.contains("Cache key"));
+    }
+    // A cache restores only on a label whose kinds use it.
+    let (_, files) = private_fan();
+    let fan = &get(&files, FAN_PATH).content;
+    assert!(fan.contains(
+        "        if: inputs.label == 'ubuntu-24.04' || inputs.label == 'ubuntu-latest'\n"
+    ));
+}
+
+#[test]
+fn generate_fan_cache_none_restores_nothing() {
+    for fixture in [host_is_project(), private_with_host()] {
+        let mut fixture = fixture;
+        fixture.hosted.fan.cache = crate::FanCache::None;
+        let (plan, files) = with_fan_out(fixture, 2);
+        assert!(!plan.caches.is_empty());
+        let fan = &get(&files, FAN_PATH).content;
+        assert!(!fan.contains("Restore cache"));
+        assert!(!fan.contains("actions/cache"));
+        assert!(!fan.contains("uses:"));
+        assert!(fan.contains("id: bongos-branch"));
+    }
+}
+
+#[test]
+fn generate_fan_every_uses_is_pinned_and_the_file_is_clean() {
+    let mut seen = 0;
+    for (_, files) in both_fan() {
+        for file in &files {
+            assert!(!is_edited(&file.content), "{}", file.path);
+            assert_eq!(credential_urls(&file.content), Vec::<&str>::new());
+            assert_env_keys_unique(file);
+            for banned in ["upload-artifact", "pull_request", "workflow_run"] {
+                assert!(!file.content.contains(banned), "{} has {banned}", file.path);
+            }
+        }
+        let fan = &get(&files, FAN_PATH).content;
+        for line in fan.lines() {
+            if let Some(uses) = line.trim_start().strip_prefix("uses:") {
+                seen += 1;
+                assert!(is_pinned(uses.trim()), "{line}");
+            }
+        }
+        // Every step-level variable is one the generator reserves.
+        let mut in_step_env = false;
+        for line in fan.lines() {
+            if line == "        env:" {
+                in_step_env = true;
+                continue;
+            }
+            if in_step_env && line.starts_with("          ") && !line.starts_with("           ") {
+                let name = line.trim().split(':').next().unwrap();
+                assert!(STEP_ENV_NAMES.contains(&name), "{name}");
+            } else {
+                in_step_env = false;
+            }
+        }
+    }
+    assert!(seen > 0);
+}
+
+#[test]
+fn generate_fan_without_its_branch_step_is_detected() {
+    for (_, files) in both_fan() {
+        let fan = &get(&files, FAN_PATH).content;
+        assert!(fan_safety_steps(fan).is_empty());
+        let removed = fan.replace("id: bongos-branch", "id: something-else");
+        assert_eq!(fan_safety_steps(&removed), [BRANCH_STEP]);
+        let commented = fan.replace("        id: bongos-branch", "#        id: bongos-branch");
+        assert_eq!(fan_safety_steps(&commented), [BRANCH_STEP]);
+        // The lane rule does not take the fan file for a lane file, nor the reverse.
+        assert_eq!(safety_steps(fan), SAFETY_STEPS);
+    }
+    assert_eq!(fan_safety_steps(""), FAN_SAFETY_STEPS);
+    let (_, files) = solo_fan();
+    assert_eq!(
+        fan_safety_steps(&get(&files, &lane_file("implement")).content),
+        FAN_SAFETY_STEPS
+    );
+    // A step in another job does not count.
+    let other = "jobs:\n  other:\n    steps:\n      - id: bongos-branch\n  branch:\n    steps:\n      - id: x\n";
+    assert_eq!(fan_safety_steps(other), FAN_SAFETY_STEPS);
+}
+
+#[test]
+fn generate_fan_private_names_are_absent_and_found_when_inserted() {
+    for ((plan, mut files), url) in both_fan().into_iter().zip([SOLO_URL, PRIVATE_URL]) {
+        let project = ProjectIdentity::from_url(url).unwrap();
+        assert_eq!(private_names(&files, &plan, &project), []);
+        let fan = files.iter_mut().find(|f| f.path == FAN_PATH).unwrap();
+        fan.content.push_str(&format!("# {}\n", project.name));
+        let lines = fan.content.lines().count();
+        assert_eq!(
+            private_names(&files, &plan, &project),
+            [PrivateName {
+                path: FAN_PATH.into(),
+                line: lines,
+                part: RepositoryPart::Name,
+            }]
+        );
+    }
+}
+
+/// The keys of the dispatch job's `env`.
+fn dispatch_env(files: &[GeneratedFile]) -> Vec<String> {
+    job_env(&get(files, DISPATCH_FILE).content)
+}
+
+#[test]
+fn generate_dispatcher_env_gains_the_code_repository_tokens_only_with_a_fan_cap() {
+    let gained: [&[&str]; 2] = [&["APP_TOKEN"], &["APP_TOKEN", "HOST_TOKEN"]];
+    for (((_, plain), (_, fan)), gained) in both().into_iter().zip(both_fan()).zip(gained) {
+        let before = dispatch_env(&plain);
+        let after = dispatch_env(&fan);
+        for name in gained {
+            assert!(!before.iter().any(|n| n == name), "{name}");
+            assert!(after.iter().any(|n| n == name), "{name}");
+        }
+        let mut added: Vec<&str> = after
+            .iter()
+            .filter(|name| !before.contains(name))
+            .map(String::as_str)
+            .collect();
+        added.sort_unstable();
+        assert_eq!(added, gained);
+        // Read tokens, profile secrets and the wake token never.
+        for absent in [
+            "APP_READ_TOKEN",
+            "DEPLOY_TOKEN",
+            "WAKE_TOKEN",
+            "AGENT_TOKEN",
+        ] {
+            assert!(!after.iter().any(|n| n == absent), "{absent}");
+        }
+    }
+}
+
+/// A group branch, the workflows of its design and finish jobs and a child goal: values that
+/// live in the project's private settings and never reach a generated file.
+const GROUP_BRANCH: &str = "group/zebra-harbor-migration";
+const GROUP_WORKFLOWS: [&str; 2] = ["zebra-design-flow", "zebra-finish-flow"];
+const CHILD_GOAL: &str = "Port the harbor ledger to the new schema";
+
+#[test]
+fn generate_files_are_the_same_with_and_without_group_branches() {
+    // A project with branch groups plans exactly as one without: the plan has no field for them,
+    // so the lane workflows are the ones every project gets, byte for byte, with the dispatch
+    // inputs carrying only a slot.
+    for (fixture, fan_out) in [(host_is_project(), 3), (private_with_host(), 5)] {
+        let (_, plain) = with_fan_out(fixture.clone(), fan_out);
+        let (_, again) = with_fan_out(fixture, fan_out);
+        assert_eq!(plain, again);
+        for file in &plain {
+            for text in [
+                GROUP_BRANCH,
+                CHILD_GOAL,
+                GROUP_WORKFLOWS[0],
+                GROUP_WORKFLOWS[1],
+            ] {
+                assert!(!file.content.contains(text), "{} names {text}", file.path);
+            }
+        }
+    }
+}
+
+#[test]
+fn generate_private_names_find_a_group_branch_project_name_only_when_inserted() {
+    for ((plan, mut files), url) in both().into_iter().zip([SOLO_URL, PRIVATE_URL]) {
+        let project = ProjectIdentity::from_url(url).unwrap();
+        // A repository named like the group branch is not in any generated file.
+        let named = ProjectIdentity {
+            url: url.to_string(),
+            owner: project.owner.clone(),
+            name: "zebra-harbor-migration".to_string(),
+        };
+        assert_eq!(private_names(&files, &plan, &named), []);
+        let lane = files
+            .iter_mut()
+            .find(|f| f.path.contains("bongos-lane-"))
+            .unwrap();
+        let path = lane.path.clone();
+        lane.content.push_str(&format!("# {GROUP_BRANCH}\n"));
+        let lines = lane.content.lines().count();
+        assert_eq!(
+            private_names(&files, &plan, &named),
+            [PrivateName {
+                path,
+                line: lines,
+                part: RepositoryPart::Name,
+            }]
+        );
+    }
+}

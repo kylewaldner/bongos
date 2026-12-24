@@ -1,0 +1,185 @@
+//! `github dispatch --project <checkout> [--report]`: one dispatcher pass in the foreground. The
+//! pass runs in the engine host of the checkout (`github dispatch` of the host command): this
+//! process attaches to a live writer, or starts a host and stops it once the pass answered.
+//! `github finish` runs the give-back of a hosted job the same way.
+
+use serde_json::json;
+
+use super::{
+    Command, EXIT_USAGE, Env, NoWriter, Outcome, ProjectRef, extension, run_command, start_failed,
+};
+
+/// How long a command waits for the host it started to exit.
+const HOST_EXIT_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Runs one pass for `project` with the arguments after `dispatch`.
+pub(super) fn run(project: &ProjectRef, args: &[String], env: &dyn Env) -> Outcome {
+    let mut report = false;
+    for arg in args {
+        match arg.as_str() {
+            "--report" => report = true,
+            other => {
+                return Outcome::fail(
+                    EXIT_USAGE,
+                    format!("github dispatch: unknown argument {other}; try --report"),
+                );
+            }
+        }
+    }
+    in_host(
+        project,
+        env,
+        "bongos github dispatch",
+        "dispatch",
+        json!({ "report": report }),
+    )
+}
+
+/// `github finish [--kind <kind>] [--class <end class>] [--until <unix seconds>]`: the give-back
+/// of the job this workflow ran, the lane workflow's last step. It runs in the engine host of the
+/// checkout, a live writer or one it starts (the job's own host has stopped by then): the lane's
+/// work is pushed by git, then the claim the engine still holds is released with the note of
+/// `--class` (`runner-lost` unless given). It exits non-zero when the claim could not be given
+/// back; the claim then stays for the dispatcher's health pass or the slot's next job.
+pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Outcome {
+    let mut payload = json!({ "caller": "finish", "outcome": "runner-lost" });
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let value = |name: &str, value: Option<&String>| {
+            value.cloned().ok_or_else(|| {
+                Outcome::fail(EXIT_USAGE, format!("github finish: {name} needs a value"))
+            })
+        };
+        match arg.as_str() {
+            "--kind" => match value("--kind", args.next()) {
+                Ok(kind) => payload["kind"] = json!(kind),
+                Err(outcome) => return outcome,
+            },
+            "--class" => match value("--class", args.next()) {
+                Ok(class) if bongos_hosted::finish::parse_class(&class).is_some() => {
+                    payload["outcome"] = json!(class)
+                }
+                Ok(class) => {
+                    return Outcome::fail(
+                        EXIT_USAGE,
+                        format!(
+                            "github finish: {class} is not an end class; try job-time-limit, \
+                             cancelled, runner-lost or usage-limit"
+                        ),
+                    );
+                }
+                Err(outcome) => return outcome,
+            },
+            "--until" => match value("--until", args.next()).and_then(|until| {
+                until.parse::<u64>().map_err(|_| {
+                    Outcome::fail(
+                        EXIT_USAGE,
+                        format!("github finish: --until {until} is not unix seconds"),
+                    )
+                })
+            }) {
+                Ok(until) => payload["until"] = json!(until),
+                Err(outcome) => return outcome,
+            },
+            other => {
+                return Outcome::fail(
+                    EXIT_USAGE,
+                    format!(
+                        "github finish: unknown argument {other}; try --kind, --class or --until"
+                    ),
+                );
+            }
+        }
+    }
+    in_host(project, env, "bongos github finish", "give-back", payload)
+}
+
+/// Sends the `github` command `verb` with `payload` to the engine host of `project`: a live writer
+/// that is not a window serves it; otherwise this process starts a host (handed over from a window
+/// writer) under `label` and stops it once the command answered.
+pub(super) fn in_host(
+    project: &ProjectRef,
+    env: &dyn Env,
+    label: &str,
+    verb: &'static str,
+    payload: serde_json::Value,
+) -> Outcome {
+    in_host_steps(project, env, label, vec![(verb, payload)])
+}
+
+/// [`in_host`] with several `github` commands sent in order to one host; the first that fails
+/// ends the sequence, and its outcome is the answer. Otherwise the last command's outcome is.
+pub(super) fn in_host_steps(
+    project: &ProjectRef,
+    env: &dyn Env,
+    label: &str,
+    steps: Vec<(&'static str, serde_json::Value)>,
+) -> Outcome {
+    let started = match attach_host(project, env, label) {
+        Ok(started) => started,
+        Err(outcome) => return outcome,
+    };
+    let mut outcome = Outcome {
+        code: 0,
+        stdout: String::new(),
+        stderr: String::new(),
+    };
+    for (verb, payload) in steps {
+        let mut command = extension("github", verb, payload);
+        if let Command::Extension { no_writer, .. } = &mut command {
+            *no_writer = NoWriter::Refuse;
+        }
+        outcome = run_command(project, command, env);
+        if outcome.code != 0 {
+            break;
+        }
+    }
+    release_host(project, env, label, started, outcome)
+}
+
+/// Attaches to the live engine host of `project`, or starts one (a host takes a window's writer
+/// over); whether this call started it. A host that did not start is the outcome.
+pub(super) fn attach_host(
+    project: &ProjectRef,
+    env: &dyn Env,
+    label: &str,
+) -> Result<bool, Outcome> {
+    match env.writer(project) {
+        Some(writer) if !writer.window => Ok(false),
+        writer => {
+            let hand_over = writer.is_some();
+            match env.start_host(project, label, hand_over) {
+                Ok(_) => Ok(true),
+                Err(failure) => Err(start_failed(&failure)),
+            }
+        }
+    }
+}
+
+/// Ends the use of the host [`attach_host`] answered `started` for: a host this command started is
+/// gone before it returns, so a next command never reaches a host that is stopping. `outcome` is
+/// the command's own, kept unless the host could not be stopped.
+pub(super) fn release_host(
+    project: &ProjectRef,
+    env: &dyn Env,
+    label: &str,
+    started: bool,
+    outcome: Outcome,
+) -> Outcome {
+    if started {
+        let stopped = run_command(project, Command::HostStop { now: false }, env);
+        let gone = stopped.code == 0 && env.wait_writer_gone(project, HOST_EXIT_WAIT);
+        if !gone && outcome.code == 0 {
+            return Outcome {
+                code: if stopped.code == 0 { 1 } else { stopped.code },
+                stdout: outcome.stdout,
+                stderr: format!(
+                    "{}: the engine host could not be stopped: {}",
+                    label.trim_start_matches("bongos "),
+                    stopped.stderr
+                ),
+            };
+        }
+    }
+    outcome
+}

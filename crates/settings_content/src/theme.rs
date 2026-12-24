@@ -99,14 +99,13 @@ impl JsonSchema for FontFeaturesContent {
         use schemars::json_schema;
         json_schema!({
             "type": "object",
-            "patternProperties": {
-                "[0-9a-zA-Z]{4}$": {
-                    "type": ["boolean", "integer"],
-                    "minimum": 0,
-                    "multipleOf": 1
-                }
-            },
-            "additionalProperties": false
+            "propertyNames": { "pattern": "^[0-9a-zA-Z]{4}$" },
+            "additionalProperties": {
+                "anyOf": [
+                    { "type": "boolean" },
+                    { "type": "integer", "minimum": 0 }
+                ]
+            }
         })
     }
 }
@@ -117,73 +116,99 @@ impl JsonSchema for FontFeaturesContent {
 #[derive(Clone, PartialEq, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct ThemeSettingsContent {
     /// The default font size for text in the UI.
+    #[schemars(extend("x-label" = "UI font size", "x-section" = "Fonts"))]
+    #[schemars(range(min = 6.0, max = 100.0))]
     pub ui_font_size: Option<FontSize>,
     /// The name of a font to use for rendering in the UI.
+    #[schemars(extend("x-label" = "UI font family", "x-section" = "Fonts"))]
     pub ui_font_family: Option<FontFamilyName>,
     /// The font fallbacks to use for rendering in the UI.
     #[schemars(default = "default_font_fallbacks")]
     #[schemars(extend("uniqueItems" = true))]
+    #[schemars(extend("x-label" = "UI font fallbacks", "x-section" = "Fonts"))]
     pub ui_font_fallbacks: Option<Vec<FontFamilyName>>,
     /// The OpenType features to enable for text in the UI.
     #[schemars(default = "default_font_features")]
+    #[schemars(extend("x-label" = "UI font features", "x-section" = "Fonts"))]
     pub ui_font_features: Option<FontFeaturesContent>,
     /// The weight of the UI font in CSS units from 100 to 900.
     #[schemars(default = "default_buffer_font_weight")]
+    #[schemars(extend("x-label" = "UI font weight", "x-section" = "Fonts"))]
     pub ui_font_weight: Option<FontWeightContent>,
     /// The name of a font to use for rendering in text buffers.
+    #[schemars(extend("x-section" = "Fonts"))]
     pub buffer_font_family: Option<FontFamilyName>,
     /// The font fallbacks to use for rendering in text buffers.
     #[schemars(extend("uniqueItems" = true))]
+    #[schemars(extend("x-section" = "Fonts"))]
     pub buffer_font_fallbacks: Option<Vec<FontFamilyName>>,
     /// The default font size for rendering in text buffers.
+    #[schemars(extend("x-section" = "Fonts"))]
+    #[schemars(range(min = 6.0, max = 100.0))]
     pub buffer_font_size: Option<FontSize>,
     /// The weight of the editor font in CSS units from 100 to 900.
     #[schemars(default = "default_buffer_font_weight")]
+    #[schemars(extend("x-section" = "Fonts"))]
     pub buffer_font_weight: Option<FontWeightContent>,
     /// The buffer's line height.
+    #[schemars(extend("x-section" = "Fonts"))]
     pub buffer_line_height: Option<BufferLineHeight>,
     /// The OpenType features to enable for rendering in text buffers.
     #[schemars(default = "default_font_features")]
+    #[schemars(extend("x-section" = "Fonts"))]
     pub buffer_font_features: Option<FontFeaturesContent>,
     /// The font size for agent responses in the agent panel. Falls back to the UI font size if unset.
+    #[schemars(extend("x-label" = "Agent UI font size", "x-section" = "Fonts"))]
+    #[schemars(range(min = 6.0, max = 100.0))]
     pub agent_ui_font_size: Option<FontSize>,
     /// The font size for user messages in the agent panel.
+    #[schemars(extend("x-section" = "Fonts"))]
+    #[schemars(range(min = 6.0, max = 100.0))]
     pub agent_buffer_font_size: Option<FontSize>,
+    /// The font size for the git commit message editor. Falls back to the buffer font size if unset.
+    #[schemars(extend("x-label" = "Git commit buffer font size", "x-section" = "Fonts"))]
+    #[schemars(range(min = 6.0, max = 100.0))]
     pub git_commit_buffer_font_size: Option<FontSize>,
     /// The name of a font to use for rendering in the markdown preview.
     /// Falls back to the UI font if unset.
+    #[schemars(extend("x-section" = "Fonts"))]
     pub markdown_preview_font_family: Option<FontFamilyName>,
     /// The name of a font to use for code (code blocks and inline code) in the
     /// markdown preview. Falls back to the buffer font if unset.
+    #[schemars(extend("x-section" = "Fonts"))]
     pub markdown_preview_code_font_family: Option<FontFamilyName>,
     /// The theme to use for the markdown preview.
     /// Falls back to the main editor theme if unset.
+    #[schemars(extend("x-section" = "Theme"))]
     pub markdown_preview_theme: Option<ThemeSelection>,
     /// The name of the bongos theme to use.
+    #[schemars(extend("x-section" = "Theme"))]
     pub theme: Option<ThemeSelection>,
-    /// The name of the icon theme to use.
-    pub icon_theme: Option<IconThemeSelection>,
 
     /// UNSTABLE: Expect many elements to be broken.
     ///
     // Controls the density of the UI.
     #[serde(rename = "unstable.ui_density")]
+    #[schemars(extend("x-label" = "UI density", "x-section" = "Theme"))]
     pub ui_density: Option<UiDensity>,
 
     /// How much to fade out unused code.
     #[schemars(range(min = 0.0, max = 0.9))]
+    #[schemars(extend("x-section" = "Theme"))]
     pub unnecessary_code_fade: Option<CodeFade>,
 
     /// EXPERIMENTAL: Overrides for the current theme.
     ///
     /// These values will override the ones on the current theme specified in `theme`.
     #[serde(rename = "experimental.theme_overrides")]
+    #[schemars(extend("x-section" = "Theme"))]
     pub experimental_theme_overrides: Option<ThemeStyleContent>,
 
     /// Overrides per theme
     ///
     /// These values will override the ones on the specified theme
     #[serde(default)]
+    #[schemars(extend("x-section" = "Theme", "x-choices-from" = "themes"))]
     pub theme_overrides: HashMap<String, ThemeStyleContent>,
 }
 
@@ -296,35 +321,6 @@ impl Default for ThemeSelection {
     }
 }
 
-/// Represents the selection of an icon theme, which can be either static or dynamic.
-#[derive(
-    Clone,
-    Debug,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    PartialEq,
-    Eq,
-    strum::EnumDiscriminants,
-)]
-#[strum_discriminants(derive(strum::VariantArray, strum::VariantNames, strum::FromRepr))]
-#[serde(untagged)]
-pub enum IconThemeSelection {
-    /// A static icon theme selection, represented by a single icon theme name.
-    Static(IconThemeName),
-    /// A dynamic icon theme selection, which can change based on the [`ThemeMode`].
-    Dynamic {
-        /// The mode used to determine which theme to use.
-        #[serde(default)]
-        mode: ThemeAppearanceMode,
-        /// The icon theme to use for light mode.
-        light: IconThemeName,
-        /// The icon theme to use for dark mode.
-        dark: IconThemeName,
-    },
-}
-
 /// The mode use to select a theme.
 ///
 /// `Light` and `Dark` will select their respective themes.
@@ -358,7 +354,7 @@ pub enum ThemeAppearanceMode {
 }
 
 /// Specifies the density of the UI.
-/// Note: This setting is still experimental. See [this tracking issue](https://github.com/zed-industries/zed/issues/18078)
+/// Note: This setting is still experimental.
 #[derive(
     Debug,
     Default,
@@ -404,6 +400,7 @@ impl UiDensity {
 #[with_fallible_options]
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
 #[serde(transparent)]
+#[schemars(extend("x-choices-from" = "fonts"))]
 pub struct FontFamilyName(pub Arc<str>);
 
 impl AsRef<str> for FontFamilyName {
@@ -471,6 +468,7 @@ pub struct ThemeStyleContent {
     #[serde(rename = "background.appearance")]
     pub window_background_appearance: Option<WindowBackgroundContent>,
 
+    /// The accent colors, used in turn to tell nested items apart, for example bracket pairs.
     #[serde(default)]
     pub accents: Vec<AccentContent>,
 
@@ -480,6 +478,7 @@ pub struct ThemeStyleContent {
     #[serde(flatten, default)]
     pub status: StatusColorsContent,
 
+    /// The colors of the cursor and selection of each collaborator, the first being yours.
     #[serde(default)]
     pub players: Vec<PlayerColorContent>,
 
@@ -493,8 +492,11 @@ pub struct AccentContent(pub Option<String>);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
 pub struct PlayerColorContent {
+    /// Color of the cursor.
     pub cursor: Option<String>,
+    /// Background color used for this collaborator.
     pub background: Option<String>,
+    /// Background color of the selection.
     pub selection: Option<String>,
 }
 
@@ -502,13 +504,8 @@ pub struct PlayerColorContent {
 #[with_fallible_options]
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
 #[serde(transparent)]
+#[schemars(extend("x-choices-from" = "themes"))]
 pub struct ThemeName(pub Arc<str>);
-
-/// Icon Theme Name
-#[with_fallible_options]
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
-#[serde(transparent)]
-pub struct IconThemeName(pub Arc<str>);
 
 #[with_fallible_options]
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
@@ -683,57 +680,75 @@ pub struct ThemeColorsContent {
     #[serde(rename = "debugger.accent")]
     pub debugger_accent: Option<String>,
 
+    /// Background color of the status bar.
     #[serde(rename = "status_bar.background")]
     pub status_bar_background: Option<String>,
 
+    /// Background color of the title bar.
     #[serde(rename = "title_bar.background")]
     pub title_bar_background: Option<String>,
 
+    /// Background color of the title bar when the window is inactive.
     #[serde(rename = "title_bar.inactive_background")]
     pub title_bar_inactive_background: Option<String>,
 
+    /// Background color of the toolbar.
     #[serde(rename = "toolbar.background")]
     pub toolbar_background: Option<String>,
 
+    /// Background color of the tab bar.
     #[serde(rename = "tab_bar.background")]
     pub tab_bar_background: Option<String>,
 
+    /// Background color of inactive tabs.
     #[serde(rename = "tab.inactive_background")]
     pub tab_inactive_background: Option<String>,
 
+    /// Background color of the active tab.
     #[serde(rename = "tab.active_background")]
     pub tab_active_background: Option<String>,
 
+    /// Background color of search matches.
     #[serde(rename = "search.match_background")]
     pub search_match_background: Option<String>,
 
+    /// Background color of the active search match.
     #[serde(rename = "search.active_match_background")]
     pub search_active_match_background: Option<String>,
 
+    /// Background color of the panel.
     #[serde(rename = "panel.background")]
     pub panel_background: Option<String>,
 
+    /// Focused border color of the panel.
     #[serde(rename = "panel.focused_border")]
     pub panel_focused_border: Option<String>,
 
+    /// Color of the panel indent guides.
     #[serde(rename = "panel.indent_guide")]
     pub panel_indent_guide: Option<String>,
 
+    /// Color of the panel indent guide while the mouse is over it.
     #[serde(rename = "panel.indent_guide_hover")]
     pub panel_indent_guide_hover: Option<String>,
 
+    /// Color of the active panel indent guide.
     #[serde(rename = "panel.indent_guide_active")]
     pub panel_indent_guide_active: Option<String>,
 
+    /// Background color of a panel overlay.
     #[serde(rename = "panel.overlay_background")]
     pub panel_overlay_background: Option<String>,
 
+    /// Background color of a panel overlay while the mouse is over it.
     #[serde(rename = "panel.overlay_hover")]
     pub panel_overlay_hover: Option<String>,
 
+    /// Focused border color of the pane.
     #[serde(rename = "pane.focused_border")]
     pub pane_focused_border: Option<String>,
 
+    /// Border color of the pane group.
     #[serde(rename = "pane_group.border")]
     pub pane_group_border: Option<String>,
 
@@ -784,21 +799,27 @@ pub struct ThemeColorsContent {
     #[serde(rename = "minimap.thumb.border")]
     pub minimap_thumb_border: Option<String>,
 
+    /// Foreground color of the editor.
     #[serde(rename = "editor.foreground")]
     pub editor_foreground: Option<String>,
 
+    /// Background color of the editor.
     #[serde(rename = "editor.background")]
     pub editor_background: Option<String>,
 
+    /// Background color of the editor gutter.
     #[serde(rename = "editor.gutter.background")]
     pub editor_gutter_background: Option<String>,
 
+    /// Background color of the editor subheader.
     #[serde(rename = "editor.subheader.background")]
     pub editor_subheader_background: Option<String>,
 
+    /// Background color of the active line in the editor.
     #[serde(rename = "editor.active_line.background")]
     pub editor_active_line_background: Option<String>,
 
+    /// Background color of highlighted lines in the editor.
     #[serde(rename = "editor.highlighted_line.background")]
     pub editor_highlighted_line_background: Option<String>,
 
@@ -824,15 +845,19 @@ pub struct ThemeColorsContent {
     #[serde(rename = "editor.invisible")]
     pub editor_invisible: Option<String>,
 
+    /// Color of the wrap guide in the editor.
     #[serde(rename = "editor.wrap_guide")]
     pub editor_wrap_guide: Option<String>,
 
+    /// Color of the active wrap guide in the editor.
     #[serde(rename = "editor.active_wrap_guide")]
     pub editor_active_wrap_guide: Option<String>,
 
+    /// Color of the indent guides in the editor.
     #[serde(rename = "editor.indent_guide")]
     pub editor_indent_guide: Option<String>,
 
+    /// Color of the active indent guide in the editor.
     #[serde(rename = "editor.indent_guide_active")]
     pub editor_indent_guide_active: Option<String>,
 
@@ -998,6 +1023,7 @@ pub struct ThemeColorsContent {
     #[serde(rename = "terminal.ansi.dim_white")]
     pub terminal_ansi_dim_white: Option<String>,
 
+    /// Color of link text while the mouse is over it.
     #[serde(rename = "link_text.hover")]
     pub link_text_hover: Option<String>,
 
@@ -1108,20 +1134,24 @@ pub struct ThemeColorsContent {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
 #[serde(default)]
 pub struct HighlightStyleContent {
+    /// Text color of the syntax node.
     pub color: Option<String>,
 
+    /// Background color of the syntax node.
     #[serde(
         skip_serializing_if = "Option::is_none",
         deserialize_with = "treat_error_as_none"
     )]
     pub background_color: Option<String>,
 
+    /// Font style of the syntax node: normal, italic or oblique.
     #[serde(
         skip_serializing_if = "Option::is_none",
         deserialize_with = "treat_error_as_none"
     )]
     pub font_style: Option<FontStyleContent>,
 
+    /// Font weight of the syntax node, in CSS units from 100 to 900.
     #[serde(
         skip_serializing_if = "Option::is_none",
         deserialize_with = "treat_error_as_none"
@@ -1156,9 +1186,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "conflict")]
     pub conflict: Option<String>,
 
+    /// Background color of the conflict status.
     #[serde(rename = "conflict.background")]
     pub conflict_background: Option<String>,
 
+    /// Border color of the conflict status.
     #[serde(rename = "conflict.border")]
     pub conflict_border: Option<String>,
 
@@ -1166,9 +1198,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "created")]
     pub created: Option<String>,
 
+    /// Background color of the created status.
     #[serde(rename = "created.background")]
     pub created_background: Option<String>,
 
+    /// Border color of the created status.
     #[serde(rename = "created.border")]
     pub created_border: Option<String>,
 
@@ -1176,9 +1210,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "deleted")]
     pub deleted: Option<String>,
 
+    /// Background color of the deleted status.
     #[serde(rename = "deleted.background")]
     pub deleted_background: Option<String>,
 
+    /// Border color of the deleted status.
     #[serde(rename = "deleted.border")]
     pub deleted_border: Option<String>,
 
@@ -1186,9 +1222,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "error")]
     pub error: Option<String>,
 
+    /// Background color of the error status.
     #[serde(rename = "error.background")]
     pub error_background: Option<String>,
 
+    /// Border color of the error status.
     #[serde(rename = "error.border")]
     pub error_border: Option<String>,
 
@@ -1196,9 +1234,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "hidden")]
     pub hidden: Option<String>,
 
+    /// Background color of the hidden status.
     #[serde(rename = "hidden.background")]
     pub hidden_background: Option<String>,
 
+    /// Border color of the hidden status.
     #[serde(rename = "hidden.border")]
     pub hidden_border: Option<String>,
 
@@ -1206,9 +1246,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "hint")]
     pub hint: Option<String>,
 
+    /// Background color of the hint status.
     #[serde(rename = "hint.background")]
     pub hint_background: Option<String>,
 
+    /// Border color of the hint status.
     #[serde(rename = "hint.border")]
     pub hint_border: Option<String>,
 
@@ -1216,9 +1258,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "ignored")]
     pub ignored: Option<String>,
 
+    /// Background color of the ignored status.
     #[serde(rename = "ignored.background")]
     pub ignored_background: Option<String>,
 
+    /// Border color of the ignored status.
     #[serde(rename = "ignored.border")]
     pub ignored_border: Option<String>,
 
@@ -1226,9 +1270,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "info")]
     pub info: Option<String>,
 
+    /// Background color of the info status.
     #[serde(rename = "info.background")]
     pub info_background: Option<String>,
 
+    /// Border color of the info status.
     #[serde(rename = "info.border")]
     pub info_border: Option<String>,
 
@@ -1236,9 +1282,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "modified")]
     pub modified: Option<String>,
 
+    /// Background color of the modified status.
     #[serde(rename = "modified.background")]
     pub modified_background: Option<String>,
 
+    /// Border color of the modified status.
     #[serde(rename = "modified.border")]
     pub modified_border: Option<String>,
 
@@ -1246,9 +1294,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "predictive")]
     pub predictive: Option<String>,
 
+    /// Background color of the predictive status.
     #[serde(rename = "predictive.background")]
     pub predictive_background: Option<String>,
 
+    /// Border color of the predictive status.
     #[serde(rename = "predictive.border")]
     pub predictive_border: Option<String>,
 
@@ -1256,9 +1306,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "renamed")]
     pub renamed: Option<String>,
 
+    /// Background color of the renamed status.
     #[serde(rename = "renamed.background")]
     pub renamed_background: Option<String>,
 
+    /// Border color of the renamed status.
     #[serde(rename = "renamed.border")]
     pub renamed_border: Option<String>,
 
@@ -1266,9 +1318,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "success")]
     pub success: Option<String>,
 
+    /// Background color of the success status.
     #[serde(rename = "success.background")]
     pub success_background: Option<String>,
 
+    /// Border color of the success status.
     #[serde(rename = "success.border")]
     pub success_border: Option<String>,
 
@@ -1276,9 +1330,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "unreachable")]
     pub unreachable: Option<String>,
 
+    /// Background color of the unreachable status.
     #[serde(rename = "unreachable.background")]
     pub unreachable_background: Option<String>,
 
+    /// Border color of the unreachable status.
     #[serde(rename = "unreachable.border")]
     pub unreachable_border: Option<String>,
 
@@ -1286,9 +1342,11 @@ pub struct StatusColorsContent {
     #[serde(rename = "warning")]
     pub warning: Option<String>,
 
+    /// Background color of the warning status.
     #[serde(rename = "warning.background")]
     pub warning_background: Option<String>,
 
+    /// Border color of the warning status.
     #[serde(rename = "warning.border")]
     pub warning_border: Option<String>,
 }

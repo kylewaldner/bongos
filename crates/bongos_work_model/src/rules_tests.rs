@@ -512,3 +512,132 @@ fn linear_branch_segment_follows_the_template() {
         "seq-121-x"
     );
 }
+
+fn declared(mut task: store::Task) -> store::Task {
+    file_mut(&mut task).group_branch = Some(Box::new(GroupBranch {
+        name: "topic/x".to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Extra::new(),
+    }));
+    task
+}
+
+fn declaration(t: &WorkTree, slug: &str) -> Result<(), String> {
+    let place = rules::Place::locate(t, &id_of(t, slug)).unwrap();
+    let mut file = place.task.file.clone().unwrap();
+    file.group_branch = declared(leaf("x", Status::Open)).file.unwrap().group_branch;
+    rules::check_group_branch(&place, &file, false)
+}
+
+#[test]
+fn a_branch_group_does_not_nest_a_group() {
+    let t = tree(vec![declared(group(
+        "g",
+        vec![group("h", vec![leaf("c", Status::Open)])],
+    ))]);
+    assert_eq!(
+        refusal(new_child(&t, &ctx(), &id_of(&t, "h"), goal("Part"))),
+        "branch-owning groups do not nest: h is a group under g"
+    );
+    let t = tree(vec![group(
+        "g",
+        vec![group("h", vec![leaf("c", Status::Open)])],
+    )]);
+    assert_eq!(
+        declaration(&t, "g").unwrap_err(),
+        "branch-owning groups do not nest: h is a group under g"
+    );
+}
+
+#[test]
+fn a_group_branch_under_a_branch_group_is_refused() {
+    let t = tree(vec![declared(group("g", vec![leaf("c", Status::Open)]))]);
+    assert_eq!(
+        declaration(&t, "c").unwrap_err(),
+        "branch-owning groups do not nest: c is a group under g"
+    );
+}
+
+#[test]
+fn moving_a_group_or_a_declaration_under_a_branch_group_is_refused() {
+    let t = tree(vec![
+        declared(group("g", vec![leaf("c", Status::Open)])),
+        group("h", vec![leaf("d", Status::Open)]),
+        declared(leaf("e", Status::Open)),
+    ]);
+    assert_eq!(
+        refusal(move_task(&t, &ctx(), &id_of(&t, "h"), &id_of(&t, "g"))),
+        "branch-owning groups do not nest: h is a group under g"
+    );
+    assert_eq!(
+        refusal(move_task(&t, &ctx(), &id_of(&t, "e"), &id_of(&t, "g"))),
+        "branch-owning groups do not nest: e is a group under g"
+    );
+}
+
+#[test]
+fn a_branch_group_has_no_todos() {
+    let t = tree(vec![declared(group("g", vec![leaf("c", Status::Open)]))]);
+    assert_eq!(
+        refusal(todo_add(
+            &t,
+            &ctx(),
+            &id_of(&t, "g"),
+            NewTodo {
+                name: "Plan".to_string(),
+                ..NewTodo::default()
+            },
+            None
+        )),
+        "g owns a branch and has no todos"
+    );
+    let t = tree(vec![pr_ship("s")]);
+    assert_eq!(
+        declaration(&t, "s").unwrap_err(),
+        "s has todos; remove them first, a task that owns a branch holds steps, not todos"
+    );
+}
+
+#[test]
+fn stacked_on_is_refused_under_a_branch_group_and_works_between_ordinary_siblings() {
+    let t = tree(vec![declared(group("g", vec![pr_ship("a"), pr_ship("b")]))]);
+    let edge = |t: &WorkTree, kind| {
+        add_edge(
+            t,
+            &ctx(),
+            &id_of(t, "b"),
+            &id_of(t, "a"),
+            kind,
+            None,
+            EdgeScope::Siblings,
+        )
+    };
+    assert_eq!(
+        refusal(edge(&t, EdgeKind::StackedOn)),
+        "stacked on is not used under a branch-owning group; an after edge does the same job there"
+    );
+    assert!(edge(&t, EdgeKind::After).is_ok());
+    let t = tree(vec![group("g", vec![pr_ship("a"), pr_ship("b")])]);
+    assert!(edge(&t, EdgeKind::StackedOn).is_ok());
+}
+
+#[test]
+fn a_branch_group_holds_a_pull_request_result() {
+    let t = tree(vec![declared(group("g", vec![leaf("c", Status::Open)]))]);
+    let change = set_result(
+        &t,
+        &ctx(),
+        &id_of(&t, "g"),
+        pr("https://x/pull/1", ResultState::Open),
+    )
+    .expect("a pull request result is accepted");
+    assert_eq!(
+        change.file().unwrap().result.as_ref().unwrap().kind,
+        ResultKind::Pr
+    );
+}

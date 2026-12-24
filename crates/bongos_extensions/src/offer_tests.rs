@@ -15,9 +15,9 @@ use project::Project;
 use serde_json::json;
 use settings::{Settings as _, SettingsStore};
 use util::rel_path::rel_path;
-use workspace::{AppState, MultiWorkspace, Workspace};
+use workspace::{AppState, MultiWorkspace, StatusItemView as _, StatusTone, Workspace};
 
-use super::LanguageOffer;
+use super::{LanguageOffer, offer_text, offer_tone};
 use crate::LanguageExtensionsSettings;
 use crate::build_log::FixedClock;
 use crate::git::FakeGit;
@@ -179,6 +179,11 @@ impl Offer {
             .map(|text| text.to_string())
     }
 
+    fn is_shown(&mut self) -> bool {
+        let offer = self.offer.clone();
+        self.cx.update(|_, cx| offer.read(cx).is_shown(cx))
+    }
+
     fn entry(&mut self, id: &str) -> ListEntry {
         LanguageList::parse(&list_text())
             .unwrap()
@@ -196,8 +201,16 @@ const ON: &str = r#"{"language_extensions": {"enabled": true}}"#;
 async fn a_swift_file_shows_the_line(cx: &mut TestAppContext) {
     let mut offer = Offer::new(ON, cx).await;
     assert_eq!(offer.text(), None);
+    assert!(!offer.is_shown(), "no offer, no line");
     offer.open("a.swift").await;
     assert_eq!(offer.text().as_deref(), Some("Swift support is available"));
+    assert!(offer.is_shown());
+    let entry = offer.entry("swift");
+    assert_eq!(offer_text(&entry), "Swift support is available");
+    assert_eq!(offer_tone(), StatusTone::Muted);
+    let item = offer.offer.clone();
+    item.update(&mut offer.cx, |item, cx| item.not_now(&entry, cx));
+    assert!(!offer.is_shown(), "hidden once dismissed");
 }
 
 #[gpui::test]

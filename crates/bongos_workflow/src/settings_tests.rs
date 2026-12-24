@@ -1,6 +1,7 @@
 //! Tests of the `workflows` settings: the shipped defaults, the user overrides and the validation
 //! context they give.
 
+use bongos_unattended_model::stop_list::{self, StopList};
 use bongos_workflow_model::Ceilings;
 use bongos_workflow_model::unsandboxed::Mode;
 use gpui::{App, TestAppContext};
@@ -128,6 +129,59 @@ fn the_validation_context_carries_the_ceilings_and_allow_network(cx: &mut TestAp
     assert!(default.allow_network);
 }
 
+#[test]
+fn the_validation_context_with_carries_the_spread_limit_and_nothing_else() {
+    use bongos_workflow_model::{SpreadLimit, ValidationContext};
+    let settings = WorkflowsSettings::default();
+    let limit = SpreadLimit {
+        max_branches: 4,
+        setting: "caps.fan_out".to_string(),
+    };
+    let with = settings.validation_context_with(Some(limit.clone()));
+    assert_eq!(with.spread_limit, Some(limit));
+    let without = settings.validation_context_with(None);
+    assert_eq!(without.spread_limit, None);
+    assert_eq!(without.ceilings, settings.ceilings);
+    assert_eq!(without.fan_out_width, settings.limits.fan_out_width);
+    assert_eq!(without.loop_bound, Some(settings.limits.loop_bound));
+    assert_eq!(without.allow_network, settings.programs.allow_network);
+    assert_eq!(without.programs, ValidationContext::default().programs);
+}
+
+#[test]
+fn a_spread_fan_wider_than_the_limit_fails_validation_only_with_a_limit() {
+    use bongos_workflow_model::SpreadLimit;
+    use bongos_workflow_model::definition::parse;
+    use bongos_workflow_model::validate;
+
+    let fixture = include_str!("../../bongos_workflow_model/test-fixtures/valid.toml");
+    assert_eq!(fixture.matches("width = 8").count(), 1);
+    let text = fixture.replacen("width = 8", "width = 8, spread = true", 1);
+    let definition = parse(&text).unwrap();
+    let expected = "spread: width 8 is above the limit 4 (workflows.spread_max_branches)";
+    let settings = WorkflowsSettings::default();
+
+    let limit = SpreadLimit {
+        max_branches: 4,
+        setting: "workflows.spread_max_branches".to_string(),
+    };
+    let found = validate(&definition, &settings.validation_context_with(Some(limit)));
+    assert!(
+        found
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains(expected)),
+        "expected `{expected}`, got {found:?}"
+    );
+
+    let found = validate(&definition, &settings.validation_context_with(None));
+    assert!(
+        !found
+            .iter()
+            .any(|diagnostic| diagnostic.message.contains("spread")),
+        "no spread diagnostic without a limit, got {found:?}"
+    );
+}
+
 #[gpui::test]
 fn an_unknown_unsandboxed_value_reads_as_ask_and_the_rest_still_loads(cx: &mut TestAppContext) {
     let user = workflows(
@@ -150,4 +204,44 @@ fn an_unknown_unsandboxed_value_reads_as_ask_and_the_rest_still_loads(cx: &mut T
         let settings = cx.update(|cx| read(&user, cx));
         assert_eq!(settings.programs.unsandboxed, mode, "{value}");
     }
+}
+
+#[gpui::test]
+fn the_stop_list_adds_items_and_drops_only_editable_ones(cx: &mut TestAppContext) {
+    let shipped = cx.update(|cx| read("{}", cx));
+    assert_eq!(shipped.unattended_rules.stop_list, StopList::shipped());
+
+    let user = r#"{ "unattended_runs": { "unattended": { "stop_list": {
+        "items": [
+            { "id": "schema-change", "text": "a schema change" },
+            { "id": "merge-unresolved", "text": "any merge conflict" },
+            { "id": "secret", "text": "nothing" }
+        ],
+        "drop": ["permission-no-route", "secret", "fix-rounds", "deletions"]
+    } } } }"#;
+    let settings = cx.update(|cx| read(user, cx));
+    let list = &settings.unattended_rules.stop_list;
+    let ids: Vec<&str> = list.items().iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        [
+            stop_list::SECRET,
+            stop_list::FIX_ROUNDS,
+            stop_list::DELETIONS,
+            stop_list::MERGE_UNRESOLVED,
+            "schema-change",
+        ]
+    );
+    assert!(!list.contains(stop_list::PERMISSION_NO_ROUTE));
+    assert_eq!(list.get("schema-change").unwrap().text, "a schema change");
+    assert_eq!(
+        list.get(stop_list::MERGE_UNRESOLVED).unwrap().text,
+        "any merge conflict"
+    );
+    assert_eq!(
+        list.get(stop_list::SECRET).unwrap().text,
+        "a secret or a purchase"
+    );
+    // The other unattended rules keep their defaults.
+    assert_eq!(settings.unattended_rules.max_fix_rounds, 2);
 }

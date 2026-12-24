@@ -14,7 +14,7 @@ use bongos_lanes::{CurrentJobTrees, LaneProfiles, LocationInputs, resolve_lane, 
 use bongos_lanes_model::{LaneId, LaneTable, TokenValues, parse_accepting};
 use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::process::ProcessRecord;
 use bongos_workflow::runner_program::{
@@ -178,7 +178,8 @@ impl HookHost for SystemHookHost {
             None => LaneTable::implicit(),
         };
         let profile = LaneProfiles::source(cx);
-        Some(table_lane_ids(&table, project, profile.as_deref()))
+        let scope = bongos_lanes::EngineScope::current(cx);
+        Some(table_lane_ids(&table, project, profile.as_deref(), &scope))
     }
 
     fn files_dir(&self, project: &str) -> Option<PathBuf> {
@@ -346,6 +347,7 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
         script: launch.script.clone(),
         output: Vec::new(),
         schema: Arc::new(schema),
+        failure_reasons: Vec::new(),
         permissions: launch.permissions.clone(),
         caps: ProgramCaps {
             max_minutes: u32::MAX,
@@ -371,6 +373,7 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
         permit,
         mode: *mode,
         trees: Vec::new(),
+        git_credential: None,
     })
 }
 

@@ -1,338 +1,27 @@
 //! The broker against real stores in temporary directories, with the liveness of every process,
 //! the clock and the guard readings decided by the test. Time moves only when the test advances
-//! both the executor's clock and the stores' clock.
+//! both the executor's clock and the stores' clock. The fixtures are in [`crate::test_support`].
 
-use std::cell::RefCell;
+pub(crate) use crate::test_support::*;
+
 use std::fs::OpenOptions;
 use std::os::fd::AsRawFd as _;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bongos_pools_model::{
-    Blocked, GuardCheck, GuardValue, Holder, HolderLabel, HolderPath, HostRef, Level, Need,
-    NeedMode, OwnerKey, PoolKind, PoolTable,
+    Blocked, GuardCheck, GuardValue, Level, Need, NeedMode, OwnerEdge, OwnerKey, PoolKind,
+    PoolTable,
 };
-use bongos_project_repo::Location;
 use bongos_workflow::process::ProcessRecord;
-use futures::FutureExt as _;
-use futures::channel::oneshot;
-use futures::future::BoxFuture;
 use gpui::TestAppContext;
 
-use crate::store_test_support::{Liveness, host, writer};
+use crate::store_test_support::host;
 use crate::{
-    BrokerParts, BrokerTiming, DeclareOutcome, GuardReaders, LOCK_FILE, Lease, LockWait,
-    MachineStore, MachineStores, PoolBroker, PoolConfig, PoolsEvent, ProjectRef, ProjectStore,
-    Refused, ReleaseWhy, Request, ScriptOutput, ScriptRun, StoreContext, Waiting,
+    LOCK_FILE, Lease, PoolConfig, PoolsEvent, Refused, ReleaseWhy, Request, ScriptOutput, Waiting,
 };
-
-pub(crate) const START: u64 = 1_700_000_000_000;
-pub(crate) const POLL: Duration = Duration::from_millis(1000);
-pub(crate) const GIB: u64 = 1024 * 1024 * 1024;
-pub(crate) const MIXED_HEAD: Duration = Duration::from_secs(60);
-
-/// The stores' clock, moved by the test.
-#[derive(Clone)]
-pub(crate) struct Clock(Arc<AtomicU64>);
-
-impl Clock {
-    pub(crate) fn new() -> Clock {
-        Clock(Arc::new(AtomicU64::new(START)))
-    }
-
-    fn advance(&self, by: Duration) {
-        self.0
-            .fetch_add(u64::try_from(by.as_millis()).unwrap(), Ordering::SeqCst);
-    }
-}
-
-/// Guard readings the test sets, and how often each was read.
-#[derive(Default)]
-pub(crate) struct FakeReaders {
-    pub memory: Mutex<Option<u64>>,
-    pub script: Mutex<Option<Result<ScriptOutput, String>>>,
-    /// Free bytes of every disk path; `None` reads nothing.
-    pub disk: Mutex<Option<u64>>,
-    /// Every path a disk reading was asked for.
-    pub disk_paths: Mutex<Vec<PathBuf>>,
-    /// When set, the next script run waits for it (its sender sent or dropped) before answering.
-    pub script_gate: Mutex<Option<oneshot::Receiver<()>>>,
-    pub script_runs: AtomicU64,
-    /// The folder each script run was asked to run in, in order.
-    pub script_dirs: Mutex<Vec<Option<PathBuf>>>,
-    pub memory_reads: AtomicU64,
-}
-
-impl GuardReaders for FakeReaders {
-    fn free_memory_bytes(&self) -> Option<u64> {
-        self.memory_reads.fetch_add(1, Ordering::SeqCst);
-        *self.memory.lock().unwrap()
-    }
-
-    fn free_disk_bytes(&self, path: &Path) -> Option<u64> {
-        self.disk_paths.lock().unwrap().push(path.to_path_buf());
-        *self.disk.lock().unwrap()
-    }
-
-    fn run_script(
-        &self,
-        run: ScriptRun,
-        _executor: gpui::BackgroundExecutor,
-    ) -> BoxFuture<'static, Result<ScriptOutput, String>> {
-        self.script_runs.fetch_add(1, Ordering::SeqCst);
-        self.script_dirs.lock().unwrap().push(run.dir);
-        let answer = self
-            .script
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or_else(|| Err("no script answer set".to_string()));
-        let gate = self.script_gate.lock().unwrap().take();
-        async move {
-            if let Some(gate) = gate {
-                let _ = gate.await;
-            }
-            answer
-        }
-        .boxed()
-    }
-}
-
-/// One project's broker and what the test needs to drive it.
-pub(crate) struct Project {
-    pub broker: Rc<PoolBroker>,
-    pub project_store: Arc<ProjectStore>,
-    pub machine: Arc<MachineStore>,
-    pub readers: Arc<FakeReaders>,
-    pub events: Rc<RefCell<Vec<PoolsEvent>>>,
-    pub root: tempfile::TempDir,
-}
-
-/// Every broker of a test shares one machine directory, one liveness and one clock.
-pub(crate) struct World {
-    pub machine_dir: tempfile::TempDir,
-    pub live: Arc<Liveness>,
-    pub clock: Clock,
-}
-
-impl World {
-    pub(crate) fn new() -> World {
-        World {
-            machine_dir: tempfile::tempdir().unwrap(),
-            live: Liveness::new(),
-            clock: Clock::new(),
-        }
-    }
-
-    pub(crate) fn context(&self, host: HostRef) -> StoreContext {
-        let live = self.live.clone();
-        let clock = self.clock.clone();
-        StoreContext::new(
-            host,
-            move |pid, start| start == 1_000 + u64::from(pid) && !live.is_dead(pid),
-            move || bongos_pools_model::Timestamp(clock.0.load(Ordering::SeqCst)),
-        )
-    }
-
-    /// A broker of project `id` for `host`, with `project` and `machine` pools declared and none
-    /// refused.
-    pub(crate) fn project(
-        &self,
-        cx: &mut TestAppContext,
-        id: &str,
-        host: HostRef,
-        project: Vec<PoolConfig>,
-        machine: Vec<PoolConfig>,
-    ) -> Project {
-        let (project, outcome) = self.project_declared(cx, id, host, project, machine);
-        assert!(outcome.refused.is_empty(), "{outcome:?}");
-        project
-    }
-
-    /// A broker of project `id` for `host` and what declaring its pools gave.
-    pub(crate) fn project_declared(
-        &self,
-        cx: &mut TestAppContext,
-        id: &str,
-        host: HostRef,
-        project: Vec<PoolConfig>,
-        machine: Vec<PoolConfig>,
-    ) -> (Project, DeclareOutcome) {
-        let root = tempfile::tempdir().unwrap();
-        let location = location(root.path(), id);
-        let context = self.context(host);
-        let (project_store, _) = ProjectStore::open(writer(&location), context.clone()).unwrap();
-        let project_store = Arc::new(project_store);
-        let stores = MachineStores::open(
-            self.machine_dir.path().to_path_buf(),
-            context,
-            LockWait::once(),
-            id,
-        )
-        .unwrap();
-        let machine_store = stores.patient.clone();
-        let readers = Arc::new(FakeReaders::default());
-        let broker = Rc::new(PoolBroker::new(BrokerParts {
-            project: ProjectRef {
-                id: id.to_string(),
-                name: format!("Project {id}"),
-            },
-            project_store: project_store.clone(),
-            machine: Some(stores),
-            readers: readers.clone(),
-            definitions: None,
-            disk_root: root.path().to_path_buf(),
-            timing: timing(),
-            foreground: cx.foreground_executor().clone(),
-            background: cx.executor(),
-            keep: None,
-        }));
-        let events = Rc::new(RefCell::new(Vec::new()));
-        let sink = events.clone();
-        broker.subscribe(move |event| sink.borrow_mut().push(event.clone()));
-        let declared = broker.declare(project, machine);
-        cx.run_until_parked();
-        let outcome = cx
-            .foreground_executor()
-            .block_on(declared)
-            .expect("declaring the pools");
-        let project = Project {
-            broker,
-            project_store,
-            machine: machine_store,
-            readers,
-            events,
-            root,
-        };
-        (project, outcome)
-    }
-
-    /// Another broker of the same project with nothing declared, to stand in for one dropped.
-    pub(crate) fn bare_broker(&self, cx: &TestAppContext, project: &Project) -> PoolBroker {
-        PoolBroker::new(BrokerParts {
-            project: project.broker.project().clone(),
-            project_store: project.project_store.clone(),
-            machine: None,
-            readers: project.readers.clone(),
-            definitions: None,
-            disk_root: std::env::temp_dir(),
-            timing: timing(),
-            foreground: cx.foreground_executor().clone(),
-            background: cx.executor(),
-            keep: None,
-        })
-    }
-
-    /// Moves both clocks on by `by`, one poll interval at a time, running everything due.
-    pub(crate) fn advance(&self, cx: &mut TestAppContext, by: Duration) {
-        let mut left = by;
-        while !left.is_zero() {
-            let step = left.min(POLL);
-            self.clock.advance(step);
-            cx.executor().advance_clock(step);
-            cx.run_until_parked();
-            left -= step;
-        }
-    }
-}
-
-pub(crate) fn timing() -> BrokerTiming {
-    BrokerTiming {
-        poll_interval: POLL,
-        guard_interval: Duration::from_secs(5),
-        guard_script_timeout: Duration::from_secs(30),
-        max_hold: None,
-        mixed_head: MIXED_HEAD,
-    }
-}
-
-pub(crate) fn location(root: &Path, id: &str) -> Location {
-    let folder = root.join("project");
-    let state = folder.join("state");
-    std::fs::create_dir_all(&state).unwrap();
-    Location {
-        id: id.to_string(),
-        repository: folder.join("repository"),
-        working_copies: folder.join("working-copies"),
-        files: folder.join("files"),
-        state,
-        folder,
-        remote: None,
-        converted_from: None,
-    }
-}
-
-pub(crate) fn pool(name: &str, kind: PoolKind, size: u32) -> PoolConfig {
-    PoolConfig {
-        name: name.to_string(),
-        kind,
-        size,
-        guard: None,
-        settle_seconds: 5,
-        hold_while_waiting: false,
-        max_hold: None,
-    }
-}
-
-pub(crate) fn guarded(name: &str, kind: PoolKind, check: GuardCheck) -> PoolConfig {
-    PoolConfig {
-        guard: Some(check),
-        ..pool(name, kind, 1)
-    }
-}
-
-pub(crate) fn holder(owner: &str, level: Level) -> Holder {
-    Holder {
-        project: String::new(),
-        path: HolderPath {
-            owner: OwnerKey(owner.to_string()),
-            level,
-        },
-        label: HolderLabel(format!("holder {owner}")),
-        host: HostRef { pid: 0, start: 0 },
-        process: None,
-    }
-}
-
-pub(crate) fn need(pool: &str) -> Need {
-    Need {
-        pool: pool.to_string(),
-        mode: None,
-        count: None,
-    }
-}
-
-pub(crate) fn ask(owner: &str, needs: &[Need]) -> Request {
-    Request {
-        needs: needs.to_vec(),
-        holder: holder(owner, Level::Job),
-    }
-}
-
-type Outcome = Rc<RefCell<Option<Result<Lease, Refused>>>>;
-
-/// Awaits the wait in a task and keeps what it resolves to.
-pub(crate) fn watch(cx: &TestAppContext, waiting: Waiting) -> Outcome {
-    let outcome: Outcome = Rc::new(RefCell::new(None));
-    let sink = outcome.clone();
-    cx.foreground_executor()
-        .spawn(async move {
-            let answer = waiting.ready().await;
-            *sink.borrow_mut() = Some(answer);
-        })
-        .detach();
-    outcome
-}
-
-pub(crate) fn lease(outcome: &Outcome) -> Lease {
-    match outcome.borrow_mut().take() {
-        Some(Ok(lease)) => lease,
-        other => panic!("expected a lease, got {other:?}"),
-    }
-}
 
 pub(crate) fn holds(table: &PoolTable, pool: &str) -> Vec<String> {
     table.pools[pool]
@@ -1506,5 +1195,92 @@ fn guard_scripts_run_from_the_latest_commits_definitions(cx: &mut TestAppContext
         a.readers.script_dirs.lock().unwrap().last(),
         Some(&Some(pinned)),
         "the next reading runs in the new commit's copy"
+    );
+}
+
+fn owner_edge(project: &str) -> OwnerEdge {
+    OwnerEdge {
+        project: project.to_string(),
+        from: OwnerKey("A".to_string()),
+        to: OwnerKey("B".to_string()),
+        through: "prerequisite A -> B".to_string(),
+    }
+}
+
+/// A holds x, C holds z and B waits for z: C asking for x closes a cycle only if A waits on B.
+fn owner_edge_world(cx: &mut TestAppContext) -> (World, Project, Vec<Lease>, Waiting) {
+    let world = World::new();
+    let a = world.project(
+        cx,
+        "a",
+        host(1),
+        vec![pool("x", PoolKind::Mutex, 1), pool("z", PoolKind::Mutex, 1)],
+        vec![],
+    );
+    let held_x = watch(cx, a.broker.acquire(ask("A", &[need("x")])));
+    let held_z = watch(cx, a.broker.acquire(ask("C", &[need("z")])));
+    cx.run_until_parked();
+    let leases = vec![lease(&held_x), lease(&held_z)];
+    let waiting = a.broker.acquire(ask("B", &[need("z")]));
+    cx.run_until_parked();
+    (world, a, leases, waiting)
+}
+
+#[gpui::test]
+fn a_request_closing_a_cycle_through_an_owner_edge_is_refused_naming_the_link(
+    cx: &mut TestAppContext,
+) {
+    let (_world, a, _leases, _b) = owner_edge_world(cx);
+    let reads = Arc::new(AtomicU64::new(0));
+    let counted = reads.clone();
+    a.broker.set_extra_edges(Arc::new(move || {
+        counted.fetch_add(1, Ordering::SeqCst);
+        vec![owner_edge("a")]
+    }));
+    let closing = watch(cx, a.broker.acquire(ask("C", &[need("x")])));
+    cx.run_until_parked();
+    match closing.borrow_mut().take() {
+        Some(Err(refused @ Refused::Deadlock { .. })) => {
+            let Refused::Deadlock { cycle } = &refused else {
+                unreachable!()
+            };
+            assert!(
+                cycle
+                    .iter()
+                    .any(|link| link.through.as_deref() == Some("prerequisite A -> B")),
+                "{cycle:?}"
+            );
+            assert!(
+                refused.to_string().contains("prerequisite A -> B"),
+                "{refused}"
+            );
+        }
+        other => panic!("expected a deadlock, got {other:?}"),
+    }
+    assert_eq!(reads.load(Ordering::SeqCst), 1, "read once per transaction");
+    assert_eq!(
+        waiters(&read(&a).0, "x"),
+        Vec::<String>::new(),
+        "nothing written"
+    );
+}
+
+#[gpui::test]
+fn an_ended_or_panicking_edge_supplier_refuses_nothing(cx: &mut TestAppContext) {
+    let (_world, a, _leases, _b) = owner_edge_world(cx);
+    a.broker.set_extra_edges(Arc::new(Vec::new));
+    let waits = watch(cx, a.broker.acquire(ask("C", &[need("x")])));
+    cx.run_until_parked();
+    assert!(waits.borrow().is_none(), "an ended edge: it only waits");
+    drop(waits);
+    cx.run_until_parked();
+
+    a.broker
+        .set_extra_edges(Arc::new(|| panic!("a supplier that fails")));
+    let waits = watch(cx, a.broker.acquire(ask("C", &[need("x")])));
+    cx.run_until_parked();
+    assert!(
+        waits.borrow().is_none(),
+        "a panicking supplier counts as none"
     );
 }

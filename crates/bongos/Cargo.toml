@@ -5,7 +5,7 @@ name = "bongos"
 version = "0.1.0"
 publish.workspace = true
 license = "GPL-3.0-or-later"
-authors = ["Zed Team <hi@zed.dev>"]
+authors = ["bongos contributors"]
 default-run = "bongos"
 
 [lints]
@@ -24,7 +24,6 @@ test-support = [
     "terminal_view/test-support",
     "image_viewer/test-support",
     "recent_projects/test-support",
-    "repl/test-support",
     "title_bar/test-support",
 ]
 visual-tests = [
@@ -72,6 +71,7 @@ anyhow.workspace = true
 askpass.workspace = true
 assets.workspace = true
 audio.workspace = true
+bongos_approvals.workspace = true
 bongos_confine.workspace = true
 breadcrumbs.workspace = true
 chrono.workspace = true
@@ -82,7 +82,6 @@ codestral.workspace = true
 collections.workspace = true
 command_palette.workspace = true
 component.workspace = true
-component_preview.workspace = true
 copilot.workspace = true
 copilot_chat.workspace = true
 copilot_ui.workspace = true
@@ -92,7 +91,6 @@ db.workspace = true
 debug_adapter_extension.workspace = true
 debugger_tools.workspace = true
 debugger_ui.workspace = true
-dev_container.workspace = true
 diagnostics.workspace = true
 editor.workspace = true
 encoding_selector.workspace = true
@@ -110,7 +108,7 @@ git_ui.workspace = true
 go_to_line.workspace = true
 system_specs.workspace = true
 gpui = { workspace = true, features = ["input-latency-histogram"] }
-gpui_platform = {workspace = true, features=["font-kit", "wayland", "x11"]}
+gpui_platform = {workspace = true, features=["font-kit", "wayland", "x11", "keyring"]}
 hdrhistogram.workspace = true
 image = { workspace = true, optional = true }
 itertools.workspace = true
@@ -130,14 +128,12 @@ image_viewer.workspace = true
 input_latency_ui.workspace = true
 inspector_ui.workspace = true
 install_cli.workspace = true
-journal.workspace = true
 json_schema_store.workspace = true
 keymap_editor.workspace = true
 language.workspace = true
 language_extension.workspace = true
 language_model.workspace = true
 language_models.workspace = true
-language_onboarding.workspace = true
 language_selector.workspace = true
 language_tools.workspace = true
 languages = { workspace = true, features = ["load-grammars"] }
@@ -166,13 +162,18 @@ bongos_app.workspace = true
 bongos_avy.workspace = true
 bongos_buffers.workspace = true
 bongos_builder.workspace = true
+bongos_authority.workspace = true
 bongos_chat.workspace = true
-bongos_chat_model.workspace = true
 bongos_checks.workspace = true
+bongos_checks_ui.workspace = true
+bongos_diagram.workspace = true
+bongos_review.workspace = true
 bongos_emacs.workspace = true
 bongos_engine_host.workspace = true
+bongos_engine_start.workspace = true
 bongos_extensions.workspace = true
 bongos_graph.workspace = true
+bongos_graph_ui.workspace = true
 bongos_inbox.workspace = true
 bongos_isearch.workspace = true
 bongos_java.workspace = true
@@ -180,30 +181,47 @@ bongos_kotlin.workspace = true
 bongos_language_status.workspace = true
 bongos_languages.workspace = true
 bongos_lanes.workspace = true
+bongos_lanes_ui.workspace = true
+bongos_hosted_ui.workspace = true
 bongos_linear.workspace = true
+bongos_notion.workspace = true
 bongos_markdown.workspace = true
 bongos_minibuffer.workspace = true
 bongos_scratch.workspace = true
+bongos_settings_editor.workspace = true
+bongos_setup.workspace = true
+bongos_shell_env.workspace = true
+bongos_shell_env_ui.workspace = true
+bongos_settings_import.workspace = true
+bongos_server_model.workspace = true
+bongos_mcp.workspace = true
+bongos_mcp_ui.workspace = true
 bongos_notes.workspace = true
 bongos_save_flow.workspace = true
 bongos_navigation.workspace = true
 bongos_window.workspace = true
-bongos_net.workspace = true
 bongos_pools.workspace = true
+bongos_pools_ui.workspace = true
 bongos_project_profile.workspace = true
-bongos_project_repo.workspace = true
+bongos_project_profile_ui.workspace = true
 bongos_prompts.workspace = true
 bongos_query_replace.workspace = true
+bongos_server.workspace = true
+bongos_slack.workspace = true
 bongos_terraform.workspace = true
 bongos_undo_tree.workspace = true
+bongos_suggest.workspace = true
+bongos_supervision.workspace = true
+bongos_supervision_ui.workspace = true
+bongos_unattended.workspace = true
+bongos_unattended_model.workspace = true
+bongos_unattended_ui.workspace = true
 bongos_version.workspace = true
 bongos_work.workspace = true
 bongos_workflow.workspace = true
+bongos_workflow_ui.workspace = true
 release_channel.workspace = true
-remote.workspace = true
-repl.workspace = true
 reqwest.workspace = true
-reqwest_client.workspace = true
 rope.workspace = true
 sandbox.workspace = true
 search.workspace = true
@@ -219,7 +237,6 @@ smol.workspace = true
 snippet_provider.workspace = true
 snippets_ui.workspace = true
 svg_preview.workspace = true
-sysinfo.workspace = true
 tab_switcher.workspace = true
 task.workspace = true
 tasks_ui.workspace = true
@@ -277,6 +294,9 @@ image.workspace = true
 
 [dev-dependencies]
 bongos_buffers = { workspace = true, features = ["test-support"] }
+bongos_server = { workspace = true, features = ["test-support"] }
+bongos_shell_env = { workspace = true, features = ["test-support"] }
+command_palette = { workspace = true, features = ["test-support"] }
 command_palette_hooks.workspace = true
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["input-latency-histogram", "test-support"] }
@@ -294,7 +314,6 @@ image.workspace = true
 agent_ui = { workspace = true, features = ["test-support"] }
 search = { workspace = true, features = ["test-support"] }
 bongos_inbox_model.workspace = true
-repl = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
 ttf-parser = "0.25"
 

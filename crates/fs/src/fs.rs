@@ -1075,11 +1075,12 @@ impl Fs for RealFs {
         let (tx, rx) = async_channel::unbounded();
         let pending_paths: Arc<Mutex<Vec<PathEvent>>> = Default::default();
 
-        let watcher: Arc<dyn Watcher> = Arc::new(fs_watcher::FsWatcher::new(
+        let fs_watcher = Arc::new(fs_watcher::FsWatcher::new(
             executor.clone(),
             tx.clone(),
             pending_paths.clone(),
         ));
+        let watcher: Arc<dyn Watcher> = fs_watcher.clone();
 
         if let Err(e) = watcher.add(path) {
             log::warn!("Failed to watch {}:\n{e}", path.display());
@@ -1103,6 +1104,24 @@ impl Fs for RealFs {
             }
         }
 
+        // inotify watches an inode, and an atomic write (a new file renamed over the old one)
+        // replaces it, so the watch of a plain file goes deaf after the first such write. Each
+        // event of the file sets its watch again, on whatever file is at the path by then. A file
+        // missing at first is watched once it is created (see `FsWatcher::add`), and then the
+        // same. Directory watches are left as they are.
+        let watched_file: Option<PathBuf> = if cfg!(any(target_os = "linux", target_os = "freebsd"))
+        {
+            match self.metadata(path).await {
+                Ok(Some(metadata)) if !metadata.is_dir && !metadata.is_symlink => {
+                    Some(path.to_path_buf())
+                }
+                Ok(None) => Some(path.to_path_buf()),
+                _ => None,
+            }
+        } else {
+            None
+        };
+
         (
             Box::pin(rx.filter_map({
                 let watcher = watcher.clone();
@@ -1111,9 +1130,16 @@ impl Fs for RealFs {
                     let _ = watcher.clone();
                     let pending_paths = pending_paths.clone();
                     let executor = executor.clone();
+                    let watched_file = watched_file.clone();
+                    let fs_watcher = fs_watcher.clone();
                     async move {
                         executor.timer(latency).await;
                         let paths = std::mem::take(&mut *pending_paths.lock());
+                        if let Some(file) = &watched_file
+                            && paths.iter().any(|event| &event.path == file)
+                        {
+                            fs_watcher.rewatch_file(file);
+                        }
                         log::debug!("pending path events: {:?}", paths);
                         (!paths.is_empty()).then_some(paths)
                     }

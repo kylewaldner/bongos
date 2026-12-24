@@ -3,7 +3,8 @@
 //! `graph` needs-you source, which reports a landing waiting for a person's approval on the run's
 //! task.
 
-use bongos_work::{NeedsYou, NeedsYouSource};
+use bongos_work_engine::registry_engine::NeedsYou;
+use bongos_work_engine::registry_engine::NeedsYouSource;
 use bongos_workflow::{NodeStatus, NodeStatusSource};
 use bongos_workflow_model::NodeKey;
 use gpui::App;
@@ -19,7 +20,11 @@ pub struct LandingStatus(pub PendingLandings);
 impl NodeStatusSource for LandingStatus {
     fn status(&self, run_id: &str, key: &NodeKey, _cx: &App) -> Option<NodeStatus> {
         let pending = self.0.borrow();
-        let landing = pending.get(&(run_id.to_string(), key.clone()))?;
+        // The first field of the key that is landing (fields sort after the run and key).
+        let landing = pending
+            .iter()
+            .find(|((run, landing_key, _), _)| run == run_id && landing_key == key)
+            .map(|(_, landing)| landing)?;
         Some(NodeStatus {
             line: landing.status_line(),
             detail: Some(format!("change {}", landing.change_id)),

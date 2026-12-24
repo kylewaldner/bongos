@@ -81,7 +81,27 @@ impl ProjectRepo {
         author: &Author,
         now: DateTime<Utc>,
     ) -> Result<WorkingCopy> {
+        self.create_working_copy_as(name, branch_prefix, author, now, None)
+            .await
+    }
+
+    /// [`Self::create_working_copy`] whose change takes the id `change_id` when one is given (a
+    /// move's change, named by the grant signed when it was confirmed); refused when a change of
+    /// that id exists.
+    pub(crate) async fn create_working_copy_as(
+        &self,
+        name: &str,
+        branch_prefix: &str,
+        author: &Author,
+        now: DateTime<Utc>,
+        change_id: Option<String>,
+    ) -> Result<WorkingCopy> {
         let name = clean_name(name)?;
+        if let Some(id) = &change_id
+            && self.change(id)?.is_some()
+        {
+            bail!("there is already a change {id}");
+        }
         let writer = self
             .state
             .as_ref()
@@ -101,7 +121,7 @@ impl ProjectRepo {
         self.git
             .worktree_add(repository, &path, &branch, &commit.0)
             .await?;
-        let change_id = new_id();
+        let change_id = change_id.unwrap_or_else(new_id);
         let row = ChangeRow {
             change_id: change_id.clone(),
             name,
@@ -232,6 +252,10 @@ impl ProjectRepo {
                 tx.queue_remove(change_id)?;
                 if tx.staged(change_id)?.is_some() {
                     tx.drop_staged(change_id)?;
+                }
+                let sent = crate::landing::pull_request_key(change_id);
+                if tx.meta(&sent)?.is_some() {
+                    tx.delete_meta(&sent)?;
                 }
                 tx.set_change(&row)?;
                 Ok(Ok(row))

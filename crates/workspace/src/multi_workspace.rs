@@ -576,6 +576,27 @@ impl MultiWorkspace {
                 }
             }
 
+            // When the process outlives its windows, the window's row is written before it goes,
+            // so the next window opens on what this one showed.
+            if cx.update(|_, cx| crate::outlives_windows(cx))? {
+                let flushes = this.update_in(cx, |multi_workspace, window, cx| {
+                    let mut flushes = multi_workspace
+                        .workspaces()
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .map(|workspace| {
+                            workspace.update(cx, |workspace, cx| {
+                                workspace.flush_serialization(window, cx)
+                            })
+                        })
+                        .collect::<Vec<_>>();
+                    flushes.push(multi_workspace.flush_serialization());
+                    flushes
+                })?;
+                futures::future::join_all(flushes).await;
+            }
+
             cx.update(|window, _cx| {
                 window.remove_window();
             })?;
@@ -1027,16 +1048,7 @@ impl MultiWorkspace {
                 }
 
                 let app_state = this.workspace().read(cx).app_state().clone();
-                let project = Project::local(
-                    app_state.client.clone(),
-                    app_state.node_runtime.clone(),
-                    app_state.user_store.clone(),
-                    app_state.languages.clone(),
-                    app_state.fs.clone(),
-                    None,
-                    project::LocalProjectFlags::default(),
-                    cx,
-                );
+                let project = crate::session_projects::local_project(&[], &app_state, None, cx);
                 let new_workspace =
                     cx.new(|cx| Workspace::new(None, project, app_state, window, cx));
                 Task::ready(Ok(new_workspace))
@@ -1092,16 +1104,7 @@ impl MultiWorkspace {
 
                 // No other project groups remain — create an empty workspace.
                 let app_state = this.workspace().read(cx).app_state().clone();
-                let project = Project::local(
-                    app_state.client.clone(),
-                    app_state.node_runtime.clone(),
-                    app_state.user_store.clone(),
-                    app_state.languages.clone(),
-                    app_state.fs.clone(),
-                    None,
-                    project::LocalProjectFlags::default(),
-                    cx,
-                );
+                let project = crate::session_projects::local_project(&[], &app_state, None, cx);
                 let new_workspace =
                     cx.new(|cx| Workspace::new(None, project, app_state, window, cx));
                 Task::ready(Ok(new_workspace))
@@ -1875,16 +1878,7 @@ impl MultiWorkspace {
         cx: &mut Context<Self>,
     ) -> Task<()> {
         let app_state = self.workspace().read(cx).app_state().clone();
-        let project = Project::local(
-            app_state.client.clone(),
-            app_state.node_runtime.clone(),
-            app_state.user_store.clone(),
-            app_state.languages.clone(),
-            app_state.fs.clone(),
-            None,
-            project::LocalProjectFlags::default(),
-            cx,
-        );
+        let project = crate::session_projects::local_project(&[], &app_state, None, cx);
         let new_workspace = cx.new(|cx| Workspace::new(None, project, app_state, window, cx));
         self.activate(new_workspace.clone(), None, window, cx);
 

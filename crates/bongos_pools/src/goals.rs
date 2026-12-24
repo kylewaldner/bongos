@@ -7,7 +7,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_work::WorkStore;
+use bongos_work_engine::WorkStore;
 use bongos_work_model::store::WorkTree;
 use gpui::App;
 

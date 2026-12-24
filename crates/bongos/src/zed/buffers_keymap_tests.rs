@@ -85,13 +85,13 @@ async fn the_binding_page_is_current_with_the_scratch_row(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn emacs_binds_only_the_one_buffer_row_and_no_ctrl_c_s_row(cx: &mut TestAppContext) {
+async fn emacs_binds_only_the_one_scratch_row_and_no_ctrl_c_s_row(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for macos in [false, true] {
         let rows = load_profile(BaseKeymap::Emacs, false, macos, cx);
         let buffer_rows: Vec<(String, Vec<String>, &str)> = rows
             .iter()
-            .filter(|binding| binding.action().name().starts_with("buffer::"))
+            .filter(|binding| binding.action().name() == KILL_SCRATCH)
             .map(|binding| {
                 (
                     context_of(binding),

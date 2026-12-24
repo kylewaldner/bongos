@@ -120,9 +120,146 @@ pub(crate) fn fixture_project_with_hooks(
             .unwrap();
     });
     let writer = writer(&location, hooks);
-    with_test_rules(
+    with_test_rules(with_test_signer(
         crate::ProjectRepo::new(location, git).with_state(crate::StateHandle::Writer(writer)),
-    )
+    ))
+}
+
+/// The approval key of the person at the keyboard in tests: one fixed Ed25519 key, made once.
+pub(crate) fn test_key() -> &'static [u8] {
+    static KEY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    KEY.get_or_init(|| bongos_approvals_model::generate_pkcs8().unwrap())
+}
+
+/// An approval signer that signs with [`test_key`] (or with `key`), claiming `method`, or fails
+/// with `error`. It never touches a keyring.
+pub(crate) struct FakeSigner {
+    pub(crate) key: Vec<u8>,
+    pub(crate) method: bongos_approvals_model::Method,
+    pub(crate) error: Option<bongos_approvals_model::SignError>,
+}
+
+impl FakeSigner {
+    pub(crate) fn new() -> Self {
+        Self {
+            key: test_key().to_vec(),
+            method: bongos_approvals_model::Method::Keyring,
+            error: None,
+        }
+    }
+}
+
+impl bongos_approvals_model::ApprovalSigner for FakeSigner {
+    fn sign(
+        &self,
+        mut statement: bongos_approvals_model::ApprovalStatement,
+    ) -> futures::future::BoxFuture<
+        'static,
+        Result<bongos_approvals_model::SignedApproval, bongos_approvals_model::SignError>,
+    > {
+        let result = match &self.error {
+            Some(error) => Err(error.clone()),
+            None => {
+                statement.method = self.method.clone();
+                bongos_approvals_model::sign_with(&self.key, statement)
+            }
+        };
+        Box::pin(futures::future::ready(result))
+    }
+
+    fn sign_grant(
+        &self,
+        grant: bongos_approvals_model::ApprovalGrant,
+    ) -> futures::future::BoxFuture<
+        'static,
+        Result<bongos_approvals_model::SignedGrant, bongos_approvals_model::SignError>,
+    > {
+        let result = match &self.error {
+            Some(error) => Err(error.clone()),
+            None => bongos_approvals_model::sign_grant_with(&self.key, grant),
+        };
+        Box::pin(futures::future::ready(result))
+    }
+}
+
+/// Trusted approvers holding [`test_key`] for the person at the keyboard, as `edit` leaves it
+/// (retired, without a chain, or absent).
+pub(crate) fn fake_approvers(
+    edit: impl FnOnce(&mut Vec<bongos_approvals_model::FixedKey>),
+) -> Arc<bongos_approvals_model::FixedApprovers> {
+    let mut keys = vec![bongos_approvals_model::FixedKey::trusted(
+        person().name,
+        bongos_approvals_model::public_key(test_key()).unwrap(),
+    )];
+    edit(&mut keys);
+    Arc::new(bongos_approvals_model::FixedApprovers::new(keys))
+}
+
+/// `repo` signing person approvals with a [`FakeSigner`] and verifying them against
+/// [`fake_approvers`], whatever the process registered.
+pub(crate) fn with_test_signer(repo: crate::ProjectRepo) -> crate::ProjectRepo {
+    repo.set_approval_signer(Some(Arc::new(FakeSigner::new())));
+    repo.set_approval_verifiers(fake_approvers(|_| {}));
+    repo
+}
+
+/// The host end of one window's socket, in this process: each command crosses as JSON, as on
+/// the wire, and runs at `host`'s `HostBoundary` for `peer` at `now` on a thread of its own (the
+/// caller may be blocking its own executor, as a window's background task does); an error comes
+/// back as its text.
+pub(crate) struct FakeHost {
+    host: crate::ProjectRepo,
+    peer: crate::PeerIdentity,
+    now: chrono::DateTime<chrono::Utc>,
+}
+
+impl crate::StateSink for FakeHost {
+    fn apply(
+        &self,
+        ops: Vec<crate::StateOp>,
+        origin: bongos_project_repo_model::Author,
+    ) -> gpui::Task<anyhow::Result<()>> {
+        gpui::Task::ready(
+            crate::HostBoundary::new(self.host.clone()).apply(ops, origin, &self.peer),
+        )
+    }
+
+    fn repo(&self, command: crate::RepoCommand) -> gpui::Task<anyhow::Result<crate::RepoReply>> {
+        let boundary = crate::HostBoundary::new(self.host.clone());
+        let reply = std::thread::scope(|scope| {
+            scope
+                .spawn(|| -> anyhow::Result<crate::RepoReply> {
+                    let command: crate::RepoCommand =
+                        serde_json::from_value(serde_json::to_value(&command)?)?;
+                    let reply = futures::executor::block_on(
+                        boundary.accept_now(command, &self.peer, self.now),
+                    )
+                    .map_err(|error| anyhow::anyhow!("{error:#}"))?;
+                    Ok(serde_json::from_value(serde_json::to_value(&reply)?)?)
+                })
+                .join()
+                .expect("the host thread")
+        });
+        gpui::Task::ready(reply)
+    }
+}
+
+/// A window of another process on `host`'s project: its own repository on a reader of the store,
+/// sending its writes to `host` as `peer` at `now`, and signing with a [`FakeSigner`].
+pub(crate) fn client_of(
+    host: &crate::ProjectRepo,
+    peer: crate::PeerIdentity,
+    now: chrono::DateTime<chrono::Utc>,
+) -> crate::ProjectRepo {
+    let reader = StateStore::open_reader(host.location()).unwrap();
+    let client = crate::ProjectRepo::new(host.location().clone(), host.git().clone())
+        .with_state(crate::StateHandle::Reader(Arc::new(reader)));
+    client.replace_sink(Arc::new(FakeHost {
+        host: host.clone(),
+        peer,
+        now,
+    }));
+    with_test_signer(client)
 }
 
 /// The fixture project without the test approval rules: an agent's, workflow's or healer's
@@ -143,7 +280,9 @@ pub(crate) fn reopen_bare(repo: crate::ProjectRepo, hooks: &StateApplyHooks) -> 
     let git = repo.git().clone();
     drop(repo);
     let writer = writer(&location, hooks);
-    crate::ProjectRepo::new(location, git).with_state(crate::StateHandle::Writer(writer))
+    with_test_signer(
+        crate::ProjectRepo::new(location, git).with_state(crate::StateHandle::Writer(writer)),
+    )
 }
 
 /// An approval hook implementing `rule` that approves every change it is asked about: what the

@@ -69,8 +69,9 @@ impl TaskWrites for FixedTree {
         _: bongos_work_model::commands::Context,
         _: WriteCommand,
         _: &mut gpui::App,
-    ) -> gpui::Task<Result<bongos_work_model::commands::Change, bongos_work::WriteError>> {
-        gpui::Task::ready(Err(bongos_work::WriteError::Off))
+    ) -> gpui::Task<Result<bongos_work_model::commands::Change, bongos_work_engine::WriteError>>
+    {
+        gpui::Task::ready(Err(bongos_work_engine::WriteError::Off))
     }
 
     fn merge_is_ship(&self, _: &Task, _: &gpui::App) -> bool {
@@ -137,7 +138,10 @@ async fn graph_rebalance_starts_the_project_rebalancer_on_a_snapshot_of_master(
     let _open = cx.update(|cx| {
         cx.set_global(engine.clone());
         ProjectRepositorySettings::register(cx);
-        bongos_work::register_project_repo(LoadedProject::new(repo.clone()), cx)
+        bongos_work_engine::project_repos::register_project_repo(
+            LoadedProject::new(repo.clone()),
+            cx,
+        )
     });
     cx.run_until_parked();
 

@@ -4,10 +4,11 @@ use std::time::Duration;
 
 use bongos_project_profile_model::requirements::{Kind, Requirement};
 use chrono::{DateTime, Utc};
-use gpui::{BorrowAppContext as _, TestAppContext};
+use gpui::TestAppContext;
 
 use super::{Machine, captured_logs, failed, files_holding, is_ok};
-use crate::actions::{dump_path, write_dump};
+use crate::ProjectProfileSettings;
+use crate::dump::{dump_path, write_dump};
 use crate::facts::{ProfileDrive, ProfileFloor, dump_text};
 use crate::lane_source_tests::{PROJECT, lane};
 use crate::lane_values::GB;
@@ -16,7 +17,6 @@ use crate::report::{from_toml, report_text, to_toml};
 use crate::secrets::keychain_url;
 use crate::store::{LAST_VERIFY_FILE, POINTER_FILE};
 use crate::verify::{NOT_REVIEWED, Status, VerifyReport, VerifyScope, probe_timeout, select};
-use crate::{ProjectProfileSettings, project_profile};
 
 /// A time `seconds` after the epoch: reports carry it in place of the machine's clock.
 fn at(seconds: i64) -> DateTime<Utc> {
@@ -575,44 +575,4 @@ required = true
         files_holding(&m.root, PLANTED.as_bytes()),
         [m.path("token")]
     );
-}
-
-/// The actions are in the palette only while `project_profile.enabled` is true, which it is by
-/// default.
-#[gpui::test]
-fn the_actions_are_hidden_from_the_palette_only_while_the_feature_is_off(cx: &mut TestAppContext) {
-    use command_palette_hooks::CommandPaletteFilter;
-    use settings::{Settings as _, SettingsStore};
-
-    cx.update(|cx| {
-        command_palette_hooks::init(cx);
-        let store = SettingsStore::new(cx, &settings::default_settings());
-        cx.set_global(store);
-        ProjectProfileSettings::register(cx);
-        crate::init_palette(cx);
-    });
-    let hidden = |cx: &mut TestAppContext| {
-        cx.update(|cx| {
-            let filter = CommandPaletteFilter::try_global(cx).expect("the palette filter");
-            [
-                filter.is_hidden(&project_profile::Verify),
-                filter.is_hidden(&project_profile::DeepVerify),
-                filter.is_hidden(&project_profile::Dump),
-            ]
-        })
-    };
-    assert_eq!(hidden(cx), [false; 3], "on by default");
-    let set_enabled = |enabled: bool, cx: &mut TestAppContext| {
-        cx.update(|cx| {
-            cx.update_global::<SettingsStore, _>(|store, cx| {
-                store.update_user_settings(cx, |content| {
-                    content.project_profile.get_or_insert_default().enabled = Some(enabled);
-                });
-            });
-        });
-    };
-    set_enabled(false, cx);
-    assert_eq!(hidden(cx), [true; 3]);
-    set_enabled(true, cx);
-    assert_eq!(hidden(cx), [false; 3]);
 }

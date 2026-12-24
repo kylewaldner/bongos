@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Gate 1: format (changed Rust files only), clippy on changed crates, hosts, licenses, .github holds only workflows/release.yml, no webrtc.
+# Gate 1: format (changed Rust files only), clippy on changed crates, hosts, licenses, .github holds only workflows/release.yml, no webrtc,
+# no UI crate in the headless binary's graph, and the script self-tests (fixtures/*_test.py, among them the
+# headless installer, the Linux bundle's archives and library check, and headless-verify).
 # One line per check; the failing part of the output only for a check that fails. Full output is in
 # the log (script/bongos/tail-log check).
 #   BONGOS_FMT_ALL=1 checks the whole workspace with cargo fmt --all instead of the changed files.
@@ -39,14 +41,25 @@ crates=()
 while IFS= read -r c; do
   [ -n "$c" ] && crates+=(-p "$c")
 done < <(changed_crates)
+# Clippy runs without the sccache wrapper that the CI jobs turn on (script/bongos/sccache-setup): its check-only units
+# are not in the snapshot, so sccache would only add hashing and cache writes. Only that wrapper is dropped; a
+# RUSTC_WRAPPER someone set themselves stays.
+clippy_without_sccache() {
+  (
+    if [ "${RUSTC_WRAPPER:-}" = sccache-rustc ]; then unset RUSTC_WRAPPER; fi
+    cargo_limited clippy "$@"
+  )
+}
 if [ "${#crates[@]}" -gt 0 ]; then
   require_space
-  run_check "clippy ${crates[*]}" cargo_limited clippy "${crates[@]}" --all-targets --locked --color never -- --deny warnings
+  run_check "clippy ${crates[*]}" clippy_without_sccache "${crates[@]}" --all-targets --locked --color never -- --deny warnings
 else
   say "check: clippy skipped, no changed crates"
 fi
 
 run_check hosts "$here/check-hosts"
+
+run_check strings-self-test "$here/check-strings" --self-test
 
 run_check strings "$here/check-strings"
 
@@ -57,6 +70,10 @@ run_check license-fields "$here/check-license-fields"
 run_check notice "$here/check-notice"
 
 run_check icons "$here/check-icons"
+
+run_check "fake notion self-test" python3 "$here/fixtures/fake_notion_test.py"
+
+run_check "github allowlist self-test" python3 "$here/fixtures/github_allowlist_test.py"
 
 no_github() {
   # Zed's own workflows stay out. Allowed under .github/: the release workflow and the pipeline's own files (the job
@@ -82,7 +99,8 @@ no_github() {
     .github/workflows/triage-heartbeat.yml
     .github/workflows/track-pipeline-issue.yml
   )
-  bad=$(git ls-files .github | grep -vxF -f <(printf '%s\n' "${allowed[@]}") || true)
+  # The helper also accepts the generated .github/workflows/bongos-*.yml files.
+  bad=$(git ls-files .github | python3 "$here/github-allowlist-check" "${allowed[@]}" || true)
   if [ -n "$bad" ]; then
     echo "bongos: .github may hold only the files listed in script/bongos/check (no_github); upstream workflows must not run here"
     echo "$bad"
@@ -105,5 +123,29 @@ no_webrtc() {
 if [ "$BONGOS_CHECK_NO_WEBRTC" = 1 ]; then
   run_check "no webrtc or livekit" no_webrtc
 fi
+
+run_check "headless excluded self-test" python3 "$here/fixtures/headless_excluded_test.py"
+
+run_check "direct repositories self-test" python3 "$here/fixtures/no_direct_repositories_test.py"
+
+# Every read of the work.repositories setting goes through RepositorySource; the allowlist is in the script.
+no_direct_repositories() {
+  python3 "$here/no-direct-repositories-check" "$BONGOS_ROOT/crates"
+}
+run_check "no direct work.repositories reads" no_direct_repositories
+
+run_check "install-headless self-test" python3 "$here/fixtures/install_headless_test.py"
+
+run_check "headless-verify self-test" python3 "$here/fixtures/headless_verify_test.py"
+
+# The headless binary's graph (unified features off, Linux target) must not contain any crate listed in
+# headless-excluded-crates. headless-excluded-check runs cargo tree itself and holds the rule: a
+# failing cargo tree, a missing list file or a stale first-party entry (a first-party name, meaning
+# `bongos`, `bongos_*`, a package declared under crates/ or a crates/<name> workspace member, whose
+# crates/<name>/Cargo.toml is missing) fails; a third-party name is matched against the tree only.
+headless_excluded() {
+  cargo_plain python3 "$here/headless-excluded-check" "$here/headless-excluded-crates" "$BONGOS_ROOT/crates"
+}
+run_check "headless graph" headless_excluded
 
 SUMMARY="all checks ok"

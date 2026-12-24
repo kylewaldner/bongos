@@ -8,14 +8,28 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use bongos_workflow_model::record::{CapReached, EndState, Lifecycle};
-use bongos_workflow_model::{Definition, Event, FailureReason, Limits, NodeKey, parse, replay};
+use bongos_project_repo_model::hosted_approvals::unattended_line;
+use bongos_workflow_model::record::{CapReached, EndState, Lifecycle, parse_log};
+use bongos_workflow_model::{
+    Definition, Event, FailureReason, Limits, NodeKey, StopOptions, parse, replay,
+};
 use serde_json::json;
 use tempfile::TempDir;
 
+use crate::gate_policy::{
+    BY_POLICY, DEPLOY_NOT_CONFIRMED, FixedGateRules, GateFacts, GateRule, GateRules,
+    UNATTENDED_REASON,
+};
 use crate::process::{self, NodeProcess, OrphanOutcome, ProcessRecord, STOP_GRACE};
 use crate::runtime::fake::FakeRunner;
-use crate::runtime::{EVENTS_FILE, RunSpec, Runtime, RuntimeError};
+use crate::runtime::{
+    EVENTS_FILE, RunBinding, RunSetup, RunSpec, Runtime, RuntimeError, Settlement,
+};
+use crate::task_link::{
+    self, DEPLOY_GATE, DEPLOY_QUESTION, MERGE_GATE, MERGE_QUESTION, REFUSED_GATE, TODO_GATE,
+    TODO_MOVED, gate_key,
+};
+use crate::worktrees::{RunWorktree, TaskCheckout};
 
 const SINGLE: &str = r#"
 schema = 1
@@ -1073,5 +1087,511 @@ fn two_runtimes_on_one_log_append_after_each_other_without_overwriting() {
             Event::Paused,
             Event::Cancelled
         ]
+    );
+}
+
+#[test]
+fn a_routed_try_records_its_route_just_before_it_starts() {
+    use bongos_workflow_model::record::{Route, RoutedTry};
+    let temp = TempDir::new().unwrap();
+    let routed = RoutedTry {
+        route: Route {
+            tier: "light".to_string(),
+            runner: "claude".to_string(),
+            model: Some("m-light".to_string()),
+            effort: None,
+            rule: "cheap work".to_string(),
+            escalated_from: None,
+        },
+        commit: "c1".to_string(),
+        effort_dropped: false,
+    };
+    let mut fake = FakeRunner::new();
+    fake.routes.insert("work".to_string(), routed.clone());
+    let mut runtime = runtime(fake);
+    runtime.add(spec(temp.path(), 1, SINGLE)).unwrap();
+    runtime.tick();
+
+    let events = runtime.events(&run_id(1)).unwrap();
+    let routed_at = events
+        .iter()
+        .position(|event| matches!(event, Event::NodeRouted { .. }))
+        .expect("a NodeRouted event");
+    assert!(matches!(events[routed_at + 1], Event::NodeStarted { .. }));
+    assert_eq!(
+        events[routed_at],
+        Event::NodeRouted {
+            key: key("work"),
+            route: routed.route.clone(),
+            commit: "c1".to_string(),
+            effort_dropped: false,
+        }
+    );
+    assert_eq!(runtime.runner().routed_starts[0].1, Some(routed));
+}
+
+#[test]
+fn an_unrouted_try_records_no_route() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, SINGLE)).unwrap();
+    runtime.tick();
+    let events = runtime.events(&run_id(1)).unwrap();
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::NodeRouted { .. }))
+    );
+}
+
+const RETRIED: &str = r#"
+schema = 1
+name = "retried"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+retries = 1
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+#[test]
+fn a_stopped_stalled_try_fails_as_stalled_and_the_nodes_retry_follows() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, RETRIED)).unwrap();
+    runtime.tick();
+    assert_eq!(runtime.runner().started.len(), 1);
+
+    runtime
+        .stop_try(
+            &run_id(1),
+            &key("work"),
+            FailureReason::Stalled,
+            StopOptions::default(),
+        )
+        .unwrap();
+    let state = runtime.state(&run_id(1)).unwrap();
+    let failure = state
+        .last_finish(&key("work"))
+        .unwrap()
+        .failure
+        .clone()
+        .unwrap();
+    assert_eq!(failure.reason, FailureReason::Stalled);
+    assert_eq!(runtime.runner().stopped.len(), 1);
+    assert!(runtime.in_flight(&run_id(1)).is_empty());
+
+    // The retry starts; nothing else was halted.
+    runtime.tick();
+    assert_eq!(runtime.runner().started.len(), 2);
+    assert_eq!(lifecycle(&runtime, 1), Lifecycle::Running);
+
+    // A stall on every retry fails the run with a definition failure.
+    runtime
+        .stop_try(
+            &run_id(1),
+            &key("work"),
+            FailureReason::Stalled,
+            StopOptions::default(),
+        )
+        .unwrap();
+    runtime.tick();
+    let state = runtime.state(&run_id(1)).unwrap();
+    let (end, failure) = state.ended.unwrap();
+    assert_eq!(end, EndState::Failed);
+    let failure = failure.unwrap();
+    assert_eq!(failure.reason, FailureReason::Stalled);
+    assert_eq!(
+        failure.class,
+        bongos_workflow_model::FailureClass::Definition
+    );
+}
+
+/// A node with no retries of its own.
+const NO_RETRIES: &str = r#"
+schema = 1
+name = "once"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+retries = 0
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+/// Run `n`'s log as written to its file, replayed afresh.
+fn replayed(temp: &TempDir, n: u32, text: &str) -> bongos_workflow_model::RunState {
+    let path = spec(temp.path(), n, text).attempt_dir.join(EVENTS_FILE);
+    let parsed = bongos_workflow_model::record::parse_log(fs::read(path).unwrap()).unwrap();
+    replay(&parsed.events)
+}
+
+#[test]
+fn an_uncounted_overrun_stop_uses_none_of_the_nodes_retries_and_replay_agrees() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, NO_RETRIES)).unwrap();
+    runtime.tick();
+    assert_eq!(runtime.runner().started.len(), 1);
+
+    let uncounted = StopOptions {
+        uncounted: true,
+        hold_retry: false,
+    };
+    runtime
+        .stop_try(&run_id(1), &key("work"), FailureReason::Overrun, uncounted)
+        .unwrap();
+    let finish = runtime
+        .state(&run_id(1))
+        .unwrap()
+        .last_finish(&key("work"))
+        .cloned()
+        .unwrap();
+    assert_eq!(finish.failure.unwrap().reason, FailureReason::Overrun);
+    assert_eq!(finish.stop, uncounted);
+    // Replay of the written log reads the same option back.
+    let replayed = replayed(&temp, 1, NO_RETRIES);
+    assert_eq!(replayed.last_finish(&key("work")).unwrap().stop, uncounted);
+
+    // With no retries of its own, the node still gets a new try: the stop used none.
+    runtime.tick();
+    assert_eq!(runtime.runner().started.len(), 2);
+    assert_eq!(lifecycle(&runtime, 1), Lifecycle::Running);
+
+    // A counted stop then fails the run, as a task failure (an overrun never becomes a
+    // definition failure by itself).
+    runtime
+        .stop_try(
+            &run_id(1),
+            &key("work"),
+            FailureReason::Overrun,
+            StopOptions::default(),
+        )
+        .unwrap();
+    runtime.tick();
+    let (end, failure) = runtime.state(&run_id(1)).unwrap().ended.unwrap();
+    assert_eq!(end, EndState::Failed);
+    let failure = failure.unwrap();
+    assert_eq!(failure.reason, FailureReason::Overrun);
+    assert_eq!(failure.class, bongos_workflow_model::FailureClass::Task);
+}
+
+#[test]
+fn an_overrun_stop_that_holds_the_retry_leaves_the_run_failed_and_replay_agrees() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, RETRIED)).unwrap();
+    runtime.tick();
+    let held = StopOptions {
+        uncounted: true,
+        hold_retry: true,
+    };
+    runtime
+        .stop_try(&run_id(1), &key("work"), FailureReason::Overrun, held)
+        .unwrap();
+    runtime.tick();
+    // The node's own retry did not follow.
+    assert_eq!(runtime.runner().started.len(), 1);
+    let (end, failure) = runtime.state(&run_id(1)).unwrap().ended.unwrap();
+    assert_eq!(end, EndState::Failed);
+    assert_eq!(failure.unwrap().reason, FailureReason::Overrun);
+    let replayed = replayed(&temp, 1, RETRIED);
+    assert_eq!(replayed.last_finish(&key("work")).unwrap().stop, held);
+    assert!(matches!(replayed.ended, Some((EndState::Failed, _))));
+}
+
+#[test]
+fn stopping_a_try_that_does_not_run_is_refused() {
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(FakeRunner::new());
+    runtime.add(spec(temp.path(), 1, RETRIED)).unwrap();
+    runtime.tick();
+    let refused = runtime
+        .stop_try(
+            &run_id(1),
+            &key("other"),
+            FailureReason::Stalled,
+            StopOptions::default(),
+        )
+        .unwrap_err();
+    assert!(matches!(refused, RuntimeError::NoTryRunning(..)));
+    assert_eq!(runtime.runner().started.len(), 1);
+}
+
+// The run-end gates under unattended approvals: a run held at its succeeded end is settled with
+// the wait the engine would open, and the run's project switched on (or not) through the gate
+// source.
+
+const UNATTENDED_AT: &str = "0123456789abcdef0123";
+
+fn end_facts() -> GateFacts {
+    GateFacts {
+        workflow: "single".to_string(),
+        layer: "project".to_string(),
+        definition_hash: "hash-of-the-attempt".to_string(),
+        repository: None,
+    }
+}
+
+fn end_binding(root: &Path) -> RunBinding {
+    RunBinding {
+        workflow: "single".to_string(),
+        task_id: "task-1".to_string(),
+        task_dir: root.to_path_buf(),
+        run_dir: root.to_path_buf(),
+        attempt_dir: root.join("attempt"),
+        worktree: RunWorktree {
+            git_dir: root.join(".git"),
+            run_dir: root.to_path_buf(),
+            path: root.join("run"),
+            branch: "run".to_string(),
+        },
+        checkout: TaskCheckout {
+            slug: "task".to_string(),
+            worktree: Some(root.to_path_buf()),
+            branch: Some("task".to_string()),
+        },
+        inputs: Vec::new(),
+        setup: RunSetup {
+            gate: Some(end_facts()),
+            ..RunSetup::default()
+        },
+    }
+}
+
+/// A runtime holding run 1 of `SINGLE` at its succeeded end, its gate rules from `source`.
+fn held_at_end(root: &Path, source: &FixedGateRules) -> Runtime<FakeRunner> {
+    let mut runner = FakeRunner::new();
+    runner.auto_finish = true;
+    let mut runtime = runtime(runner);
+    runtime.hold_success(true);
+    runtime.set_gate_rules(Box::new(source.clone()));
+    runtime.add(spec(root, 1, SINGLE)).unwrap();
+    runtime.bind(&run_id(1), end_binding(root));
+    let mut settling = Vec::new();
+    for _ in 0..4 {
+        runtime.tick();
+        settling.extend(runtime.take_settling());
+    }
+    assert_eq!(settling, [run_id(1)], "held at its end");
+    runtime
+}
+
+fn unattended_source(rules: GateRules) -> FixedGateRules {
+    let source = FixedGateRules::new(rules);
+    source.set_unattended(Some(UNATTENDED_AT));
+    source
+}
+
+fn wait(gate: &str, question: &str) -> Settlement {
+    Settlement::Wait {
+        key: gate_key(gate),
+        question: question.to_string(),
+    }
+}
+
+fn run_end_gates() -> [(&'static str, &'static str); 4] {
+    [
+        (MERGE_GATE, MERGE_QUESTION),
+        (TODO_GATE, TODO_MOVED),
+        (DEPLOY_GATE, DEPLOY_QUESTION),
+        (REFUSED_GATE, "login cannot ship before api is Done"),
+    ]
+}
+
+fn end_log(root: &Path) -> Vec<Event> {
+    parse_log(fs::read(end_log_path(root)).unwrap())
+        .unwrap()
+        .events
+}
+
+fn end_log_path(root: &Path) -> std::path::PathBuf {
+    spec(root, 1, SINGLE).attempt_dir.join(EVENTS_FILE)
+}
+
+#[test]
+fn unattended_closes_the_merge_and_todo_gates_in_one_write_and_offers_the_end_again() {
+    for (gate, question) in [(MERGE_GATE, MERGE_QUESTION), (TODO_GATE, TODO_MOVED)] {
+        let temp = TempDir::new().unwrap();
+        let source = unattended_source(GateRules::Read(Vec::new()));
+        let mut runtime = held_at_end(temp.path(), &source);
+        let before = runtime.events(&run_id(1)).unwrap().len();
+        runtime.settle(&run_id(1), wait(gate, question)).unwrap();
+
+        let events = runtime.events(&run_id(1)).unwrap()[before..].to_vec();
+        assert_eq!(events.len(), 3, "{gate}: {events:?}");
+        assert!(matches!(&events[0], Event::GateOpened { key, .. } if *key == gate_key(gate)));
+        assert!(matches!(
+            &events[1],
+            Event::GateClosed { key, by, comment, .. }
+                if *key == gate_key(gate)
+                    && by == BY_POLICY
+                    && comment.as_deref() == Some(unattended_line(UNATTENDED_AT).as_str())
+        ));
+        let state = runtime.state(&run_id(1)).unwrap();
+        assert!(state.open_gates.is_empty(), "{gate}");
+        assert!(task_link::approved(&state, gate), "{gate}");
+        assert_eq!(state.decisions.len(), 1, "{gate}");
+        let decision = &state.decisions[0];
+        assert_eq!(decision.key, gate_key(gate));
+        assert_eq!(decision.decision.question, question);
+        assert_eq!(decision.decision.default, "approve");
+        assert_eq!(decision.decision.why, UNATTENDED_REASON);
+        // One write: the log replays to the same state.
+        assert_eq!(replay(&end_log(temp.path())), state, "{gate}");
+
+        // The scheduler offers the end again, as after a person's approval.
+        let mut settling = Vec::new();
+        for _ in 0..3 {
+            runtime.tick();
+            settling.extend(runtime.take_settling());
+        }
+        assert_eq!(settling, [run_id(1)], "{gate}");
+        assert!(runtime.state(&run_id(1)).unwrap().ended.is_none());
+    }
+}
+
+#[test]
+fn unattended_ends_the_run_failed_instead_of_opening_refused_or_deploy() {
+    let refusal = "login cannot ship before api is Done";
+    for (gate, question, reason, detail) in [
+        (
+            REFUSED_GATE,
+            refusal,
+            FailureReason::UnfinishedWork,
+            refusal,
+        ),
+        (
+            DEPLOY_GATE,
+            DEPLOY_QUESTION,
+            FailureReason::ClaimNotVerified,
+            DEPLOY_NOT_CONFIRMED,
+        ),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let source = unattended_source(GateRules::Read(Vec::new()));
+        let mut runtime = held_at_end(temp.path(), &source);
+        runtime.settle(&run_id(1), wait(gate, question)).unwrap();
+        let state = runtime.state(&run_id(1)).unwrap();
+        assert!(state.open_gates.is_empty(), "{gate}");
+        assert!(state.closed_gates.is_empty(), "{gate}");
+        assert!(state.decisions.is_empty(), "{gate}");
+        let (end, failure) = state.ended.clone().unwrap();
+        assert_eq!(end, EndState::Failed, "{gate}");
+        let failure = failure.unwrap();
+        assert_eq!(failure.reason, reason, "{gate}");
+        assert_eq!(failure.detail, detail, "{gate}");
+        runtime.tick();
+        assert!(
+            runtime.take_settling().is_empty(),
+            "{gate}: never settled again"
+        );
+    }
+}
+
+#[test]
+fn unattended_off_or_unread_rules_leave_every_run_end_gate_asking() {
+    let off = FixedGateRules::new(GateRules::Read(Vec::new()));
+    for (name, source) in [
+        ("nothing set", off),
+        (
+            "unread",
+            unattended_source(GateRules::Unread("broken".to_string())),
+        ),
+        ("off", unattended_source(GateRules::Off)),
+    ] {
+        for (gate, question) in run_end_gates() {
+            let temp = TempDir::new().unwrap();
+            let mut runtime = held_at_end(temp.path(), &source);
+            runtime.settle(&run_id(1), wait(gate, question)).unwrap();
+            let state = runtime.state(&run_id(1)).unwrap();
+            assert_eq!(
+                state.open_gates.get(&gate_key(gate)).map(String::as_str),
+                Some(question),
+                "{name} {gate}"
+            );
+            assert!(state.closed_gates.is_empty(), "{name} {gate}");
+            assert!(state.decisions.is_empty(), "{name} {gate}");
+            assert!(state.ended.is_none(), "{name} {gate}");
+        }
+    }
+}
+
+#[test]
+fn an_ask_rule_naming_a_run_end_gate_keeps_it_asking_with_unattended_on() {
+    for (gate, question) in run_end_gates() {
+        let rule = GateRule {
+            workflow: "single".to_string(),
+            layer: "project".to_string(),
+            hash: "hash-of-the-attempt".to_string(),
+            node: gate.to_string(),
+            repository: None,
+            ask: true,
+        };
+        let temp = TempDir::new().unwrap();
+        let source = unattended_source(GateRules::Read(vec![rule]));
+        let mut runtime = held_at_end(temp.path(), &source);
+        runtime.settle(&run_id(1), wait(gate, question)).unwrap();
+        let state = runtime.state(&run_id(1)).unwrap();
+        assert!(state.open_gates.contains_key(&gate_key(gate)), "{gate}");
+        assert!(state.decisions.is_empty(), "{gate}");
+        assert!(state.ended.is_none(), "{gate}");
+    }
+}
+
+#[test]
+fn a_log_cut_after_an_unattended_run_end_open_replays_as_a_gate_that_asks() {
+    let temp = TempDir::new().unwrap();
+    let source = unattended_source(GateRules::Read(Vec::new()));
+    {
+        let mut runtime = held_at_end(temp.path(), &source);
+        runtime
+            .settle(&run_id(1), wait(MERGE_GATE, MERGE_QUESTION))
+            .unwrap();
+        runtime.quit();
+    }
+    // Cut the log inside the close, as a write torn by a crash would leave it.
+    let path = end_log_path(temp.path());
+    let text = fs::read_to_string(&path).unwrap();
+    let close = text.rfind("GateClosed").unwrap();
+    let line_start = text[..close].rfind('\n').map_or(0, |at| at + 1);
+    let line_len = text[line_start..].find('\n').unwrap();
+    fs::write(&path, &text[..line_start + line_len / 2]).unwrap();
+    assert!(matches!(
+        end_log(temp.path()).last(),
+        Some(Event::GateOpened { .. })
+    ));
+
+    let mut relaunched = runtime(FakeRunner::new());
+    relaunched.hold_success(true);
+    relaunched.set_gate_rules(Box::new(source));
+    relaunched.load(spec(temp.path(), 1, SINGLE)).unwrap();
+    relaunched.bind(&run_id(1), end_binding(temp.path()));
+    relaunched.tick();
+    relaunched.tick();
+    let state = relaunched.state(&run_id(1)).unwrap();
+    assert_eq!(
+        state
+            .open_gates
+            .get(&gate_key(MERGE_GATE))
+            .map(String::as_str),
+        Some(MERGE_QUESTION)
+    );
+    assert!(state.closed_gates.is_empty());
+    assert!(state.decisions.is_empty());
+    // Nothing settles it while the gate is open: it waits on a person.
+    assert!(
+        relaunched
+            .settle(&run_id(1), wait(MERGE_GATE, MERGE_QUESTION))
+            .is_err()
     );
 }

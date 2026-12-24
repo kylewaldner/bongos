@@ -248,12 +248,12 @@ const CONFLICTS: &[(&str, &str, Option<&str>)] = &[
     (
         "ctrl-=",
         "emacs::ExpandRegion",
-        Some("zed::IncreaseBufferFontSize"),
+        Some("bongos::IncreaseBufferFontSize"),
     ),
     (
         "ctrl--",
         "emacs::ContractRegion",
-        Some("zed::DecreaseBufferFontSize"),
+        Some("bongos::DecreaseBufferFontSize"),
     ),
     ("alt-up", "emacs::MoveLineUp", Some("editor::MoveLineUp")),
 ];
@@ -695,10 +695,23 @@ async fn ctrl_c_y_leaves_the_chat_and_work_keys_alone(cx: &mut gpui::TestAppCont
 /// each owner replaces its row.
 const RESERVED: &[(&str, &[&str])] = &[
     // Incremental search, and the search bar's own next and previous match.
-    ("ctrl-s", &["isearch::Forward", "search::SelectNextMatch"]),
+    // The diagram canvas searches its boxes with C-s, and its search prompt steps with C-s, C-r.
+    (
+        "ctrl-s",
+        &[
+            "isearch::Forward",
+            "search::SelectNextMatch",
+            "diagram::SearchBoxes",
+            "diagram::SearchNext",
+        ],
+    ),
     (
         "ctrl-r",
-        &["isearch::Backward", "search::SelectPreviousMatch"],
+        &[
+            "isearch::Backward",
+            "search::SelectPreviousMatch",
+            "diagram::SearchPrevious",
+        ],
     ),
 ];
 

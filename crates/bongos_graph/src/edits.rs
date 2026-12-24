@@ -75,7 +75,7 @@ pub type ProjectList = Rc<dyn Fn(&App) -> Vec<OpenProject>>;
 /// The open projects of the app: `OpenProjectRepos` with the title of each one's shown definitions.
 pub fn app_projects() -> ProjectList {
     Rc::new(|cx: &App| {
-        bongos_work::OpenProjectRepos::listed(cx)
+        bongos_work_engine::project_repos::OpenProjectRepos::listed(cx)
             .into_iter()
             .map(|loaded| OpenProject {
                 repo: loaded.repo().clone(),
@@ -161,8 +161,12 @@ pub fn person_name() -> String {
         .unwrap_or_else(|| "a person".to_string())
 }
 
-/// The fields whose change is landing, by run and key.
-pub type PendingLandings = Rc<RefCell<BTreeMap<(String, NodeKey), PendingLanding>>>;
+/// The fields whose change is landing, by run, key and field (empty for a run-end change): two
+/// fields of one key landing at once each keep their own entry.
+pub type PendingLandings = Rc<RefCell<BTreeMap<(String, NodeKey, String), PendingLanding>>>;
+
+/// The key of a run-end landing in [`PendingLandings`].
+pub(crate) const RUN_END_FIELD: &str = "";
 
 /// The run-end landings in flight, by run and attempt: a second `before_end` of an attempt joins
 /// the first, and one of a later attempt (after a restart) waits for the earlier attempt's to end
@@ -218,11 +222,15 @@ impl GraphEditSink for GraphEdits {
         let pending = self.pending.clone();
         let now = (self.now)();
         cx.spawn(async move |cx| {
-            let key = (request.run_id.clone(), request.node.clone());
+            let key = (
+                request.run_id.clone(),
+                request.node.clone(),
+                request.field.clone(),
+            );
             let receipt = submit(request, &projects, &pending, now, cx).await;
             pending.borrow_mut().remove(&key);
             cx.update(|cx| {
-                bongos_work::NeedsYouRegistry::changed(cx);
+                bongos_work_engine::registry_engine::NeedsYouRegistry::changed(cx);
                 bongos_workflow::NodeStatusSources::changed(cx);
             });
             receipt
@@ -282,7 +290,7 @@ impl GraphEditSink for GraphEdits {
                 ending.borrow_mut().remove(&ended);
                 aborts.borrow_mut().remove(&ended);
                 cx.update(|cx| {
-                    bongos_work::NeedsYouRegistry::changed(cx);
+                    bongos_work_engine::registry_engine::NeedsYouRegistry::changed(cx);
                     bongos_workflow::NodeStatusSources::changed(cx);
                 });
                 result
@@ -306,7 +314,7 @@ impl GraphEditSink for GraphEdits {
             .pending
             .borrow()
             .iter()
-            .filter(|((run, _), _)| run == run_id)
+            .filter(|((run, _, _), _)| run == run_id)
             .map(|(_, landing)| landing.clone())
             .collect();
         for landing in open {
@@ -348,7 +356,7 @@ impl GraphEditSink for GraphEdits {
         }
         self.pending
             .borrow_mut()
-            .retain(|(run, _), landing| run != run_id || !landing.run_end);
+            .retain(|(run, _, _), landing| run != run_id || !landing.run_end);
         self.stopped.borrow_mut().remove(run_id);
     }
 }
@@ -774,7 +782,7 @@ async fn land_change(
         while let Some((change_id, _)) = events.next().await {
             if change_id == watched {
                 cx.update(|cx| {
-                    bongos_work::NeedsYouRegistry::changed(cx);
+                    bongos_work_engine::registry_engine::NeedsYouRegistry::changed(cx);
                     bongos_workflow::NodeStatusSources::changed(cx);
                 });
             }
@@ -895,9 +903,14 @@ async fn submit(
         run_end: false,
         stopped: Rc::default(),
     };
-    pending
-        .borrow_mut()
-        .insert((request.run_id.clone(), request.node.clone()), landing);
+    pending.borrow_mut().insert(
+        (
+            request.run_id.clone(),
+            request.node.clone(),
+            request.field.clone(),
+        ),
+        landing,
+    );
     // Landed only once the record names it, so a crash in between always finds it as submitted.
     if let Err(cause) = request.tell_submitted(change.clone()).await {
         abandon(&repo, &copy.change_id, cx).await;
@@ -1488,7 +1501,11 @@ pub(crate) async fn await_run_end(
     pending: &PendingLandings,
     cx: &mut AsyncApp,
 ) -> std::result::Result<(), String> {
-    let key = (request.run_id.clone(), end_key(request));
+    let key = (
+        request.run_id.clone(),
+        end_key(request),
+        RUN_END_FIELD.to_string(),
+    );
     // Shown (and so abandoned by `run_stopped`) from here on; an attempt that stopped while the
     // change was built or read is abandoned here instead, before its landing is asked for.
     if !cx.update(|cx| (request.current)(cx)) {
@@ -1508,7 +1525,7 @@ pub(crate) async fn await_run_end(
         },
     );
     cx.update(|cx| {
-        bongos_work::NeedsYouRegistry::changed(cx);
+        bongos_work_engine::registry_engine::NeedsYouRegistry::changed(cx);
         bongos_workflow::NodeStatusSources::changed(cx);
     });
     let result = land_change(&project.repo, change_id, meta, cx).await;

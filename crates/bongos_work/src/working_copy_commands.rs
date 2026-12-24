@@ -6,12 +6,12 @@ use std::time::Duration;
 
 use ::project::File as ProjectFile;
 use bongos_project_repo::{
-    ChangeFilter, ChangeRow, CheckOutcome, LandMode, LandOptions, LandRequest, LandingResult,
-    ProjectRepo, ProjectRepositorySettings, clean_name, fresh_name,
+    AuthoritySettings, ChangeFilter, ChangeRow, CheckOutcome, LandMode, LandOptions, LandRequest,
+    LandingResult, NeedsSignature, ProjectRepo, ProjectRepositorySettings, clean_name, fresh_name,
 };
-use bongos_project_repo_model::ChangeMeta;
 use bongos_project_repo_model::checks::SizeLimits;
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
+use bongos_project_repo_model::{ChangeMeta, CompatibilityMark};
 use chrono::{DateTime, Utc};
 use editor::Editor;
 use gpui::{AppContext as _, Context, Window};
@@ -319,6 +319,7 @@ pub(crate) fn land_options(settings: &ProjectRepositorySettings) -> LandOptions 
             image_limit_bytes: settings.image_limit_bytes,
         },
         secret_patterns: settings.secret_patterns.clone(),
+        ..LandOptions::default()
     }
 }
 
@@ -443,11 +444,68 @@ pub(crate) fn start_landing(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    repo.set_land_options(land_options(ProjectRepositorySettings::get_global(cx)));
-    let request = LandRequest {
-        meta: ChangeMeta::new(subject, keyboard_author(window, cx)),
-        mode,
-    };
+    start_landing_marked(repo, row, mode, subject, None, window, cx)
+}
+
+/// The change whose working copy holds the file of the active editor, with its repository.
+pub fn change_at_point(workspace: &Workspace, cx: &gpui::App) -> Option<(ProjectRepo, ChangeRow)> {
+    let path = active_path(workspace, cx)?;
+    open_repos(cx).into_iter().find_map(|loaded| {
+        let repo = loaded.repo().clone();
+        let rows = repo.changes(&ChangeFilter::default()).log_err()?;
+        let row = change_at(&repo, &rows, &path)?;
+        Some((repo, row))
+    })
+}
+
+/// Asks for the subject of `row`, then lands it as the person at the keyboard with
+/// `compatibility` as the mark its author sets.
+pub fn land_with_mark(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    compatibility: CompatibilityMark,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let initial = format!("Change {}", row.name);
+    modals::ask(
+        workspace,
+        "Subject of the change",
+        &initial,
+        false,
+        Box::new(move |subject, _, window, cx| {
+            start_landing_marked(
+                repo,
+                row,
+                LandMode::Land,
+                subject,
+                Some(compatibility),
+                window,
+                cx,
+            )
+        }),
+        window,
+        cx,
+    );
+}
+
+fn start_landing_marked(
+    repo: ProjectRepo,
+    row: ChangeRow,
+    mode: LandMode,
+    subject: String,
+    compatibility: Option<CompatibilityMark>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    repo.set_land_options(LandOptions {
+        authority_enabled: AuthoritySettings::get_global(cx).enabled,
+        ..land_options(ProjectRepositorySettings::get_global(cx))
+    });
+    let mut meta = ChangeMeta::new(subject, keyboard_author(window, cx));
+    meta.compatibility = compatibility;
+    let request = LandRequest { meta, mode };
     let copy = repo.working_copy_path(&row.name);
     // A person's `project: land` of the person's own change approves it.
     let landing = match mode {
@@ -508,7 +566,7 @@ fn approve(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Work
                 return;
             };
             cx.spawn_in(window, async move |workspace, cx| {
-                let message = match repo.approve_outside(marker).await {
+                let message = match repo.approve_outside(marker, now()).await {
                     Ok(commit) => {
                         let message = format!(
                             "Approved the outside commit {} on master",
@@ -550,6 +608,24 @@ pub(crate) fn approve_change(
     let ctx = keyboard_context(window, cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let message = match repo.approve(&row.change_id, ctx, now()).await {
+            Err(error) if error.downcast_ref::<NeedsSignature>().is_some() => {
+                let Some(needs) = error.downcast::<NeedsSignature>().ok() else {
+                    return;
+                };
+                workspace
+                    .update_in(cx, |workspace, window, cx| {
+                        crate::landing_commands::offer_pairing(
+                            repo,
+                            row,
+                            needs.statement,
+                            workspace,
+                            window,
+                            cx,
+                        )
+                    })
+                    .log_err();
+                return;
+            }
             Ok(approval) => format!(
                 "Approved change {} on {} at {} ({})",
                 row.change_id,

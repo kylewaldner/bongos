@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::definition::Definition;
 use crate::failure::{Failure, FailureReason};
-use crate::record::{EndState, Event, NodeKey, RunState, replay};
+use crate::record::{EndState, Event, NodeKey, RunState, next_try, replay};
 use crate::scheduler::{self, Command, Limits};
 
 /// One scripted try.
@@ -135,15 +135,16 @@ impl FakeRunner {
     /// Applies one [`scheduler::step`]; whether it gave any command.
     pub fn apply_step(&mut self) -> bool {
         let state = self.state();
-        // A checks node's key holds no session slot.
+        // A checks node's key holds no session slot, nor does a key placed elsewhere.
         let sessions = state
             .running
             .keys()
             .filter(|key| {
-                !self
-                    .definition
-                    .node(&key.node)
-                    .is_some_and(crate::definition::Node::is_checks)
+                !state.placed.contains_key(*key)
+                    && !self
+                        .definition
+                        .node(&key.node)
+                        .is_some_and(crate::definition::Node::is_checks)
             })
             .count();
         let running = sessions + self.other_sessions;
@@ -186,6 +187,7 @@ impl FakeRunner {
                 self.events.push(Event::GateOpened {
                     key: key.clone(),
                     question: "fake question".to_string(),
+                    person_only: false,
                 });
                 self.events.push(Event::GateClosed {
                     key: key.clone(),
@@ -219,19 +221,17 @@ impl FakeRunner {
                 failure: failure.clone(),
                 note: None,
             }),
+            // There is nowhere to place a spread: it is kept, and its keys start here.
+            Command::Spread { fan, .. } => self.events.push(Event::FanKept {
+                fan: fan.clone(),
+                reason: "no placement seam".to_string(),
+            }),
         }
         true
     }
 
     fn start(&mut self, key: NodeKey) {
-        let try_number = self
-            .events
-            .iter()
-            .filter(
-                |event| matches!(event, Event::NodeStarted { key: started, .. } if *started == key),
-            )
-            .count() as u32
-            + 1;
+        let try_number = next_try(&self.events, &key);
         self.events.push(Event::NodeStarted {
             key: key.clone(),
             try_number,
@@ -304,6 +304,8 @@ impl FakeRunner {
             elapsed_ms: 0,
             session_id: None,
             confinement_refusals: Vec::new(),
+            tokens: None,
+            stop: Default::default(),
         });
     }
 

@@ -2,7 +2,8 @@ use bongos_work_model::{ProjectFile, parse_project};
 
 use crate::checks::{
     ApprovalBasis, ApprovalOpinion, ApprovalPolicy, ApprovalVerdict, AutomaticRule, Judgment,
-    PersonApproval, PersonRule, approval_policy_problems, judge, own_subtree, rollback_opinion,
+    PersonApproval, PersonRule, WeakerRule, approval_policy_problems, judge, own_subtree,
+    rollback_opinion,
 };
 use crate::test_trees::{PROJECT, tree};
 use crate::{AuthorKind, summarize};
@@ -124,6 +125,68 @@ fn check_one_refuses_a_policy_it_cannot_read() {
     assert_eq!(
         reasons("approval = \"off\"\n"),
         ["[approval] must be a table"]
+    );
+}
+
+#[test]
+fn the_policy_reads_whether_weaker_approvals_count() {
+    assert_eq!(ApprovalPolicy::default().weaker, WeakerRule::Count);
+    let parse = |extra: &str| ApprovalPolicy::parse(Some(&project(extra)));
+    assert_eq!(
+        parse("[approval]\nweaker = \"refuse\"\n").unwrap().weaker,
+        WeakerRule::Refuse
+    );
+    assert_eq!(
+        parse("[approval]\nweaker = \"count\"\n").unwrap().weaker,
+        WeakerRule::Count
+    );
+    assert!(approval_policy_problems(&project("[approval]\nweaker = \"refuse\"\n")).is_empty());
+    assert_eq!(
+        parse("[approval]\nweaker = \"never\"\n").unwrap_err(),
+        ["approval.weaker must be \"count\" or \"refuse\""]
+    );
+}
+
+#[test]
+fn the_policy_reads_whether_agents_must_be_confined() {
+    assert!(ApprovalPolicy::default().require_confined_agents);
+    assert!(ApprovalPolicy::strict().require_confined_agents);
+    let parse = |extra: &str| ApprovalPolicy::parse(Some(&project(extra)));
+    assert!(parse("").unwrap().require_confined_agents);
+    assert!(
+        !parse("[approval]\nrequire_confined_agents = false\n")
+            .unwrap()
+            .require_confined_agents
+    );
+    assert!(
+        parse("[approval]\nrequire_confined_agents = true\n")
+            .unwrap()
+            .require_confined_agents
+    );
+    assert_eq!(
+        parse("[approval]\nrequire_confined_agents = \"no\"\n").unwrap_err(),
+        ["approval.require_confined_agents must be true or false"]
+    );
+}
+
+#[test]
+fn the_policy_reads_the_paired_key_ids() {
+    assert!(ApprovalPolicy::default().paired_key_ids.is_empty());
+    assert!(ApprovalPolicy::strict().paired_key_ids.is_empty());
+    let parse = |extra: &str| ApprovalPolicy::parse(Some(&project(extra)));
+    assert!(parse("").unwrap().paired_key_ids.is_empty());
+    assert_eq!(
+        parse("[approval]\npaired_key_ids = [\"k1\", \"k2\"]\n")
+            .unwrap()
+            .paired_key_ids,
+        ["k1", "k2"]
+    );
+    assert!(
+        approval_policy_problems(&project("[approval]\npaired_key_ids = [\"k1\"]\n")).is_empty()
+    );
+    assert_eq!(
+        parse("[approval]\npaired_key_ids = [\"k1\", 2]\n").unwrap_err(),
+        ["approval.paired_key_ids must be a list of strings"]
     );
 }
 

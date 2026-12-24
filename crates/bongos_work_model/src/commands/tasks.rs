@@ -74,6 +74,7 @@ pub fn default_todos(kind: Kind) -> Vec<Todo> {
         ],
         Kind::Spike => vec![todo("explore", None), todo("write up", None)],
         Kind::Babysit => vec![todo("watch", None), todo("merge", None)],
+        Kind::Review => vec![todo("prepare", None), todo("review", None)],
         Kind::Other => vec![todo("do it", None)],
     }
 }
@@ -503,6 +504,66 @@ pub struct StartedBranch {
     /// What a start hook that failed after the branch was made says ("started in <primary>;
     /// <repository> failed: <reason>"); the branch stands either way.
     pub after_start: Option<String>,
+}
+
+/// `task: own branch`: makes the group `id` a branch-owning group with the table `branch`. A task
+/// with no children yet may declare it (the table makes it a group; the design job adds the
+/// children). Refused on a group that already owns a branch, where [`rules::check_group_branch`] refuses
+/// (a group under or over another branch-owning group), and on a group with a started child (a
+/// child with a branch, a worktree or a started todo), whose work is not on the new branch.
+pub fn set_group_branch(
+    tree: &WorkTree,
+    ctx: &Context,
+    id: &str,
+    branch: crate::types::GroupBranch,
+) -> Outcome {
+    edit_task(tree, ctx, id, |place, file| {
+        let slug = place.slug();
+        if file.group_branch.is_some() {
+            return Err(format!("{slug} already owns a branch"));
+        }
+        let name = branch.name.clone();
+        // Declaring the branch makes the task a group, and a group holds steps, not todos: a
+        // childless task gives up the todos it has not started (the defaults of a new task).
+        let mut dropped = None;
+        if place.task.children.is_empty() && !file.todos.is_empty() {
+            if file
+                .todos
+                .iter()
+                .any(|todo| todo.state != TodoState::Open || todo.started.is_some())
+            {
+                return Err(rules::group_branch_started_todos(slug));
+            }
+            let names: Vec<&str> = file.todos.iter().map(|todo| todo.name.as_str()).collect();
+            dropped = Some(format!("todos removed: {}", names.join(", ")));
+            file.todos.clear();
+        }
+        file.group_branch = Some(Box::new(branch));
+        rules::check_group_branch(place, file, false)?;
+        let started = place
+            .task
+            .walk()
+            .into_iter()
+            .skip(1)
+            .find(|child| child.file.as_ref().is_some_and(child_started));
+        if let Some(child) = started {
+            return Err(format!(
+                "{slug} has a started child {}; a group takes a branch before its children start",
+                child.slug
+            ));
+        }
+        let detail = match dropped {
+            Some(dropped) => format!("{name}; {dropped}"),
+            None => name,
+        };
+        Ok(("group branch set", Some(detail)))
+    })
+}
+
+fn child_started(file: &TaskFile) -> bool {
+    file.branch.is_some()
+        || file.worktree.is_some()
+        || file.todos.iter().any(|todo| todo.started.is_some())
 }
 
 /// A branch-only start (a lane runs the leaf in its own tree): record the branch just cut for an

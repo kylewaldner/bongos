@@ -308,6 +308,10 @@ fn queue_item(seq: u64, state: ItemState, claim: Option<Claim>) -> Item {
         ended: None,
         unattended: None,
         refused: None,
+        before: Vec::new(),
+        after: Vec::new(),
+        link_notes: Vec::new(),
+        healing: None,
     }
 }
 
@@ -651,4 +655,56 @@ fn a_malformed_triggers_file_leaves_the_state_alone(cx: &mut TestAppContext) {
         assert!(imported.is_err(), "{text}");
         assert_eq!(bench.record("nightly"), record);
     }
+}
+
+// A merge adds only the triggers the state lacks (without a firing marker) and touches nothing
+// else: a trigger the state has keeps its record, its firing in flight and its pending
+// condition, whatever the file says of it. A malformed file is refused and adds nothing.
+#[gpui::test]
+fn a_merge_adds_missing_triggers_and_keeps_markers_and_pending_conditions(cx: &mut TestAppContext) {
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    bench.at(hours(3) + minutes(1));
+    claim_and_die(&bench, "nightly", at_slot(hours(3)), cx);
+    bench
+        .writer
+        .transact(|tx| {
+            tx.kv(crate::TRIGGERS_NAMESPACE)
+                .put("pending/nightly/1", toml::Value::Boolean(true))
+        })
+        .unwrap();
+    let kept = bench.record("nightly");
+    assert!(kept.firing.is_some());
+    let path = util::rel_path::RelPath::unix("triggers.toml")
+        .unwrap()
+        .to_rel_path_buf();
+
+    let refused = bench.writer.transact(|tx| {
+        TriggersExporter.import_missing(
+            tx,
+            &[(
+                path.clone(),
+                "[trigger.weekly]\nlast_slot = \"s\"\n[trigger.nightly]\nlast_slot = 7\n"
+                    .to_string(),
+            )],
+        )
+    });
+    assert!(refused.is_err());
+    assert_eq!(read_trigger(&bench.writer, "weekly").unwrap(), None);
+
+    let text = "[trigger.nightly]\nlast_slot = \"remote\"\n\n\
+                [trigger.weekly]\nlast_slot = \"slot-1\"\n\n\
+                [trigger.weekly.firing]\nrun = \"run-2\"\nsince = \"slot-0\"\n";
+    bench
+        .writer
+        .transact(|tx| TriggersExporter.import_missing(tx, &[(path.clone(), text.to_string())]))
+        .unwrap();
+    assert_eq!(bench.record("nightly"), kept, "the record it has is kept");
+    let weekly = bench.record("weekly");
+    assert_eq!(weekly.last_slot.as_deref(), Some("slot-1"));
+    assert_eq!(weekly.firing, None, "an added record has no marker");
+    let pending = bench
+        .writer
+        .read(|read| read.kv(crate::TRIGGERS_NAMESPACE).get("pending/nightly/1"))
+        .unwrap();
+    assert_eq!(pending, Some(toml::Value::Boolean(true)));
 }

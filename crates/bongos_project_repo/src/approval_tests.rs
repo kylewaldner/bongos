@@ -28,11 +28,11 @@ use crate::{
     PeerIdentity, PersonClaim, ProjectRepo, RepoCommand, StateApplyHooks,
 };
 
-type Landing = futures::future::Fuse<BoxFuture<'static, Result<LandingResult>>>;
+pub(crate) type Landing = futures::future::Fuse<BoxFuture<'static, Result<LandingResult>>>;
 
 /// The landing engine asked to land `change_id` with no person's grant (a quick edit, a lane, an
 /// agent, or a person's change landed by code).
-fn landing(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> Landing {
+pub(crate) fn landing(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> Landing {
     let repo = repo.clone();
     let change_id = change_id.to_string();
     async move { repo.land_now(&change_id, request, start()).await }
@@ -54,7 +54,7 @@ fn person_landing(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> 
 
 /// Drives `landing` until `change_id` shows an event `wanted` accepts; a landing that ends first
 /// fails the test.
-async fn until_event(
+pub(crate) async fn until_event(
     mut landing: &mut Landing,
     events: &mut UnboundedReceiver<(String, LandingEvent)>,
     change_id: &str,
@@ -73,13 +73,17 @@ async fn until_event(
     }
 }
 
-fn waits_for_approval(event: &LandingEvent) -> bool {
+pub(crate) fn waits_for_approval(event: &LandingEvent) -> bool {
     matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"))
 }
 
 /// Lands `change_id` with no person's grant until it waits for approval and returns the reason
 /// shown, then abandons it.
-fn waits_for_a_person(repo: &ProjectRepo, change_id: &str, request: LandRequest) -> String {
+pub(crate) fn waits_for_a_person(
+    repo: &ProjectRepo,
+    change_id: &str,
+    request: LandRequest,
+) -> String {
     waits_in(repo, change_id, landing(repo, change_id, request))
 }
 
@@ -106,7 +110,7 @@ fn waits_in(repo: &ProjectRepo, change_id: &str, mut landing: Landing) -> String
 }
 
 /// Commits what the working copy holds.
-fn commit(repo: &ProjectRepo, copy: &crate::WorkingCopy, subject: &str) -> String {
+pub(crate) fn commit(repo: &ProjectRepo, copy: &crate::WorkingCopy, subject: &str) -> String {
     block_on(
         repo.git()
             .commit_if_dirty(&copy.path, subject, &crate::Identity::default()),
@@ -140,7 +144,7 @@ fn approval_line(repo: &ProjectRepo, change_id: &str) -> Option<String> {
     toml::from_str::<LandingRecord>(&text).unwrap().approval
 }
 
-fn engine_request(subject: &str, author: &Author) -> LandRequest {
+pub(crate) fn engine_request(subject: &str, author: &Author) -> LandRequest {
     // As the landing engine is asked by a quick edit, a lane or an agent: no person's grant.
     LandRequest {
         meta: ChangeMeta::new(subject, author.clone()),
@@ -148,12 +152,12 @@ fn engine_request(subject: &str, author: &Author) -> LandRequest {
     }
 }
 
-fn land_now(repo: &ProjectRepo, change_id: &str, author: &Author) -> LandingResult {
+pub(crate) fn land_now(repo: &ProjectRepo, change_id: &str, author: &Author) -> LandingResult {
     block_on(repo.land_now(change_id, engine_request("land it", author), start())).unwrap()
 }
 
 /// An amending check that adds an edge to the task `alpha` and writes the stamp file.
-fn edge_and_stamp(times: usize) -> FakeAmender {
+pub(crate) fn edge_and_stamp(times: usize) -> FakeAmender {
     let mut amender = FakeAmender::new(
         "rebalance",
         times,
@@ -871,6 +875,8 @@ fn project_approve_without_a_window_is_refused() {
                 person: PersonClaim {
                     name: person().name
                 },
+                basis: ApprovalBasis::PersonApprove,
+                signed: None,
             },
             &cli,
             start(),
@@ -881,7 +887,7 @@ fn project_approve_without_a_window_is_refused() {
 }
 
 #[test]
-fn the_host_writes_a_person_approval_only_for_a_verified_window() {
+fn the_host_keeps_a_person_claim_only_from_a_verified_window() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
     let agent = Author::agent("chat 1");
@@ -894,6 +900,8 @@ fn the_host_writes_a_person_approval_only_for_a_verified_window() {
         person: PersonClaim {
             name: person().name,
         },
+        basis: ApprovalBasis::PersonApprove,
+        signed: None,
     };
     for peer in [
         PeerIdentity::for_test(4242, ClientKind::Cli, true),
@@ -906,14 +914,16 @@ fn the_host_writes_a_person_approval_only_for_a_verified_window() {
     }
     let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
     assert!(window.may_attest_person());
-    block_on(boundary.accept_now(approve(), &window, start())).unwrap();
+    // A window's claim with no signed line is refused; only the unverified claim is kept.
+    assert!(block_on(boundary.accept_now(approve(), &window, start())).is_err());
     let rows = repo.approvals(&copy.change_id).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].basis, ApprovalBasis::PersonApprove);
+    assert_eq!(rows[0].signed, None);
 }
 
 #[test]
-fn a_land_command_from_an_unverified_peer_waits_and_from_a_verified_window_lands() {
+fn a_land_command_waits_from_an_unverified_peer_and_from_a_window_that_signed_nothing() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
     let author = person();
@@ -957,19 +967,18 @@ fn a_land_command_from_an_unverified_peer_waits_and_from_a_verified_window_lands
     assert_eq!(main_commit(&repo), before);
     assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
 
-    // A verified window: its claim is the person's `project: land`.
+    // A verified window: its claim alone is no approval, so the landing waits for the line the
+    // window signs.
     let copy = new_copy(&repo, "calm-heron-0002", &author);
     add_task(&copy, "beta", "b1");
     let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
-    block_on(boundary.accept_now(land(&copy.change_id), &window, start())).unwrap();
-    assert!(matches!(
-        repo.landing_result(&copy.change_id).unwrap(),
-        Some(LandingResult::Landed { .. })
-    ));
-    assert_eq!(
-        repo.approvals(&copy.change_id).unwrap()[0].basis,
-        ApprovalBasis::PersonLand
+    let reply = block_on(boundary.accept_now(land(&copy.change_id), &window, start())).unwrap();
+    assert!(
+        matches!(reply, crate::RepoReply::Waiting { .. }),
+        "{reply:?}"
     );
+    assert_eq!(main_commit(&repo), before);
+    block_on(repo.abandon_now(&copy.change_id, start())).unwrap();
 }
 
 #[test]
@@ -1036,6 +1045,8 @@ fn the_local_sink_takes_no_repository_command(cx: &mut gpui::TestAppContext) {
             person: PersonClaim {
                 name: person().name,
             },
+            basis: ApprovalBasis::PersonApprove,
+            signed: None,
         },
         RepoCommand::Land {
             change_id: copy.change_id.clone(),
@@ -1359,5 +1370,605 @@ fn whitespace_changed_inside_a_line_after_approval_needs_a_person_again() {
     assert!(
         reason.contains("no person approved this version"),
         "{reason}"
+    );
+}
+
+/// The local system of the test's engine, except that approvals are given elsewhere (as under a
+/// github authority): what every deferred-approval test opens for its project.
+pub(crate) struct ApprovalsElsewhere(crate::LocalAuthority);
+
+impl ApprovalsElsewhere {
+    pub(crate) fn open(repo: &ProjectRepo) {
+        let engine = bongos_project_repo_model::authority::EngineId::new("laptop").unwrap();
+        let record = bongos_project_repo_model::authority::AuthorityRecord::default();
+        repo.use_authority(Arc::new(Self(crate::LocalAuthority::new(engine, record))));
+    }
+}
+
+impl crate::AuthoritySystem for ApprovalsElsewhere {
+    fn engine_id(&self) -> &bongos_project_repo_model::authority::EngineId {
+        self.0.engine_id()
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        self.0.record()
+    }
+
+    fn sentence(&self) -> String {
+        "approvals are given in a verified window elsewhere".to_string()
+    }
+
+    fn shared(&self) -> crate::SharedWrites {
+        self.0.shared()
+    }
+
+    fn landing(&self) -> crate::LandingRoute {
+        self.0.landing()
+    }
+
+    fn locks(&self) -> Option<Arc<dyn crate::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> bongos_project_repo_model::authority::Provenance {
+        self.0.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        false
+    }
+
+    fn readiness(&self, env: &crate::EngineEnvironment) -> gpui::Task<Vec<crate::Missing>> {
+        self.0.readiness(env)
+    }
+
+    fn refresh(&self) -> gpui::Task<Result<crate::RefreshReport>> {
+        self.0.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn crate::HandoffSide> {
+        self.0.handoff()
+    }
+}
+
+// Under an authority that gives approvals elsewhere, `project: approve` and a verified window's
+// `Approve` over the host socket are refused with the deferred message, and neither writes a
+// row (not even the unverified claim a window's unsigned approval leaves otherwise).
+#[test]
+fn approving_here_is_refused_while_approvals_are_deferred() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let agent = Author::agent("chat 1");
+    let copy = new_copy(&repo, "amber-otter-0001", &agent);
+    add_task(&copy, "alpha", "a1");
+    commit(&repo, &copy, "add alpha");
+    ApprovalsElsewhere::open(&repo);
+    assert!(!repo.approvals_here());
+
+    let error = block_on(repo.approve(&copy.change_id, keyboard(), start())).unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+
+    let window = PeerIdentity::for_test(4242, ClientKind::Window, true);
+    assert!(window.may_attest_person());
+    let error = block_on(HostBoundary::new(repo.clone()).accept_now(
+        RepoCommand::Approve {
+            change_id: copy.change_id.clone(),
+            person: PersonClaim {
+                name: person().name,
+            },
+            basis: ApprovalBasis::PersonApprove,
+            signed: None,
+        },
+        &window,
+        start(),
+    ))
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains(crate::APPROVALS_DEFERRED),
+        "{error:#}"
+    );
+    assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
+}
+
+// Under an authority that gives approvals elsewhere, a person's `project: land` of their own
+// change is refused with the deferred message before anything is written: no `PersonLand` row,
+// master and the change's state untouched. The land approval a landing already running would
+// record for the person is refused the same way. Only a handoff's definitions change lands with
+// its person's approval.
+#[test]
+fn project_land_writes_no_approval_while_approvals_are_deferred() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let own = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&own, "alpha", "a1");
+    commit(&repo, &own, "add alpha");
+    ApprovalsElsewhere::open(&repo);
+    let before = main_commit(&repo);
+    let state = repo.change(&own.change_id).unwrap().unwrap().state;
+
+    let error = block_on(land_as(
+        &repo,
+        &own.change_id,
+        request("own", &author),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert!(repo.approvals(&own.change_id).unwrap().is_empty());
+    assert_eq!(main_commit(&repo), before);
+    assert_eq!(repo.change(&own.change_id).unwrap().unwrap().state, state);
+
+    let writer = repo.writer_or_error().unwrap();
+    let row = repo.change(&own.change_id).unwrap().unwrap();
+    let error = block_on(repo.record_land_approval(
+        &writer,
+        &row,
+        PersonGrant::for_test(&author.name),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::APPROVALS_DEFERRED);
+    assert!(repo.approvals(&own.change_id).unwrap().is_empty());
+
+    // The definitions change of a handoff back to this engine is the one land whose approval is
+    // recorded meanwhile.
+    let handoff = handoff_copy(&repo, "calm-heron-0002", &author);
+    let before = main_commit(&repo);
+    landed(
+        block_on(repo.land_handoff_as_person(
+            &handoff.change_id,
+            request("hand over", &author),
+            keyboard(),
+            start(),
+        ))
+        .unwrap(),
+    );
+    assert_ne!(main_commit(&repo), before);
+    let rows = repo.approvals(&handoff.change_id).unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].basis, ApprovalBasis::PersonLand);
+}
+
+/// A person's working copy holding the definitions change of a handoff from 0 to 1: the
+/// fixture's project file with an `[authority]` table at handoff 1, committed with the trailer.
+pub(crate) fn handoff_copy(repo: &ProjectRepo, name: &str, author: &Author) -> crate::WorkingCopy {
+    let copy = new_copy(repo, name, author);
+    write_definition(
+        &copy,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 1\n",
+            crate::test_support::PROJECT_TOML
+        ),
+    );
+    commit(repo, &copy, "hand over\n\nBongos-Handoff: 1\n");
+    copy
+}
+
+// `land_handoff_as_person` reads the change itself: a person's ordinary change, a handoff whose
+// copy also adds a task, and one whose trailer names another handoff are refused before anything
+// is written, under any authority.
+#[test]
+fn landing_a_change_that_is_no_handoff_as_one_is_refused() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let ordinary = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&ordinary, "alpha", "a1");
+    commit(&repo, &ordinary, "add alpha");
+    let mixed = handoff_copy(&repo, "calm-heron-0002", &author);
+    add_task(&mixed, "beta", "b1");
+    commit(&repo, &mixed, "add beta\n\nBongos-Handoff: 1\n");
+    let mismatched = new_copy(&repo, "quiet-lynx-0003", &author);
+    write_definition(
+        &mismatched,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 1\n",
+            crate::test_support::PROJECT_TOML
+        ),
+    );
+    commit(&repo, &mismatched, "hand over\n\nBongos-Handoff: 2\n");
+    let before = main_commit(&repo);
+
+    for (copy, deferred) in [(&ordinary, false), (&mixed, false), (&mismatched, true)] {
+        if deferred {
+            ApprovalsElsewhere::open(&repo);
+        }
+        let error = block_on(repo.land_handoff_as_person(
+            &copy.change_id,
+            request("hand over", &author),
+            keyboard(),
+            start(),
+        ))
+        .unwrap_err();
+        assert_eq!(error.to_string(), crate::approval::NOT_A_HANDOFF_CHANGE);
+        assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
+    }
+    assert_eq!(main_commit(&repo), before);
+}
+
+/// Asserts that landing `copy` as a handoff is refused as no handoff, writing nothing.
+fn assert_refused_as_no_handoff(repo: &ProjectRepo, copy: &crate::WorkingCopy, author: &Author) {
+    let before = main_commit(repo);
+    let error = block_on(repo.land_handoff_as_person(
+        &copy.change_id,
+        request("hand over", author),
+        keyboard(),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::approval::NOT_A_HANDOFF_CHANGE);
+    assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
+    assert_eq!(main_commit(repo), before);
+}
+
+// A handoff number raised by two, even with a trailer naming that number, is no handoff.
+#[test]
+fn a_handoff_number_raised_by_two_is_no_handoff() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let skipping = new_copy(&repo, "brisk-finch-0004", &author);
+    write_definition(
+        &skipping,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 2\n",
+            crate::test_support::PROJECT_TOML
+        ),
+    );
+    commit(&repo, &skipping, "hand over\n\nBongos-Handoff: 2\n");
+    assert_refused_as_no_handoff(&repo, &skipping, &author);
+}
+
+// A handoff that also edits a project key outside `[authority]` is no handoff, though its number
+// and trailer are right.
+#[test]
+fn a_handoff_that_also_edits_a_key_outside_authority_is_no_handoff() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    let author = person();
+    let retitled = new_copy(&repo, "still-crane-0005", &author);
+    write_definition(
+        &retitled,
+        "project.toml",
+        &format!(
+            "{}\n[authority]\nsystem = \"local\"\nhandoff = 1\n",
+            crate::test_support::PROJECT_TOML.replace("Invoicing", "Billing")
+        ),
+    );
+    commit(&repo, &retitled, "hand over\n\nBongos-Handoff: 1\n");
+    assert_refused_as_no_handoff(&repo, &retitled, &author);
+}
+
+const UNATTENDED_ON: &str = "schema = 1\n\n[approvals]\nunattended = true\n";
+const UNATTENDED_OFF: &str = "schema = 1\n\n[approvals]\nunattended = false\n";
+
+/// Lands master's `definitions/github/github.toml` as `text`, by the person at the keyboard
+/// under the local authority, then opens an authority that gives approvals elsewhere.
+fn hosted_with_settings(repo: &ProjectRepo, name: &str, text: &str) {
+    let engine = bongos_project_repo_model::authority::EngineId::new("laptop").unwrap();
+    let record = bongos_project_repo_model::authority::AuthorityRecord::default();
+    repo.use_authority(Arc::new(crate::LocalAuthority::new(engine, record)));
+    repo.add_definition_folder("github", |_, _| Vec::new());
+    let settings = new_copy(repo, name, &person());
+    write_definition(&settings, "github/github.toml", text);
+    landed(
+        block_on(land_as(
+            repo,
+            &settings.change_id,
+            request("settings", &person()),
+            start(),
+        ))
+        .unwrap(),
+    );
+    ApprovalsElsewhere::open(repo);
+}
+
+/// The landing record of `change_id`.
+fn landing_record(repo: &ProjectRepo, change_id: &str) -> LandingRecord {
+    let landings = repo.read_state(|read| read.landings()).unwrap();
+    let (_, text) = landings
+        .into_iter()
+        .find(|(id, _)| id == change_id)
+        .expect("the landing record");
+    toml::from_str(&text).unwrap()
+}
+
+/// The approval check's outcome of `project: check` on `change_id` by `author`; nothing lands.
+fn approval_check(repo: &ProjectRepo, change_id: &str, author: &Author) -> crate::CheckOutcome {
+    let before = main_commit(repo);
+    let checked = block_on(repo.land_now(
+        change_id,
+        LandRequest {
+            meta: ChangeMeta::new("check", author.clone()),
+            mode: LandMode::CheckOnly,
+        },
+        start(),
+    ))
+    .unwrap();
+    let LandingResult::Checked { checks, .. } = checked else {
+        panic!("expected check results, got {checked:?}");
+    };
+    assert_eq!(main_commit(repo), before);
+    checks
+        .into_iter()
+        .find(|check| check.check == "approval")
+        .unwrap()
+        .outcome
+}
+
+/// A no-rule hook that holds every change adding the task `alpha` for a person.
+struct HoldsAlpha;
+
+impl ApprovalHook for HoldsAlpha {
+    fn name(&self) -> &str {
+        "holds-alpha"
+    }
+
+    fn judge(&self, input: &ApprovalInput) -> ApprovalOpinion {
+        if input
+            .change_root
+            .join("definitions/tasks/alpha/task.toml")
+            .is_file()
+        {
+            ApprovalOpinion::NeedsPerson("the task alpha is held".into())
+        } else {
+            ApprovalOpinion::NoOpinion
+        }
+    }
+}
+
+/// A rule hook of the workflow rule that refuses every change, as `graph-edits-scope` refuses a
+/// graph edit outside the run's declared scope.
+struct RefusingGraphEdits;
+
+impl ApprovalHook for RefusingGraphEdits {
+    fn name(&self) -> &str {
+        "graph-edits-scope"
+    }
+
+    fn rule(&self) -> Option<AutomaticRule> {
+        Some(AutomaticRule::DeclaredScope)
+    }
+
+    fn judge(&self, _input: &ApprovalInput) -> ApprovalOpinion {
+        ApprovalOpinion::NeedsPerson("the graph edit is outside the run's declared scope".into())
+    }
+}
+
+/// A no-rule hook asked only while approvals are given elsewhere that holds every change, as
+/// `unattended-protected` holds a protected-section change while the setting is on.
+struct DeferredHold;
+
+impl ApprovalHook for DeferredHold {
+    fn name(&self) -> &str {
+        "unattended-protected"
+    }
+
+    fn deferred_only(&self) -> bool {
+        true
+    }
+
+    fn judge(&self, _input: &ApprovalInput) -> ApprovalOpinion {
+        ApprovalOpinion::NeedsPerson("touches the protected section: policy-files".into())
+    }
+}
+
+fn workflow_author() -> Author {
+    let mut workflow = Author::workflow("run 99 step plan");
+    workflow.run = Some("99".to_string());
+    workflow.step = Some("plan".to_string());
+    workflow
+}
+
+// Under GitHub authority with master's `[approvals] unattended` on, an agent's, a workflow's and
+// a healer's change that no rule approved lands with the unattended line of the master it was
+// judged against as automatic evidence, and no approval row is written for any of them.
+#[test]
+fn unattended_approvals_land_a_jobs_change_with_automatic_evidence_and_no_approval_row() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    hosted_with_settings(&repo, "eager-gull-0009", UNATTENDED_ON);
+    let jobs = [
+        (
+            "amber-otter-0001",
+            "alpha",
+            Author::agent("chat 3f2a").with_chat("3f2a"),
+        ),
+        ("calm-heron-0002", "beta", workflow_author()),
+        ("dry-finch-0003", "gamma", Author::healer("healer run 12")),
+    ];
+    for (name, slug, author) in jobs {
+        let copy = new_copy(&repo, name, &author);
+        add_task(&copy, slug, &format!("{slug}-1"));
+        let master = main_commit(&repo);
+        let commit = landed(land_now(&repo, &copy.change_id, &author));
+        assert_ne!(commit, master);
+        let line = bongos_project_repo_model::hosted_approvals::unattended_line(&master);
+        let record = landing_record(&repo, &copy.change_id);
+        assert_eq!(
+            record.approval.as_deref(),
+            Some(line.as_str()),
+            "{author:?}"
+        );
+        assert_eq!(
+            record.evidence().expect("the evidence").approval,
+            Some(bongos_approvals_model::LandedApproval::Automatic { line }),
+            "{author:?}"
+        );
+        assert!(repo.approvals(&copy.change_id).unwrap().is_empty());
+    }
+}
+
+// The change that turns the setting on is judged by master's value: it waits with today's
+// deferred reason. Once a setting has landed on master, the next check of a waiting change
+// approves it.
+#[test]
+fn the_change_turning_unattended_approvals_on_is_judged_by_masters_value() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    hosted_with_settings(&repo, "eager-gull-0009", UNATTENDED_OFF);
+    let workflow = workflow_author();
+    let copy = new_copy(&repo, "amber-otter-0001", &workflow);
+    write_definition(&copy, "github/github.toml", UNATTENDED_ON);
+    add_task(&copy, "alpha", "a1");
+    let outcome = approval_check(&repo, &copy.change_id, &workflow);
+    assert!(
+        matches!(&outcome, crate::CheckOutcome::NoVerdict { reason, .. } if reason.contains(crate::APPROVALS_DEFERRED)),
+        "{outcome:?}"
+    );
+
+    let ordinary = new_copy(&repo, "calm-heron-0002", &workflow);
+    add_task(&ordinary, "beta", "b1");
+    assert!(matches!(
+        approval_check(&repo, &ordinary.change_id, &workflow),
+        crate::CheckOutcome::NoVerdict { .. }
+    ));
+    // A setting landed meanwhile applies at the next check.
+    hosted_with_settings(&repo, "fair-lynx-0005", UNATTENDED_ON);
+    assert_eq!(
+        approval_check(&repo, &ordinary.change_id, &workflow),
+        crate::CheckOutcome::Pass
+    );
+    assert!(repo.approvals(&ordinary.change_id).unwrap().is_empty());
+}
+
+// With the setting on, a change a hook holds, a graph edit `graph-edits-scope` refuses, a
+// protected-section change, an unattributed change and a claimed person's change still wait.
+#[test]
+fn unattended_approvals_leave_held_refused_and_non_job_changes_waiting() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    hosted_with_settings(&repo, "eager-gull-0009", UNATTENDED_ON);
+
+    // A no-rule hook holds the agent's change.
+    repo.add_approval_hook(Arc::new(HoldsAlpha));
+    let agent = Author::agent("chat 1");
+    let held = new_copy(&repo, "amber-otter-0001", &agent);
+    add_task(&held, "alpha", "a1");
+    let reason = waits_for_a_person(&repo, &held.change_id, engine_request("held", &agent));
+    assert!(
+        reason.contains("holds-alpha: the task alpha is held"),
+        "{reason}"
+    );
+
+    // The workflow rule's hook refuses the graph edit.
+    repo.add_approval_hook(Arc::new(RefusingGraphEdits));
+    let workflow = workflow_author();
+    let graph = new_copy(&repo, "calm-heron-0002", &workflow);
+    add_task(&graph, "beta", "b1");
+    let reason = waits_for_a_person(&repo, &graph.change_id, engine_request("graph", &workflow));
+    assert!(
+        reason.contains("outside the run's declared scope"),
+        "{reason}"
+    );
+    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+
+    let unattributed = Author::unattributed("script");
+    let copy = new_copy(&repo, "dry-finch-0003", &unattributed);
+    add_task(&copy, "gamma", "c1");
+    let reason = waits_for_a_person(
+        &repo,
+        &copy.change_id,
+        engine_request("script", &unattributed),
+    );
+    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+
+    let claimed: Author = toml::from_str(&format!(
+        "kind = \"person\"\nname = \"{}\"\n",
+        person().name
+    ))
+    .unwrap();
+    assert_eq!(
+        claimed.kind(),
+        bongos_project_repo_model::AuthorKind::PersonClaimed
+    );
+    let copy = new_copy(&repo, "eager-gull-0004", &claimed);
+    add_task(&copy, "delta", "d1");
+    let reason = waits_for_a_person(&repo, &copy.change_id, engine_request("claimed", &claimed));
+    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+
+    // The protected-section hook holds a healer's change.
+    repo.add_approval_hook(Arc::new(DeferredHold));
+    let healer = Author::healer("healer run 12");
+    let copy = new_copy(&repo, "fair-lynx-0005", &healer);
+    add_task(&copy, "epsilon", "e1");
+    let reason = waits_for_a_person(&repo, &copy.change_id, engine_request("heal", &healer));
+    assert!(
+        reason.contains("unattended-protected: touches the protected section"),
+        "{reason}"
+    );
+    for id in [&held.change_id, &graph.change_id, &copy.change_id] {
+        assert!(repo.approvals(id).unwrap().is_empty());
+    }
+}
+
+// With no settings file on master, or the setting off, or text that cannot be read, a job's
+// change waits with today's deferred reason.
+#[test]
+fn with_unattended_approvals_off_or_unreadable_a_jobs_change_waits_as_deferred() {
+    for (index, settings) in [
+        None,
+        Some(UNATTENDED_OFF),
+        Some("schema = 1\n[approvals]\nunattended = \"yes\"\n"),
+        Some("this is not toml ["),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let root = TempDir::new().unwrap();
+        let repo = bare_fixture_project(&root);
+        match settings {
+            Some(text) => hosted_with_settings(&repo, "eager-gull-0009", text),
+            None => ApprovalsElsewhere::open(&repo),
+        }
+        let agent = Author::agent("chat 3f2a").with_chat("3f2a");
+        let copy = new_copy(&repo, "amber-otter-0001", &agent);
+        add_task(&copy, "alpha", "a1");
+        assert_eq!(
+            waits_for_a_person(&repo, &copy.change_id, engine_request("agent", &agent)),
+            format!(
+                "waiting for approval: no own-subtree rule approved it; {}; run project: approve",
+                crate::APPROVALS_DEFERRED
+            ),
+            "{index}"
+        );
+    }
+}
+
+// Under a local authority the setting changes nothing: a job's change waits for a person as
+// today, and a hook asked only while approvals are deferred is not asked, so an agent's change
+// its own-subtree rule approves lands as before.
+#[test]
+fn under_a_local_authority_unattended_approvals_change_nothing() {
+    let root = TempDir::new().unwrap();
+    let repo = bare_fixture_project(&root);
+    hosted_with_settings(&repo, "eager-gull-0009", UNATTENDED_ON);
+    let engine = bongos_project_repo_model::authority::EngineId::new("laptop").unwrap();
+    let record = bongos_project_repo_model::authority::AuthorityRecord::default();
+    repo.use_authority(Arc::new(crate::LocalAuthority::new(engine, record)));
+    assert!(repo.approvals_here());
+    repo.add_approval_hook(Arc::new(DeferredHold));
+
+    let agent = Author::agent("chat 3f2a").with_chat("3f2a");
+    let copy = new_copy(&repo, "amber-otter-0001", &agent);
+    add_task(&copy, "alpha", "a1");
+    assert_eq!(
+        waits_for_a_person(&repo, &copy.change_id, engine_request("agent", &agent)),
+        "waiting for approval: no own-subtree rule approved it; run project: approve"
+    );
+
+    repo.add_approval_hook(Arc::new(OwnSubtreeHook::new(Arc::new(|chat: &str| {
+        (chat == "3f2a").then(|| "l2".to_string())
+    }))));
+    let inside = new_copy(&repo, "calm-heron-0002", &agent);
+    add_task(&inside, "report/tasks/draft", "d1");
+    landed(land_now(&repo, &inside.change_id, &agent));
+    assert_eq!(
+        approval_line(&repo, &inside.change_id).as_deref(),
+        Some("approved automatically: agent change inside its own subtree")
     );
 }

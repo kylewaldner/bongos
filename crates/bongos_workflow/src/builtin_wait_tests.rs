@@ -418,8 +418,10 @@ kind = "success"
         key: &wait_key(),
         try_number: 1,
         binding: Some(&binding),
+        facts: crate::runtime::RunFacts::default(),
         permit,
         mode,
+        unattended_approvals: false,
     })
 }
 
@@ -589,6 +591,65 @@ fn ci_green_with_no_host_refuses() {
     let failure = start_wait(&node, &gitlab, ci_green, "", Permit::Ask, Mode::Ask).unwrap_err();
     assert_eq!(failure.detail, NO_GH_REPO);
     assert_eq!(calls.load(Ordering::SeqCst), 0, "refused before the probe");
+}
+
+#[test]
+fn a_command_wait_of_a_test_run_gets_no_declared_network() {
+    let place = place(None);
+    let definition = parse(
+        r#"
+schema = 1
+name = "t"
+start = "wait"
+
+[nodes.wait]
+kind = "program"
+use = "wait"
+with = { condition = "command", command = ["true"], give_up_minutes = 5 }
+permissions = { network = ["example.com"] }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    let state = RunState::default();
+    let probed: Arc<Mutex<Vec<SandboxNetPolicy>>> = Arc::default();
+    let probe: SandboxProbe = {
+        let probed = probed.clone();
+        Arc::new(move |policy, _| {
+            probed.lock().unwrap().push(policy.network.clone());
+            Err("bwrap not found (test)".to_string())
+        })
+    };
+    let node = wait_node(&place, "gh", probe, vars(&[]));
+    for test_mode in [false, true] {
+        let mut binding = binding(&place);
+        binding.setup.facts.test_mode = test_mode;
+        // With no sandbox the wait is refused either way; the probe saw its policy first.
+        let _ = node.start(BuiltinStart {
+            run: RUN,
+            definition: &definition,
+            state: &state,
+            key: &wait_key(),
+            try_number: 1,
+            binding: Some(&binding),
+            facts: crate::runtime::RunFacts::default(),
+            permit: Permit::Refuse,
+            mode: Mode::Ask,
+            unattended_approvals: false,
+        });
+    }
+    assert_eq!(
+        *probed.lock().unwrap(),
+        vec![
+            SandboxNetPolicy::Restricted {
+                allowed_domains: vec!["example.com".to_string()],
+            },
+            SandboxNetPolicy::Blocked,
+        ]
+    );
 }
 
 #[test]

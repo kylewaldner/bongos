@@ -1,0 +1,32 @@
+[package]
+name = "bongos_headless"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+# No display features and nothing UI: script/bongos/headless-excluded-crates lists the crates this
+# binary's dependency graph must never contain, and script/bongos/check enforces it.
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "bongos-headless"
+path = "src/main.rs"
+
+[dependencies]
+askpass.workspace = true
+bongos_approvals.workspace = true
+bongos_confine.workspace = true
+bongos_engine_cli.workspace = true
+bongos_engine_start.workspace = true
+bongos_server_model.workspace = true
+bongos_shell_env.workspace = true
+bongos_unattended_model.workspace = true
+bongos_version.workspace = true
+paths.workspace = true
+sandbox.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

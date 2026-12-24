@@ -12,6 +12,7 @@ use bongos_project_repo::{
 };
 use chrono::{DateTime, Utc};
 
+use crate::approval_rows::{ApprovalsByChange, ApproverLine, approver_lines_with_caveat};
 use crate::working_copy_commands::working_copy_label;
 
 /// The parts of the view, in the order they are shown.
@@ -43,6 +44,8 @@ pub enum RowTarget {
     SplitMaster,
     /// An outside commit waiting for approval; the row only says so.
     OutsideCommit,
+    /// The last `project: verify approvals` found failures; the row only says so.
+    VerifyWarning,
     Change {
         change_id: String,
         state: ChangeState,
@@ -59,6 +62,28 @@ pub enum RowTarget {
 pub struct Row {
     pub target: RowTarget,
     pub text: String,
+    /// Who approved the change, each line with its tone; shown after [`Self::text`].
+    pub approvers: Vec<ApproverLine>,
+}
+
+impl Row {
+    fn new(target: RowTarget, text: String) -> Self {
+        Self {
+            target,
+            text,
+            approvers: Vec::new(),
+        }
+    }
+
+    /// The row as one piece of text: its text, then its approvers in the words the history
+    /// shows.
+    pub fn full_text(&self) -> String {
+        format!(
+            "{}{}",
+            self.text,
+            crate::approval_rows::suffix_of(&self.approvers)
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -189,18 +214,12 @@ impl LandingView {
         if let Some(split) = &listing.split
             && let Some(text) = MasterStatus::Split(split.clone()).warning()
         {
-            master.push(Row {
-                target: RowTarget::SplitMaster,
-                text,
-            });
+            master.push(Row::new(RowTarget::SplitMaster, text));
         }
         if let Some(outside) = &listing.outside
             && let Some(text) = MasterStatus::Outside(outside.clone()).warning()
         {
-            master.push(Row {
-                target: RowTarget::OutsideCommit,
-                text,
-            });
+            master.push(Row::new(RowTarget::OutsideCommit, text));
         }
         let rows_of = |keep: fn(ChangeState) -> bool, newest_first: bool| {
             let mut listed: Vec<&ListedChange> = listing
@@ -218,31 +237,31 @@ impl LandingView {
             }
             let mut rows = Vec::new();
             for listed in listed {
-                rows.push(Row {
-                    target: RowTarget::Change {
+                rows.push(Row::new(
+                    RowTarget::Change {
                         change_id: listed.row.change_id.clone(),
                         state: listed.row.state,
                     },
-                    text: change_text(listed, now, stale_after_days),
-                });
+                    change_text(listed, now, stale_after_days),
+                ));
                 for finding in &listed.findings {
-                    rows.push(Row {
-                        target: RowTarget::Change {
+                    rows.push(Row::new(
+                        RowTarget::Change {
                             change_id: listed.row.change_id.clone(),
                             state: listed.row.state,
                         },
-                        text: format!("  warning: {finding}"),
-                    });
+                        format!("  warning: {finding}"),
+                    ));
                 }
                 if let Some(amended) = &listed.amended {
-                    rows.push(Row {
-                        target: RowTarget::Amended {
+                    rows.push(Row::new(
+                        RowTarget::Amended {
                             change_id: listed.row.change_id.clone(),
                             commit: amended.commit.clone(),
                             state: listed.row.state,
                         },
-                        text: format!("  {}", amended_text(amended)),
-                    });
+                        format!("  {}", amended_text(amended)),
+                    ));
                 }
             }
             rows
@@ -274,6 +293,55 @@ impl LandingView {
         }
     }
 
+    /// The view with each change's approvers on its row; a change without an entry in
+    /// `approvals` has none.
+    #[cfg(test)]
+    pub fn with_approvals(self, approvals: &ApprovalsByChange) -> Self {
+        self.with_approvals_and_caveat(approvals, None)
+    }
+
+    /// [`Self::with_approvals`] with the caveat of `approval_rows::approval_caveat`.
+    pub fn with_approvals_and_caveat(
+        mut self,
+        approvals: &ApprovalsByChange,
+        caveat: Option<&str>,
+    ) -> Self {
+        for block in &mut self.sections {
+            for row in &mut block.rows {
+                if let RowTarget::Change { change_id, .. } = &row.target
+                    && let Some(read) = approvals.get(change_id)
+                {
+                    row.approvers = approver_lines_with_caveat(read, caveat);
+                }
+            }
+        }
+        self
+    }
+
+    /// The view with `warning` (see `bongos_approvals::verify_view::landing_warning`) as the
+    /// last row of the master section, which it makes when there is none; `None` changes nothing.
+    pub fn with_verify_warning(mut self, warning: Option<String>) -> Self {
+        let Some(text) = warning else {
+            return self;
+        };
+        let row = Row::new(RowTarget::VerifyWarning, text);
+        match self
+            .sections
+            .iter_mut()
+            .find(|block| block.section == Section::Master)
+        {
+            Some(block) => block.rows.push(row),
+            None => self.sections.insert(
+                0,
+                Block {
+                    section: Section::Master,
+                    rows: vec![row],
+                },
+            ),
+        }
+        self
+    }
+
     /// Every row, in the order they are shown.
     pub fn rows(&self) -> Vec<&Row> {
         self.sections
@@ -282,13 +350,18 @@ impl LandingView {
             .collect()
     }
 
-    /// The view as lines of text: a heading for each section, then its rows indented.
-    #[cfg(test)]
+    /// The view as lines of text: a heading for each section, then its rows indented. The
+    /// approvals dump writes them.
     pub fn lines(&self) -> Vec<String> {
         let mut lines = Vec::new();
         for block in &self.sections {
             lines.push(format!("{} ({})", block.section.title(), block.rows.len()));
-            lines.extend(block.rows.iter().map(|row| format!("  {}", row.text)));
+            lines.extend(
+                block
+                    .rows
+                    .iter()
+                    .map(|row| format!("  {}", row.full_text())),
+            );
         }
         lines
     }
@@ -315,6 +388,9 @@ pub fn command_for(target: &RowTarget, key: &str) -> Result<LandingCommand, Stri
         }
         RowTarget::OutsideCommit => {
             return Err("run project: approve to approve the outside commit".to_string());
+        }
+        RowTarget::VerifyWarning => {
+            return Err("run project: verify approvals to check again".to_string());
         }
         RowTarget::Amended {
             change_id, commit, ..

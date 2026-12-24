@@ -30,6 +30,8 @@ fn finished(key: &NodeKey, try_number: u32, result: serde_json::Value, cost: f64
         elapsed_ms: 1500,
         session_id: Some("session-1".to_string()),
         confinement_refusals: Vec::new(),
+        tokens: None,
+        stop: Default::default(),
     }
 }
 
@@ -44,6 +46,8 @@ fn failed(key: &NodeKey, try_number: u32, reason: FailureReason) -> Event {
         elapsed_ms: 10,
         session_id: None,
         confinement_refusals: Vec::new(),
+        tokens: None,
+        stop: Default::default(),
     }
 }
 
@@ -61,6 +65,7 @@ fn every_event() -> Vec<Event> {
         Event::GateOpened {
             key: plan.clone(),
             question: "Approve the plan?".to_string(),
+            person_only: false,
         },
         Event::GateClosed {
             key: plan.clone(),
@@ -102,6 +107,20 @@ fn every_event() -> Vec<Event> {
             at: "2026-01-02T03:04:05Z".to_string(),
         },
         Event::DefinitionReloaded { rev: 2 },
+        Event::FanPlaced {
+            fan: plan.clone(),
+            request: "request-1".to_string(),
+            keys: vec![NodeKey::new("write", 1).in_branch("plan", 0)],
+        },
+        Event::FanKept {
+            fan: plan.clone(),
+            reason: "no placement seam".to_string(),
+        },
+        Event::FanReturned {
+            key: NodeKey::new("write", 1).in_branch("plan", 0),
+            reason: "the host went away".to_string(),
+            lost: true,
+        },
         Event::Ended {
             state: EndState::Failed,
             failure: Some(Failure::new(
@@ -436,6 +455,7 @@ fn replay_of_gates() {
         Event::GateOpened {
             key: plan.clone(),
             question: "Go?".to_string(),
+            person_only: false,
         },
     ]);
     assert_eq!(
@@ -447,6 +467,7 @@ fn replay_of_gates() {
         Event::GateOpened {
             key: plan.clone(),
             question: "Go?".to_string(),
+            person_only: false,
         },
         Event::GateClosed {
             key: plan,
@@ -816,6 +837,7 @@ fn run_toml() -> RunToml {
                 git_dir: Some("/repo/.git/worktrees/1".to_string()),
                 loop_bound: Some(7),
                 trees: Vec::new(),
+                bongos_version: None,
             },
             Attempt {
                 n: 2,
@@ -827,8 +849,12 @@ fn run_toml() -> RunToml {
                 git_dir: None,
                 loop_bound: None,
                 trees: Vec::new(),
+                bongos_version: None,
             },
         ],
+        test_mode: false,
+        pass_limits: Vec::new(),
+        node_tiers: Vec::new(),
     }
 }
 
@@ -1446,6 +1472,7 @@ fn ending_is_set_by_ending_and_cleared_only_by_ended() {
     events.push(Event::GateOpened {
         key: key("gate"),
         question: "ok?".to_string(),
+        person_only: false,
     });
     events.push(Event::GateClosed {
         key: key("gate"),
@@ -1530,4 +1557,188 @@ fn an_ended_note_round_trips_and_is_kept_by_replay() {
         Some("cancel arrived after the graph edits landed")
     );
     assert_eq!(state.ended, Some((EndState::Succeeded, None)));
+}
+
+#[test]
+fn an_old_record_without_a_key_replays_with_one() {
+    let old = r#"{"event":"Ended","state":"failed","failure":{"reason":"disk_below_floor","node":{"node": "plan", "branch": [], "pass": 1},"detail":"","class":"environment"}}"#;
+    let event: Event = serde_json::from_str(old).unwrap();
+    let state = replay(&[event]);
+    let (_, failure) = state.ended.unwrap();
+    assert_eq!(failure.unwrap().key, "environment:disk below floor:plan##");
+}
+
+#[test]
+fn class_and_key_survive_a_log_round_trip() {
+    let plan = key("plan");
+    let failure = Failure::new(FailureReason::DiskBelowFloor, Some(plan), "full");
+    let event = Event::Ended {
+        state: EndState::Failed,
+        failure: Some(failure.clone()),
+        note: None,
+    };
+    let text = serde_json::to_string(&event).unwrap();
+    let back: Event = serde_json::from_str(&text).unwrap();
+    let state = replay(&[back]);
+    assert_eq!(state.ended.unwrap().1, Some(failure));
+}
+
+const MINIMAL_RUN: &str = r#"
+schema = 1
+id = "0190a0a0-0000-7000-8000-000000000001"
+workflow = "single"
+layer = "project"
+task_id = ""
+created = "2026-01-01T00:00:00Z"
+started_by = "person"
+"#;
+
+#[test]
+fn a_run_toml_without_test_mode_reads_as_a_run_that_is_not_in_test_mode() {
+    let run = RunToml::parse(MINIMAL_RUN).unwrap();
+    assert!(!run.test_mode);
+    assert!(!run.is_test_mode());
+    // An ordinary run writes no `test_mode`, so older readers see the file they always did.
+    assert!(!run.to_toml().contains("test_mode"));
+}
+
+#[test]
+fn a_test_mode_run_toml_keeps_its_test_mode_through_a_write_and_a_read() {
+    let mut run = RunToml::parse(MINIMAL_RUN).unwrap();
+    run.test_mode = true;
+    let text = run.to_toml();
+    assert!(text.contains("test_mode = true"), "{text}");
+    assert!(RunToml::parse(&text).unwrap().is_test_mode());
+}
+
+#[test]
+fn a_test_mode_refusal_replays_into_the_run_state_and_survives_the_log() {
+    let merge = key("merge");
+    let refused = Event::TestModeRefused {
+        key: merge.clone(),
+        what: "merge".to_string(),
+        detail: "the run branch was not merged".to_string(),
+    };
+    let line = refused.to_line();
+    let parsed = parse_log(format!("{line}\n")).unwrap();
+    assert_eq!(parsed.events, vec![refused.clone()]);
+    let events = vec![
+        Event::Created,
+        started(&merge, 1),
+        refused,
+        finished(
+            &merge,
+            1,
+            json!({ "result": "merged", "bongos_test_mode": true }),
+            0.0,
+        ),
+    ];
+    let state = replay(&events);
+    assert_eq!(
+        state.test_mode_refusals,
+        vec![TestModeRefusal {
+            key: merge,
+            what: "merge".to_string(),
+            detail: "the run branch was not merged".to_string(),
+        }]
+    );
+    assert_eq!(replay(&[Event::Created]).test_mode_refusals, Vec::new());
+}
+
+#[test]
+fn a_healer_run_is_outside_the_run_limit_and_a_persons_run_is_under_it() {
+    assert!(!StartedBy::Healer.counts_toward_run_limit());
+    assert!(!StartedBy::Lane.counts_toward_run_limit());
+    assert!(!StartedBy::Landing.counts_toward_run_limit());
+    assert!(StartedBy::Person.counts_toward_run_limit());
+    assert!(StartedBy::Host.counts_toward_run_limit());
+}
+
+#[test]
+fn an_attempt_without_a_version_omits_the_key_and_reads_back_none() {
+    let text = run_toml().to_toml();
+    assert!(!text.contains("bongos_version"), "{text}");
+    let run = RunToml::parse(&text).unwrap();
+    assert!(run.attempts.iter().all(|a| a.bongos_version.is_none()));
+}
+
+#[test]
+fn an_attempt_version_round_trips() {
+    let mut run = run_toml();
+    run.attempts[0].bongos_version = Some("0.4.7".to_string());
+    let text = run.to_toml();
+    assert!(text.contains("bongos_version = \"0.4.7\""), "{text}");
+    let back = RunToml::parse(&text).unwrap();
+    assert_eq!(back.attempts[0].bongos_version.as_deref(), Some("0.4.7"));
+    assert_eq!(back.attempts[1].bongos_version, None);
+}
+
+#[test]
+fn a_spread_log_round_trips_and_replays() {
+    let plan = key("plan");
+    let first = NodeKey::new("work", 1).in_branch("plan", 0);
+    let second = NodeKey::new("work", 1).in_branch("plan", 1);
+    let events = vec![
+        Event::Created,
+        started(&plan, 1),
+        finished(&plan, 1, json!({ "items": ["a", "b"] }), 0.5),
+        Event::FanPlaced {
+            fan: plan.clone(),
+            request: "request-7".to_string(),
+            keys: vec![first.clone(), second.clone()],
+        },
+        Event::FanReturned {
+            key: second.clone(),
+            reason: "given back".to_string(),
+            lost: false,
+        },
+    ];
+    let text: String = events.iter().map(Event::to_line).collect();
+    let back: Vec<Event> = text
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(back, events);
+    // `lost` is written only when set.
+    assert!(
+        !events[4].to_line().contains("lost"),
+        "{}",
+        events[4].to_line()
+    );
+
+    let state = replay(&back);
+    let placed_try = RunningNode {
+        try_number: 1,
+        pid: 0,
+        pid_start_time: 0,
+    };
+    assert_eq!(state.running.get(&first), Some(&placed_try));
+    assert!(!state.running.contains_key(&second));
+    assert_eq!(
+        state.placed.get(&first).map(String::as_str),
+        Some("request-7")
+    );
+    assert!(!state.placed.contains_key(&second));
+    assert!(state.fans_handled.contains(&plan));
+    assert_eq!(state.finished.len(), 1, "a return is no finished try");
+    assert_eq!(next_try(&back, &second), 1);
+    assert_eq!(next_try(&back, &first), 2);
+
+    // The placed key's finish clears it as any finish does.
+    let mut more = back;
+    more.push(finished(&first, 1, json!({ "summary": "s" }), 0.0));
+    let state = replay(&more);
+    assert!(state.running.is_empty());
+    assert!(state.placed.is_empty());
+
+    // A kept fan is handled and places nothing.
+    let kept = replay(&[
+        Event::Created,
+        Event::FanKept {
+            fan: plan.clone(),
+            reason: "no placement seam".to_string(),
+        },
+    ]);
+    assert!(kept.fans_handled.contains(&plan));
+    assert!(kept.running.is_empty() && kept.placed.is_empty());
 }

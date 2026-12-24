@@ -13,6 +13,8 @@ use bongos_project_profile_model::Profile;
 use bongos_project_profile_model::format::{LaneBinding, Location, Variable};
 use bongos_project_profile_model::tokens::{TokenError, TokenScope, expand};
 
+use crate::engine_only::EngineOnlySecrets;
+
 /// Bytes in one `_gb`: profile sizes are gigabytes of 10^9 bytes.
 pub const GB: u64 = 1_000_000_000;
 
@@ -83,11 +85,32 @@ impl ProfileAt<'_> {
         machine: &MachineTokens,
         secrets: &dyn Fn(&str) -> Option<String>,
     ) -> Vec<EnvEdit> {
+        self.env_guarded(
+            project,
+            lane,
+            machine,
+            secrets,
+            &EngineOnlySecrets::default(),
+        )
+    }
+
+    /// [`Self::env_with`] where a variable backed by a secret of `engine_only` is refused: it
+    /// gives an [`EnvEdit::Refused`] (no value, whatever `secrets` answers), which fails any node
+    /// the edit reaches.
+    pub fn env_guarded(
+        &self,
+        project: &str,
+        lane: &LaneId,
+        machine: &MachineTokens,
+        secrets: &dyn Fn(&str) -> Option<String>,
+        engine_only: &EngineOnlySecrets,
+    ) -> Vec<EnvEdit> {
         let plain = self.scope(project, machine, None);
         let in_lane = self.scope(project, machine, Some(lane));
         let mut merged = Merged {
             edits: Vec::new(),
             secrets,
+            engine_only,
         };
         let variables = &self.profile.variable;
 
@@ -146,7 +169,7 @@ impl ProfileAt<'_> {
     }
 
     /// The tokens of the profile for `project`; `lane` is set inside a lane binding only.
-    pub(crate) fn scope(
+    pub fn scope(
         &self,
         project: &str,
         machine: &MachineTokens,
@@ -196,6 +219,8 @@ struct Merged<'a> {
     edits: Vec<(String, Option<EnvEdit>)>,
     /// A secret's value by its name.
     secrets: &'a dyn Fn(&str) -> Option<String>,
+    /// The secrets no variable may be bound to.
+    engine_only: &'a EngineOnlySecrets,
 }
 
 impl Merged<'_> {
@@ -207,7 +232,7 @@ impl Merged<'_> {
     }
 
     fn variable(&mut self, variable: &Variable, scope: &TokenScope) {
-        if let Some(edit) = variable_edit(variable, scope, self.secrets) {
+        if let Some(edit) = variable_edit(variable, scope, self.secrets, self.engine_only) {
             self.put(&variable.name, edit);
         }
     }
@@ -227,10 +252,17 @@ fn variable_edit(
     variable: &Variable,
     scope: &TokenScope,
     secrets: &dyn Fn(&str) -> Option<String>,
+    engine_only: &EngineOnlySecrets,
 ) -> Option<Option<EnvEdit>> {
     let name = variable.name.clone();
     if let Some(secret) = &variable.secret {
-        return Some(secrets(secret).map(|value| EnvEdit::secret(name, value)));
+        if engine_only.contains(secret) {
+            return Some(Some(EnvEdit::Refused {
+                name,
+                secret: secret.clone(),
+            }));
+        }
+        return Some(secrets(secret).map(|value| EnvEdit::secret(name, secret.clone(), value)));
     }
     if variable.unset == Some(true) {
         return Some(Some(EnvEdit::Unset { name }));

@@ -44,7 +44,7 @@ impl Setup {
     fn new(cx: &mut TestAppContext) -> Self {
         let harness = Harness::new(cx);
         let dir = tempfile::tempdir().unwrap();
-        let state = crate::install_tests::writer(dir.path());
+        let state = crate::test_support::writer(dir.path());
         *harness.repos.writer.lock().unwrap() = Some(state.clone());
         Self {
             harness,

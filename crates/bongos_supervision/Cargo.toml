@@ -1,0 +1,60 @@
+[package]
+name = "bongos_supervision"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_supervision.rs"
+doctest = false
+
+[features]
+# `test_support`: plain rows for the sections' tests, for the tests of `bongos_supervision_ui`.
+test-support = []
+
+[dependencies]
+anyhow.workspace = true
+bongos_confine.workspace = true
+bongos_engine_host.workspace = true
+bongos_hosted_model.workspace = true
+bongos_inbox_model.workspace = true
+bongos_lanes.workspace = true
+bongos_lanes_model.workspace = true
+bongos_pools.workspace = true
+bongos_project_repo.workspace = true
+bongos_project_repo_model.workspace = true
+bongos_supervision_model.workspace = true
+bongos_unattended.workspace = true
+bongos_unattended_model.workspace = true
+bongos_wait_graph.workspace = true
+bongos_wait_graph_model.workspace = true
+# The UI-free half of work: the headless binary links this crate (script/bongos/headless-excluded-crates).
+bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine" }
+bongos_work_model.workspace = true
+bongos_workflow.workspace = true
+bongos_workflow_model.workspace = true
+chrono.workspace = true
+futures.workspace = true
+globset.workspace = true
+gpui.workspace = true
+hex.workspace = true
+libc.workspace = true
+log.workspace = true
+paths.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+settings.workspace = true
+sha2.workspace = true
+toml.workspace = true
+util.workspace = true
+
+[dev-dependencies]
+bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine", features = ["test-support"] }
+bongos_work_model = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true

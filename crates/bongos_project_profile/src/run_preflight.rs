@@ -61,7 +61,7 @@ pub(crate) fn problem_lines(problems: &[Problem]) -> String {
 }
 
 /// The text of the notification of a refused run: what was refused, then each problem.
-pub(crate) fn refusal_message(problems: &[Problem]) -> String {
+pub fn refusal_message(problems: &[Problem]) -> String {
     format!(
         "A run was not started: project profile verify failed\n{}",
         problem_lines(problems)
@@ -70,7 +70,7 @@ pub(crate) fn refusal_message(problems: &[Problem]) -> String {
 
 /// Calls `show` with the notification text of every refusal of a run (not of another scope) until
 /// the events end or `show` returns false.
-pub(crate) async fn pump_refusals(
+pub async fn pump_refusals(
     mut events: futures::channel::mpsc::UnboundedReceiver<ProfileEvent>,
     mut show: impl FnMut(String) -> bool,
 ) {

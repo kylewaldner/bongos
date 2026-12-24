@@ -88,7 +88,9 @@ pub(crate) fn fixture_project_with_git(
             .unwrap();
     });
     let writer = Arc::new(StateStore::open_writer_with_hooks(&location, hooks).unwrap());
-    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
+    bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer)),
+    )
 }
 
 pub(crate) fn start() -> chrono::DateTime<chrono::Utc> {
@@ -179,6 +181,7 @@ pub(crate) fn record(task_id: &str, tree_key: &str, check: &str, id: &str) -> Ev
         scope_reason: None,
         started_by: StartedBy::Person,
         parts: Vec::new(),
+        flaky: None,
         output: Output::Path("checks/out.txt".to_string()),
         cut: 0,
     }

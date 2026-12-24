@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Sets the bongos version in one step: crates/bongos/Cargo.toml, crates/bongos_version/Cargo.toml and the
-# two matching Cargo.lock [[package]] entries. Edits files only; it never builds and never uses the network.
+# two matching Cargo.lock [[package]] entries.
+# This is the local-dev fallback: releases never run it; they take their version from BONGOS_RELEASE_VERSION. Edits files only; it never builds and never uses the network.
 #   bump-version <patch|minor|major>   bump, verify the lockfile with `cargo metadata --offline`, print the new version
 #   bump-version --show                print the current version; fails if the two crates disagree
 set -euo pipefail

@@ -1,4 +1,4 @@
-use anyhow::{Context as _, Result};
+use anyhow::Context as _;
 use buffer_diff::BufferDiff;
 use collections::HashMap;
 use editor::{
@@ -18,23 +18,19 @@ use gpui::{
     PromptLevel, Render, ScrollHandle, StatefulInteractiveElement as _, Styled, Task, WeakEntity,
     Window, actions,
 };
-use language::{
-    Buffer, Capability, DiskState, File, LanguageRegistry, LineEnding, OffsetRangeExt as _,
-    ReplicaId, Rope, TextBuffer,
-};
+use language::{Capability, OffsetRangeExt as _};
 use markdown::{Markdown, MarkdownElement};
 use multi_buffer::PathKey;
-use project::{Project, ProjectPath, WorktreeId, git_store::Repository};
+use project::{Project, ProjectPath, git_store::Repository};
 use settings::{DiffViewStyle, Settings};
 use std::{
     any::{Any, TypeId},
     collections::HashSet,
-    path::PathBuf,
     sync::Arc,
 };
 use theme::ActiveTheme;
 use ui::{ContextMenu, DiffStat, Disclosure, Divider, Tooltip, WithScrollbar, prelude::*};
-use util::{ResultExt, paths::PathStyle, rel_path::RelPath, truncate_and_trailoff};
+use util::{ResultExt, paths::PathStyle, truncate_and_trailoff};
 use workspace::item::TabTooltipContent;
 use workspace::{
     Item, ItemHandle, ItemNavHistory, ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView,
@@ -45,6 +41,7 @@ use workspace::{
     searchable::SearchableItemHandle,
 };
 
+use crate::blob_diff::{GitBlob, build_buffer, build_buffer_diff};
 use crate::commit_tooltip::CommitAvatar;
 use crate::git_panel::GitPanel;
 
@@ -85,14 +82,6 @@ pub struct CommitView {
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
     remote: Option<GitRemote>,
-}
-
-struct GitBlob {
-    path: RepoPath,
-    worktree_id: WorktreeId,
-    is_deleted: bool,
-    is_binary: bool,
-    display_name: String,
 }
 
 struct CommitDiffAddon {
@@ -910,112 +899,6 @@ impl CommitView {
             .await?;
         anyhow::Ok(())
     }
-}
-
-impl language::File for GitBlob {
-    fn as_local(&self) -> Option<&dyn language::LocalFile> {
-        None
-    }
-
-    fn disk_state(&self) -> DiskState {
-        DiskState::Historic {
-            was_deleted: self.is_deleted,
-        }
-    }
-
-    fn path_style(&self, _: &App) -> PathStyle {
-        PathStyle::local()
-    }
-
-    fn path(&self) -> &Arc<RelPath> {
-        self.path.as_ref()
-    }
-
-    fn full_path(&self, _: &App) -> PathBuf {
-        self.path.as_std_path().to_path_buf()
-    }
-
-    fn file_name<'a>(&'a self, _: &'a App) -> &'a str {
-        self.display_name.as_ref()
-    }
-
-    fn worktree_id(&self, _: &App) -> WorktreeId {
-        self.worktree_id
-    }
-
-    fn to_proto(&self, _cx: &App) -> language::proto::File {
-        unimplemented!()
-    }
-
-    fn is_private(&self) -> bool {
-        false
-    }
-
-    fn can_open(&self) -> bool {
-        !self.is_binary
-    }
-}
-
-async fn build_buffer(
-    mut text: String,
-    blob: Arc<dyn File>,
-    language_registry: &Arc<language::LanguageRegistry>,
-    cx: &mut AsyncWindowContext,
-) -> Result<Entity<Buffer>> {
-    let line_ending = LineEnding::detect(&text);
-    LineEnding::normalize(&mut text);
-    let text = Rope::from(text);
-    let language =
-        cx.update(|_, cx| language_registry.language_for_file(&blob, Some(&text), cx))?;
-    let language = if let Some(language) = language {
-        language_registry
-            .load_language(&language)
-            .await
-            .ok()
-            .and_then(|e| e.log_err())
-    } else {
-        None
-    };
-    let buffer = cx.new(|cx| {
-        let buffer = TextBuffer::new_normalized(
-            ReplicaId::LOCAL,
-            cx.entity_id().as_non_zero_u64().into(),
-            line_ending,
-            text,
-        );
-        let mut buffer = Buffer::build(buffer, Some(blob), Capability::ReadWrite);
-        buffer.set_language_async(language, cx);
-        buffer
-    });
-    Ok(buffer)
-}
-
-async fn build_buffer_diff(
-    mut old_text: Option<String>,
-    buffer: &Entity<Buffer>,
-    language_registry: &Arc<LanguageRegistry>,
-    cx: &mut AsyncWindowContext,
-) -> Result<Entity<BufferDiff>> {
-    if let Some(old_text) = &mut old_text {
-        LineEnding::normalize(old_text);
-    }
-
-    let language = cx.update(|_, cx| buffer.read(cx).language().cloned())?;
-    let buffer = cx.update(|_, cx| buffer.read(cx).snapshot())?;
-
-    let diff =
-        cx.new(|cx| BufferDiff::new(&buffer.text, language, Some(language_registry.clone()), cx));
-
-    diff.update(cx, |diff, cx| {
-        diff.set_base_text(
-            old_text.map(|old_text| Arc::from(old_text.as_str())),
-            buffer.text.clone(),
-            cx,
-        )
-    })
-    .await;
-
-    Ok(diff)
 }
 
 impl EventEmitter<EditorEvent> for CommitView {}

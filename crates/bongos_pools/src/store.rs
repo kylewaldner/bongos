@@ -178,7 +178,7 @@ pub fn system_now() -> Timestamp {
 
 /// The host no process is: a waiter moved to it is judged as another host's `mixed` waiter, so
 /// its pool's scan stops at it and it is never converted.
-const HELD_BACK: HostRef = HostRef { pid: 0, start: 0 };
+pub(crate) const HELD_BACK: HostRef = HostRef { pid: 0, start: 0 };
 
 /// `grant` for `host`, except that `host`'s waiters for which `held` is true are not converted
 /// and block their pools as a `mixed` waiter of another host would. With a `project`, `host`'s

@@ -288,6 +288,10 @@ pub(crate) struct TestTriggerHost {
     pub(crate) lanes_hold: RefCell<Option<oneshot::Receiver<Result<(), String>>>>,
     /// What was sent to the writer of the moment, when this process no longer wrote.
     pub(crate) sent: RefCell<Vec<TriggersCommand>>,
+    /// Where each declared repository's branch tips are asked for, by repository name.
+    pub(crate) push_remotes: RefCell<BTreeMap<String, crate::trigger_push::PushRemote>>,
+    /// How many times a push trigger asked for a repository's remote.
+    pub(crate) push_asked: Cell<u32>,
 }
 
 impl TestTriggerHost {
@@ -300,6 +304,8 @@ impl TestTriggerHost {
             lanes_refusal: RefCell::default(),
             lanes_hold: RefCell::default(),
             sent: RefCell::default(),
+            push_remotes: RefCell::default(),
+            push_asked: Cell::new(0),
         }
     }
 }
@@ -314,6 +320,11 @@ impl TriggerHost for TestTriggerHost {
 
     fn project_unattended(&self, _cx: &App) -> bool {
         self.unattended.get()
+    }
+
+    fn push_remote(&self, repository: &str, _cx: &App) -> Option<crate::trigger_push::PushRemote> {
+        self.push_asked.set(self.push_asked.get() + 1);
+        self.push_remotes.borrow().get(repository).cloned()
     }
 
     fn start_lanes(
@@ -815,6 +826,8 @@ fn a_firing_marker_counts_as_active(cx: &mut TestAppContext) {
                 key: None,
                 pending: None,
                 previous_copied: None,
+                tip: None,
+                previous_tip: None,
             });
             put_record(tx, "nightly", &record)
         })
@@ -993,4 +1006,206 @@ fn a_failed_claim_writes_nothing(cx: &mut TestAppContext) {
     assert_eq!(stored, Some(garbage));
     assert!(bench.engine.requests().is_empty());
     assert!(bench.triggers.starts().is_empty());
+}
+
+// Halt and alert triggers: `fire_stop` reads a stop's `run.*` sources, pushes through the
+// de-duplicating push and files only to the queue the trigger names.
+mod stop_triggers {
+    use bongos_hosted_model::healing::{StopFacts, StopSource};
+    use bongos_pools_model::{TriggerDecl, parse_triggers};
+    use gpui::TestAppContext;
+
+    use crate::lanes_tests::LaneBench;
+    use crate::queues_tests::{book, items, pulls_table, queues};
+    use crate::triggers::fire_stop;
+
+    /// `fixes` de-duplicates on `sig`; `other` takes whatever a trigger sends it.
+    const QUEUES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { type = \"text\" }, sig = { type = \"text\" }, run = { type = \"text\", optional = true }, why = { type = \"text\", optional = true } }\ndedupe = \"sig\"\n[[queue]]\nname = \"other\"\nitem = { test = { type = \"text\" } }\n";
+
+    fn decls(entries: &str) -> Vec<TriggerDecl> {
+        let parsed = parse_triggers(&format!("schema = 1\n{entries}")).unwrap();
+        assert_eq!(parsed.diagnostics, vec![]);
+        parsed.decls
+    }
+
+    const HALT: &str = "[[trigger]]\nname = \"on-halt\"\non = \"halt\"\naction = { push = { queue = \"fixes\", fields = { test = \"literal:x\", sig = \"run.signature\", run = \"run.id\", why = \"run.failure\" }, after = [\"literal:fixes#1\"] } }\n";
+
+    fn stop(source: StopSource, reason: &str, run: &str) -> StopFacts {
+        StopFacts {
+            run: Some(run.to_string()),
+            workflow: Some("build".to_string()),
+            task: Some("t1".to_string()),
+            reason: reason.to_string(),
+            class: "task".to_string(),
+            source,
+            evidence: None,
+        }
+    }
+
+    fn bench() -> LaneBench {
+        LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[])
+    }
+
+    #[gpui::test]
+    async fn a_halt_fires_a_trigger_whose_item_carries_the_run_fields(_cx: &mut TestAppContext) {
+        let bench = bench();
+        let book = book("p", QUEUES);
+        let queues = queues("p", &bench.writer, &book).with_links(true);
+        // Item 1 is what the pushed item comes after.
+        let first = stop(StopSource::Halt, "seed", "run-0");
+        let seed = decls(&HALT.replace(", after = [\"literal:fixes#1\"]", ""));
+        fire_stop(&seed, &queues, &first).await.unwrap();
+        let halt = stop(StopSource::Halt, "node_output_invalid", "run-1");
+        let fired = fire_stop(&decls(HALT), &queues, &halt).await.unwrap();
+        assert_eq!(fired.len(), 1);
+        assert_eq!(fired[0].trigger, "on-halt");
+        assert!(!fired[0].folded);
+        let mut all = items_of(&bench, "fixes");
+        let item = all.pop().unwrap();
+        let first_id = all.pop().unwrap().id;
+        assert_eq!(item.fields.get("run").map(String::as_str), Some("run-1"));
+        assert_eq!(
+            item.fields.get("why").map(String::as_str),
+            Some("node_output_invalid")
+        );
+        assert_eq!(item.fields.get("sig"), Some(&halt.signature()));
+        assert_eq!(
+            item.after
+                .iter()
+                .map(|link| link.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![first_id.as_str()]
+        );
+    }
+
+    #[gpui::test]
+    async fn a_halt_trigger_with_a_before_link_resolves_it_into_the_item(_cx: &mut TestAppContext) {
+        let bench = bench();
+        let book = book("p", QUEUES);
+        let queues = queues("p", &bench.writer, &book).with_links(true);
+        let first = stop(StopSource::Halt, "seed", "run-0");
+        let seed = decls(&HALT.replace(", after = [\"literal:fixes#1\"]", ""));
+        fire_stop(&seed, &queues, &first).await.unwrap();
+        let halt = stop(StopSource::Halt, "node_output_invalid", "run-1");
+        let before = HALT.replace(
+            "after = [\"literal:fixes#1\"]",
+            "before = [\"literal:fixes#1\"]",
+        );
+        let fired = fire_stop(&decls(&before), &queues, &halt).await.unwrap();
+        assert_eq!(fired.len(), 1);
+        let mut all = items_of(&bench, "fixes");
+        let item = all.pop().unwrap();
+        let first_id = all.pop().unwrap().id;
+        assert_eq!(
+            item.before
+                .iter()
+                .map(|link| link.id.as_str())
+                .collect::<Vec<_>>(),
+            vec![first_id.as_str()]
+        );
+        assert!(item.after.is_empty());
+    }
+
+    fn items_of(bench: &LaneBench, queue: &str) -> Vec<bongos_pools_model::Item> {
+        if queue == "fixes" {
+            return items(&bench.writer);
+        }
+        bench
+            .writer
+            .read(|read| {
+                crate::queues::read_items(&read.kv(bongos_pools_model::QUEUES_NAMESPACE), queue)
+            })
+            .unwrap()
+    }
+
+    #[gpui::test]
+    async fn two_halts_with_one_signature_give_one_item(_cx: &mut TestAppContext) {
+        let bench = bench();
+        let book = book("p", QUEUES);
+        let queues = queues("p", &bench.writer, &book);
+        let decls = decls(&HALT.replace(", after = [\"literal:fixes#1\"]", ""));
+        let first = fire_stop(&decls, &queues, &stop(StopSource::Halt, "boom", "run-1"))
+            .await
+            .unwrap();
+        let again = fire_stop(&decls, &queues, &stop(StopSource::Halt, "boom", "run-2"))
+            .await
+            .unwrap();
+        assert!(!first[0].folded);
+        assert!(again[0].folded);
+        assert_eq!(first[0].item, again[0].item);
+        assert_eq!(items_of(&bench, "fixes").len(), 1);
+    }
+
+    #[gpui::test]
+    async fn a_named_watcher_fires_only_for_that_watcher(_cx: &mut TestAppContext) {
+        let bench = bench();
+        let book = book("p", QUEUES);
+        let queues = queues("p", &bench.writer, &book);
+        let entries = "[[trigger]]\nname = \"starved-alert\"\non = { alert = { watcher = \"starved\" } }\naction = { push = { queue = \"other\", fields = { test = \"run.class\" } } }\n\n[[trigger]]\nname = \"any-alert\"\non = \"alert\"\naction = { push = { queue = \"fixes\", fields = { test = \"literal:any\", sig = \"run.signature\" } } }\n";
+        let decls = decls(entries);
+        let stuck = fire_stop(
+            &decls,
+            &queues,
+            &stop(
+                StopSource::Watcher("stuck".to_string()),
+                "stuck:t1:x",
+                "run-1",
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stuck
+                .iter()
+                .map(|fired| fired.trigger.as_str())
+                .collect::<Vec<_>>(),
+            vec!["any-alert"]
+        );
+        assert!(items_of(&bench, "other").is_empty());
+        let starved = fire_stop(
+            &decls,
+            &queues,
+            &stop(
+                StopSource::Watcher("starved".to_string()),
+                "starved:t1",
+                "run-1",
+            ),
+        )
+        .await
+        .unwrap();
+        assert_eq!(starved.len(), 2);
+        assert_eq!(items_of(&bench, "other").len(), 1);
+        // A halt fires no alert trigger.
+        let halt = fire_stop(&decls, &queues, &stop(StopSource::Halt, "boom", "run-1"))
+            .await
+            .unwrap();
+        assert!(halt.is_empty());
+    }
+
+    #[gpui::test]
+    async fn no_stop_trigger_fires_nothing(_cx: &mut TestAppContext) {
+        let bench = bench();
+        let book = book("p", QUEUES);
+        let queues = queues("p", &bench.writer, &book);
+        let fired = fire_stop(&[], &queues, &stop(StopSource::Halt, "boom", "run-1"))
+            .await
+            .unwrap();
+        assert!(fired.is_empty());
+        assert!(items_of(&bench, "fixes").is_empty());
+    }
+
+    #[gpui::test]
+    async fn an_unknown_source_is_refused(_cx: &mut TestAppContext) {
+        let bench = bench();
+        let book = book("p", QUEUES);
+        let queues = queues("p", &bench.writer, &book);
+        let mut decls = decls(HALT);
+        if let bongos_pools_model::Action::Push { fields, .. } = &mut decls[0].action {
+            fields.insert("why".to_string(), "item.x".to_string());
+        }
+        let error = fire_stop(&decls, &queues, &stop(StopSource::Halt, "boom", "run-1"))
+            .await
+            .unwrap_err();
+        assert!(error.contains("item.x"), "{error}");
+    }
 }

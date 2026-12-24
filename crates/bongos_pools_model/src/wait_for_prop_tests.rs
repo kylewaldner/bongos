@@ -139,7 +139,7 @@ fn generate_state(rng: &mut Rng, holders: &[Holder]) -> Vec<PoolTable> {
             0..=2 => {
                 let request = generate_request(rng, &tables, holders, id);
                 let views: Vec<&PoolTable> = tables.iter().collect();
-                if let Ok(satisfied) = judge(&views, &request) {
+                if let Ok(satisfied) = judge(&views, &request, &[]) {
                     enqueue(&mut tables, &satisfied.remaining(&request));
                 }
             }
@@ -328,7 +328,7 @@ fn would_cycle_refuses_only_real_cycles_and_never_a_free_request() {
                 ),
             }
         }
-        let refused_by_judge = judge(&views, &request);
+        let refused_by_judge = judge(&views, &request, &[]);
         assert!(refused_by_judge.is_err(), "seed {seed}: judge refuses too");
     }
     assert!(deadlocks > 20, "the generator finds cycles: {deadlocks}");

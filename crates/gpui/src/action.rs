@@ -2,6 +2,9 @@ use anyhow::{Context as _, Result};
 use collections::{HashMap, TypeIdHashMap};
 pub use gpui_macros::Action;
 pub use no_action::{NoAction, Unbind, is_no_action, is_unbind};
+
+#[cfg(test)]
+mod namespace_alias_tests;
 use serde_json::json;
 use std::{
     any::{Any, TypeId},
@@ -230,6 +233,24 @@ impl Display for ActionBuildError {
 
 type ActionBuilder = fn(json: serde_json::Value) -> anyhow::Result<Box<dyn Action>>;
 
+/// The old namespace of the application's own actions. A name in it that is not registered is
+/// looked up in [`CURRENT_NAMESPACE_PREFIX`] instead, so keymaps written for it keep working.
+const ALIASED_NAMESPACE_PREFIX: &str = "zed::";
+
+/// The namespace of the application's own actions.
+const CURRENT_NAMESPACE_PREFIX: &str = "bongos::";
+
+/// Returns whether the action name `written` (for example the target of an unbind in a keymap)
+/// refers to the registered action named `registered`, either directly or through the namespace
+/// alias (`zed::X` written, `bongos::X` registered).
+pub fn action_name_refers_to(written: &str, registered: &str) -> bool {
+    written == registered
+        || written
+            .strip_prefix(ALIASED_NAMESPACE_PREFIX)
+            .zip(registered.strip_prefix(CURRENT_NAMESPACE_PREFIX))
+            .is_some_and(|(written, registered)| written == registered)
+}
+
 pub(crate) struct ActionRegistry {
     by_name: HashMap<&'static str, ActionData>,
     names_by_type_id: TypeIdHashMap<&'static str>,
@@ -347,6 +368,17 @@ impl ActionRegistry {
         self.names_by_type_id.get(type_id).copied()
     }
 
+    /// Looks up an action by name, following the namespace alias: a `zed::X` name that is not
+    /// registered resolves to `bongos::X`. A registered `zed::` name (gpui's `NoAction` and
+    /// `Unbind`) wins over the alias.
+    fn action_data(&self, name: &str) -> Option<&ActionData> {
+        self.by_name.get(name).or_else(|| {
+            let rest = name.strip_prefix(ALIASED_NAMESPACE_PREFIX)?;
+            self.by_name
+                .get(format!("{CURRENT_NAMESPACE_PREFIX}{rest}").as_str())
+        })
+    }
+
     /// Construct an action based on its name and optional JSON parameters sourced from the keymap.
     pub fn build_action(
         &self,
@@ -354,8 +386,7 @@ impl ActionRegistry {
         params: Option<serde_json::Value>,
     ) -> std::result::Result<Box<dyn Action>, ActionBuildError> {
         let build_action = self
-            .by_name
-            .get(name)
+            .action_data(name)
             .ok_or_else(|| ActionBuildError::NotFound {
                 name: name.to_owned(),
             })?
@@ -394,8 +425,7 @@ impl ActionRegistry {
         name: &str,
         generator: &mut schemars::SchemaGenerator,
     ) -> Option<Option<schemars::Schema>> {
-        self.by_name
-            .get(name)
+        self.action_data(name)
             .map(|action_data| (action_data.json_schema)(generator))
     }
 

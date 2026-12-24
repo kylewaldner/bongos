@@ -39,7 +39,8 @@ pub use error::{Error, ErrorKind, Result};
 pub use facts::TaskFacts;
 pub use inject::{
     CHAT_ID_LABEL, HandoffParent, RenderInput, handoff_note, render_codex_instructions,
-    render_context, render_env, render_settings, render_system, shell_quote,
+    render_context, render_env, render_settings, render_settings_allowing, render_system,
+    shell_quote,
 };
 pub use list::{
     ChatEntry, ChatLists, chat_lists, display_order, forks_of, read_chats_dir, read_scope_chats,
@@ -50,10 +51,10 @@ pub use record::{
     is_record_file_name, parse_record, read_record, record_path, serialize_record, timestamp_utc,
     update_record, write_record,
 };
-pub use shipped::{SHIPPED_TYPES, ShippedType};
+pub use shipped::{HIDDEN_TYPES, PUBLISH_TYPE, SHIPPED_TYPES, ShippedType};
 pub use types::{
-    AgentOverrides, ResolvedSkill, ResolvedType, SKILLS_DIR, TypeConfig, parse_type_config,
-    resolve, seed,
+    AgentOverrides, ResolvedSkill, ResolvedType, SKILLS_DIR, TypeConfig, find_skill,
+    parse_type_config, resolve, seed,
 };
 
 #[cfg(test)]

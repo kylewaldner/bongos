@@ -1,0 +1,21 @@
+[package]
+name = "bongos_settings_import"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_settings_import.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+paths.workspace = true
+time.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -22,6 +22,10 @@ fn repository(name: &str, deployments: bool) -> Repository {
         deployments,
         branch_template: "{slug}".to_string(),
         worktree_root: None,
+        url: None,
+        default_branch: None,
+        merge_method: None,
+        token: None,
     }
 }
 
@@ -118,6 +122,10 @@ fn entries_have_the_documented_defaults() {
             deployments: true,
             branch_template: "{slug}".to_string(),
             worktree_root: None,
+            url: None,
+            default_branch: None,
+            merge_method: None,
+            token: None,
         }
     );
     let site = Repository::from(&entries[1]);

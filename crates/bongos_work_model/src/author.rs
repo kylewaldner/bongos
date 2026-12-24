@@ -165,6 +165,13 @@ impl PersonAtKeyboard {
         Self { _private: () }
     }
 
+    /// Called by headless commands, which have a person's verified proof instead of a window.
+    /// The proof is consumed, so one proof makes one person.
+    #[cfg(feature = "person-proof")]
+    pub fn from_proof(_proof: bongos_approvals_model::VerifiedPersonProof) -> Self {
+        Self { _private: () }
+    }
+
     /// A marker for tests, which have no window.
     #[cfg(any(test, feature = "test-support"))]
     pub fn for_test() -> Self {

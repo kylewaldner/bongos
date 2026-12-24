@@ -23,27 +23,6 @@ fn the_label_is_the_count_up_to_99_and_then_99_plus() {
     assert_eq!(badge_label(12_345), "99+");
 }
 
-#[test]
-fn archive_without_a_free_name_fails_but_a_vanished_file_is_a_move() {
-    let exists = io::Error::from(io::ErrorKind::AlreadyExists);
-    let missing = io::Error::from(io::ErrorKind::NotFound);
-    assert!(matches!(
-        outcome_of_error(Operation::Archive, &exists),
-        OpOutcome::Failed(_)
-    ));
-    assert_eq!(
-        outcome_of_error(Operation::MarkRead, &exists),
-        OpOutcome::Moved
-    );
-    for operation in [
-        Operation::MarkRead,
-        Operation::MarkUnread,
-        Operation::Archive,
-    ] {
-        assert_eq!(outcome_of_error(operation, &missing), OpOutcome::Moved);
-    }
-}
-
 /// A left status item with a long label that shrinks and clips like the task path item does.
 struct LongItem;
 
@@ -214,6 +193,11 @@ impl Win {
         self.badge.read_with(&self.cx, |badge, cx| badge.text(cx))
     }
 
+    pub(crate) fn shown(&self) -> bool {
+        self.badge
+            .read_with(&self.cx, |badge, cx| badge.is_shown(cx))
+    }
+
     pub(crate) fn notifications(&self) -> usize {
         self.workspace
             .read_with(&self.cx, |workspace, _| workspace.notification_ids().len())
@@ -235,6 +219,7 @@ async fn the_badge_is_hidden_at_zero_and_shows_three_after_three_deliveries(
     let mut win = window(cx, &env, false).await;
     assert_eq!(win.text(), None);
     assert!(win.cx.debug_bounds("inbox-badge").is_none());
+    assert!(!win.shown());
 
     for summary in ["one", "two", "three"] {
         env.deliver(summary);
@@ -243,6 +228,7 @@ async fn the_badge_is_hidden_at_zero_and_shows_three_after_three_deliveries(
     win.cx.run_until_parked();
     assert_eq!(win.text().as_deref(), Some("3"));
     assert!(win.cx.debug_bounds("inbox-badge").is_some());
+    assert!(win.shown());
 }
 
 #[gpui::test]

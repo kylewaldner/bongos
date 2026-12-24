@@ -28,6 +28,10 @@ pub enum ApprovalBasis {
     PersonLand,
     /// `project: approve`.
     PersonApprove,
+    /// A person's earlier signed grant that covered the change when the landing check judged it.
+    /// The row names the grant and carries no signature (the grant does), and never counts by
+    /// itself: the landing check judges the grant again each time.
+    Grant,
 }
 
 impl ApprovalBasis {
@@ -37,6 +41,7 @@ impl ApprovalBasis {
             ApprovalBasis::PersonEdit => "edited by",
             ApprovalBasis::PersonLand => "landed by",
             ApprovalBasis::PersonApprove => "approved by",
+            ApprovalBasis::Grant => "granted by",
         }
     }
 }
@@ -72,18 +77,36 @@ impl AutomaticRule {
     }
 }
 
+/// Whether a person's approval that verified only through a weaker path (signed after pairing
+/// with another machine, or with a debug build's test key store) counts while signed approvals
+/// are enforced.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WeakerRule {
+    /// `weaker = "count"`, the default.
+    Count,
+    /// `weaker = "refuse"`: only approvals signed on the approver's own keyring count.
+    Refuse,
+}
+
 /// The value of a policy key that turns its automatic rule off.
 const PERSON_WORD: &str = "person";
 
 /// A project's `[approval]` policy. Unattributed changes and outside commits always need
 /// `project: approve`; nothing configures that.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalPolicy {
     pub person: PersonRule,
     /// `None`: an agent's change always needs a person.
     pub agent: Option<AutomaticRule>,
     pub workflow: Option<AutomaticRule>,
     pub healer: Option<AutomaticRule>,
+    pub weaker: WeakerRule,
+    /// `require_confined_agents`, true by default. The proof of a person for a protected change
+    /// reads it: while agents are unconfined, the keyring signs only when it is false.
+    pub require_confined_agents: bool,
+    /// `paired_key_ids`, empty by default. The proof of a person for a protected change reads it:
+    /// while agents are unconfined, only a key it lists passes.
+    pub paired_key_ids: Vec<String>,
 }
 
 impl Default for ApprovalPolicy {
@@ -93,6 +116,9 @@ impl Default for ApprovalPolicy {
             agent: Some(AutomaticRule::OwnSubtree),
             workflow: Some(AutomaticRule::DeclaredScope),
             healer: Some(AutomaticRule::IndependentReview),
+            weaker: WeakerRule::Count,
+            require_confined_agents: true,
+            paired_key_ids: Vec::new(),
         }
     }
 }
@@ -106,6 +132,9 @@ impl ApprovalPolicy {
             agent: None,
             workflow: None,
             healer: None,
+            weaker: WeakerRule::Count,
+            require_confined_agents: true,
+            paired_key_ids: Vec::new(),
         }
     }
 
@@ -148,6 +177,27 @@ impl ApprovalPolicy {
                         Some(PERSON_WORD) => policy.healer = None,
                         _ => bad("\"independent-review\" or \"person\""),
                     },
+                    "weaker" => match word {
+                        Some("count") => policy.weaker = WeakerRule::Count,
+                        Some("refuse") => policy.weaker = WeakerRule::Refuse,
+                        _ => bad("\"count\" or \"refuse\""),
+                    },
+                    "require_confined_agents" => match value.as_bool() {
+                        Some(flag) => policy.require_confined_agents = flag,
+                        None => bad("true or false"),
+                    },
+                    "paired_key_ids" => {
+                        let ids: Option<Vec<String>> = value.as_array().and_then(|items| {
+                            items
+                                .iter()
+                                .map(|item| item.as_str().map(str::to_string))
+                                .collect()
+                        });
+                        match ids {
+                            Some(ids) => policy.paired_key_ids = ids,
+                            None => bad("a list of strings"),
+                        }
+                    }
                     "unattributed" | "outside" => problems.push(format!(
                         "{APPROVAL_TABLE}.{key}: unattributed changes and outside commits always \
                          need project: approve; it is not configurable"
@@ -254,7 +304,8 @@ impl ApprovalVerdict {
     }
 }
 
-fn person_line(row: &PersonApproval) -> String {
+/// The log line of a verdict that `row` approved.
+pub fn person_line(row: &PersonApproval) -> String {
     format!("approved: {} {}", row.basis.words(), row.name)
 }
 
@@ -271,6 +322,8 @@ pub fn judge(input: &Judgment) -> ApprovalVerdict {
             input.policy.person == PersonRule::OnLand
                 && input.author_kind != AuthorKind::Unattributed
         }
+        // A grant's row only records that a grant covered the change once.
+        ApprovalBasis::Grant => false,
     };
     let usable: Vec<&PersonApproval> = input.rows.iter().filter(counts).collect();
     let mut needs: Vec<String> = input

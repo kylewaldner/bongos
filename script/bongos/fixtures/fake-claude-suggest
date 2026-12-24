@@ -1,0 +1,100 @@
+#!/usr/bin/env python3
+"""A stand-in for the Claude CLI process of diagram suggestions (`claude -p --input-format
+stream-json --output-format stream-json ...`), for the smoke scenario 34-diagram-autocomplete.
+
+Reads one `user` line per turn on stdin, appends {"uuid", "prompt"} to
+$SUGGEST_WORLD/fake-suggest-requests.jsonl, and answers with one `result` line that names the
+turn (`user_message_uuid`) and carries the reply JSON of the suggestion protocol:
+
+  freeform prompt: three add_box proposals hanging off the selected box (or the first box), with
+                   titles that are not in the outline yet.
+  review prompt (it states that no code candidates are available): one add_edge from the first
+                   box to the last one of the outline.
+
+$SUGGEST_WORLD/suggest-delay, when it exists, holds the seconds each answer waits (so the status
+item can be looked at while a request is in flight).
+"""
+import json
+import os
+import re
+import sys
+import time
+
+WORLD = os.environ["SUGGEST_WORLD"]
+LOG = os.path.join(WORLD, "fake-suggest-requests.jsonl")
+DELAY = os.path.join(WORLD, "suggest-delay")
+TITLES = [
+    ("Orders DB", "db", "reads"),
+    ("Orders Queue", "queue", "publishes"),
+    ("Orders Cache", "service", "caches"),
+    ("Orders Audit", "service", "audits"),
+    ("Orders Mailer", "external", "notifies"),
+    ("Orders Search", "service", "indexes"),
+]
+
+
+def reply_for(prompt):
+    ids = re.findall(r'^- (n\d+) "', prompt, re.M)
+    if "No code candidates are available" in prompt:
+        if len(ids) < 3:
+            return {"proposals": []}
+        return {
+            "proposals": [
+                {
+                    "op": {"op": "add_edge", "from": ids[0], "to": ids[-1], "label": "checks"},
+                    "why": "the gateway checks the store",
+                }
+            ]
+        }
+    if not ids:
+        return {"proposals": []}
+    selected = re.search(r"^Selected box: (\S+)", prompt, re.M)
+    anchor = selected.group(1) if selected and selected.group(1) in ids else ids[0]
+    proposals = []
+    for title, kind, label in TITLES:
+        if title in prompt:
+            continue
+        proposals.append(
+            {
+                "op": {"op": "add_box", "anchor": anchor, "title": title, "kind": kind, "edge_label": label},
+                "why": "the orders flow needs it",
+            }
+        )
+        if len(proposals) == 3:
+            break
+    return {"proposals": proposals}
+
+
+def main():
+    count = 0
+    for line in sys.stdin:
+        try:
+            turn = json.loads(line)
+        except ValueError:
+            continue
+        if turn.get("type") != "user":
+            continue
+        content = turn.get("message", {}).get("content", "")
+        if isinstance(content, list):
+            content = "".join(part.get("text", "") for part in content if isinstance(part, dict))
+        count += 1
+        with open(LOG, "a") as log:
+            log.write(json.dumps({"uuid": turn.get("uuid"), "prompt": content}) + "\n")
+        if os.path.exists(DELAY):
+            try:
+                time.sleep(float(open(DELAY).read().strip()))
+            except ValueError:
+                pass
+        result = {
+            "type": "result",
+            "subtype": "success",
+            "is_error": False,
+            "result": json.dumps(reply_for(content)),
+            "user_message_uuid": turn.get("uuid"),
+            "total_cost_usd": 0.001 * count,
+        }
+        sys.stdout.write(json.dumps(result) + "\n")
+        sys.stdout.flush()
+
+
+main()

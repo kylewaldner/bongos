@@ -19,7 +19,7 @@ use bongos_workflow_model::unsandboxed::{Mode, Permit};
 use bongos_workflow_model::{Definition, Event, Failure, NodeKey, RunState};
 use gpui::{App, Global};
 
-use crate::runtime::{Finish, RunBinding};
+use crate::runtime::{Finish, RunBinding, RunFacts};
 
 /// What a built-in is told when one of its keys starts.
 #[derive(Debug, Clone)]
@@ -32,11 +32,16 @@ pub struct BuiltinStart<'a> {
     pub try_number: u32,
     /// The run's binding, when the lifecycle bound it: its task worktree and branches.
     pub binding: Option<&'a RunBinding>,
+    pub facts: RunFacts,
     /// The run's word on running a program without the OS sandbox, as a program node gets it
     /// ([`crate::runner_program::ProgramNode::permit`]); `Refuse` for a run with no binding.
     pub permit: Permit,
     /// The effective `workflows.programs.unsandboxed` mode. The `wait` built-in decides with both.
     pub mode: Mode,
+    /// Whether the run's project has unattended approvals switched on: nobody answers a question
+    /// for its runs, so a built-in that would ask a person fails instead. `false` when nothing
+    /// is set.
+    pub unattended_approvals: bool,
 }
 
 impl BuiltinStart<'_> {
@@ -51,6 +56,21 @@ impl BuiltinStart<'_> {
 /// A program node the app supplies in code. Its methods are called with the runtime locked, so
 /// none may wait or lock the workflow engine: each hands the work on and returns.
 pub trait BuiltinNode: Send + Sync + 'static {
+    /// The question a person must approve before this try of `start.key` starts, `None` to start
+    /// it at once. The runtime opens a start gate with exactly this text and starts the key only
+    /// once a person approved that text and the key has not started since; a changed text asks
+    /// again, and every new try asks again.
+    fn start_gate(&self, _start: &BuiltinStart<'_>) -> Option<String> {
+        None
+    }
+
+    /// Whether the start gate this built-in opened on `start.key` no longer needs a person: what
+    /// made it ask has changed (a channel was allowed since), so the key may start without an
+    /// answer. Only a positive answer lifts the gate; the default never does.
+    fn start_gate_lifted(&self, _start: &BuiltinStart<'_>) -> bool {
+        false
+    }
+
     /// Starts a try of `start.key`, or says why it cannot start (the try then fails with it).
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure>;
 

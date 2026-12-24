@@ -72,7 +72,9 @@ fn project(root: &TempDir) -> ProjectRepo {
     });
     let writer =
         Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
-    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
+    bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer)),
+    )
 }
 
 fn now() -> DateTime<Utc> {
@@ -184,10 +186,10 @@ fn claim() -> Option<PersonClaim> {
     })
 }
 
-// The writer lands the stamp as the person only for a window of its own executable that sent a
-// claim; a command-line peer's claim is ignored, so its change is made but never approved.
+// A command-line peer's claim is ignored and a window's claim carries no signed approval, so the
+// change is made but never approved and its landing waits.
 #[gpui::test]
-async fn a_rerouted_accept_graph_lands_for_a_window_peers_claim_and_waits_for_a_cli_peers(
+async fn a_rerouted_accept_graph_waits_for_a_window_peers_unsigned_claim_and_a_cli_peers(
     cx: &mut TestAppContext,
 ) {
     cx.executor().allow_parking();
@@ -218,14 +220,22 @@ async fn a_rerouted_accept_graph_lands_for_a_window_peers_claim_and_waits_for_a_
     else {
         panic!("the change is made and its landing runs on");
     };
-    // The landing runs on in the writer; its end arrives as an event.
-    let commit = loop {
+    // A window's claim carries no signed line, so the landing waits too and master stays.
+    loop {
         match events.next().await {
-            Some((id, LandingEvent::Landed { commit })) if id == change_id => break commit,
+            Some((id, LandingEvent::Waiting { .. })) if id == change_id => break,
+            Some((id, LandingEvent::Landed { .. })) if id == change_id => {
+                panic!("an unsigned claim must not land")
+            }
             Some(_) => {}
             None => panic!("the landing events ended"),
         }
-    };
-    assert_eq!(main_commit(&repo), commit);
-    assert!(!repo.approvals(&change_id).unwrap().is_empty());
+    }
+    assert_eq!(main_commit(&repo), master);
+    assert!(
+        repo.approvals(&change_id)
+            .unwrap()
+            .iter()
+            .all(|row| row.signed.is_none())
+    );
 }

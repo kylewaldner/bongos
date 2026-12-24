@@ -1,0 +1,4 @@
+use = "dead-process"
+watches = "run"
+severity = "alert"
+to = "person"

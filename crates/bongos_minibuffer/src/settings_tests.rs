@@ -15,7 +15,7 @@ use workspace::{
 use crate::MinibufferSettings;
 
 /// The default of `minibuffer.enabled_for`: every surface the minibuffer hosts.
-const DEFAULT_ROUTES: [&str; 36] = [
+const DEFAULT_ROUTES: [&str; 44] = [
     "command_palette",
     "file_finder",
     "tab_switcher",
@@ -52,6 +52,14 @@ const DEFAULT_ROUTES: [&str; 36] = [
     "notes_scope",
     "notes_default",
     "notes_delete",
+    "docs_home_kind",
+    "docs_home_path",
+    "docs_home_root",
+    "notion_pull",
+    "notion_push",
+    "notion_confirm",
+    "notion_new_page",
+    "setup_repository_path",
 ];
 
 fn use_default_settings(cx: &mut TestAppContext) {
@@ -324,4 +332,12 @@ async fn minibuffer_style_profile_overrides_user_and_switching_flips_it(cx: &mut
 
     cx.update(|cx| cx.remove_global::<ActiveSettingsProfileName>());
     assert_eq!(style_setting(cx), MinibufferStyle::Minibuffer);
+}
+
+#[test]
+fn route_names_are_the_ones_the_settings_schema_offers() {
+    assert_eq!(
+        DEFAULT_ROUTES.as_slice(),
+        settings::settings_content::ui_meta::MINIBUFFER_ROUTES
+    );
 }

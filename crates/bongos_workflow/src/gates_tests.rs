@@ -1,94 +1,19 @@
-//! Tests of gates, the `workflows` needs-you source, the toasts and the status chip. A child of
+//! Tests of gates, the `workflows` needs-you source and the status chip. A child of
 //! the lifecycle tests, so it shares their world, definitions and scripted runner.
 
 use std::collections::HashSet;
 
-use bongos_work::NeedsYou;
+use bongos_work::registry_engine::NeedsYou;
 use bongos_work_model::rollup::rollup;
 use bongos_workflow_model::record::Lifecycle as RunLifecycle;
-use bongos_workflow_model::{Limits, RunState, parse};
+use bongos_workflow_model::{Limits, parse};
 use tempfile::TempDir;
 
 use super::*;
-use crate::gates::{self, Announced, Delivered};
+use crate::gates;
 use crate::runtime::{RunSpec, Runtime};
 use crate::status_item::Summary;
-
-/// A fan-out whose branch `a` waits at a gate before it starts.
-const GATED_FAN: &str = r#"
-schema = 1
-name = "gatedfan"
-start = "split"
-
-[nodes.split]
-kind = "agent"
-prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = ["a", "b", "c"] }]
-
-[nodes.a]
-kind = "agent"
-prompt = "work.md"
-gate = { when = "before", question = "Go ahead?" }
-output = { summary = { type = "text" } }
-routes = [{ to = "gather" }]
-
-[nodes.b]
-kind = "agent"
-prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = "gather" }]
-
-[nodes.c]
-kind = "agent"
-prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = "gather" }]
-
-[nodes.gather]
-kind = "agent"
-prompt = "work.md"
-join = { wait = "all" }
-output = { summary = { type = "text" } }
-routes = [{ to = "done" }]
-
-[ends.done]
-kind = "success"
-"#;
-
-/// One node that waits at a gate before it starts.
-const GATED_ONE: &str = r#"
-schema = 1
-name = "gatedone"
-start = "work"
-
-[nodes.work]
-kind = "agent"
-prompt = "work.md"
-gate = { when = "before", question = "Go ahead?" }
-output = { summary = { type = "text" } }
-routes = [{ to = "done" }]
-
-[ends.done]
-kind = "success"
-"#;
-
-fn world() -> World {
-    let world = World::new();
-    write_definition(world.profile(), "gatedone", GATED_ONE);
-    write_definition(world.profile(), "gatedfan", GATED_FAN);
-    world
-}
-
-/// Starts `gatedfan` and runs until branch `a` holds at its gate while `b` and `c` run.
-fn at_the_gate(world: &World, lifecycle: &mut Lifecycle<FakeRunner>) -> String {
-    let run = world.start(lifecycle, with_workflow("gatedfan")).unwrap();
-    settle(lifecycle);
-    // The split finishes; its three branches start, `a` stopping at its gate.
-    lifecycle.runtime_mut().runner_mut().release_all();
-    settle(lifecycle);
-    run
-}
+use crate::test_world::gates::{GATED_FAN, at_the_gate, world};
 
 fn leaf_needs(reason: &str) -> NeedsYou {
     NeedsYou {
@@ -247,81 +172,6 @@ fn a_reload_keeps_the_gate_open_and_an_interrupted_run_says_so() {
     assert_ne!(state.lifecycle(), RunLifecycle::Queued);
 }
 
-#[test]
-fn one_toast_per_gate_or_failure_not_per_update() {
-    let world = world();
-    let mut lifecycle = world.lifecycle();
-    let run = at_the_gate(&world, &mut lifecycle);
-    let state = lifecycle.state(&run).unwrap();
-    let mut announced = Announced::default();
-    let first = announced.notices(&run, &state);
-    assert_eq!(first.len(), 1);
-    assert_eq!(first[0].message, "Workflow needs you at a: Go ahead?");
-    // The same gate seen again by later updates shows nothing.
-    assert!(announced.notices(&run, &state).is_empty());
-    finish_all(&mut lifecycle);
-    assert!(
-        announced
-            .notices(&run, &lifecycle.state(&run).unwrap())
-            .is_empty()
-    );
-    // Approving closes it; a failure then earns exactly one.
-    let key = lifecycle.open_gates(&run)[0].clone();
-    lifecycle.approve(&run, &key, None).unwrap();
-    let approved = lifecycle.state(&run).unwrap();
-    assert!(announced.notices(&run, &approved).is_empty());
-
-    let mut failing = world.lifecycle();
-    failing.runtime_mut().runner_mut().fail("work", 1);
-    let failed = world.start(&mut failing, with_workflow("single")).unwrap();
-    settle(&mut failing);
-    finish_all(&mut failing);
-    let state = failing.state(&failed).unwrap();
-    let notices = announced.notices(&failed, &state);
-    assert_eq!(notices.len(), 1);
-    assert!(notices[0].message.starts_with("Workflow run failed: "));
-    assert!(announced.notices(&failed, &state).is_empty());
-}
-
-#[gpui::test]
-fn the_engine_tells_the_sources_and_toasts_once(cx: &mut TestAppContext) {
-    cx.update(|cx| {
-        let store = SettingsStore::test(cx);
-        cx.set_global(store);
-        WorkflowsSettings::register(cx);
-    });
-    let world = world();
-    let worktrees = DirWorktrees {
-        root: world.root.join("runs"),
-        error: world.worktree_error.clone(),
-    };
-    let lifecycle = Lifecycle::new(
-        Box::new(FakeRunner::new()) as EngineRunner,
-        Box::new(worktrees),
-        world.settings(),
-    );
-    let engine = WorkflowEngine::with_lifecycle(world.dirs.clone(), lifecycle);
-    cx.update(|cx| {
-        crate::sources::register(&engine, cx);
-        crate::gates::register(&engine, cx);
-    });
-    let run = cx
-        .update(|cx| engine.start_in(with_workflow("gatedone"), &world.tree, cx))
-        .unwrap();
-    for _ in 0..3 {
-        engine.lifecycle().tick();
-        cx.update(|cx| engine.publish(cx));
-    }
-    let collected = cx.update(|cx| bongos_work::NeedsYouRegistry::collect(cx));
-    assert_eq!(
-        collected.get(LEAF).map(Vec::as_slice),
-        Some(["gate: Go ahead?".to_string()].as_slice())
-    );
-    assert_eq!(engine.open_gates(&run).len(), 1);
-    let delivered = cx.update(|cx| cx.default_global::<Delivered>().0.clone());
-    assert_eq!(delivered.len(), 1, "{delivered:?}");
-}
-
 #[gpui::test]
 fn clear_finished_tells_the_runs_panel(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -374,29 +224,4 @@ fn a_run_halted_by_the_cost_cap_needs_you_with_the_reason() {
         gates::reasons(&state),
         ["cost cap of $5.00 reached at node implement"]
     );
-}
-
-#[test]
-fn a_held_sandbox_ask_needs_you_and_toasts_once() {
-    use bongos_workflow_model::record::ConsentPending;
-    let asking = RunState {
-        consent_pending: Some(ConsentPending {
-            reason: "bwrap not found".to_string(),
-            keys: vec![NodeKey::new("lint", 1)],
-        }),
-        ..RunState::default()
-    };
-    assert_eq!(
-        gates::reasons(&asking),
-        ["sandbox: lint needs your answer".to_string()]
-    );
-    let mut announced = Announced::default();
-    let first = announced.notices("run-1", &asking);
-    assert_eq!(first.len(), 1, "{first:?}");
-    assert!(first[0].message.contains("sandbox: lint needs your answer"));
-    assert!(announced.notices("run-1", &asking).is_empty(), "once");
-    // Answered, then asking again earns a new toast.
-    assert!(announced.notices("run-1", &RunState::default()).is_empty());
-    assert!(gates::reasons(&RunState::default()).is_empty());
-    assert_eq!(announced.notices("run-1", &asking).len(), 1);
 }

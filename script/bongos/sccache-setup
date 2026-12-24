@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Installs the pinned sccache and the RUSTC_WRAPPER that makes its cache keys shareable (sccache-rustc.c), for a hosted
+# runner job, and turns sccache on for the later steps of the job through $GITHUB_ENV.
+#
+#   script/bongos/sccache-setup
+#
+# What the later steps get: RUSTC_WRAPPER=sccache-rustc, SCCACHE_DIR (default $BONGOS_WORKSPACE/sccache, the directory a
+# snapshot is restored into and saved from), a cache size cap and no idle timeout. Call it AFTER the rust-cache step:
+# rust-cache hashes every RUST* variable into its key, and RUSTC_WRAPPER would change it.
+#
+# Used by cache-warm (which builds the snapshot), the gate shard jobs and the finish-type jobs of the pipeline-job action
+# (which restore it). Never by implementor jobs: they build incrementally, and sccache cannot cache an incremental
+# compile. A failure here must not fail the job; the callers run it with continue-on-error.
+set -euo pipefail
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+version=v0.21.0
+sha256=178e37c0b0d48f8f95f72b6ea9e1f2c1327be93822dc98de36d25c851dc65c80  # sccache-$version-x86_64-unknown-linux-musl.tar.gz
+# Not under CARGO_HOME/bin: rust-cache saves what is added there after its restore step into the dependency cache,
+# and the two programs would then be in every job's restored cache, the jobs that never turn sccache on included.
+bin="${SCCACHE_BIN_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sccache-bin}"
+scratch="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/sccache-setup.XXXXXX")"
+trap 'rm -rf "$scratch"' EXIT
+
+mkdir -p "$bin"
+curl -fsSL -o "$scratch/sccache.tar.gz" \
+  "https://github.com/mozilla/sccache/releases/download/$version/sccache-$version-x86_64-unknown-linux-musl.tar.gz"
+echo "$sha256  $scratch/sccache.tar.gz" | sha256sum -c -
+tar xzf "$scratch/sccache.tar.gz" -C "$scratch" --strip-components=1
+install -m 755 "$scratch/sccache" "$bin/sccache"
+cc -O2 -o "$bin/sccache-rustc" "$here/sccache-rustc.c"
+"$bin/sccache" --version
+
+if [ -n "${GITHUB_ENV:-}" ]; then
+  # every value first, then one write: a failure above must not leave the wrapper on with the default cache directory
+  sccache_dir="${SCCACHE_DIR:-${BONGOS_WORKSPACE:?BONGOS_WORKSPACE is not set}/sccache}"
+  {
+    echo "RUSTC_WRAPPER=sccache-rustc"
+    echo "SCCACHE_DIR=$sccache_dir"
+    echo "SCCACHE_CACHE_SIZE=5G"
+    echo "SCCACHE_IDLE_TIMEOUT=0"
+  } >> "$GITHUB_ENV"
+fi
+if [ -n "${GITHUB_PATH:-}" ]; then
+  echo "$bin" >> "$GITHUB_PATH"
+fi

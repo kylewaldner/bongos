@@ -12,11 +12,10 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::SystemTime;
 
-use bongos_work::{ActiveRun, LiveModesRegistry};
-use bongos_work_model::store::{Project, Task, WorkTree};
-use bongos_work_model::{Kind, TaskFile, Todo, TodoState};
+use bongos_work::registry_engine::{ActiveRun, LiveModesRegistry};
+use bongos_work_model::store::{Task, WorkTree};
+use bongos_work_model::{Kind, TaskFile, TodoState};
 use bongos_workflow_model::definition::AgentKind;
 use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::{Event, InputValue, LayerDirs, NodeKey};
@@ -28,11 +27,10 @@ use tempfile::TempDir;
 use crate::WorkflowsSettings;
 use crate::engine::{EngineRunner, WorkflowEngine};
 use crate::lifecycle::{
-    GitWorktrees, Lifecycle, Offer, RefusalKind, RunStatus, RunTree, RunWorktrees, StartChecks,
-    StartContext, StartRequest, WorkflowEvent, active_runs_on_disk, attempt_dir,
-    definition_copy_dir, hash_dir, schema_file, schema_text,
+    GitWorktrees, Lifecycle, Offer, RefusalKind, RunStatus, RunTree, RunWorktrees, StartContext,
+    StartRequest, WorkflowEvent, active_runs_on_disk, attempt_dir, definition_copy_dir, hash_dir,
+    schema_file, schema_text,
 };
-use crate::runtime::Runner;
 use crate::runtime::fake::FakeRunner;
 use crate::worktrees::{Git, RunWorktree, TaskCheckout, WorktreeError};
 use bongos_workflow_model::record::{RepoTree, StartedBy};
@@ -40,45 +38,7 @@ use bongos_workflow_model::{
     LaneRef, RunSubject, RunToml, RunTreeRecord, UnattendedChoice, UnattendedSource,
 };
 
-const LEAF: &str = "leaf-id";
-const GROUP: &str = "group-id";
-const TASK_BRANCH: &str = "task/login";
-
-const SINGLE: &str = r#"
-schema = 1
-name = "single"
-start = "work"
-
-[nodes.work]
-kind = "agent"
-prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = "done" }]
-
-[ends.done]
-kind = "success"
-"#;
-
-const TWO: &str = r#"
-schema = 1
-name = "two"
-start = "plan"
-
-[nodes.plan]
-kind = "agent"
-prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = "work" }]
-
-[nodes.work]
-kind = "agent"
-prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = "done" }]
-
-[ends.done]
-kind = "success"
-"#;
+use crate::test_world::*;
 
 /// `two` without `plan`: a fresh retry must refuse it once `plan` completed.
 const TWO_WITHOUT_PLAN: &str = r#"
@@ -89,88 +49,6 @@ start = "work"
 [nodes.work]
 kind = "agent"
 prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = "done" }]
-
-[ends.done]
-kind = "success"
-"#;
-
-const FAN: &str = r#"
-schema = 1
-name = "fan"
-start = "split"
-
-[nodes.split]
-kind = "agent"
-prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = ["a", "b", "c"] }]
-
-[nodes.a]
-kind = "agent"
-prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = "gather" }]
-
-[nodes.b]
-kind = "agent"
-prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = "gather" }]
-
-[nodes.c]
-kind = "agent"
-prompt = "work.md"
-output = { summary = { type = "text" } }
-routes = [{ to = "gather" }]
-
-[nodes.gather]
-kind = "agent"
-prompt = "work.md"
-join = { wait = "all" }
-output = { summary = { type = "text" } }
-routes = [{ to = "done" }]
-
-[ends.done]
-kind = "success"
-"#;
-
-const REVIEWED: &str = r#"
-schema = 1
-name = "reviewed"
-start = "work"
-
-[nodes.work]
-kind = "agent"
-prompt = "work.md"
-gate = { when = "after", question = "Good?" }
-output = { summary = { type = "text" }, verdict = { type = "choice", values = ["ship", "hold"] } }
-routes = [{ to = "done" }]
-
-[ends.done]
-kind = "success"
-"#;
-
-/// Needs `task.pr`, Claude with the `github` MCP server, and a program interpreter.
-const FULL: &str = r#"
-schema = 1
-name = "full"
-start = "work"
-
-[inputs]
-pr = { type = "text", from = "task.pr", required = true }
-
-[nodes.work]
-kind = "agent"
-prompt = "work.md"
-allowed_tools = ["mcp__github__*"]
-output = { summary = { type = "text" } }
-routes = [{ to = "check" }]
-
-[nodes.check]
-kind = "program"
-script = "check.py"
 output = { summary = { type = "text" } }
 routes = [{ to = "done" }]
 
@@ -227,280 +105,6 @@ fn held_on_the_check(world: &World, lifecycle: &mut Lifecycle<FakeRunner>) -> St
     let run = world.start(lifecycle, with_workflow("checked")).unwrap();
     finish_all(lifecycle);
     run
-}
-
-const BROKEN: &str = r#"
-schema = 1
-name = "broken"
-start = "work"
-
-[nodes.work]
-kind = "agent"
-routes = [{ to = "nowhere" }]
-"#;
-
-/// The start checks, scripted.
-#[derive(Default)]
-struct Checks {
-    agent: Option<String>,
-    interpreter: Option<String>,
-    mcp: Option<BTreeSet<String>>,
-}
-
-impl StartChecks for Checks {
-    fn agent(&self, _kind: AgentKind) -> Result<(), String> {
-        self.agent.clone().map_or(Ok(()), Err)
-    }
-
-    fn interpreter(&self) -> Result<(), String> {
-        self.interpreter.clone().map_or(Ok(()), Err)
-    }
-
-    fn mcp_servers(&self, _kind: AgentKind) -> Option<BTreeSet<String>> {
-        self.mcp.clone()
-    }
-}
-
-/// Run worktrees as plain directories, with an error to return instead when set.
-struct DirWorktrees {
-    root: PathBuf,
-    error: Arc<std::sync::Mutex<Option<WorktreeError>>>,
-}
-
-impl RunWorktrees for DirWorktrees {
-    fn create(
-        &mut self,
-        task: &TaskCheckout,
-        run_id: &str,
-        attempt: u32,
-        _settings: &WorkflowsSettings,
-    ) -> Result<RunWorktree, WorktreeError> {
-        if let Some(error) = self.error.lock().unwrap().clone() {
-            return Err(error);
-        }
-        if task.worktree.is_none() {
-            return Err(WorktreeError::NotStarted);
-        }
-        let run_dir = self.root.join(format!("{}-{run_id}-{attempt}", task.slug));
-        let path = run_dir.join("run");
-        fs::create_dir_all(&path).unwrap();
-        Ok(RunWorktree {
-            git_dir: run_dir.join("git"),
-            run_dir,
-            path,
-            branch: format!("{TASK_BRANCH}-run-{attempt}"),
-        })
-    }
-
-    fn lane(
-        &mut self,
-        task: &TaskCheckout,
-        run_id: &str,
-        attempt: u32,
-        path: &Path,
-        _common_dir: Option<&Path>,
-        _settings: &WorkflowsSettings,
-    ) -> Result<RunWorktree, WorktreeError> {
-        if let Some(error) = self.error.lock().unwrap().clone() {
-            return Err(error);
-        }
-        let run_dir = self.root.join(format!("{}-{run_id}-{attempt}", task.slug));
-        fs::create_dir_all(&run_dir).unwrap();
-        Ok(RunWorktree {
-            git_dir: run_dir.join("git"),
-            run_dir,
-            path: path.to_path_buf(),
-            branch: format!("{TASK_BRANCH}-run-{attempt}"),
-        })
-    }
-}
-
-/// A temporary work tree (a project whose top group holds one leaf), a profile layer of
-/// definitions, and a lifecycle over a [`FakeRunner`].
-struct World {
-    _temp: TempDir,
-    root: PathBuf,
-    dirs: LayerDirs,
-    tree: WorkTree,
-    checks: Checks,
-    worktree_error: Arc<std::sync::Mutex<Option<WorktreeError>>>,
-}
-
-fn todo(name: &str, workflow: Option<&str>, state: TodoState) -> Todo {
-    Todo {
-        id: None,
-        name: name.to_string(),
-        role: None,
-        workflow: workflow.map(str::to_string),
-        state,
-        started: None,
-        extra: Default::default(),
-    }
-}
-
-fn task(dir: PathBuf, file: TaskFile, children: Vec<Task>) -> Task {
-    Task {
-        slug: dir.file_name().unwrap().to_string_lossy().into_owned(),
-        dir,
-        file: Some(file),
-        artifacts: None,
-        errors: Vec::new(),
-        definition: None,
-        pending: None,
-        needs_conversion: false,
-        done_hold: None,
-        broken_edges: Vec::new(),
-        files: BTreeMap::<PathBuf, SystemTime>::new(),
-        hashes: BTreeMap::new(),
-        children,
-    }
-}
-
-impl World {
-    fn new() -> Self {
-        let temp = TempDir::new().unwrap();
-        let root = temp.path().canonicalize().unwrap();
-        let profile = root.join("workflows");
-        for (name, text) in [
-            ("single", SINGLE),
-            ("two", TWO),
-            ("fan", FAN),
-            ("reviewed", REVIEWED),
-            ("full", FULL),
-            ("broken", BROKEN),
-        ] {
-            write_definition(&profile, name, text);
-        }
-        fs::write(profile.join("full").join("check.py"), "print('ok')\n").unwrap();
-        let task_worktree = root.join("task-worktree");
-        fs::create_dir_all(&task_worktree).unwrap();
-
-        let mut leaf_file = TaskFile::new("Add login", Kind::PrShip);
-        leaf_file.id = LEAF.to_string();
-        leaf_file.branch = Some(TASK_BRANCH.to_string());
-        leaf_file.worktree = Some(task_worktree.to_string_lossy().into_owned());
-        leaf_file.todos = vec![
-            todo("design", None, TodoState::Done),
-            todo("implement", Some("single"), TodoState::Open),
-        ];
-        let project_dir = root.join("work").join("app");
-        let leaf = task(
-            project_dir.join("tasks").join("login"),
-            leaf_file,
-            Vec::new(),
-        );
-        let mut group_file = TaskFile::new("App", Kind::Other);
-        group_file.id = GROUP.to_string();
-        let group = task(project_dir, group_file, vec![leaf]);
-        let tree = WorkTree {
-            root: root.join("work"),
-            projects: vec![Project {
-                slug: "app".to_string(),
-                file: None,
-                task: group,
-            }],
-            ..WorkTree::default()
-        };
-        Self {
-            _temp: temp,
-            dirs: LayerDirs {
-                profile: Some(profile),
-                ..LayerDirs::default()
-            },
-            root,
-            tree,
-            checks: Checks::default(),
-            worktree_error: Arc::default(),
-        }
-    }
-
-    fn profile(&self) -> &Path {
-        self.dirs.profile.as_deref().unwrap()
-    }
-
-    fn leaf_file(&mut self) -> &mut TaskFile {
-        self.tree.projects[0].task.children[0]
-            .file
-            .as_mut()
-            .unwrap()
-    }
-
-    fn settings(&self) -> WorkflowsSettings {
-        let mut settings = WorkflowsSettings {
-            enabled: true,
-            min_free_disk_mb: 0,
-            ..WorkflowsSettings::default()
-        };
-        settings.limits.retries = 0;
-        settings
-    }
-
-    /// A lifecycle with plain-directory worktrees.
-    fn lifecycle(&self) -> Lifecycle<FakeRunner> {
-        let worktrees = DirWorktrees {
-            root: self.root.join("runs"),
-            error: self.worktree_error.clone(),
-        };
-        Lifecycle::new(FakeRunner::new(), Box::new(worktrees), self.settings())
-    }
-
-    fn start(
-        &self,
-        lifecycle: &mut Lifecycle<FakeRunner>,
-        request: StartRequest,
-    ) -> Result<String, crate::lifecycle::Refusal> {
-        self.start_with(lifecycle, request, None)
-    }
-
-    fn start_with<R: Runner>(
-        &self,
-        lifecycle: &mut Lifecycle<R>,
-        request: StartRequest,
-        active_run: Option<ActiveRun>,
-    ) -> Result<String, crate::lifecycle::Refusal> {
-        let context = StartContext {
-            tree: &self.tree,
-            active_run,
-            checks: &self.checks,
-            definition_commit: None,
-            definitions: None,
-            repos: Vec::new(),
-        };
-        lifecycle.start(request, &self.dirs, &context)
-    }
-}
-
-fn write_definition(profile: &Path, name: &str, text: &str) {
-    let dir = profile.join(name);
-    fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join(DEFINITION_FILE), text).unwrap();
-    fs::write(dir.join("work.md"), "Do the work\n").unwrap();
-}
-
-fn with_workflow(name: &str) -> StartRequest {
-    StartRequest {
-        workflow: Some(name.to_string()),
-        ..StartRequest::new(LEAF)
-    }
-}
-
-/// Ticks until nothing changes.
-fn settle<R: Runner>(lifecycle: &mut Lifecycle<R>) {
-    for _ in 0..50 {
-        if !lifecycle.tick() {
-            return;
-        }
-    }
-}
-
-/// Lets every try in flight finish, then settles.
-fn finish_all(lifecycle: &mut Lifecycle<FakeRunner>) {
-    for _ in 0..50 {
-        lifecycle.runtime_mut().runner_mut().release_all();
-        if !lifecycle.tick() && lifecycle.runtime().runner().in_flight().is_empty() {
-            return;
-        }
-    }
 }
 
 fn started_nodes(lifecycle: &Lifecycle<FakeRunner>) -> Vec<String> {
@@ -881,6 +485,105 @@ fn retry_fresh_refuses_a_definition_that_drops_a_completed_node() {
     finish_all(&mut lifecycle);
     assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
     assert_eq!(started_nodes(&lifecycle), ["plan", "work", "work"]);
+}
+
+/// A world whose project layer holds `two` (or `definition`) with the prompt `prompt`.
+fn project_layer(world: &mut World, layer: &str, definition: &str, prompt: &str) {
+    let dir = world.root.join(layer);
+    write_definition(&dir, "two", definition);
+    fs::write(dir.join("two").join("work.md"), prompt).unwrap();
+    world.dirs.project = Some(dir);
+}
+
+/// A run of `two` whose `plan` completed and whose `work` failed.
+fn failed_at_work(world: &World, lifecycle: &mut Lifecycle<FakeRunner>) -> String {
+    lifecycle.runtime_mut().runner_mut().fail("work", 1);
+    let run = world.start(lifecycle, with_workflow("two")).unwrap();
+    settle(lifecycle);
+    finish_all(lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Failed));
+    run
+}
+
+#[test]
+fn retry_fresh_at_reruns_the_failed_node_on_the_commits_definition_and_keeps_results() {
+    let mut world = World::new();
+    project_layer(&mut world, "layer-1", TWO, "version 1\n");
+    let mut lifecycle = world.lifecycle();
+    let run = failed_at_work(&world, &mut lifecycle);
+    assert_eq!(started_nodes(&lifecycle), ["plan", "work"]);
+
+    project_layer(&mut world, "layer-2", TWO, "version 2\n");
+    let commit = "2".repeat(40);
+    let work: NodeKey = "work#1".parse().unwrap();
+    lifecycle
+        .retry_fresh_at(&run, work, &world.dirs, Some(commit.clone()))
+        .unwrap();
+
+    let attempt = attempt_dir(lifecycle.run_dir(&run).unwrap(), 1);
+    assert_eq!(
+        fs::read_to_string(definition_copy_dir(&attempt, 1).join("work.md")).unwrap(),
+        "version 2\n"
+    );
+    let record = lifecycle.record(&run).unwrap();
+    assert_eq!(
+        record.attempts[0].definition_commit.as_deref(),
+        Some(commit.as_str())
+    );
+    settle(&mut lifecycle);
+    finish_all(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+    // `plan`'s result is kept: only `work` ran again.
+    assert_eq!(started_nodes(&lifecycle), ["plan", "work", "work"]);
+}
+
+#[test]
+fn retry_fresh_at_refuses_a_graph_that_drops_a_completed_node_and_offers_a_restart() {
+    let mut world = World::new();
+    project_layer(&mut world, "layer-1", TWO, "version 1\n");
+    let mut lifecycle = world.lifecycle();
+    let run = failed_at_work(&world, &mut lifecycle);
+
+    project_layer(&mut world, "layer-2", TWO_WITHOUT_PLAN, "version 2\n");
+    let refusal = lifecycle
+        .retry_fresh_at(
+            &run,
+            "work#1".parse().unwrap(),
+            &world.dirs,
+            Some("2".repeat(40)),
+        )
+        .unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::FreshDefinition);
+    let text = refusal.to_string();
+    assert!(text.contains("drops node 'plan'"), "{text}");
+    assert!(text.contains("workflow: restart"), "{text}");
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Failed));
+    assert_eq!(
+        lifecycle.record(&run).unwrap().attempts[0].definition_commit,
+        None
+    );
+}
+
+#[test]
+fn retry_fresh_at_refuses_a_run_that_is_not_failed() {
+    let mut world = World::new();
+    project_layer(&mut world, "layer-1", TWO, "version 1\n");
+    let mut lifecycle = world.lifecycle();
+    let run = world.start(&mut lifecycle, with_workflow("two")).unwrap();
+    settle(&mut lifecycle);
+    finish_all(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
+
+    let refusal = lifecycle
+        .retry_fresh_at(
+            &run,
+            "work#1".parse().unwrap(),
+            &world.dirs,
+            Some("2".repeat(40)),
+        )
+        .unwrap_err();
+    assert_eq!(refusal.kind, RefusalKind::WrongState);
+    assert_eq!(started_nodes(&lifecycle), ["plan", "work"]);
 }
 
 #[test]
@@ -1712,22 +1415,26 @@ mod completion_tests;
 mod enable_tests;
 #[path = "engine_tests.rs"]
 mod engine_tests;
+#[path = "env_waits_engine_tests.rs"]
+mod env_waits_engine_tests;
 #[path = "gates_tests.rs"]
 mod gates_tests;
 #[path = "outcomes_tests.rs"]
 mod outcomes_tests;
-#[path = "picker_tests.rs"]
-mod picker_tests;
+#[path = "questions_engine_tests.rs"]
+mod questions_engine_tests;
 #[path = "run_end_tests.rs"]
 mod run_end_tests;
-#[path = "run_view_tests.rs"]
-mod run_view_tests;
-#[path = "runs_panel_tests.rs"]
-mod runs_panel_tests;
 #[path = "start_preflight_tests.rs"]
 mod start_preflight_tests;
+#[path = "start_refusal_tests.rs"]
+mod start_refusal_tests;
 #[path = "task_link_tests.rs"]
 mod task_link_tests;
+#[path = "verify_tests.rs"]
+mod verify_tests;
+#[path = "wait_arrival_tests.rs"]
+mod wait_arrival_tests;
 
 #[test]
 fn a_lifecycle_binds_each_attempt_to_its_worktree_and_unbinds_at_a_restart() {
@@ -2705,11 +2412,20 @@ fn a_fresh_retry_changing_a_nested_property_of_a_data_field_is_refused() {
     assert!(schema_file(&attempt, 1, "plan").is_file());
 }
 
+#[path = "group_run_tests.rs"]
+mod group_run_tests;
+
 #[path = "landing_tests.rs"]
 mod landing_tests;
 
 #[path = "project_run_tests.rs"]
 mod project_run_tests;
+
+#[path = "start_overrides_tests.rs"]
+mod start_overrides_tests;
+
+#[path = "workflow_tests_tests.rs"]
+mod workflow_tests_tests;
 
 /// `SINGLE` with the inputs `inputs` (lines of the `[inputs]` table), named `name`.
 fn with_inputs(name: &str, inputs: &str) -> String {
@@ -3096,4 +2812,47 @@ fn load_runs_loads_a_run_whose_log_ends_in_a_torn_terminated_line() {
     assert_eq!(report.loaded, vec![torn.clone()]);
     assert!(report.skipped.is_empty(), "{report:?}");
     assert!(lifecycle.state(&torn).is_some());
+}
+
+#[test]
+fn attempts_record_the_version_of_the_process_that_created_them() {
+    let mut world = World::new();
+    let worktrees = real_git(&mut world);
+    let mut lifecycle = Lifecycle::new(FakeRunner::new(), Box::new(worktrees), world.settings());
+    lifecycle.set_bongos_version("1.2.3");
+    lifecycle.runtime_mut().runner_mut().fail("work", 1);
+    let run = world.start(&mut lifecycle, with_workflow("two")).unwrap();
+    settle(&mut lifecycle);
+    finish_all(&mut lifecycle);
+    assert_eq!(lifecycle.status(&run), Some(RunStatus::Failed));
+    let first = lifecycle.record(&run).unwrap().attempts[0].clone();
+    assert_eq!(first.bongos_version.as_deref(), Some("1.2.3"));
+
+    lifecycle.set_bongos_version("4.5.6");
+    lifecycle.restart(&run, &world.dirs, None).unwrap();
+    let attempts = &lifecycle.record(&run).unwrap().attempts;
+    assert_eq!(attempts.len(), 2);
+    assert_eq!(attempts[0].bongos_version.as_deref(), Some("1.2.3"));
+    assert_eq!(attempts[1].bongos_version.as_deref(), Some("4.5.6"));
+}
+
+// A task that names no repository runs in the one it inherits, as its worktree was cut from: the
+// project's only one. One that names its own keeps it.
+#[test]
+fn a_task_that_names_no_repository_runs_in_its_projects_only_one() {
+    use bongos_work_model::fixtures::{file_mut, id_of, pr_ship, tree};
+    let mut work = tree(vec![pr_ship("bare"), pr_ship("named")]);
+    work.projects[0].file.as_mut().unwrap().repositories = vec!["demo".to_string()];
+    let named = work.projects[0]
+        .task
+        .children
+        .iter_mut()
+        .find(|task| task.slug == "named")
+        .unwrap();
+    file_mut(named).repository = Some("app".to_string());
+    let bare = id_of(&work, "bare");
+    let named = id_of(&work, "named");
+    assert_eq!(crate::lifecycle::run_repositories(&work, &bare), ["demo"]);
+    assert_eq!(crate::lifecycle::run_repositories(&work, &named), ["app"]);
+    assert!(crate::lifecycle::run_repositories(&work, "no-such-task").is_empty());
 }

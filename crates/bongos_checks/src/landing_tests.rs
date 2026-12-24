@@ -98,6 +98,17 @@ struct World {
 /// with the engine installed and the kind and the hook registered while `task_checks.enabled` is
 /// `enabled`.
 fn world(cx: &mut TestAppContext, enabled: bool, script: &str) -> World {
+    world_with(cx, enabled, script, None)
+}
+
+/// A [`world`] whose master also holds `registry` as `checks/flaky.toml`, with
+/// `task_checks.flaky_registry` on, when `registry` is given.
+fn world_with(
+    cx: &mut TestAppContext,
+    enabled: bool,
+    script: &str,
+    registry: Option<&str>,
+) -> World {
     cx.executor().allow_parking();
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
@@ -113,6 +124,9 @@ fn world(cx: &mut TestAppContext, enabled: bool, script: &str) -> World {
         &format!("{PROJECT_TOML}{LANDING_CHECKS}"),
     );
     write_script(&copy.path.join("definitions/checks/validate"), script);
+    if let Some(registry) = registry {
+        write_definition(&copy, "checks/flaky.toml", registry);
+    }
     let landed = land(&repo, &copy, &author);
     assert!(matches!(landed, LandingResult::Landed { .. }), "{landed:?}");
     let counter = Arc::new(AtomicU64::new(0));
@@ -127,6 +141,9 @@ fn world(cx: &mut TestAppContext, enabled: bool, script: &str) -> World {
                 checks.enabled = Some(enabled);
                 checks.no_verdict_reruns = Some(0);
                 checks.kill_grace_seconds = Some(1);
+                if registry.is_some() {
+                    checks.flaky_registry = Some(true);
+                }
                 // These tests run real scripts; they do not depend on a sandbox.
                 content.confinement.get_or_insert_default().task_checks = Some(false);
             });
@@ -225,6 +242,112 @@ impl World {
             .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
             .unwrap_or_default()
     }
+}
+
+/// Registers `a.toml` of `validate`.
+const LANDING_FLAKY_REGISTRY: &str = "version = 1
+
+[registry]
+queue = \"fixes\"
+
+[[test]]
+check = \"validate\"
+key = \"a.toml\"
+";
+
+/// The whole run fails `a.toml`; run alone (with items) it passes.
+const FLAKY_ONCE: &str = "#!/bin/sh
+if [ \"${BONGOS_CHECK_SCOPE-}\" = items ]; then
+    printf '{\"summary\":\"1 passed\"}' > \"$BONGOS_CHECK_RESULT\"
+    exit 0
+fi
+printf '{\"summary\":\"1 problem\",\"failing\":[\"a.toml\"]}' > \"$BONGOS_CHECK_RESULT\"
+exit 1
+";
+
+/// Fails `a.toml` every time, alone or not.
+const FLAKY_REGRESSION: &str = "#!/bin/sh
+printf '{\"summary\":\"1 problem\",\"failing\":[\"a.toml\"]}' > \"$BONGOS_CHECK_RESULT\"
+exit 1
+";
+
+/// The landing's own record of `validate` on `tree` (not a flaky rerun).
+fn whole_landing_record(world: &World, tree: &str) -> bongos_checks_model::EvidenceRecord {
+    let mut whole: Vec<_> = world
+        .records_on(tree)
+        .into_iter()
+        .filter(|record| record.variant.params.is_none())
+        .collect();
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    whole.remove(0)
+}
+
+#[gpui::test]
+fn landing_a_registered_flaky_failure_clears_and_lands(cx: &mut TestAppContext) {
+    let world = world_with(cx, true, FLAKY_ONCE, Some(LANDING_FLAKY_REGISTRY));
+    let old = main_commit(&world.repo);
+    let change = world.change("amber-otter-0101", &[("documents/note.md", "a note\n")]);
+
+    let result = world.land_change(cx, &change, LandMode::Land);
+    assert!(matches!(result, LandingResult::Landed { .. }), "{result:?}");
+    assert_ne!(main_commit(&world.repo), old, "the change landed");
+
+    let results = world.results(&change);
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0].outcome, CheckOutcome::Pass);
+    // The verdict stays a fail; the flaky outcome on the record clears it.
+    let record = whole_landing_record(&world, &results[0].tree);
+    assert_eq!(record.verdict, Verdict::Fail);
+    assert_eq!(record.failing, ["a.toml"]);
+    let outcome = record
+        .flaky
+        .as_ref()
+        .expect("the record carries the flaky outcome");
+    assert!(outcome.clears(&record.failing), "{outcome:?}");
+    let reruns = world
+        .records_on(&results[0].tree)
+        .into_iter()
+        .filter(|record| record.variant.params.is_some())
+        .count();
+    assert!(reruns > 0, "the flake was rerun");
+}
+
+#[gpui::test]
+fn landing_a_registered_test_that_keeps_failing_still_refuses(cx: &mut TestAppContext) {
+    let world = world_with(cx, true, FLAKY_REGRESSION, Some(LANDING_FLAKY_REGISTRY));
+    let old = main_commit(&world.repo);
+    let change = world.change("amber-otter-0102", &[("documents/note.md", "a note\n")]);
+
+    let result = world.land_change(cx, &change, LandMode::Land);
+    assert_eq!(
+        result,
+        LandingResult::Refused {
+            reasons: vec!["validate: 1 problem; failing: a.toml".to_string()]
+        }
+    );
+    assert_eq!(main_commit(&world.repo), old, "nothing landed");
+    let results = world.results(&change);
+    assert_eq!(results.len(), 1, "{results:?}");
+    let record = whole_landing_record(&world, &results[0].tree);
+    assert_eq!(record.verdict, Verdict::Fail);
+    let outcome = record.flaky.as_ref().expect("the failure was classified");
+    assert!(!outcome.clears(&record.failing), "{outcome:?}");
+}
+
+#[gpui::test]
+fn landing_an_unregistered_failure_with_the_registry_on_still_refuses(cx: &mut TestAppContext) {
+    let world = world_with(cx, true, FAILING, Some(LANDING_FLAKY_REGISTRY));
+    let old = main_commit(&world.repo);
+    let change = world.change("amber-otter-0103", &[("documents/note.md", "a note\n")]);
+
+    let result = world.land_change(cx, &change, LandMode::Land);
+    assert_eq!(
+        result,
+        LandingResult::Refused {
+            reasons: vec!["validate: 2 problems; failing: a.toml, b.toml".to_string()]
+        }
+    );
+    assert_eq!(main_commit(&world.repo), old, "nothing landed");
 }
 
 #[gpui::test]
@@ -682,5 +805,97 @@ fn landing_with_the_feature_off_the_loosening_hook_has_no_opinion() {
     assert_eq!(
         judge(&ChecksLoosening::new(&OFF), "l1", &widened),
         ApprovalOpinion::NoOpinion
+    );
+}
+
+fn group_decl(name: &str) -> bongos_checks_model::CheckDecl {
+    let mut entry = toml::Table::new();
+    entry.insert("name".to_string(), toml::Value::String(name.to_string()));
+    entry.insert("run".to_string(), toml::Value::String("true".to_string()));
+    let mut table = toml::Table::new();
+    table.insert(
+        "check".to_string(),
+        toml::Value::Array(vec![toml::Value::Table(entry)]),
+    );
+    bongos_checks_model::decl::parse(
+        bongos_project_repo_model::layout::PROJECT_FILE,
+        &toml::Value::Table(table),
+    )
+    .check
+    .remove(0)
+}
+
+/// Group landing checks whose engine answers each job in order from `answers`; also returns the
+/// names of the checks the engine was asked to run.
+fn group_checks(
+    names: &[&str],
+    answers: Vec<CheckOutcome>,
+) -> (
+    crate::landing::GroupLandingChecks,
+    std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let (sender, receiver) = smol::channel::unbounded::<LandingJob>();
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        let mut answers = answers.into_iter();
+        while let Ok(job) = block_on(receiver.recv()) {
+            seen.lock().unwrap().push(job.decl.name.clone());
+            job.reply
+                .send(answers.next().unwrap_or(CheckOutcome::Pass))
+                .ok();
+        }
+    });
+    let checks = crate::landing::GroupLandingChecks::with_jobs(
+        Some(sender),
+        names.iter().map(|name| group_decl(name)).collect(),
+        "master".to_string(),
+        "project".to_string(),
+        std::sync::Arc::new(|_| Ok("tree-id".to_string())),
+    );
+    (checks, asked)
+}
+
+#[test]
+fn group_landing_a_failing_check_stops_the_landing_and_skips_later_checks() {
+    use bongos_work::group_landing::LandingChecksRun as _;
+    let (checks, asked) = group_checks(&["lint", "test"], vec![CheckOutcome::fail("bad tree")]);
+    let result = block_on(checks.run(Path::new("/merged")));
+    assert_eq!(result, Err("lint: bad tree".to_string()));
+    assert_eq!(*asked.lock().unwrap(), vec!["lint".to_string()]);
+}
+
+#[test]
+fn group_landing_passing_checks_let_the_landing_proceed() {
+    use bongos_work::group_landing::LandingChecksRun as _;
+    let (checks, asked) = group_checks(&["lint", "test"], vec![]);
+    assert_eq!(block_on(checks.run(Path::new("/merged"))), Ok(()));
+    assert_eq!(
+        *asked.lock().unwrap(),
+        vec!["lint".to_string(), "test".to_string()]
+    );
+}
+
+#[test]
+fn group_landing_a_check_with_no_verdict_stops_the_landing() {
+    use bongos_work::group_landing::LandingChecksRun as _;
+    let (checks, _) = group_checks(&["lint"], vec![CheckOutcome::no_verdict(MOVING_TO_HOST)]);
+    let result = block_on(checks.run(Path::new("/merged")));
+    assert_eq!(result, Err(format!("lint: no verdict: {MOVING_TO_HOST}")));
+}
+
+#[test]
+fn group_landing_with_the_engine_off_stops_the_landing() {
+    use bongos_work::group_landing::LandingChecksRun as _;
+    let checks = crate::landing::GroupLandingChecks::with_jobs(
+        None,
+        vec![group_decl("lint")],
+        "master".to_string(),
+        "project".to_string(),
+        std::sync::Arc::new(|_| Ok("tree-id".to_string())),
+    );
+    assert_eq!(
+        block_on(checks.run(Path::new("/merged"))),
+        Err(CHECKS_OFF.to_string())
     );
 }

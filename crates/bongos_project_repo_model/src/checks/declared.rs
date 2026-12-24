@@ -13,11 +13,25 @@ pub const NO_STATE_CHECK: &str = "no-state";
 pub const NO_CYCLE_CHECK: &str = "no-cycle";
 pub const REFERENCES_CHECK: &str = "references";
 pub const STARTED_UNCHANGED_CHECK: &str = "started-unchanged";
+/// The check that keeps the rules of branch-owning groups; it runs before the queue.
+pub const GROUP_BRANCHES_CHECK: &str = "group-branches";
 pub const SIZE_AND_KIND_CHECK: &str = "size-and-kind";
 pub const SECRETS_CHECK: &str = "secrets";
+pub const PROTECTED_CHANGES_CHECK: &str = "protected-changes";
+pub const RELEASE_PIN_CHECK: &str = "release-pin";
+pub const DECLARATIONS_VALID_CHECK: &str = "declarations-valid";
+/// The check that keeps the hosted-lane declarations a person's to change.
+pub const HOSTED_PROTECTED_CHECK: &str = "hosted-protected";
 
 /// The checks a `[[landing.checks]]` entry cannot disable.
-pub const CANNOT_DISABLE: [&str; 3] = [APPROVAL_CHECK, NO_STATE_CHECK, super::SCHEMA_CHECK];
+pub const CANNOT_DISABLE: [&str; 6] = [
+    APPROVAL_CHECK,
+    NO_STATE_CHECK,
+    super::SCHEMA_CHECK,
+    PROTECTED_CHANGES_CHECK,
+    RELEASE_PIN_CHECK,
+    HOSTED_PROTECTED_CHECK,
+];
 
 /// The keys a `[[landing.checks]]` entry may hold.
 const ENTRY_KEYS: [&str; 5] = ["name", "applies", "phase", "run", "enabled"];

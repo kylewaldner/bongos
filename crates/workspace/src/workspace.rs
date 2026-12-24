@@ -21,7 +21,12 @@ pub mod path_link;
 mod persistence;
 pub mod searchable;
 pub mod security_modal;
+pub mod session_buffers;
+pub mod session_projects;
 mod status_bar;
+#[cfg(test)]
+mod status_bar_tests;
+mod status_item_style;
 pub mod tasks;
 mod theme_preview;
 mod toast_layer;
@@ -41,6 +46,11 @@ pub use path_list::{PathList, SerializedPathList};
 pub use remote::{
     RemoteConnectionIdentity, remote_connection_identity, same_remote_connection_identity,
 };
+pub use session_buffers::{
+    SessionBuffers, outlives_windows, quit_answered, session_buffers, session_buffers_by_recency,
+    set_outlives_windows, set_quit_answered, set_session_buffers,
+};
+pub use session_projects::{SessionProjects, UnsavedBuffers, local_project};
 pub use toast_layer::{ToastAction, ToastLayer, ToastView};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -103,10 +113,7 @@ use project::{
     toolchain_store::ToolchainStoreEvent,
     trusted_worktrees::{RemoteHostLocation, TrustedWorktrees, TrustedWorktreesEvent},
 };
-use remote::{
-    RemoteClientDelegate, RemoteConnection, RemoteConnectionOptions,
-    remote_client::ConnectionIdentifier,
-};
+use remote::RemoteConnectionOptions;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use session::AppSession;
@@ -120,7 +127,15 @@ use sqlez::{
     statement::Statement,
 };
 use status_bar::StatusBar;
-pub use status_bar::{HideStatusItem, StatusItemView, add_hide_button_entry};
+pub use status_bar::{
+    EXTENSION_BUILD_SHRINK, HideStatusItem, KEY_HINT_SHRINK, SERVER_SHRINK, STATUS_DIVIDER_HEIGHT,
+    SlotShrink, StatusGroup, StatusItemView, StatusSlot, TASK_MIN_WIDTH, TASK_SHRINK,
+    add_hide_button_entry,
+};
+pub use status_item_style::{
+    STATUS_ITEM_HEIGHT, STATUS_ITEM_PADDING, StatusText, StatusTone, status_button,
+    status_text_size,
+};
 use std::{
     any::TypeId,
     borrow::Cow,
@@ -291,8 +306,6 @@ actions!(
         OpenFiles,
         /// Opens the current location in terminal.
         OpenInTerminal,
-        /// Opens the component preview.
-        OpenComponentPreview,
         /// Reloads the active item.
         ReloadActiveItem,
         /// Resets the active dock to its default size.
@@ -591,6 +604,11 @@ impl Toast {
     {
         self.on_click = Some((message.into(), Arc::new(on_click)));
         self
+    }
+
+    /// The text the toast shows.
+    pub fn message(&self) -> &str {
+        &self.message
     }
 
     pub fn autohide(mut self) -> Self {
@@ -1387,6 +1405,8 @@ pub struct Workspace {
     toast_layer: Entity<ToastLayer>,
     titlebar_item: Option<AnyView>,
     bottom_item: Option<AnyView>,
+    /// The height the status bar was last drawn at, for what is laid out above it.
+    status_bar_drawn_height: Rc<Cell<Pixels>>,
     notifications: Notifications,
     suppressed_notifications: HashSet<NotificationId>,
     project: Entity<Project>,
@@ -1420,8 +1440,6 @@ pub struct Workspace {
     scheduled_tasks: Vec<Task<()>>,
     last_open_dock_positions: Vec<DockPosition>,
     removing: bool,
-    open_in_dev_container: bool,
-    _dev_container_task: Option<Task<Result<()>>>,
     _panels_task: Option<Task<Result<()>>>,
     sidebar_focus_handle: Option<FocusHandle>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
@@ -1734,9 +1752,9 @@ impl Workspace {
         let status_bar = cx.new(|cx| {
             let mut status_bar =
                 StatusBar::new(&center_pane.clone(), multi_workspace.clone(), window, cx);
-            status_bar.add_left_item(left_dock_buttons, window, cx);
-            status_bar.add_right_item(right_dock_buttons, window, cx);
-            status_bar.add_right_item(bottom_dock_buttons, window, cx);
+            status_bar.add_item(StatusSlot::LeftDock, left_dock_buttons, window, cx);
+            status_bar.add_item(StatusSlot::RightDock, right_dock_buttons, window, cx);
+            status_bar.add_item(StatusSlot::BottomDock, bottom_dock_buttons, window, cx);
             status_bar
         });
 
@@ -1772,7 +1790,6 @@ impl Workspace {
                 *SystemAppearance::global_mut(cx) = SystemAppearance(window_appearance.into());
 
                 theme_settings::reload_theme(cx);
-                theme_settings::reload_icon_theme(cx);
             }),
             cx.on_release({
                 let weak_handle = weak_handle.clone();
@@ -1808,6 +1825,7 @@ impl Workspace {
             toast_layer,
             titlebar_item: None,
             bottom_item: None,
+            status_bar_drawn_height: Rc::new(Cell::new(px(0.))),
             notifications: Notifications::default(),
             suppressed_notifications: HashSet::default(),
             left_dock,
@@ -1852,8 +1870,6 @@ impl Workspace {
             multi_workspace,
             active_workspace_id: None,
             active_worktree_creation: ActiveWorktreeCreation::default(),
-            open_in_dev_container: false,
-            _dev_container_task: None,
             deferred_save_items: Vec::new(),
         }
     }
@@ -1867,16 +1883,47 @@ impl Workspace {
         open_mode: OpenMode,
         cx: &mut App,
     ) -> Task<anyhow::Result<OpenResult>> {
-        let project_handle = Project::local(
-            app_state.client.clone(),
-            app_state.node_runtime.clone(),
-            app_state.user_store.clone(),
-            app_state.languages.clone(),
-            app_state.fs.clone(),
+        Self::new_local_on_row(
+            abs_paths,
+            None,
+            app_state,
+            requesting_window,
             env,
-            Default::default(),
+            init,
+            open_mode,
             cx,
-        );
+        )
+    }
+
+    /// [`Workspace::new_local`] that, when the session shares the project of
+    /// these folders, restores the database row `row` instead of the latest
+    /// row for the folders, so several windows on the same folders each get
+    /// their own row back. Without sharing `row` is ignored.
+    pub(crate) fn new_local_on_row(
+        abs_paths: Vec<PathBuf>,
+        row: Option<WorkspaceId>,
+        app_state: Arc<AppState>,
+        requesting_window: Option<WindowHandle<MultiWorkspace>>,
+        env: Option<HashMap<String, String>>,
+        init: Option<Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send>>,
+        open_mode: OpenMode,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<OpenResult>> {
+        let project_handle = session_projects::local_project(&abs_paths, &app_state, env, cx);
+        let row = row.filter(|_| SessionProjects::retains(&project_handle, cx));
+        // The folders of a live project the session keeps. Opening a file of that project gives
+        // the window the row its last window left in this session, not a row of its own, so that
+        // row does not stay behind to come back as an extra window at the next start.
+        let session_id = app_state.session.read(cx).id().to_owned();
+        let session_roots = SessionProjects::retains(&project_handle, cx)
+            .then(|| {
+                project_handle
+                    .read(cx)
+                    .visible_worktrees(cx)
+                    .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
+                    .collect::<Vec<_>>()
+            })
+            .filter(|roots| !roots.is_empty());
 
         let db = WorkspaceDb::global(cx);
         let kvp = db::kvp::KeyValueStore::global(cx);
@@ -1890,9 +1937,50 @@ impl Workspace {
                 }
             }
 
-            let serialized_workspace = db.workspace_for_roots(paths_to_open.as_slice());
+            let mut serialized_workspace = row
+                .and_then(|row| db.workspace_for_id(row))
+                .filter(|workspace| !workspace.paths.is_empty())
+                .or_else(|| db.workspace_for_roots(paths_to_open.as_slice()));
 
-            if let Some(paths) = serialized_workspace.as_ref().map(|ws| &ws.paths) {
+            // Files of a kept project, not its folders: a row of this session on the project's
+            // folders that no open window uses, with the files still the paths to open.
+            let mut on_session_roots = false;
+            if serialized_workspace.is_none()
+                && let Some(roots) = session_roots
+                && PathList::new(&roots) != PathList::new(&paths_to_open)
+            {
+                let roots = PathList::new(&roots);
+                let rows = db
+                    .session_workspaces(session_id)
+                    .log_err()
+                    .unwrap_or_default();
+                for (id, paths, _, remote) in rows {
+                    if remote.is_some() || paths != roots {
+                        continue;
+                    }
+                    let Some(row) = db.workspace_for_id(id) else {
+                        continue;
+                    };
+                    if cx.update(|cx| SessionProjects::claim_row(&project_handle, id, cx)) {
+                        serialized_workspace = Some(row);
+                        on_session_roots = true;
+                        break;
+                    }
+                }
+            }
+
+            // A window opened on a project that another live window shares
+            // must not take over that window's row; it starts on a fresh row.
+            if !on_session_roots
+                && let Some(id) = serialized_workspace.as_ref().map(|ws| ws.id)
+                && !cx.update(|cx| SessionProjects::claim_row(&project_handle, id, cx))
+            {
+                serialized_workspace = None;
+            }
+
+            if !on_session_roots
+                && let Some(paths) = serialized_workspace.as_ref().map(|ws| &ws.paths)
+            {
                 paths_to_open = paths.ordered_paths().cloned().collect();
             }
 
@@ -1917,7 +2005,9 @@ impl Workspace {
             let workspace_id = if let Some(serialized_workspace) = serialized_workspace.as_ref() {
                 serialized_workspace.id
             } else {
-                db.next_id().await.unwrap_or_else(|_| Default::default())
+                let id = db.next_id().await.unwrap_or_else(|_| Default::default());
+                cx.update(|cx| SessionProjects::claim_row(&project_handle, id, cx));
+                id
             };
 
             let toolchains = db.toolchains(workspace_id).await?;
@@ -2061,6 +2151,10 @@ impl Workspace {
                     (window, workspace)
                 };
 
+            cx.update(|cx| {
+                SessionProjects::bind_row(&project_handle, workspace_id, workspace.downgrade(), cx)
+            });
+
             notify_if_database_failed(window, cx);
             // Check if this is an empty workspace (no paths to open)
             // An empty workspace is one where project_paths is empty
@@ -2135,6 +2229,51 @@ impl Workspace {
                 window,
                 workspace,
                 opened_items,
+            })
+        })
+    }
+
+    /// Opens a new window with one workspace over `project`, a project another window may
+    /// already show, on a fresh database row, so the two windows never share a row. `init` runs
+    /// on the new workspace before the window first renders. The window is activated. When the
+    /// window cannot be opened nothing is claimed, and the error is returned.
+    pub fn new_window_on_project(
+        project: Entity<Project>,
+        app_state: Arc<AppState>,
+        init: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<OpenResult>> {
+        let db = WorkspaceDb::global(cx);
+        cx.spawn(async move |cx| {
+            let workspace_id = db.next_id().await?;
+            let options = cx.update(|cx| (app_state.build_window_options)(None, cx));
+            let window = cx.open_window(options, {
+                let project = project.clone();
+                move |window, cx| {
+                    let workspace = cx.new(|cx| {
+                        let mut workspace =
+                            Workspace::new(Some(workspace_id), project, app_state, window, cx);
+                        init(&mut workspace, window, cx);
+                        workspace
+                    });
+                    cx.new(|cx| MultiWorkspace::new(workspace, window, cx))
+                }
+            })?;
+            let workspace =
+                window.read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())?;
+            cx.update(|cx| {
+                SessionProjects::claim_row(&project, workspace_id, cx);
+                SessionProjects::bind_row(&project, workspace_id, workspace.downgrade(), cx);
+            });
+            notify_if_database_failed(window, cx);
+            window.update(cx, |_, window, cx| {
+                workspace.update(cx, |workspace, cx| workspace.update_history(cx));
+                window.activate_window();
+            })?;
+            Ok(OpenResult {
+                window,
+                workspace,
+                opened_items: Vec::new(),
             })
         })
     }
@@ -2572,6 +2711,21 @@ impl Workspace {
 
     pub fn status_bar_visible(&self, cx: &App) -> bool {
         StatusBarSettings::get_global(cx).show
+    }
+
+    /// The bounds of the center area, as last drawn.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn center_bounds_for_test(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// The height the status bar is drawn at; zero while it is hidden.
+    pub fn status_bar_height(&self, cx: &App) -> Pixels {
+        if self.status_bar_visible(cx) {
+            self.status_bar_drawn_height.get()
+        } else {
+            px(0.)
+        }
     }
 
     pub fn multi_workspace(&self) -> Option<&WeakEntity<MultiWorkspace>> {
@@ -3118,18 +3272,6 @@ impl Workspace {
         self.debugger_provider = Some(Arc::new(provider));
     }
 
-    pub fn set_open_in_dev_container(&mut self, value: bool) {
-        self.open_in_dev_container = value;
-    }
-
-    pub fn open_in_dev_container(&self) -> bool {
-        self.open_in_dev_container
-    }
-
-    pub fn set_dev_container_task(&mut self, task: Task<Result<()>>) {
-        self._dev_container_task = Some(task);
-    }
-
     pub fn debugger_provider(&self) -> Option<Arc<dyn DebuggerProvider>> {
         self.debugger_provider.clone()
     }
@@ -3452,12 +3594,16 @@ impl Workspace {
                 }
             })?;
 
-            #[cfg(target_os = "macos")]
-            let save_last_workspace = false;
+            // The quit already asked about every unsaved buffer at once (saved, discarded, or
+            // kept in recovery files): no prompt per workspace.
+            if close_intent == CloseIntent::Quit && cx.update(|_window, cx| quit_answered(cx))? {
+                return Ok(true);
+            }
 
             // On Linux and Windows, closing the last window should restore the last workspace.
-            #[cfg(not(target_os = "macos"))]
-            let save_last_workspace = {
+            // On macOS too while the process outlives its windows, so the next window reopens it.
+            let outlives_windows = cx.update(|_window, cx| outlives_windows(cx))?;
+            let save_last_workspace = (cfg!(not(target_os = "macos")) || outlives_windows) && {
                 let remaining_workspaces = cx.update(|_window, cx| {
                     cx.windows()
                         .iter()
@@ -3492,8 +3638,79 @@ impl Workspace {
                             .is_some()
                     })
                     .unwrap_or(false);
-            let save_result = this
-                .update_in(cx, |this, window, cx| {
+
+            // Unsaved buffers the session holds that no window will show once
+            // this one closes would be lost without a word: ask about them.
+            // Not when the last window closes and the process keeps running:
+            // the session keeps them for the next window.
+            let quitting = close_intent == CloseIntent::Quit;
+            let orphans = if outlives_windows
+                && save_last_workspace
+                && close_intent == CloseIntent::CloseWindow
+            {
+                Vec::new()
+            } else {
+                this.update(cx, |this, cx| this.orphaned_session_buffers(quitting, cx))?
+            };
+            if !orphans.is_empty() {
+                let answer = this.update_in(cx, |_, window, cx| {
+                    let detail = orphans
+                        .iter()
+                        .map(|buffer| session_buffer_name(buffer, cx))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let message = if orphans.len() == 1 {
+                        "Save the changes to a buffer kept by the session?".to_string()
+                    } else {
+                        format!(
+                            "Save the changes to {} buffers kept by the session?",
+                            orphans.len()
+                        )
+                    };
+                    window.prompt(
+                        PromptLevel::Warning,
+                        &message,
+                        Some(&detail),
+                        &["Save All", "Discard", "Cancel"],
+                        cx,
+                    )
+                })?;
+                match answer.await {
+                    Ok(0) => {
+                        let saves = this.update(cx, |this, cx| {
+                            this.save_session_buffers(orphans.clone(), cx)
+                        })?;
+                        for save in saves {
+                            save.await?;
+                        }
+                    }
+                    Ok(1) => {
+                        cx.update(|_, cx| {
+                            SessionProjects::forget_kept_buffers(&orphans, cx);
+                            if let Some(provider) = session_buffers(cx) {
+                                provider.discard(&orphans, cx);
+                            }
+                        })?;
+                    }
+                    _ => return Ok(false),
+                }
+            }
+
+            // Closing one window of a project the session keeps alive loses
+            // nothing while another open window shows the same project: the
+            // session holds the dirty buffers, so there is no save prompt.
+            // The project's last window still goes through the usual path,
+            // so its edits are saved, or kept by hot exit, for the next launch.
+            let kept_by_session = close_intent == CloseIntent::CloseWindow
+                && !save_last_workspace
+                && this.update(cx, |this, cx| {
+                    this.project_shown_elsewhere(cx) && this.keep_dirty_items_in_session(cx)
+                })?;
+
+            let save_result = if kept_by_session {
+                Ok(true)
+            } else {
+                this.update_in(cx, |this, window, cx| {
                     this.save_all_internal(
                         SaveIntent::Close,
                         allow_hot_exit_serialization,
@@ -3501,7 +3718,8 @@ impl Workspace {
                         cx,
                     )
                 })?
-                .await;
+                .await
+            };
 
             // If we're not quitting, but closing, we remove the workspace from
             // the current session.
@@ -3515,6 +3733,146 @@ impl Workspace {
 
             save_result
         })
+    }
+
+    /// The other workspaces that stay open, of any window.
+    fn other_open_workspaces(&self, cx: &Context<Self>) -> Vec<Entity<Workspace>> {
+        let this = cx.entity_id();
+        self.app_state
+            .workspace_store
+            .read(cx)
+            .workspaces()
+            .filter_map(|workspace| workspace.upgrade())
+            .filter(|workspace| workspace.entity_id() != this && !workspace.read(cx).removing)
+            .collect()
+    }
+
+    /// Whether another workspace that stays open shows this workspace's project.
+    fn project_shown_elsewhere(&self, cx: &Context<Self>) -> bool {
+        self.other_open_workspaces(cx)
+            .iter()
+            .any(|workspace| workspace.read(cx).project == self.project)
+    }
+
+    /// The ids of the project items this workspace's items show.
+    fn shown_project_item_ids(&self, cx: &App) -> HashSet<EntityId> {
+        self.panes
+            .iter()
+            .flat_map(|pane| {
+                pane.read(cx)
+                    .items()
+                    .flat_map(|item| item.project_item_model_ids(cx))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// Unsaved buffers held by the session (its kept buffers and the shared
+    /// projects' kept buffers) that nothing will offer to save once this
+    /// workspace closes: this workspace shows no item of them, and no other
+    /// workspace will either. When quitting every workspace closes, so only
+    /// buffers that another workspace's own save prompt covers are left out;
+    /// otherwise a buffer stays reachable through any workspace that stays open
+    /// on a project holding it. Empty while no session is active.
+    fn orphaned_session_buffers(
+        &self,
+        quitting: bool,
+        cx: &Context<Self>,
+    ) -> Vec<Entity<language::Buffer>> {
+        let mut orphans = SessionProjects::dirty_kept_buffers(cx);
+        for buffer in session_buffers_by_recency(cx) {
+            if buffer.read(cx).is_dirty() && !orphans.contains(&buffer) {
+                orphans.push(buffer);
+            }
+        }
+        if orphans.is_empty() {
+            return orphans;
+        }
+        let shown_here = self.shown_project_item_ids(cx);
+        orphans.retain(|buffer| !shown_here.contains(&buffer.entity_id()));
+        let others = self.other_open_workspaces(cx);
+        if quitting {
+            let shown_elsewhere = others
+                .iter()
+                .flat_map(|workspace| workspace.read(cx).shown_project_item_ids(cx))
+                .collect::<HashSet<_>>();
+            orphans.retain(|buffer| !shown_elsewhere.contains(&buffer.entity_id()));
+        } else {
+            let mut projects = Vec::<Entity<Project>>::new();
+            for workspace in &others {
+                let project = workspace.read(cx).project.clone();
+                if !projects.contains(&project) {
+                    projects.push(project);
+                }
+            }
+            let reachable = projects
+                .iter()
+                .flat_map(|project| project.read(cx).opened_buffers(cx))
+                .map(|buffer| buffer.entity_id())
+                .collect::<HashSet<_>>();
+            orphans.retain(|buffer| !reachable.contains(&buffer.entity_id()));
+        }
+        orphans
+    }
+
+    /// Saves session buffers through a project that holds them. A buffer that
+    /// no live project holds cannot be saved, and fails the close.
+    fn save_session_buffers(
+        &self,
+        buffers: Vec<Entity<language::Buffer>>,
+        cx: &mut Context<Self>,
+    ) -> Vec<Task<Result<()>>> {
+        let mut projects = vec![self.project.clone()];
+        for project in SessionProjects::projects(cx).into_iter().chain(
+            self.other_open_workspaces(cx)
+                .iter()
+                .map(|workspace| workspace.read(cx).project.clone()),
+        ) {
+            if !projects.contains(&project) {
+                projects.push(project);
+            }
+        }
+        buffers
+            .into_iter()
+            .map(|buffer| {
+                let project = projects.iter().find(|project| {
+                    project
+                        .read(cx)
+                        .opened_buffers(cx)
+                        .iter()
+                        .any(|opened| opened == &buffer)
+                });
+                match project {
+                    Some(project) => {
+                        project.update(cx, |project, cx| project.save_buffer(buffer, cx))
+                    }
+                    None => {
+                        let name = session_buffer_name(&buffer, cx);
+                        Task::ready(Err(anyhow!("no open project can save {name}")))
+                    }
+                }
+            })
+            .collect()
+    }
+
+    /// Hands this workspace's dirty items to the session when its project is
+    /// kept alive by the session and every dirty item is one of the project's
+    /// buffers. Returns false when the usual save prompt is still needed.
+    fn keep_dirty_items_in_session(&self, cx: &mut App) -> bool {
+        if !SessionProjects::retains(&self.project, cx) {
+            return false;
+        }
+        let dirty_items = self
+            .panes
+            .iter()
+            .flat_map(|pane| {
+                pane.read(cx)
+                    .items()
+                    .filter(|item| item.is_dirty(cx))
+                    .map(|item| item.boxed_clone())
+            })
+            .collect::<Vec<_>>();
+        SessionProjects::keep_dirty_items(&self.project, &dirty_items, cx)
     }
 
     fn save_all(&mut self, action: &SaveAll, window: &mut Window, cx: &mut Context<Self>) {
@@ -6786,7 +7144,7 @@ impl Workspace {
 
             let Some(task) = task else {
                 anyhow::bail!(
-                    "failed to construct view from leader (maybe from a different version of zed?)"
+                    "failed to construct view from leader (maybe from a different version of bongos?)"
                 );
             };
 
@@ -7074,9 +7432,24 @@ impl Workspace {
 
         let bounds_task = self.save_window_bounds(window, cx);
         let serialize_task = self.serialize_workspace_internal(window, cx);
+        let item_handles: Vec<_> = self
+            .panes()
+            .iter()
+            .flat_map(|pane| pane.read(cx).items().cloned().collect::<Vec<_>>())
+            .collect();
+        let item_tasks: Vec<_> = item_handles
+            .into_iter()
+            .filter_map(|item| {
+                item.to_serializable_item_handle(cx)
+                    .and_then(|handle| handle.serialize(self, false, window, cx))
+            })
+            .collect();
         cx.spawn(async move |_| {
             bounds_task.await;
             serialize_task.await;
+            for task in item_tasks {
+                task.await.log_err();
+            }
         })
     }
 
@@ -7260,9 +7633,19 @@ impl Workspace {
                     user_toolchains,
                 };
 
+                // With shared projects, several windows of this and the previous
+                // session can show the same folders; each keeps its own row.
+                let kept_sessions = SessionProjects::enabled(cx).then(|| {
+                    let session = self.app_state.session.read(cx);
+                    (
+                        session.id().to_owned(),
+                        session.last_session_id().map(str::to_owned),
+                    )
+                });
                 let db = WorkspaceDb::global(cx);
                 window.spawn(cx, async move |_| {
-                    db.save_workspace(serialized_workspace).await;
+                    db.save_workspace_keeping_sessions(serialized_workspace, kept_sessions)
+                        .await;
                 })
             }
             WorkspaceLocation::DetachFromSession => {
@@ -9174,12 +9557,49 @@ impl Render for Workspace {
                             .children(self.render_notifications(window, cx)),
                     )
                     .when(self.status_bar_visible(cx), |parent| {
-                        parent.child(self.status_bar.clone())
+                        let drawn_height = self.status_bar_drawn_height.clone();
+                        parent.child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .debug_selector(|| "status-bar".into())
+                                .child(
+                                    gpui::canvas(
+                                        move |bounds, window, cx| {
+                                            // A plain refresh is ignored while drawing, so ask
+                                            // for one once the draw is done: whatever is placed
+                                            // above the status bar then follows its new height.
+                                            if drawn_height.replace(bounds.size.height)
+                                                != bounds.size.height
+                                            {
+                                                window.defer(cx, |window, _| window.refresh());
+                                            }
+                                        },
+                                        |_bounds, _state, _window, _cx| {},
+                                    )
+                                    .size_full()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0(),
+                                )
+                                .child(self.status_bar.clone()),
+                        )
                     })
                     .children(self.bottom_item.clone())
                     .child(self.toast_layer.clone()),
             )
     }
+}
+
+/// The height of the status bar of the workspace showing in `window`, for placing a list right
+/// above it. Zero without a workspace.
+pub fn strip_list_lift(window: &Window, cx: &App) -> Pixels {
+    let workspace = if let Some(multi_workspace) = window.root::<MultiWorkspace>() {
+        multi_workspace.map(|multi_workspace| multi_workspace.read(cx).workspace().clone())
+    } else {
+        window.root::<Workspace>().flatten()
+    };
+    workspace.map_or(px(0.), |workspace| workspace.read(cx).status_bar_height(cx))
 }
 
 impl WorkspaceStore {
@@ -9326,10 +9746,12 @@ pub async fn last_opened_workspace_location(
     db: &WorkspaceDb,
     fs: &dyn fs::Fs,
 ) -> Option<(WorkspaceId, SerializedWorkspaceLocation, PathList)> {
-    db.last_workspace(fs)
+    // Saved remote workspaces are skipped silently; their rows stay in the database.
+    db.recent_project_workspaces(fs)
         .await
-        .log_err()
-        .flatten()
+        .log_err()?
+        .into_iter()
+        .find(|workspace| matches!(workspace.location, SerializedWorkspaceLocation::Local))
         .map(|workspace| (workspace.workspace_id, workspace.location, workspace.paths))
 }
 
@@ -9339,9 +9761,23 @@ pub async fn last_session_workspace_locations(
     last_session_window_stack: Option<Vec<WindowId>>,
     fs: &dyn fs::Fs,
 ) -> Option<Vec<SessionWorkspace>> {
-    db.last_session_workspace_locations(last_session_id, last_session_window_stack, fs)
+    let mut workspaces = db
+        .last_session_workspace_locations(last_session_id, last_session_window_stack, fs)
         .await
-        .log_err()
+        .log_err()?;
+    // Saved remote workspaces are skipped silently; their rows stay in the database.
+    workspaces.retain(|workspace| matches!(workspace.location, SerializedWorkspaceLocation::Local));
+    Some(workspaces)
+}
+
+/// How a save prompt names a buffer the session keeps: its path, or
+/// "untitled" for a buffer with no file.
+fn session_buffer_name(buffer: &Entity<language::Buffer>, cx: &App) -> String {
+    buffer
+        .read(cx)
+        .file()
+        .map(|file| file.full_path(cx).to_string_lossy().into_owned())
+        .unwrap_or_else(|| "untitled".to_string())
 }
 
 pub async fn restore_multiworkspace(
@@ -9360,9 +9796,12 @@ pub async fn restore_multiworkspace(
         })
         .await
     } else {
+        // With shared projects, two windows of the last session on the same
+        // folders each come back on their own row.
         cx.update(|cx| {
-            Workspace::new_local(
+            Workspace::new_local_on_row(
                 active_workspace.paths.paths().to_vec(),
+                Some(active_workspace.workspace_id),
                 app_state.clone(),
                 None,
                 None,
@@ -9442,7 +9881,8 @@ pub async fn apply_restored_multiworkspace_state(
         let mut resolved_groups: Vec<SerializedProjectGroupState> = Vec::new();
         for serialized in project_groups.iter().cloned() {
             let SerializedProjectGroupState { key, expanded } = serialized.into_restored_state();
-            if key.path_list().paths().is_empty() {
+            if key.path_list().paths().is_empty() || key.host().is_some() {
+                // Remote groups are skipped, never deleted from the database.
                 continue;
             }
             let mut resolved_paths = Vec::new();
@@ -9494,7 +9934,7 @@ pub async fn apply_restored_multiworkspace_state(
 }
 
 actions!(
-    zed,
+    bongos,
     [
         /// Opens the bongos log file.
         OpenLog,
@@ -9523,7 +9963,7 @@ pub async fn get_any_active_multi_workspace(
         })
         .await?;
     }
-    activate_any_workspace_window(&mut cx).context("could not open zed")
+    activate_any_workspace_window(&mut cx).context("could not open bongos")
 }
 
 pub fn activate_any_workspace_window(cx: &mut AsyncApp) -> Option<WindowHandle<MultiWorkspace>> {
@@ -9612,7 +10052,18 @@ pub async fn find_existing_workspace(
 
     if open_options.workspace_matching != WorkspaceMatching::None {
         cx.update(|cx| {
-            for window in workspace_windows_for_location(location, cx) {
+            // The active window goes first, so when several windows show a project holding the
+            // paths (windows sharing one project), the paths open in the one in use.
+            let mut windows = workspace_windows_for_location(location, cx);
+            if let Some(active) = cx
+                .active_window()
+                .and_then(|window| window.downcast::<MultiWorkspace>())
+                && let Some(ix) = windows.iter().position(|window| *window == active)
+            {
+                let active = windows.remove(ix);
+                windows.insert(0, active);
+            }
+            for window in windows {
                 if let Ok(multi_workspace) = window.read(cx) {
                     for workspace in multi_workspace.workspaces() {
                         let project = workspace.read(cx).project.read(cx);
@@ -9625,6 +10076,7 @@ pub async fn find_existing_workspace(
                             existing = Some((window, workspace.clone()));
                             best_match = m;
                         } else if best_match.is_none()
+                            && existing.is_none()
                             && open_options.workspace_matching
                                 == WorkspaceMatching::MatchSubdirectory
                         {
@@ -9690,7 +10142,7 @@ pub enum WorkspaceMatching {
     /// Match paths against existing worktrees including subdirectories, and
     /// fall back to any existing window if no worktree matched.
     ///
-    /// For example, `zed -a foo/bar` will activate the `bar` workspace if it
+    /// For example, `bongos -a foo/bar` will activate the `bar` workspace if it
     /// exists, otherwise it will open a new window with `foo/bar` as the root.
     MatchSubdirectory,
 }
@@ -9708,7 +10160,6 @@ pub struct OpenOptions {
     pub requesting_window: Option<WindowHandle<MultiWorkspace>>,
     pub open_mode: OpenMode,
     pub env: Option<HashMap<String, String>>,
-    pub open_in_dev_container: bool,
 }
 
 impl Default for OpenOptions {
@@ -9722,7 +10173,6 @@ impl Default for OpenOptions {
             requesting_window: None,
             open_mode: OpenMode::default(),
             env: None,
-            open_in_dev_container: false,
         }
     }
 }
@@ -9748,12 +10198,11 @@ pub fn open_workspace_by_id(
     requesting_window: Option<WindowHandle<MultiWorkspace>>,
     cx: &mut App,
 ) -> Task<anyhow::Result<WindowHandle<MultiWorkspace>>> {
-    let project_handle = Project::local(
-        app_state.client.clone(),
-        app_state.node_runtime.clone(),
-        app_state.user_store.clone(),
-        app_state.languages.clone(),
-        app_state.fs.clone(),
+    // The folders are only known once the row is read, so this project is
+    // never shared through the session registry.
+    let project_handle = session_projects::local_project_with_flags(
+        &[],
+        &app_state,
         None,
         project::LocalProjectFlags {
             init_worktree_trust: true,
@@ -9951,17 +10400,12 @@ pub fn open_paths(
             }
         }
 
-        let open_in_dev_container = open_options.open_in_dev_container;
-
         let result = if let Some((existing, target_workspace)) = existing {
             let open_task = existing
                 .update(cx, |multi_workspace, window, cx| {
                     window.activate_window();
                     multi_workspace.activate(target_workspace.clone(), None, window, cx);
                     target_workspace.update(cx, |workspace, cx| {
-                        if open_in_dev_container {
-                            workspace.set_open_in_dev_container(true);
-                        }
                         workspace.open_paths(
                             abs_paths,
                             OpenOptions {
@@ -9989,13 +10433,6 @@ pub fn open_paths(
 
             Ok(OpenResult { window: existing, workspace: target_workspace, opened_items: open_task })
         } else {
-            let init = if open_in_dev_container {
-                Some(Box::new(|workspace: &mut Workspace, _window: &mut Window, _cx: &mut Context<Workspace>| {
-                    workspace.set_open_in_dev_container(true);
-                }) as Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send>)
-            } else {
-                None
-            };
             let result = cx
                 .update(move |cx| {
                     Workspace::new_local(
@@ -10003,7 +10440,7 @@ pub fn open_paths(
                         app_state.clone(),
                         open_options.requesting_window,
                         open_options.env,
-                        init,
+                        None,
                         open_options.open_mode,
                         cx,
                     )
@@ -10129,64 +10566,6 @@ pub fn create_and_open_local_file(
             })?
             .await?
             .await
-    })
-}
-
-pub fn open_remote_project_with_new_connection(
-    window: WindowHandle<MultiWorkspace>,
-    remote_connection: Arc<dyn RemoteConnection>,
-    cancel_rx: oneshot::Receiver<()>,
-    delegate: Arc<dyn RemoteClientDelegate>,
-    app_state: Arc<AppState>,
-    paths: Vec<PathBuf>,
-    cx: &mut App,
-) -> Task<Result<Vec<Option<Box<dyn ItemHandle>>>>> {
-    cx.spawn(async move |cx| {
-        let (workspace_id, serialized_workspace) =
-            deserialize_remote_project(remote_connection.connection_options(), paths.clone(), cx)
-                .await?;
-
-        let session = match cx
-            .update(|cx| {
-                remote::RemoteClient::new(
-                    ConnectionIdentifier::Workspace(workspace_id.0),
-                    remote_connection,
-                    cancel_rx,
-                    delegate,
-                    cx,
-                )
-            })
-            .await?
-        {
-            Some(result) => result,
-            None => return Ok(Vec::new()),
-        };
-
-        let project = cx.update(|cx| {
-            project::Project::remote(
-                session,
-                app_state.client.clone(),
-                app_state.node_runtime.clone(),
-                app_state.user_store.clone(),
-                app_state.languages.clone(),
-                app_state.fs.clone(),
-                true,
-                cx,
-            )
-        });
-
-        open_remote_project_inner(
-            project,
-            paths,
-            workspace_id,
-            serialized_workspace,
-            app_state,
-            window,
-            None,
-            None,
-            cx,
-        )
-        .await
     })
 }
 

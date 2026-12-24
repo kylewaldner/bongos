@@ -39,6 +39,7 @@
 //! `--session-id`) replaces it (D11). A new chat with a live channel is judged by the cleanup from
 //! its reports, without reading the CLI's files.
 
+use std::any::Any;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
@@ -70,7 +71,9 @@ use terminal::{Event as TerminalEvent, Terminal};
 use crate::channel_server::{ChannelServer, Registration};
 use crate::cleanup::{Cleanup, cleanup_verdict_with_reports};
 use crate::launch::{self, LaunchError, LaunchRequest, Prepared};
-use crate::{ChatHealth, ChatStore, ChatsSettings, find_program, fix_not_found, fix_not_probed};
+use crate::{
+    ChatHealth, ChatSessions, ChatStore, ChatsSettings, find_program, fix_not_found, fix_not_probed,
+};
 
 /// Without a report server there is nothing to register with.
 #[cfg(not(unix))]
@@ -195,6 +198,8 @@ pub struct LiveChat {
     launched: Instant,
     /// What a launch with a channel needs to start again without it after an early exit.
     relaunch: Option<(LaunchRequest, WeakEntity<Project>)>,
+    /// What the launch seam keeps alive for this process; dropped when it exits.
+    extras_guard: Option<Box<dyn Any>>,
     _tasks: Vec<Task<()>>,
     _subscriptions: Vec<Subscription>,
 }
@@ -399,6 +404,45 @@ impl EventEmitter<ChatRuntimeEvent> for ChatRuntime {}
 struct GlobalChatRuntime(Entity<ChatRuntime>);
 
 impl Global for GlobalChatRuntime {}
+
+/// The runtime as the [`ChatSessions`] seam the MCP server and the Slack bridge read.
+struct RuntimeSessions(Entity<ChatRuntime>);
+
+impl ChatSessions for RuntimeSessions {
+    fn task_id(&self, chat_id: &str, cx: &App) -> Option<String> {
+        self.0
+            .read(cx)
+            .store()
+            .read(cx)
+            .find(chat_id)
+            .and_then(|indexed| indexed.task_id.clone())
+    }
+
+    fn running_ids(&self, cx: &App) -> Vec<String> {
+        let runtime = self.0.read(cx);
+        runtime
+            .live_ids()
+            .filter(|id| !runtime.state(id).is_final())
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn observe(
+        &self,
+        on_change: Box<dyn Fn(&str, bool, &mut App) + 'static>,
+        cx: &mut App,
+    ) -> Subscription {
+        cx.subscribe(
+            &self.0,
+            move |runtime, event: &ChatRuntimeEvent, cx| match event {
+                ChatRuntimeEvent::Changed(id) => {
+                    let running = !runtime.read(cx).state(id).is_final();
+                    on_change(id, running, cx);
+                }
+            },
+        )
+    }
+}
 
 impl ChatRuntime {
     /// `home` is where `~/.bongos` and the agents' own session files are.
@@ -620,7 +664,9 @@ impl ChatRuntime {
             .map(|global| global.0.clone())
     }
 
+    /// Makes `runtime` the global runtime and installs it as the [`ChatSessions`] seam.
     pub(crate) fn set_global(runtime: Entity<ChatRuntime>, cx: &mut App) {
+        bongos_chat_engine::sessions::set_global(Arc::new(RuntimeSessions(runtime.clone())), cx);
         cx.set_global(GlobalChatRuntime(runtime));
     }
 
@@ -726,7 +772,8 @@ impl ChatRuntime {
         }
     }
 
-    pub(crate) fn store(&self) -> &Entity<ChatStore> {
+    /// The store of the chat records this runtime runs.
+    pub fn store(&self) -> &Entity<ChatStore> {
         &self.store
     }
 
@@ -844,6 +891,17 @@ impl ChatRuntime {
                 Ok((plan, token)) => (Some(plan), Some(token), None),
                 Err(reason) => (None, None, Some(reason)),
             };
+        let info = launch::ChatLaunchInfo {
+            chat_id: chat_id.clone(),
+            agent,
+            chat_type: request.record.chat_type.clone(),
+            launch_dir: runtime_root.join(&chat_id),
+            cwd: request.record.cwd.clone(),
+            scope_dir: request.scope_dir.clone(),
+            task_id: request.task_id.clone(),
+            project_dir: request.facts.project_dir.clone(),
+        };
+        let mut extras = launch::launch_extras(&info, &caps, cx);
         let prepared = launch::prepare_with_channel(
             &request,
             &runtime_root,
@@ -851,7 +909,10 @@ impl ChatRuntime {
             &command,
             &caps,
             plan,
+            extras.as_ref(),
         )?;
+        // Kept with the chat's process; a failed launch drops it with the rest of the launch.
+        let extras_guard = extras.as_mut().and_then(|extras| extras.guard.take());
         // The token is registered before the terminal starts, and only when the launch really
         // carries it; the registration lives as long as this launch (dropped if the launch fails).
         let channel = match token.filter(|_| prepared.spec.channel) {
@@ -956,6 +1017,7 @@ impl ChatRuntime {
                         started,
                         capture_done,
                         channel,
+                        extras_guard,
                         fresh,
                         cx,
                     );
@@ -1016,6 +1078,7 @@ impl ChatRuntime {
         started: SystemTime,
         capture_done: Option<oneshot::Sender<()>>,
         channel: LaunchChannel,
+        extras_guard: Option<Box<dyn Any>>,
         fresh: bool,
         cx: &mut Context<Self>,
     ) {
@@ -1121,6 +1184,7 @@ impl ChatRuntime {
             registration: channel.registration,
             launched: Instant::now(),
             relaunch: channel.relaunch,
+            extras_guard,
             _tasks: tasks,
             _subscriptions: vec![subscription],
         };
@@ -1311,6 +1375,7 @@ impl ChatRuntime {
         // The launch ended: its token is forgotten whatever happens next.
         chat.registration = None;
         chat.token = None;
+        chat.extras_guard = None;
         let relaunch = chat.relaunch.take().filter(|_| {
             early_error
                 && matches!(

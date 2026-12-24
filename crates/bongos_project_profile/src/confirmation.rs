@@ -43,6 +43,9 @@ pub const CONFIRMED_FILE: &str = "confirmed.toml";
 /// The folder of the confirmed copy.
 pub const CONFIRMED_DIR: &str = "confirmed";
 
+/// The folder of the copy a runner runs scripts from.
+pub const RUNNER_COPY_DIR: &str = "runner-main";
+
 /// How often a running process is looked at while it runs.
 const POLL: Duration = Duration::from_millis(10);
 /// How much of a process's output is read for its first line.
@@ -62,6 +65,38 @@ impl Store {
         Ok(self.profile_dir(project, slug)?.join(CONFIRMED_DIR))
     }
 
+    /// The copy a runner runs the profile's scripts from: the profile folder at `commit` of
+    /// main, which under a runner label is the confirmed copy (no person confirms on a runner).
+    /// It is written to a folder of its own, never to the confirmed copy a person reviewed.
+    pub fn runner_copy(
+        &self,
+        project: &str,
+        slug: &str,
+        commit: &str,
+        files: &Files,
+    ) -> Result<ConfirmedCopy> {
+        for path in files.keys() {
+            if normalize(path).as_deref() != Some(path.as_str()) {
+                bail!("`{path}` is not a path inside the profile folder");
+            }
+        }
+        let Some(profile) = files.get(PROFILE_FILE) else {
+            bail!("the profile folder has no {PROFILE_FILE}");
+        };
+        let dir = self.profile_dir(project, slug)?.join(RUNNER_COPY_DIR);
+        write_copy(&dir, files, profile)?;
+        let confirmed = Confirmed {
+            record: Record::new(commit, "", "runner", files),
+            files: files.clone(),
+        };
+        let profile = confirmed.profile();
+        Ok(ConfirmedCopy {
+            dir,
+            confirmed,
+            profile,
+        })
+    }
+
     /// Writes the confirmation of profile `slug` of `project`: `files` (the whole profile folder
     /// at `commit`, as shown to the person) become the confirmed copy, and the record names
     /// `commit`, `at`, `by` and the sha256 of every file.
@@ -70,7 +105,7 @@ impl Store {
     /// install lock: it takes the [`PersonAtKeyboard`] the window action made, by value, so no
     /// background path can write a confirmation. Files of an earlier copy that `files` lacks are
     /// removed first; every file is written with `write_atomic`, the record last.
-    pub(crate) fn write_confirmation(
+    pub fn write_confirmation(
         &self,
         project: &str,
         slug: &str,
@@ -88,31 +123,8 @@ impl Store {
         let Some(profile) = files.get(PROFILE_FILE) else {
             bail!("the profile folder has no {PROFILE_FILE}");
         };
-        let named = std::str::from_utf8(profile)
-            .ok()
-            .and_then(|text| bongos_project_profile_model::parse_profile(PROFILE_FILE, text).ok())
-            .map(|profile| scripts(&profile))
-            .unwrap_or_default();
         let folder = self.profile_dir(project, slug)?;
-        let copy = folder.join(CONFIRMED_DIR);
-        create_private_dir(&copy)?;
-        prune(&copy, "", files)?;
-        for (path, bytes) in files {
-            let target = copy.join(path);
-            if let Some(parent) = target.parent()
-                && parent != copy
-            {
-                create_private_dir(parent)?;
-            }
-            write_atomic(&target, bytes)
-                .with_context(|| format!("writing the confirmed copy of {path}"))?;
-            let mode = if is_script(path, &named) {
-                0o700
-            } else {
-                0o600
-            };
-            set_mode(&target, mode)?;
-        }
+        write_copy(&folder.join(CONFIRMED_DIR), files, profile)?;
         let record = Record::new(
             commit,
             &at.to_rfc3339_opts(SecondsFormat::Secs, true),
@@ -161,6 +173,35 @@ impl Store {
         }
         Ok(Some(Confirmed { record, files }))
     }
+}
+
+/// Writes `files` into `copy` (made if need be), removing what is there and not in `files`;
+/// the scripts the profile `profile_text` names are executable by the owner alone.
+fn write_copy(copy: &Path, files: &Files, profile_text: &[u8]) -> Result<()> {
+    let named = std::str::from_utf8(profile_text)
+        .ok()
+        .and_then(|text| bongos_project_profile_model::parse_profile(PROFILE_FILE, text).ok())
+        .map(|profile| scripts(&profile))
+        .unwrap_or_default();
+    create_private_dir(copy)?;
+    prune(copy, "", files)?;
+    for (path, bytes) in files {
+        let target = copy.join(path);
+        if let Some(parent) = target.parent()
+            && parent != copy
+        {
+            create_private_dir(parent)?;
+        }
+        write_atomic(&target, bytes)
+            .with_context(|| format!("writing the confirmed copy of {path}"))?;
+        let mode = if is_script(path, &named) {
+            0o700
+        } else {
+            0o600
+        };
+        set_mode(&target, mode)?;
+    }
+    Ok(())
 }
 
 /// Removes every entry under `dir` (at `prefix` inside the copy) that is not a file of `keep`
@@ -274,7 +315,7 @@ impl ConfirmedCopy {
 }
 
 /// What a verify may run of a profile's scripts.
-pub(crate) enum Scripts {
+pub enum Scripts {
     /// Nothing was confirmed on this machine: nothing runs.
     NotReviewed,
     /// The copy cannot be read, or its `profile.toml` does not match the record: nothing runs,
@@ -285,7 +326,7 @@ pub(crate) enum Scripts {
 }
 
 impl Scripts {
-    pub(crate) fn read(store: &Store, project: &str, slug: &str) -> Self {
+    pub fn read(store: &Store, project: &str, slug: &str) -> Self {
         match ConfirmedCopy::read(store, project, slug) {
             Ok(None) => Self::NotReviewed,
             Ok(Some(copy)) if copy.profile().is_some() => Self::Confirmed(Arc::new(copy)),
@@ -363,12 +404,7 @@ impl ProjectProfiles {
 /// How `folder` (master's profile folder `slug`) compares with the confirmed copy in `store`;
 /// a confirmation that cannot be read compares as changed. Reads the store: call it off the
 /// main thread.
-pub(crate) fn compare_with_store(
-    store: &Store,
-    project: &str,
-    slug: &str,
-    folder: &Files,
-) -> Comparison {
+pub fn compare_with_store(store: &Store, project: &str, slug: &str, folder: &Files) -> Comparison {
     let confirmed = match store.read_confirmation(project, slug) {
         Ok(confirmed) => confirmed,
         Err(error) => {

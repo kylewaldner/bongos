@@ -1,13 +1,12 @@
 //! The handlers of the `project` actions: `new`, `set up`, `archive`, `unarchive` and
 //! `open folder`, and [`create_quick`], which makes a project with every answer left at its
-//! default.
+//! default. What needs no window (the create request, the locations record, old-format
+//! creation) is in `projects_engine` and re-exported here.
 
 use std::path::PathBuf;
 
 use anyhow::anyhow;
-use bongos_project_repo::{
-    CreateRequest, ProjectRepo, ProjectRepositorySettings, RepositoryLocations,
-};
+use bongos_project_repo::{ProjectRepo, ProjectRepositorySettings, RepositoryLocations};
 use bongos_work_model::commands::{self as model, NewProject};
 use bongos_work_model::layout::NOTES_DIR;
 use bongos_work_model::rules::Place;
@@ -23,6 +22,8 @@ use crate::commands::{queue, ready, show_toast, submit, with_project};
 use crate::focus::Focus;
 use crate::modals::{self, Then};
 use crate::{WorkStore, WorkStoreEvent};
+// Every path into the engine items (`crate::projects::locations_path`, ...) keeps working.
+pub use crate::projects_engine::*;
 
 pub fn register(workspace: &mut Workspace) {
     workspace
@@ -269,7 +270,7 @@ fn create_repository_project(
     cx: &mut Context<Workspace>,
 ) -> Task<Result<ProjectRef, CreateFailure>> {
     let settings = ProjectRepositorySettings::get_global(cx).clone();
-    let request = create_request(&settings, &title);
+    let request = create_request(&settings, &title, Vec::new());
     let locations_path = locations_path(cx);
     let created = cx.background_spawn(async move {
         let mut locations = RepositoryLocations::load(locations_path)?;
@@ -398,25 +399,6 @@ fn set_up_project(
         window,
         cx,
     );
-}
-
-/// What `project: new` makes for the project titled `title`, and what the one-offs project is
-/// made from.
-pub(crate) fn create_request(settings: &ProjectRepositorySettings, title: &str) -> CreateRequest {
-    CreateRequest {
-        folder: settings.project_folder(&slugify(title)),
-        layout: settings.layout.clone(),
-        title: title.to_string(),
-        repositories: Vec::new(),
-        remote: None,
-    }
-}
-
-/// The record of where this machine's project repositories are.
-pub(crate) fn locations_path(cx: &gpui::App) -> std::path::PathBuf {
-    crate::WorkStore::global(cx)
-        .map(|store| store.read(cx).locations_path())
-        .unwrap_or_else(RepositoryLocations::default_path)
 }
 
 fn archive(

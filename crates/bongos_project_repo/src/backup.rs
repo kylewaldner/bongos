@@ -238,6 +238,10 @@ pub struct BackupStatus {
     /// State rows of tasks the verified commit does not have.
     pub orphans: Vec<String>,
     pub run_record_copy: RunRecordCopyStatus,
+    /// Set while the project's authority system backs nothing up: why, in its words. The rest
+    /// of the status is then not shown.
+    #[serde(default)]
+    pub backup_off: Option<String>,
 }
 
 impl BackupStatus {
@@ -245,6 +249,11 @@ impl BackupStatus {
     pub fn render(&self) -> String {
         let time = |at: &DateTime<Utc>| at.format("%Y-%m-%d %H:%M UTC").to_string();
         let mut lines = vec!["Backup status".to_string(), String::new()];
+        if let Some(sentence) = &self.backup_off {
+            lines.push(sentence.clone());
+            lines.push(String::new());
+            return lines.join("\n");
+        }
         lines.push(match &self.last_snapshot {
             Some(last) => format!(
                 "Last snapshot: {} ({}, generation {})",
@@ -481,7 +490,8 @@ impl ProjectRepo {
         *self.engine.backup.activity.lock() = Some(sources);
     }
 
-    pub(crate) fn activity_sources(&self) -> Vec<Arc<dyn ActivitySource>> {
+    /// The activity sources of this project: those a test set, or those registered in the app.
+    pub fn activity_sources(&self) -> Vec<Arc<dyn ActivitySource>> {
         self.engine
             .backup
             .activity
@@ -500,7 +510,8 @@ impl ProjectRepo {
             .map_or_else(real_push_timeout, |timeout| timeout())
     }
 
-    pub(crate) fn exporters(&self) -> Vec<Arc<dyn StateExporter>> {
+    /// The state exporters of this project: those a test set, or those registered in the app.
+    pub fn exporters(&self) -> Vec<Arc<dyn StateExporter>> {
         self.engine
             .backup
             .exporters
@@ -700,7 +711,7 @@ impl ProjectRepo {
         let Some(remote) = self.location.remote.clone() else {
             return Ok(false);
         };
-        if self.backups_stopped() {
+        if self.backups_stopped() || !self.backups_by_snapshot() {
             return Ok(false);
         }
         let _push = self.engine.backup.push_lock.lock().await;
@@ -785,7 +796,7 @@ impl ProjectRepo {
 
     /// Pushes when there is a remote, a snapshot it does not have, and no retry pause running.
     pub async fn push_if_due(&self, now: DateTime<Utc>) -> Result<bool> {
-        if self.location.remote.is_none() || self.backups_stopped() {
+        if self.location.remote.is_none() || self.backups_stopped() || !self.backups_by_snapshot() {
             return Ok(false);
         }
         let record = self.backup_record()?;
@@ -829,7 +840,9 @@ impl ProjectRepo {
 
     /// Starts a push off the caller's path: `force` ignores the retry pause.
     pub(crate) fn spawn_push(&self, now: DateTime<Utc>, force: bool) {
-        if self.location.remote.is_none() {
+        // Under an authority system that backs nothing up (its remote holds the state), no
+        // push is started at all.
+        if self.location.remote.is_none() || !self.backups_by_snapshot() {
             return;
         }
         let repo = self.clone();
@@ -848,11 +861,25 @@ impl ProjectRepo {
 
     /// One beat of the host's backup timer at `now`: a snapshot when the interval passed and
     /// the state changed, thinning, a push when due, a copy of run records when due. Each part's
-    /// failure is recorded and the rest still runs.
+    /// failure is recorded and the rest still runs. Under an authority system that backs
+    /// nothing up, only the copy of run records and the pruning of replaced states run.
     pub async fn backup_tick(&self, now: DateTime<Utc>) {
         if self.backups_stopped() {
             return;
         }
+        if self.backups_by_snapshot() {
+            self.snapshot_tick(now).await;
+        }
+        if let Err(error) = self.copy_run_records_if_due(now) {
+            log::error!("copying run records: {error:#}");
+        }
+        if let Err(error) = self.prune_replaced(now) {
+            log::error!("removing old replaced states: {error:#}");
+        }
+    }
+
+    /// The snapshot, thinning and push of one beat of the backup timer.
+    async fn snapshot_tick(&self, now: DateTime<Utc>) {
         let interval = chrono::Duration::minutes(i64::from(self.snapshot_interval_minutes()));
         let due = match self.last_snapshot() {
             Ok(Some(last)) => now - last.at >= interval,
@@ -870,12 +897,6 @@ impl ProjectRepo {
         }
         if let Err(error) = self.push_if_due(now).await {
             log::error!("pushing the state branch: {error:#}");
-        }
-        if let Err(error) = self.copy_run_records_if_due(now) {
-            log::error!("copying run records: {error:#}");
-        }
-        if let Err(error) = self.prune_replaced(now) {
-            log::error!("removing old replaced states: {error:#}");
         }
     }
 
@@ -912,6 +933,10 @@ impl ProjectRepo {
 
     /// The status `project: backup status` shows, at `now`. Reads only.
     pub async fn backup_status(&self, _now: DateTime<Utc>) -> Result<BackupStatus> {
+        let backup_off = match self.backup_mode() {
+            crate::BackupMode::Snapshots => None,
+            crate::BackupMode::Off { sentence } => Some(sentence),
+        };
         let options = self.backup_options();
         let record = self.backup_record()?;
         let last_snapshot = self.last_snapshot()?;
@@ -988,6 +1013,7 @@ impl ProjectRepo {
                 interval_minutes: copy_interval,
                 last: record.run_record_copy,
             },
+            backup_off,
         })
     }
 }

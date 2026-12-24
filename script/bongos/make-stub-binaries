@@ -1,15 +1,27 @@
 #!/usr/bin/env bash
-# Writes tiny stand-ins for the `bongos` and `cli` binaries into DIR, so the bundle scripts can be
-# run in seconds to test their packaging steps. The result is a real native executable that does nothing.
+# Writes tiny stand-ins for the `bongos`, `cli` and `bongos-headless` binaries into DIR, so the bundle scripts
+# can be run in seconds to test their packaging steps. Each is a real native executable that does nothing,
+# except that `bongos-headless --version` prints `bongos-headless 0.0.0-stub`.
 #   make-stub-binaries DIR
 #   BONGOS_BUNDLE_BIN_DIR=DIR script/bongos/bundle-linux   (or bundle-mac)
 set -euo pipefail
 [ $# -eq 1 ] || { echo "usage: make-stub-binaries DIR" >&2; exit 1; }
 mkdir -p "$1"
 src="$(mktemp)"
+trap 'rm -f "$src"' EXIT
 printf 'int main(void) { return 0; }\n' >"$src"
 for binary in bongos cli; do
   cc -x c -o "$1/$binary" "$src"
 done
-rm -f "$src"
-echo "make-stub-binaries: wrote $1/bongos and $1/cli"
+cat >"$src" <<'EOF'
+#include <stdio.h>
+#include <string.h>
+int main(int argc, char **argv) {
+  if (argc > 1 && strcmp(argv[1], "--version") == 0) {
+    puts("bongos-headless 0.0.0-stub");
+  }
+  return 0;
+}
+EOF
+cc -x c -o "$1/bongos-headless" "$src"
+echo "make-stub-binaries: wrote $1/bongos, $1/cli and $1/bongos-headless"

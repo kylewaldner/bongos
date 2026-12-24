@@ -27,7 +27,7 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::apply::{applied_as_is, apply_and_approve, apply_command, reject_command};
-use crate::later::{ChatOwner, TestChats, agent_context};
+use crate::later::{Caller, ChatOwner, TestChats, agent_context};
 use crate::{BuilderDirs, own_subtree, view};
 
 struct Fixture {
@@ -131,7 +131,9 @@ async fn fixture(cx: &mut TestAppContext, chats: &[(&str, &str)]) -> Fixture {
         .unwrap();
     let writer =
         Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
-    let repo = ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer));
+    let repo = bongos_project_repo::test_signer::with_test_signer(
+        ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer)),
+    );
     let registration =
         cx.update(|cx| bongos_work::register_project_repo(LoadedProject::new(repo.clone()), cx));
     for _ in 0..200 {
@@ -196,7 +198,16 @@ fn proposal(tree: &WorkTree, number: u32, by: &str) -> String {
 
 fn request(tree: &WorkTree, text: &str, number: u32) -> (Request, String) {
     let live = LiveSet::default();
-    let analysis = view::analyze(text, number, "g1", tree, &live, 0, Default::default());
+    let analysis = view::analyze(
+        text,
+        number,
+        "g1",
+        tree,
+        &live,
+        0,
+        settings::ChatTextProposals::Accept,
+        Default::default(),
+    );
     let choices = Choices::default();
     let diff = diff(&analysis.parsed, tree, &live, &choices);
     assert!(!diff.is_empty(), "{:?}", diff.refusal);
@@ -224,7 +235,10 @@ async fn agent_apply(
     let (request, _) = request(&tree, &text, number);
     let bytes = text.into_bytes();
     let (watch, write) = cx.update(|cx| {
-        let mut ctx = agent_context(&bytes);
+        let mut ctx = agent_context(&Caller::Chat {
+            id: chat.to_string(),
+            name: chat.to_string(),
+        });
         ctx.author.proposal = Some(("g1".to_string(), number));
         let watch = bongos_work::watch_landings(cx);
         let write = fixture.store.update(cx, |store, cx| {

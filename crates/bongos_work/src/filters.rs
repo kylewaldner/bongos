@@ -27,12 +27,13 @@ const FILTERS_KEY: &str = "filters";
 const VIEW_KEY: &str = "view";
 
 /// The kinds a filter can pick, in the order the picker lists them.
-pub(crate) const KINDS: [Kind; 6] = [
+pub(crate) const KINDS: [Kind; 7] = [
     Kind::PrShip,
     Kind::PrMerge,
     Kind::Document,
     Kind::Spike,
     Kind::Babysit,
+    Kind::Review,
     Kind::Other,
 ];
 

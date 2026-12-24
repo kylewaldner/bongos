@@ -107,7 +107,7 @@ impl InstallContext {
     }
 }
 
-pub(crate) fn stamp(at: DateTime<Utc>) -> String {
+pub fn stamp(at: DateTime<Utc>) -> String {
     at.to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
@@ -267,7 +267,7 @@ pub fn settle_started(
     Ok(false)
 }
 
-pub(crate) fn settle_in(manifest: &mut Manifest, now: &str) -> bool {
+pub fn settle_in(manifest: &mut Manifest, now: &str) -> bool {
     let look = |path: &str| path_state(Path::new(path));
     let names = |path: &str| {
         std::fs::read_to_string(path)
@@ -352,7 +352,7 @@ fn check_runnable(plan: &InstallPlan, cx: &InstallContext) -> Result<()> {
 
 /// [`run`] for a caller that already holds the project's install lock (`_lock`), taken before
 /// it wrote what the run depends on (the install view writes the confirmation under it).
-pub(crate) async fn run_held(
+pub async fn run_held(
     plan: &InstallPlan,
     choices: &Choices,
     cx: &InstallContext,
@@ -754,12 +754,12 @@ fn keep_original(
 }
 
 #[cfg(unix)]
-pub(crate) fn symlink(target: &Path, path: &Path) -> std::io::Result<()> {
+pub fn symlink(target: &Path, path: &Path) -> std::io::Result<()> {
     std::os::unix::fs::symlink(target, path)
 }
 
 #[cfg(not(unix))]
-pub(crate) fn symlink(_target: &Path, _path: &Path) -> std::io::Result<()> {
+pub fn symlink(_target: &Path, _path: &Path) -> std::io::Result<()> {
     Err(std::io::Error::other("links are not available here"))
 }
 
@@ -1197,7 +1197,7 @@ fn prepare_timer(cx: &InstallContext, timer: &str) -> std::result::Result<TimerP
 }
 
 /// What choosing the adapter of a timer and rendering its files read.
-pub(crate) struct TimerInputs<'a> {
+pub struct TimerInputs<'a> {
     pub profile: &'a Profile,
     /// Finds the project's own adapter by name.
     pub own: &'a dyn Fn(&str) -> std::result::Result<Option<Adapter>, String>,
@@ -1209,10 +1209,7 @@ pub(crate) struct TimerInputs<'a> {
 }
 
 /// The project's own adapter `name` from `files`, a profile folder held in memory.
-pub(crate) fn own_adapter_in(
-    files: &Files,
-    name: &str,
-) -> std::result::Result<Option<Adapter>, String> {
+pub fn own_adapter_in(files: &Files, name: &str) -> std::result::Result<Option<Adapter>, String> {
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err(format!("`{name}` is not a valid scheduler adapter name"));
     }
@@ -1229,7 +1226,7 @@ pub(crate) fn own_adapter_in(
 /// Every timer line of `plan` that cannot be installed here, with why, found without touching
 /// anything: what [`run`] refuses before any line runs. Detecting a scheduler runs its detect
 /// commands: call it off the main thread.
-pub(crate) fn timer_refusals(plan: &InstallPlan, inputs: &TimerInputs<'_>) -> Vec<FailedStep> {
+pub fn timer_refusals(plan: &InstallPlan, inputs: &TimerInputs<'_>) -> Vec<FailedStep> {
     plan.lines
         .iter()
         .enumerate()

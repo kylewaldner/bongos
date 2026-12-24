@@ -31,6 +31,7 @@ test-support = [
     "worktree/test-support",
     "gpui/test-support",
     "dap/test-support",
+    "bongos_shell_env/test-support",
 ]
 
 [dependencies]
@@ -40,6 +41,7 @@ askpass.workspace = true
 async-trait.workspace = true
 async-channel.workspace = true
 base64.workspace = true
+bongos_shell_env.workspace = true
 buffer_diff.workspace = true
 circular-buffer.workspace = true
 client.workspace = true
@@ -107,6 +109,7 @@ ztracing.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+bongos_shell_env = { workspace = true, features = ["test-support"] }
 client = { workspace = true, features = ["test-support"] }
 encoding_rs.workspace = true
 collections = { workspace = true, features = ["test-support"] }

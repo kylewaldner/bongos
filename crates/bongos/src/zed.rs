@@ -9,6 +9,8 @@ mod buffers_keymap_tests;
 mod builder_keymap_tests;
 #[cfg(test)]
 mod chat_keymap_tests;
+#[cfg(test)]
+mod diagram_keymap_tests;
 pub mod edit_prediction_registry;
 #[cfg(test)]
 mod emacs_ghost_tests;
@@ -18,6 +20,7 @@ mod emacs_keymap_tests;
 mod emacs_prefix_view_tests;
 #[cfg(test)]
 mod graph_keymap_tests;
+mod import_settings;
 #[cfg(test)]
 mod inbox_keymap_tests;
 #[cfg(test)]
@@ -36,13 +39,15 @@ mod lanes_keymap_tests;
 #[cfg(test)]
 mod lanes_view_keymap_tests;
 #[cfg(test)]
+mod ledger_keymap_tests;
+#[cfg(test)]
 mod linear_keymap_tests;
-#[cfg(target_os = "macos")]
-pub(crate) mod mac_only_instance;
 #[cfg(test)]
 mod mark_keymap_tests;
 #[cfg(test)]
 mod markdown_keymap_tests;
+#[cfg(test)]
+mod mcp_keymap_tests;
 #[cfg(test)]
 mod meanings_tests;
 #[cfg(test)]
@@ -71,7 +76,6 @@ mod navigation_keymap_tests;
 #[cfg(test)]
 mod notes_keymap_tests;
 mod open_listener;
-mod open_url_modal;
 #[cfg(test)]
 mod project_profile_keymap_tests;
 #[cfg(test)]
@@ -81,11 +85,26 @@ mod query_replace_keymap_tests;
 mod quick_action_bar;
 #[cfg(test)]
 mod rectangle_keymap_tests;
-pub mod remote_debug;
+#[cfg(test)]
+mod review_keymap_tests;
 #[cfg(test)]
 mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
+#[cfg(test)]
+mod server_keymap_tests;
+#[cfg(test)]
+mod server_restore_tests;
+#[cfg(test)]
+mod shell_env_keymap_tests;
+#[cfg(test)]
+mod slack_keymap_tests;
+#[cfg(test)]
+mod slack_read_tests;
+#[cfg(test)]
+mod supervision_keymap_tests;
+#[cfg(test)]
+mod supervision_view_keymap_tests;
 #[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
@@ -125,15 +144,14 @@ use git_ui::git_panel::GitPanel;
 use git_ui::project_diff::{BranchDiffToolbar, ProjectDiffToolbar};
 use git_ui::solo_diff_view::{SoloDiffGitToolbar, SoloDiffStyleToolbar};
 use gpui::{
-    Action, App, AppContext as _, AsyncWindowContext, ClipboardItem, Context, DismissEvent,
-    Element, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding, ParentElement,
-    PathPromptOptions, PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt, TitlebarOptions,
-    UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind, WindowOptions,
-    actions, image_cache, img, point, px, retain_all,
+    Action, App, AppContext as _, AsyncApp, AsyncWindowContext, ClipboardItem, Context,
+    DismissEvent, Element, Entity, FocusHandle, Focusable, Image, ImageFormat, KeyBinding,
+    ParentElement, PathPromptOptions, PromptLevel, ReadGlobal, SharedString, Size, Task, TaskExt,
+    TitlebarOptions, UpdateGlobal, WeakEntity, Window, WindowBounds, WindowHandle, WindowKind,
+    WindowOptions, actions, image_cache, img, point, px, retain_all,
 };
 use image_viewer::ImageInfo;
 use language::Capability;
-use language_onboarding::BasedPyrightBanner;
 use language_tools::lsp_button::{self, LspButton};
 use language_tools::lsp_log_view::LspLogToolbarItemView;
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
@@ -145,10 +163,9 @@ use paths::{
     local_debug_file_relative_path, local_settings_file_relative_path,
     local_tasks_file_relative_path,
 };
-use project::{DirectoryLister, DisableAiSettings, ProjectItem};
+use project::{DisableAiSettings, ProjectItem};
 use project_panel::ProjectPanel;
 use quick_action_bar::QuickActionBar;
-use recent_projects::open_remote_project;
 use release_channel::{AppCommitSha, ReleaseChannel};
 use rope::Rope;
 use search::project_search::ProjectSearchBar;
@@ -165,12 +182,12 @@ use workspace::workspace_error::{ErrorAction, ErrorSeverity, WorkspaceError};
 use db::kvp::KeyValueStore;
 use std::{
     borrow::Cow,
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
     sync::atomic::{self, AtomicBool},
 };
 use terminal_view::terminal_panel::{self, TerminalPanel};
-use theme::{ActiveTheme, SystemAppearance, ThemeRegistry, deserialize_icon_theme};
+use theme::{ActiveTheme, SystemAppearance, ThemeRegistry};
 use theme_settings::{ThemeSettings, load_user_theme};
 use ui::{Navigable, NavigableEntry, PopoverMenuHandle, TintColor, prelude::*};
 use util::markdown::MarkdownString;
@@ -186,15 +203,11 @@ use workspace::{
     notifications::simple_message_notification::MessageNotification, open_new,
 };
 use workspace::{CloseIntent, CloseProject, CloseWindow, with_active_or_new_workspace};
-use workspace::{Pane, notifications::DetachAndPromptErr};
-use zed_actions::{
-    About, OpenBrowser, OpenDocs, OpenServerSettings, OpenSettingsFile, OpenZedUrl, Quit,
-};
-
-const DOCS_URL: &str = "https://zed.dev/docs/";
+use workspace::{Pane, StatusSlot, notifications::DetachAndPromptErr};
+use zed_actions::{About, OpenBrowser, OpenServerSettings, OpenSettingsFile, OpenZedUrl, Quit};
 
 actions!(
-    zed,
+    bongos,
     [
         /// Opens the element inspector for debugging UI.
         DebugElements,
@@ -228,14 +241,6 @@ actions!(
         TestPanic,
         /// Triggers a hard crash for debugging.
         TestCrash,
-    ]
-);
-
-actions!(
-    dev,
-    [
-        /// Opens a prompt to enter a URL to open.
-        OpenUrlPrompt,
     ]
 );
 
@@ -449,27 +454,14 @@ pub fn init(cx: &mut App) {
 }
 
 fn bind_on_window_closed(cx: &mut App) -> Option<gpui::Subscription> {
+    // While the server is on the process outlives its windows, and nothing is bound.
     #[cfg(target_os = "macos")]
-    {
-        WorkspaceSettings::get_global(cx)
-            .on_last_window_closed
-            .is_quit_app()
-            .then(|| {
-                cx.on_window_closed(|cx, _window_id| {
-                    if cx.windows().is_empty() {
-                        cx.quit();
-                    }
-                })
-            })
-    }
+    let quits = WorkspaceSettings::get_global(cx)
+        .on_last_window_closed
+        .is_quit_app();
     #[cfg(not(target_os = "macos"))]
-    {
-        Some(cx.on_window_closed(|cx, _window_id| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        }))
-    }
+    let quits = true;
+    bongos_server::survival::quit_when_last_window_closes(quits, |cx| cx.quit(), cx)
 }
 
 pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowOptions {
@@ -536,21 +528,39 @@ pub fn build_window_options(display_uuid: Option<Uuid>, cx: &mut App) -> WindowO
 }
 
 pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
-    let mut _on_close_subscription = bind_on_window_closed(cx);
-    cx.observe_global::<SettingsStore>(move |cx| {
-        // A 1.92 regression causes unused-assignment to trigger on this variable.
-        _ = _on_close_subscription.is_some();
-        _on_close_subscription = bind_on_window_closed(cx);
+    // Re-checked when the settings change and when the server's session turns on or off, since
+    // the session can stay on after `server.enabled` turned off.
+    let on_close_subscription =
+        std::rc::Rc::new(std::cell::RefCell::new(bind_on_window_closed(cx)));
+    let rebind = move |cx: &mut App| {
+        *on_close_subscription.borrow_mut() = bind_on_window_closed(cx);
+        #[cfg(target_os = "macos")]
+        cx.set_dock_menu(dock_menu(cx));
+    };
+    cx.observe_global::<SettingsStore>({
+        let rebind = rebind.clone();
+        move |cx| rebind(cx)
     })
     .detach();
+    if let Some(subscription) = bongos_server::survival::observe_keeps_running(rebind, cx) {
+        subscription.detach();
+    }
 
     init_cursor_hide_mode(cx);
 
     // Closing the last window with live runs, from the platform or the CloseWindow action,
-    // does what `lanes.on_last_window_close` says first, and closes the window afterwards.
-    cx.set_global(workspace::CloseWindowGuard(std::rc::Rc::new(
-        bongos_lanes::close_window_after_lanes,
-    )));
+    // does what `lanes.on_last_window_close` says first, and closes the window afterwards. While
+    // the server is on the process outlives its windows, the runs keep running, and the window
+    // closes as usual.
+    cx.set_global(bongos_server::survival::close_window_guard(
+        bongos_lanes_ui::close_window_after_lanes,
+    ));
+    bongos_server::quit::set_host(
+        std::rc::Rc::new(AppQuitHost {
+            app_state: app_state.clone(),
+        }),
+        cx,
+    );
 
     cx.observe_new(|_multi_workspace: &mut MultiWorkspace, window, cx| {
         let Some(window) = window else {
@@ -816,20 +826,34 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
         bongos_prompts::register(workspace);
         bongos_builder::register(workspace);
         bongos_linear::register(workspace);
-        bongos_workflow::register(workspace);
-        bongos_checks::register(workspace);
-        bongos_lanes::register(workspace);
+        bongos_notion::register(workspace);
+        bongos_workflow_ui::register(workspace);
+        bongos_checks_ui::register(workspace);
+        bongos_review::register(workspace);
+        bongos_diagram::register(workspace);
+        bongos_lanes_ui::register(workspace);
+        bongos_hosted_ui::register(workspace);
         bongos_scratch::register(workspace);
         bongos_notes::register(workspace);
-        bongos_graph::register(workspace);
-        bongos_pools::register(workspace);
-        bongos_project_profile::register(workspace);
+        bongos_pools_ui::register(workspace);
+        bongos_graph_ui::register(workspace);
+        bongos_project_profile_ui::register(workspace);
+        bongos_unattended_ui::register(workspace);
+        bongos_supervision_ui::register(workspace);
         let language_offer = cx.new(|_| bongos_extensions::offer::LanguageOffer::new());
         let extension_build_status = cx.new(|cx| {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
         });
         let work_focus = cx.new(bongos_work::FocusStatus::new);
-        let workflow_status = cx.new(bongos_workflow::WorkflowStatus::new);
+        let source_note = cx.new(bongos_work::SourceNoteStatus::refreshing);
+        let needs_you_pill = cx.new(bongos_work::NeedsYouPill::new);
+        let workflow_status = cx.new(bongos_workflow_ui::WorkflowStatus::new);
+        let slack_status = cx.new(bongos_slack::SlackStatusItem::new);
+        let suggest_status = cx.new(bongos_suggest::status_item::SuggestStatusItem::new);
+        #[cfg(unix)]
+        bongos_mcp_ui::register_workspace(workspace, cx);
+        #[cfg(unix)]
+        let mcp_status = cx.new(bongos_mcp_ui::status::McpStatus::new);
         let prompts_mode_line = cx.new(|_| bongos_prompts::PromptsModeLine::new());
         let inbox_badge = cx.new(bongos_inbox::InboxBadge::new);
 
@@ -841,30 +865,45 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             cx.new(|cx| git_ui::MergeConflictIndicator::new(workspace, cx));
         let key_hint = cx.new(|_| bongos_minibuffer::KeyHintItem::new());
         workspace.status_bar().update(cx, |status_bar, cx| {
-            status_bar.add_left_item(search_button, window, cx);
-            status_bar.add_left_item(lsp_button, window, cx);
-            status_bar.add_left_item(kotlin_status, window, cx);
-            status_bar.add_left_item(language_status, window, cx);
-            status_bar.add_left_item(language_offer, window, cx);
-            status_bar.add_left_item(extension_build_status, window, cx);
-            status_bar.add_left_item(work_focus, window, cx);
-            status_bar.add_left_item(workflow_status, window, cx);
-            status_bar.add_left_item(prompts_mode_line, window, cx);
-            status_bar.add_left_item(diagnostic_summary, window, cx);
-            status_bar.add_left_item(active_file_name, window, cx);
-            status_bar.add_left_item(merge_conflict_indicator, window, cx);
-            status_bar.add_left_item(activity_indicator, window, cx);
-            // First, so that it is the rightmost item: right items are laid out in reverse.
-            status_bar.add_right_item(inbox_badge, window, cx);
-            status_bar.add_right_item(key_hint, window, cx);
-            status_bar.add_right_item(edit_prediction_ui, window, cx);
-            status_bar.add_right_item(active_buffer_encoding, window, cx);
-            status_bar.add_right_item(active_buffer_language, window, cx);
-            status_bar.add_right_item(active_toolchain_language, window, cx);
-            status_bar.add_right_item(line_ending_indicator, window, cx);
-            status_bar.add_right_item(vim_mode_indicator, window, cx);
-            status_bar.add_right_item(cursor_position, window, cx);
-            status_bar.add_right_item(image_info, window, cx);
+            status_bar.add_item(StatusSlot::Search, search_button, window, cx);
+            status_bar.add_item(StatusSlot::LspServers, lsp_button, window, cx);
+            status_bar.add_item(StatusSlot::KotlinServer, kotlin_status, window, cx);
+            status_bar.add_item(StatusSlot::LanguageServer, language_status, window, cx);
+            status_bar.add_item(StatusSlot::ExtensionOffer, language_offer, window, cx);
+            status_bar.add_item(
+                StatusSlot::ExtensionBuild,
+                extension_build_status,
+                window,
+                cx,
+            );
+            status_bar.add_item(StatusSlot::NeedsYou, needs_you_pill, window, cx);
+            status_bar.add_item(StatusSlot::Task, work_focus, window, cx);
+            status_bar.add_item(StatusSlot::SourceNote, source_note, window, cx);
+            status_bar.add_item(StatusSlot::Workflow, workflow_status, window, cx);
+            status_bar.add_item(StatusSlot::Suggest, suggest_status, window, cx);
+            status_bar.add_item(StatusSlot::Slack, slack_status, window, cx);
+            #[cfg(unix)]
+            status_bar.add_item(StatusSlot::Mcp, mcp_status, window, cx);
+            status_bar.add_item(StatusSlot::PromptsMode, prompts_mode_line, window, cx);
+            status_bar.add_item(StatusSlot::Diagnostics, diagnostic_summary, window, cx);
+            status_bar.add_item(StatusSlot::FileName, active_file_name, window, cx);
+            status_bar.add_item(
+                StatusSlot::MergeConflict,
+                merge_conflict_indicator,
+                window,
+                cx,
+            );
+            status_bar.add_item(StatusSlot::Activity, activity_indicator, window, cx);
+            status_bar.add_item(StatusSlot::Inbox, inbox_badge, window, cx);
+            status_bar.add_item(StatusSlot::KeyHint, key_hint, window, cx);
+            status_bar.add_item(StatusSlot::EditPrediction, edit_prediction_ui, window, cx);
+            status_bar.add_item(StatusSlot::Encoding, active_buffer_encoding, window, cx);
+            status_bar.add_item(StatusSlot::Language, active_buffer_language, window, cx);
+            status_bar.add_item(StatusSlot::Toolchain, active_toolchain_language, window, cx);
+            status_bar.add_item(StatusSlot::LineEnding, line_ending_indicator, window, cx);
+            status_bar.add_item(StatusSlot::VimMode, vim_mode_indicator, window, cx);
+            status_bar.add_item(StatusSlot::Position, cursor_position, window, cx);
+            status_bar.add_item(StatusSlot::ImageInfo, image_info, window, cx);
         });
 
         let panels_task = initialize_panels(window, cx);
@@ -886,7 +925,7 @@ fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
             db::indoc! {r#"
             inotify_init returned {}
 
-            This may be due to system-wide limits on inotify instances. For troubleshooting see: https://zed.dev/docs/linux
+            This may be due to system-wide limits on inotify instances.
             "#},
             e
         );
@@ -894,13 +933,12 @@ fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
             PromptLevel::Critical,
             "Could not start inotify",
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &["Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
                 cx.update(|cx| {
-                    cx.open_url("https://zed.dev/docs/linux#could-not-start-inotify");
                     cx.quit();
                 });
             }
@@ -917,7 +955,7 @@ fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
             db::indoc! {r#"
             ReadDirectoryChangesW initialization failed: {}
 
-            This may occur on network filesystems and WSL paths. For troubleshooting see: https://zed.dev/docs/windows
+            This may occur on network filesystems and WSL paths.
             "#},
             e
         );
@@ -925,15 +963,12 @@ fn initialize_file_watcher(window: &mut Window, cx: &mut Context<Workspace>) {
             PromptLevel::Critical,
             "Could not start ReadDirectoryChangesW",
             Some(&message),
-            &["Troubleshoot and Quit"],
+            &["Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(0) {
-                cx.update(|cx| {
-                    cx.open_url("https://zed.dev/docs/windows");
-                    cx.quit()
-                });
+                cx.update(|cx| cx.quit());
             }
         })
         .detach()
@@ -946,18 +981,10 @@ fn show_software_emulation_warning_if_needed(
     cx: &mut Context<Workspace>,
 ) {
     if specs.is_software_emulated && std::env::var("ZED_ALLOW_EMULATED_GPU").is_err() {
-        let (graphics_api, docs_url, open_url) = if cfg!(target_os = "windows") {
-            (
-                "DirectX",
-                "https://zed.dev/docs/windows",
-                "https://zed.dev/docs/windows",
-            )
+        let graphics_api = if cfg!(target_os = "windows") {
+            "DirectX"
         } else {
-            (
-                "Vulkan",
-                "https://zed.dev/docs/linux",
-                "https://zed.dev/docs/linux#zed-fails-to-open-windows",
-            )
+            "Vulkan"
         };
         let message = format!(
             db::indoc! {r#"
@@ -966,22 +993,20 @@ fn show_software_emulation_warning_if_needed(
             Currently you are using a software emulated GPU ({}) which
             will result in awful performance.
 
-            For troubleshooting see: {}
             Set ZED_ALLOW_EMULATED_GPU=1 env var to permanently override.
             "#},
-            graphics_api, specs.device_name, docs_url
+            graphics_api, specs.device_name
         );
         let prompt = window.prompt(
             PromptLevel::Critical,
             "Unsupported GPU",
             Some(&message),
-            &["Skip", "Troubleshoot and Quit"],
+            &["Skip", "Quit"],
             cx,
         );
         cx.spawn(async move |_, cx| {
             if prompt.await == Ok(1) {
                 cx.update(|cx| {
-                    cx.open_url(open_url);
                     cx.quit();
                 });
             }
@@ -1031,7 +1056,7 @@ fn initialize_panels(window: &mut Window, cx: &mut Context<Workspace>) -> Task<a
         // The Runs panel follows `workflows.enabled` the same way.
         workspace_handle
             .update_in(&mut cx.clone(), |workspace, window, cx| {
-                bongos_workflow::init_panel(workspace, window, cx)
+                bongos_workflow_ui::init_panel(workspace, window, cx)
             })
             .log_err();
         // The Chats panel follows `chats.enabled` the same way.
@@ -1146,7 +1171,6 @@ fn register_actions(
     cx: &mut Context<Workspace>,
 ) {
     workspace
-        .register_action(|_, _: &OpenDocs, _, cx| cx.open_url(DOCS_URL))
         .register_action(
             |workspace: &mut Workspace,
              _: &input_latency_ui::DumpInputLatencyHistogram,
@@ -1177,11 +1201,6 @@ fn register_actions(
                 urls: vec![String::from(&*action.url)],
                 ..Default::default()
             })
-        })
-        .register_action(|workspace, _: &OpenUrlPrompt, window, cx| {
-            workspace.toggle_modal(window, cx, |window, cx| {
-                open_url_modal::OpenUrlModal::new(window, cx)
-            });
         })
         .register_action(|workspace, action: &OpenBrowser, _window, cx| {
             // Parse and validate the URL to ensure it's properly formatted
@@ -1237,42 +1256,6 @@ fn register_actions(
                 window,
                 cx,
             );
-        })
-        .register_action(|workspace, action: &zed_actions::OpenRemote, window, cx| {
-            if !action.from_existing_connection {
-                cx.propagate();
-                return;
-            }
-            // You need existing remote connection to open it this way
-            if workspace.project().read(cx).is_local() {
-                return;
-            }
-            telemetry::event!("Project Opened");
-            let paths = workspace.prompt_for_open_path(
-                PathPromptOptions {
-                    files: true,
-                    directories: true,
-                    multiple: true,
-                    prompt: None,
-                },
-                DirectoryLister::Project(workspace.project().clone()),
-                window,
-                cx,
-            );
-            cx.spawn_in(window, async move |this, cx| {
-                let Some(paths) = paths.await.log_err().flatten() else {
-                    return;
-                };
-                if let Some(task) = this
-                    .update_in(cx, |this, window, cx| {
-                        open_new_ssh_project_from_project(this, paths, window, cx)
-                    })
-                    .log_err()
-                {
-                    task.await.log_err();
-                }
-            })
-            .detach()
         })
         .register_action({
             let fs = app_state.fs.clone();
@@ -1382,15 +1365,15 @@ fn register_actions(
                 }
             }
         })
-        .register_action(|_, _: &install_cli::RegisterZedScheme, window, cx| {
+        .register_action(|_, _: &install_cli::RegisterBongosScheme, window, cx| {
             cx.spawn_in(window, async move |workspace, cx| {
-                install_cli::register_zed_scheme(cx).await?;
+                install_cli::register_bongos_scheme(cx).await?;
                 workspace.update_in(cx, |workspace, _, cx| {
-                    struct RegisterZedScheme;
+                    struct RegisterBongosScheme;
 
                     workspace.show_toast(
                         Toast::new(
-                            NotificationId::unique::<RegisterZedScheme>(),
+                            NotificationId::unique::<RegisterBongosScheme>(),
                             format!(
                                 "bongos:// links will now open in {}.",
                                 ReleaseChannel::global(cx).display_name()
@@ -1539,7 +1522,9 @@ fn register_actions(
 
     #[cfg(not(target_os = "windows"))]
     workspace.register_action(install_cli);
-    workspace.register_action(import_zed_settings);
+
+    #[cfg(not(target_os = "windows"))]
+    workspace.register_action(import_settings::import_bongos_settings);
 
     if workspace.project().read(cx).is_via_remote_server() {
         workspace.register_action({
@@ -1667,8 +1652,6 @@ fn initialize_pane(
             toolbar.add_item(commit_view_toolbar, window, cx);
             let agent_diff_toolbar = cx.new(AgentDiffToolbar::new);
             toolbar.add_item(agent_diff_toolbar, window, cx);
-            let basedpyright_banner = cx.new(|cx| BasedPyrightBanner::new(workspace, cx));
-            toolbar.add_item(basedpyright_banner, window, cx);
             let image_view_toolbar = cx.new(|_| image_viewer::ImageViewToolbarControls::new());
             toolbar.add_item(image_view_toolbar, window, cx);
         })
@@ -1705,7 +1688,7 @@ fn open_about_window(cx: &mut App) {
         fn new(cx: &mut Context<Self>) -> Self {
             let release_channel = ReleaseChannel::global(cx);
             let release_channel_name = release_channel.display_name();
-            let full_version: SharedString = bongos_version::version_line().into();
+            let full_version: SharedString = bongos_version::fork_line().into();
 
             let debug = if cfg!(debug_assertions) {
                 "(debug)"
@@ -1713,7 +1696,7 @@ fn open_about_window(cx: &mut App) {
                 ""
             };
             let message: SharedString =
-                format!("{release_channel_name} {} {debug}", bongos_version::VERSION).into();
+                format!("{release_channel_name} {} {debug}", bongos_version::label()).into();
             let commit = AppCommitSha::try_global(cx)
                 .map(|sha| sha.full())
                 .filter(|commit| !commit.is_empty())
@@ -1899,51 +1882,19 @@ fn install_cli(
     install_cli::install_cli_binary(window, cx)
 }
 
-fn import_zed_settings(
-    _: &mut Workspace,
-    _: &bongos_app::ImportZedSettings,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    struct ImportZedSettings;
-
-    let answer = window.prompt(
-        PromptLevel::Warning,
-        "Import Zed settings?",
-        Some(
-            "This replaces your bongos settings.json and keymap.json with your Zed ones. \
-            Your current files are kept as .bak copies, and server_url is not imported.",
-        ),
-        &["Import", "Cancel"],
-        cx,
-    );
-    cx.spawn_in(window, async move |workspace, cx| {
-        let confirm = async move { answer.await.ok() == Some(0) };
-        let result = match bongos_app::zed_config_dir() {
-            Some(zed_dir) => {
-                bongos_app::import_zed_settings(&zed_dir, paths::config_dir(), confirm).await
-            }
-            None => Err(anyhow::anyhow!("could not find the Zed config directory")),
-        };
-        let message = match result {
-            Ok(outcome) => outcome.message(),
-            Err(error) => Some(format!("Could not import Zed settings: {error:#}")),
-        };
-        if let Some(message) = message {
-            workspace.update_in(cx, |workspace, _, cx| {
-                workspace.show_toast(
-                    Toast::new(NotificationId::unique::<ImportZedSettings>(), message),
-                    cx,
-                )
-            })?;
-        }
-        anyhow::Ok(())
-    })
-    .detach_and_log_err(cx);
-}
-
 static WAITING_QUIT_CONFIRMATION: AtomicBool = AtomicBool::new(false);
 fn quit(_: &Quit, cx: &mut App) {
+    // With the server on, the quit lists what it would lose and asks once about all of it.
+    if bongos_server::quit::takes_over(cx) {
+        bongos_server::quit::quit(cx);
+        return;
+    }
+    quit_asking(cx);
+}
+
+/// The quit as it was before the server: asks about running chats or `confirm_quit`, then each
+/// workspace asks about its unsaved items.
+fn quit_asking(cx: &mut App) {
     if WAITING_QUIT_CONFIRMATION.load(atomic::Ordering::Acquire) {
         return;
     }
@@ -1955,19 +1906,34 @@ fn quit(_: &Quit, cx: &mut App) {
             .confirm_quit
             .then(|| "Are you sure you want to quit?".to_string())
     });
-    cx.spawn(async move |cx| {
-        let mut workspace_windows: Vec<WindowHandle<MultiWorkspace>> = cx.update(|cx| {
-            cx.windows()
-                .into_iter()
-                .filter_map(|window| window.downcast::<MultiWorkspace>())
-                .collect::<Vec<_>>()
-        });
 
-        // If multiple windows have unsaved changes, and need a save prompt,
-        // prompt in the active window before switching to a different window.
-        cx.update(|cx| {
-            workspace_windows.sort_by_key(|window| window.is_active(cx) == Some(false));
-        });
+    // With the server on and no window open (the dock menu's Quit), the prompts below have
+    // nowhere to show: bring up a window, then quit through it. When no window opens, quit
+    // anyway; the recovery store writes its files as the app quits. A second quit while that
+    // window comes up is the same quit.
+    if let Some(app_state) = AppState::try_global(cx)
+        && bongos_server::survival::quit_through_window(
+            question.is_some(),
+            |cx| crate::ensure_window(app_state, cx),
+            |opened, cx| {
+                let has_window = cx
+                    .windows()
+                    .iter()
+                    .any(|window| window.downcast::<MultiWorkspace>().is_some());
+                if opened && has_window {
+                    quit_asking(cx);
+                } else {
+                    cx.quit();
+                }
+            },
+            cx,
+        )
+    {
+        return;
+    }
+
+    cx.spawn(async move |cx| {
+        let workspace_windows = cx.update(workspace_windows_active_first);
 
         if let Some(question) = question
             && let Some(multi_workspace) = workspace_windows.first()
@@ -1988,6 +1954,81 @@ fn quit(_: &Quit, cx: &mut App) {
             }
         }
 
+        close_workspaces_and_quit(workspace_windows, cx).await
+    })
+    .detach_and_log_err(cx);
+}
+
+/// What the server's quit asks and acts through in the app.
+struct AppQuitHost {
+    app_state: Arc<AppState>,
+}
+
+impl bongos_server::QuitHost for AppQuitHost {
+    fn live_chats(&self, cx: &App) -> Vec<String> {
+        bongos_chat::live_chats(cx)
+    }
+
+    fn live_runs(&self, cx: &mut App) -> Vec<String> {
+        bongos_lanes_ui::live_runs_at_quit(cx)
+    }
+
+    fn settle_runs(
+        &self,
+        window: Option<gpui::AnyWindowHandle>,
+        cx: &mut App,
+    ) -> Task<bongos_server::quit::RunsSettled> {
+        let settling = bongos_lanes_ui::settle_live_runs_at_quit(window, cx);
+        cx.spawn(async move |_| match settling.await {
+            bongos_lanes_ui::CloseOutcome::Close => bongos_server::quit::RunsSettled::Proceed,
+            bongos_lanes_ui::CloseOutcome::StayOpen(message) => {
+                bongos_server::quit::RunsSettled::Cancel(message)
+            }
+        })
+    }
+
+    fn ensure_window(&self, cx: &mut App) -> Task<anyhow::Result<()>> {
+        crate::ensure_window(self.app_state.clone(), cx)
+    }
+
+    fn quit_unasked(&self, cx: &mut App) {
+        quit_asking(cx);
+    }
+
+    fn quit_now(&self, cx: &mut App) -> Task<anyhow::Result<()>> {
+        quit_answered(cx)
+    }
+}
+
+/// The open windows, the active one first: if several windows need a save prompt, the active
+/// window asks before the others.
+fn workspace_windows_active_first(cx: &mut App) -> Vec<WindowHandle<MultiWorkspace>> {
+    let mut workspace_windows = cx
+        .windows()
+        .into_iter()
+        .filter_map(|window| window.downcast::<MultiWorkspace>())
+        .collect::<Vec<_>>();
+    workspace_windows.sort_by_key(|window| window.is_active(cx) == Some(false));
+    workspace_windows
+}
+
+/// The quit once the server's quit asked about everything: every workspace closes without a
+/// prompt (the server answered for them), then the app quits.
+fn quit_answered(cx: &mut App) -> Task<anyhow::Result<()>> {
+    cx.spawn(async move |cx| {
+        let workspace_windows = cx.update(workspace_windows_active_first);
+        close_workspaces_and_quit(workspace_windows, cx).await
+    })
+}
+
+/// Closes every workspace of `workspace_windows` for the quit (each may ask to save its items),
+/// flushes their serialization and quits the app. Stops, leaving the app running, when a save
+/// prompt is cancelled.
+async fn close_workspaces_and_quit(
+    workspace_windows: Vec<WindowHandle<MultiWorkspace>>,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<()> {
+    {
         // Scratch text is discarded without asking; say so before any save prompt.
         cx.update(bongos_buffers::announce_quit);
 
@@ -2068,8 +2109,7 @@ fn quit(_: &Quit, cx: &mut App) {
 
         cx.update(|cx| cx.quit());
         anyhow::Ok(())
-    })
-    .detach_and_log_err(cx);
+    }
 }
 
 fn open_log_file(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -2650,12 +2690,22 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
     cx.set_menus(menus);
     // On Windows, this is set in the `update_jump_list` method of the `HistoryManager`.
     #[cfg(not(target_os = "windows"))]
-    cx.set_dock_menu(vec![gpui::MenuItem::action(
-        "New Window",
-        workspace::NewWindow,
-    )]);
+    cx.set_dock_menu(dock_menu(cx));
     // todo: nicer api here?
     keymap_editor::KeymapEventChannel::trigger_keymap_changed(cx);
+}
+
+/// The dock menu. On macOS while the server is on, the process runs with no window: New Window
+/// brings one up and Quit ends the process.
+#[cfg(not(target_os = "windows"))]
+fn dock_menu(cx: &App) -> Vec<gpui::MenuItem> {
+    if cfg!(target_os = "macos") && bongos_server::survival::keeps_running(cx) {
+        return vec![
+            gpui::MenuItem::action("New Window", bongos_server::survival::EnsureWindow),
+            gpui::MenuItem::action("Quit", bongos_server::Quit),
+        ];
+    }
+    vec![gpui::MenuItem::action("New Window", workspace::NewWindow)]
 }
 
 pub fn load_default_keymap(cx: &mut App) {
@@ -2729,33 +2779,6 @@ pub(crate) fn profile_key_bindings(
         );
     }
     bindings
-}
-
-pub fn open_new_ssh_project_from_project(
-    workspace: &mut Workspace,
-    paths: Vec<PathBuf>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) -> Task<anyhow::Result<()>> {
-    let app_state = workspace.app_state().clone();
-    let Some(ssh_client) = workspace.project().read(cx).remote_client() else {
-        return Task::ready(Err(anyhow::anyhow!("Not an ssh project")));
-    };
-    let connection_options = ssh_client.read(cx).connection_options();
-    cx.spawn_in(window, async move |_, cx| {
-        open_remote_project(
-            connection_options,
-            paths,
-            app_state,
-            workspace::OpenOptions {
-                workspace_matching: workspace::WorkspaceMatching::None,
-                ..Default::default()
-            },
-            cx,
-        )
-        .await
-        .map(|_| ())
-    })
 }
 
 fn open_project_settings_file(
@@ -3029,103 +3052,52 @@ fn open_settings_file(
     .detach_and_log_err(cx);
 }
 
-/// Eagerly loads the active theme and icon theme based on the selections in the
-/// theme settings.
+/// Eagerly loads the active theme based on the selection in the theme settings.
 ///
-/// This fast path exists to load these themes as soon as possible so the user
-/// doesn't see the default themes while waiting on extensions to load.
-pub(crate) fn eager_load_active_theme_and_icon_theme(fs: Arc<dyn Fs>, cx: &mut App) {
+/// This fast path exists to load the theme as soon as possible so the user
+/// doesn't see the default theme while waiting on extensions to load.
+pub(crate) fn eager_load_active_theme(fs: Arc<dyn Fs>, cx: &mut App) {
     let extension_store = ExtensionStore::global(cx);
     let theme_registry = ThemeRegistry::global(cx);
     let theme_settings = ThemeSettings::get_global(cx);
     let appearance = SystemAppearance::global(cx).0;
 
-    enum LoadTarget {
-        Theme(PathBuf),
-        IconTheme((PathBuf, PathBuf)),
-    }
-
     let theme_name = theme_settings.theme.name(appearance);
-    let icon_theme_name = theme_settings.icon_theme.name(appearance);
-    let themes_to_load = [
-        theme_registry
-            .get(&theme_name.0)
-            .is_err()
-            .then(|| {
-                extension_store
-                    .read(cx)
-                    .path_to_extension_theme(&theme_name.0)
-            })
-            .flatten()
-            .map(LoadTarget::Theme),
-        theme_registry
-            .get_icon_theme(&icon_theme_name.0)
-            .is_err()
-            .then(|| {
-                extension_store
-                    .read(cx)
-                    .path_to_extension_icon_theme(&icon_theme_name.0)
-            })
-            .flatten()
-            .map(LoadTarget::IconTheme),
-    ];
-
-    enum ReloadTarget {
-        Theme,
-        IconTheme,
-    }
+    let Some(theme_path) = theme_registry
+        .get(&theme_name.0)
+        .is_err()
+        .then(|| {
+            extension_store
+                .read(cx)
+                .path_to_extension_theme(&theme_name.0)
+        })
+        .flatten()
+    else {
+        return;
+    };
 
     let executor = cx.background_executor();
-    let reload_tasks = parking_lot::Mutex::new(Vec::with_capacity(themes_to_load.len()));
-
-    let mut themes_to_load = themes_to_load.into_iter().flatten().peekable();
-
-    if themes_to_load.peek().is_none() {
-        return;
-    }
+    let loaded = parking_lot::Mutex::new(false);
 
     cx.foreground_executor().block_on(executor.scoped(|scope| {
-        for load_target in themes_to_load {
-            let theme_registry = &theme_registry;
-            let reload_tasks = &reload_tasks;
-            let fs = fs.clone();
-
-            scope.spawn(async move {
-                match load_target {
-                    LoadTarget::Theme(theme_path) => {
-                        if let Some(bytes) = fs.load_bytes(&theme_path).await.log_err()
-                            && load_user_theme(theme_registry, &bytes).log_err().is_some()
-                        {
-                            reload_tasks.lock().push(ReloadTarget::Theme);
-                        }
-                    }
-                    LoadTarget::IconTheme((icon_theme_path, icons_root_path)) => {
-                        if let Some(bytes) = fs.load_bytes(&icon_theme_path).await.log_err()
-                            && let Some(icon_theme_family) =
-                                deserialize_icon_theme(&bytes).log_err()
-                            && theme_registry
-                                .load_icon_theme(icon_theme_family, &icons_root_path)
-                                .log_err()
-                                .is_some()
-                        {
-                            reload_tasks.lock().push(ReloadTarget::IconTheme);
-                        }
-                    }
-                }
-            });
-        }
+        let theme_registry = &theme_registry;
+        let loaded = &loaded;
+        scope.spawn(async move {
+            if let Some(bytes) = fs.load_bytes(&theme_path).await.log_err()
+                && load_user_theme(theme_registry, &bytes).log_err().is_some()
+            {
+                *loaded.lock() = true;
+            }
+        });
     }));
 
-    for reload_target in reload_tasks.into_inner() {
-        match reload_target {
-            ReloadTarget::Theme => theme_settings::reload_theme(cx),
-            ReloadTarget::IconTheme => theme_settings::reload_icon_theme(cx),
-        };
+    if loaded.into_inner() {
+        theme_settings::reload_theme(cx);
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use assets::Assets;
     use collections::HashSet;
@@ -3814,6 +3786,154 @@ mod tests {
                         assert!(editor.is_dirty(cx));
                     });
                 });
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_status_bar_items_sit_in_their_slots(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| open_new(Default::default(), app_state.clone(), cx, |_, _, _| {}))
+            .await
+            .unwrap();
+        cx.run_until_parked();
+        let multi_workspace = cx
+            .update(|cx| cx.windows().first().unwrap().downcast::<MultiWorkspace>())
+            .unwrap();
+        multi_workspace
+            .update(cx, |multi_workspace, _, cx| {
+                let workspace = multi_workspace.workspace().clone();
+                let status_bar = workspace.read(cx).status_bar().read(cx);
+                assert_eq!(status_bar.unplaced_item_count(), 0);
+                let expected = [
+                    (
+                        status_bar.slot_of_item::<search::search_status_button::SearchButton>(),
+                        StatusSlot::Search,
+                    ),
+                    (
+                        status_bar.slot_of_item::<LspButton>(),
+                        StatusSlot::LspServers,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_kotlin::KotlinStatusItem>(),
+                        StatusSlot::KotlinServer,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_language_status::LanguageStatusItem>(),
+                        StatusSlot::LanguageServer,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_extensions::offer::LanguageOffer>(),
+                        StatusSlot::ExtensionOffer,
+                    ),
+                    (
+                        status_bar
+                            .slot_of_item::<bongos_extensions::status_item::ExtensionBuildStatus>(),
+                        StatusSlot::ExtensionBuild,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::NeedsYouPill>(),
+                        StatusSlot::NeedsYou,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::FocusStatus>(),
+                        StatusSlot::Task,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_workflow_ui::WorkflowStatus>(),
+                        StatusSlot::Workflow,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_suggest::status_item::SuggestStatusItem>(),
+                        StatusSlot::Suggest,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_slack::SlackStatusItem>(),
+                        StatusSlot::Slack,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_work::SourceNoteStatus>(),
+                        StatusSlot::SourceNote,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_prompts::PromptsModeLine>(),
+                        StatusSlot::PromptsMode,
+                    ),
+                    (
+                        status_bar.slot_of_item::<diagnostics::items::DiagnosticIndicator>(),
+                        StatusSlot::Diagnostics,
+                    ),
+                    (
+                        status_bar.slot_of_item::<workspace::active_file_name::ActiveFileName>(),
+                        StatusSlot::FileName,
+                    ),
+                    (
+                        status_bar.slot_of_item::<git_ui::MergeConflictIndicator>(),
+                        StatusSlot::MergeConflict,
+                    ),
+                    (
+                        status_bar.slot_of_item::<activity_indicator::ActivityIndicator>(),
+                        StatusSlot::Activity,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_inbox::InboxBadge>(),
+                        StatusSlot::Inbox,
+                    ),
+                    (
+                        status_bar.slot_of_item::<bongos_minibuffer::KeyHintItem>(),
+                        StatusSlot::KeyHint,
+                    ),
+                    (
+                        status_bar.slot_of_item::<edit_prediction_ui::EditPredictionButton>(),
+                        StatusSlot::EditPrediction,
+                    ),
+                    (
+                        status_bar.slot_of_item::<encoding_selector::ActiveBufferEncoding>(),
+                        StatusSlot::Encoding,
+                    ),
+                    (
+                        status_bar.slot_of_item::<language_selector::ActiveBufferLanguage>(),
+                        StatusSlot::Language,
+                    ),
+                    (
+                        status_bar.slot_of_item::<toolchain_selector::ActiveToolchain>(),
+                        StatusSlot::Toolchain,
+                    ),
+                    (
+                        status_bar.slot_of_item::<line_ending_selector::LineEndingIndicator>(),
+                        StatusSlot::LineEnding,
+                    ),
+                    (
+                        status_bar.slot_of_item::<vim::ModeIndicator>(),
+                        StatusSlot::VimMode,
+                    ),
+                    (
+                        status_bar.slot_of_item::<go_to_line::cursor_position::CursorPosition>(),
+                        StatusSlot::Position,
+                    ),
+                    (
+                        status_bar.slot_of_item::<ImageInfo>(),
+                        StatusSlot::ImageInfo,
+                    ),
+                ];
+                for (actual, slot) in expected {
+                    assert_eq!(actual, Some(slot));
+                }
+                #[cfg(unix)]
+                assert_eq!(
+                    status_bar.slot_of_item::<bongos_mcp_ui::status::McpStatus>(),
+                    Some(StatusSlot::Mcp)
+                );
+                // The three dock button rows share one type, so check them by slot.
+                let placed = status_bar.placed_slots();
+                for slot in [
+                    StatusSlot::LeftDock,
+                    StatusSlot::BottomDock,
+                    StatusSlot::RightDock,
+                ] {
+                    assert!(placed.contains(&slot), "{slot:?} is empty");
+                }
+                assert!(placed.windows(2).all(|pair| pair[0] <= pair[1]));
             })
             .unwrap();
     }
@@ -5832,6 +5952,7 @@ mod tests {
                 "buffer_search",
                 "builder",
                 "chat",
+                "checks",
                 "cli",
                 "command_palette",
                 "console",
@@ -5841,8 +5962,10 @@ mod tests {
                 "cursor",
                 "debug_panel",
                 "debugger",
+                "decision",
                 "dev",
                 "diagnostics",
+                "diagram",
                 "edit_prediction",
                 "editor",
                 "emacs",
@@ -5854,17 +5977,17 @@ mod tests {
                 "git_onboarding",
                 "git_panel",
                 "git_picker",
+                "github",
                 "go_to_line",
                 "graph",
+                "heal",
                 "highlights_tree_view",
                 "hook",
-                "icon_theme_selector",
                 "image_viewer",
                 "inbox",
                 "inline_assistant",
                 "isearch",
                 "java",
-                "journal",
                 "keymap_editor",
                 "keystroke_input",
                 "kotlin",
@@ -5872,19 +5995,23 @@ mod tests {
                 "languages",
                 "lanes",
                 "lanes_view",
+                "ledger",
+                "ledger_view",
                 "line_ending_selector",
                 "linear",
                 "lsp_tool",
                 "markdown",
+                "mcp",
                 "menu",
                 "minibuffer",
                 "multi_workspace",
                 "navigation",
                 "new_process_modal",
-                "notebook",
+                "notion",
                 "notes",
                 "outline",
                 "outline_panel",
+                "overrun",
                 "pane",
                 "panel",
                 "picker",
@@ -5903,18 +6030,25 @@ mod tests {
                 "query_replace",
                 "queue",
                 "recent_projects",
-                "remote_debug",
-                "repl",
                 "repository",
+                "review",
+                "roll",
+                "routing",
                 "scratch",
                 "scratch_list",
                 "search",
+                "server",
                 "settings",
                 "settings_editor",
                 "settings_profile_selector",
+                "setup",
+                "shell_environment",
                 "skill_creator",
+                "slack",
                 "snippets",
                 "stash_picker",
+                "supervision",
+                "supervision_view",
                 "svg",
                 "syntax_tree_view",
                 "tab_switcher",
@@ -5932,6 +6066,8 @@ mod tests {
                 "undo_tree",
                 "variable_list",
                 "vim",
+                "wait",
+                "watch",
                 "window",
                 "work",
                 "workflow",
@@ -5973,7 +6109,7 @@ mod tests {
         for theme_name in themes.list().into_iter().map(|meta| meta.name) {
             let theme = themes.get(&theme_name).unwrap();
             assert_eq!(theme.name, theme_name);
-            if theme.name.as_ref() == "One Dark" {
+            if theme.name.as_ref() == "True Dark" {
                 has_default_theme = true;
             }
         }
@@ -6243,8 +6379,6 @@ mod tests {
                 cx,
             );
 
-            repl::init(app_state.fs.clone(), cx);
-            repl::notebook::init(cx);
             tasks_ui::init(cx);
             project::debugger::breakpoint_store::BreakpointStore::init(
                 &app_state.client.clone().into(),
@@ -6264,6 +6398,7 @@ mod tests {
             });
             initialize_workspace(app_state.clone(), cx);
             search::init(cx);
+            bongos_server::init(cx);
             cx.set_global(workspace::PaneSearchBarCallbacks {
                 setup_search_bar: |languages, toolbar, window, cx| {
                     let search_bar =
@@ -6726,6 +6861,14 @@ mod tests {
     async fn test_quit_checks_all_workspaces_for_dirty_items(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         cx.update(init);
+        // With the server on a quit keeps unsaved items instead of asking.
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.server.get_or_insert_default().enabled = Some(false);
+                });
+            });
+        });
 
         app_state
             .fs

@@ -108,6 +108,21 @@ impl Context {
         }
     }
 
+    /// The person a verified proof proves, now: the person is the approver the proof's key is
+    /// enrolled under, and the marker made from the proof moves in as the attestation. A caller
+    /// that records the person's approval with the proof's line needs that name, since the line
+    /// is checked as that approver's.
+    #[cfg(feature = "person-proof")]
+    pub fn proven(proof: bongos_approvals_model::VerifiedPersonProof) -> Self {
+        let name = proof.approver().to_string();
+        Self {
+            author: Author::person(name.clone()),
+            by: name,
+            at: now(),
+            attestation: Some(PersonAtKeyboard::from_proof(proof)),
+        }
+    }
+
     /// The same context written by `author`; `by` becomes the author's name.
     pub fn with_author(mut self, author: Author) -> Self {
         self.by = author.name.clone();
@@ -284,6 +299,9 @@ fn edit_task(
 /// Refuses on a group, which has no `what` (todos, result).
 fn require_leaf(place: &Place, tree: &WorkTree, what: &str) -> std::result::Result<(), Refusal> {
     if derive::shape(place.task, tree) == Shape::Group {
+        if what == "todos" && crate::groups::is_branch_group(place.task) {
+            return Err(crate::rules::group_branch_todos(place.slug()));
+        }
         Err(format!(
             "{} is a group, and a group has no {what}",
             place.slug()
@@ -309,6 +327,7 @@ pub fn kind_name(kind: Kind) -> &'static str {
         Kind::Document => "document",
         Kind::Spike => "spike",
         Kind::Babysit => "babysit",
+        Kind::Review => "review",
         Kind::Other => "other",
     }
 }

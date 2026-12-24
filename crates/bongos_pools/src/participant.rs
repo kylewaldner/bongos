@@ -10,7 +10,8 @@
 //! starts and whenever a verified commit changes the lane table. With queues installed, each
 //! verified commit's `queues/queues.toml` sets the project's queues (whether or not the broker
 //! opens), a new verified commit clears every item's refused start, and then the project's idle
-//! lanes look for work; after every write of the `queues` namespace (a push, a claim, a settled
+//! lanes look for work and, with `queues.links` on, the items' links are reconciled with the task
+//! graph; after every write of the `queues` namespace (a push, a claim, a settled
 //! job) the claimed items' tasks are read again and the idle lanes look for work, and a lane that
 //! leaves `Waiting` clears the refused starts of the queues its kind pulls.
 
@@ -23,13 +24,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_engine_host::{EngineHostProcess, HostEvent, WriterHosts};
 use bongos_lanes::{
-    JobEngine, LANES_FILE, LANES_FOLDER, LANES_NAMESPACE, LaneTables, LanesSettings,
+    ExecutorWaiter, JobEngine, LANES_FILE, LANES_FOLDER, LANES_NAMESPACE, LaneTables,
+    LanesSettings, RemoteAuthority,
 };
-use bongos_lanes_model::{LaneId, LaneState};
+use bongos_lanes_model::{LaneId, LaneState, PickGraph};
 use bongos_pools_model::{PoolScope, QUEUES_NAMESPACE, parse_pools};
-use bongos_project_repo::{ProjectRepo, RepoEvent, StateEvent, StateWriter};
+use bongos_project_repo::{CommitId, ProjectRepo, RepoEvent, StateEvent, StateWriter, TreeRef};
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
 use futures::future::LocalBoxFuture;
 use futures::{FutureExt as _, Stream, StreamExt as _};
@@ -41,9 +43,13 @@ use crate::checks::PoolsForChecks;
 use crate::goals::TaskGoals;
 use crate::guards::SystemGuardReaders;
 use crate::hooks::{Hooks, PoolsProfileSource, PoolsProfiles};
+use crate::queue_links::{
+    LinkTasks, LinksReconciled, reconcile_local, reconcile_remote, trusted_graph,
+};
 use crate::queues::{
-    QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY, clear_refused,
-    clear_refused_of_queues, pulled_queues, take_exhausted_notices,
+    QueueBook, QueueClaims, QueueEvent, QueueEvents, QueuePulls, RECONCILE_KEY, RemoteQueues,
+    RepairRule, clear_refused, clear_refused_of_queues, pulled_queues, system_clock,
+    take_exhausted_notices, take_owed_needs_you,
 };
 use crate::trigger_scheduler::{TriggerBook, Zone};
 use crate::triggers::{
@@ -51,8 +57,9 @@ use crate::triggers::{
     TriggerQueues, Triggers, TriggersParts, system_trigger_clock,
 };
 use crate::{
-    DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectRef, ProjectStore, QUEUES_FILE,
-    StoreContext, TRIGGERS_FILE, TriggersSettings,
+    DEFAULT_LOCK_EXPIRY_SECONDS, DeclDefaults, POOLS_FILE, PoolConfig, PoolsSettings, ProjectPools,
+    ProjectRef, ProjectStore, QUEUES_FILE, QueuesSettings, RemotePoolStore, RemoteQueueStore,
+    RemoteTriggerMarks, SecondsClock, StoreContext, TRIGGERS_FILE, TriggersSettings,
 };
 
 /// The projects whose start waits for their repository to be listed as open.
@@ -285,6 +292,18 @@ impl WriterParticipant for PoolsParticipant {
             return;
         };
         cx.default_global::<RetriedStarts>().0.remove(project);
+        // Under a remote authority the project pools' holds, its queues and its triggers' marks
+        // live there, so every engine of the project counts against the same sizes, takes from
+        // the same queues and fires a due time once. A shared authority that cannot be opened
+        // starts no broker, queues or triggers: they never run on local marks no other engine
+        // sees.
+        let remote = match bongos_lanes::remote_authority(&repo, cx) {
+            Ok(remote) => remote,
+            Err(error) => {
+                log::error!("pools: no broker for project {project}: {error:#}");
+                return;
+            }
+        };
         let settings = PoolsSettings::get_global(cx).clone();
         // The machine's sizes and guard figures for the project's pools.
         let profile = PoolsProfiles::get(cx);
@@ -324,7 +343,14 @@ impl WriterParticipant for PoolsParticipant {
             watch_cancelled_claims(queues.clone(), cx);
             keep_queue_book(repo.clone(), queues, cx);
         }
-        let triggers = self.triggers_of(&project, writer.as_ref(), cx);
+        let remote_queues = remote
+            .clone()
+            .map(|remote| Arc::new(remote_queue_store(remote, &background)));
+        if let Some(remotes) = cx.try_global::<crate::queues::RemoteQueues>().cloned() {
+            remotes.set(&project, remote_queues.clone());
+        }
+        let triggers =
+            self.triggers_of(&project, writer.as_ref(), remote.clone(), remote_queues, cx);
         let start_cx = cx.to_async();
         cx.foreground_executor()
             .spawn(async move {
@@ -334,6 +360,7 @@ impl WriterParticipant for PoolsParticipant {
                     repo.clone(),
                     settings.clone(),
                     profile.clone(),
+                    remote,
                     foreground,
                     background,
                 );
@@ -432,6 +459,8 @@ impl PoolsParticipant {
         &self,
         project: &str,
         writer: Option<&Arc<StateWriter>>,
+        remote: Option<RemoteAuthority>,
+        remote_queues: Option<Arc<RemoteQueueStore>>,
         cx: &App,
     ) -> Option<(TriggerBook, MakeTriggers)> {
         let wiring = self.triggers.clone()?;
@@ -460,9 +489,11 @@ impl PoolsParticipant {
         let project = project.to_string();
         let foreground = cx.foreground_executor().clone();
         let background = cx.background_executor().clone();
+        let background_for_marks = background.clone();
         let book = wiring.book.clone();
         let queues = self.queues.as_ref().map(|(queue_book, _)| {
             let pulls = self.pulls.clone();
+            let repair_pulls = self.pulls.clone();
             TriggerQueues {
                 book: queue_book.clone(),
                 limits: Rc::new(move || {
@@ -470,6 +501,9 @@ impl PoolsParticipant {
                         .as_ref()
                         .map(|pulls| pulls.limits())
                         .unwrap_or_default()
+                }),
+                repair: Rc::new(move || {
+                    repair_pulls.as_ref().and_then(|pulls| pulls.repair_rule())
                 }),
                 now: crate::queues::system_clock(),
             }
@@ -492,7 +526,23 @@ impl PoolsParticipant {
             if let Some(queues) = queues {
                 triggers.set_queues(queues);
             }
+            if let Some(store) = remote_queues {
+                triggers.set_remote_queues(store);
+            }
+            if let Some(remote) = remote {
+                triggers.set_remote_marks(Arc::new(RemoteTriggerMarks::new(
+                    remote.engine,
+                    remote.state,
+                    system_seconds(),
+                    remote.retry,
+                    Arc::new(ExecutorWaiter::new(background_for_marks)),
+                )));
+            }
             triggers.set_conditions(crate::trigger_conditions::ConditionDecls::global());
+            // Under a hosted job only the dispatcher pass sweeps the timers.
+            triggers.set_hosted_role(crate::HostedRole::from_value(
+                std::env::var(crate::HOSTED_ROLE_VARIABLE).ok().as_deref(),
+            ));
             triggers
         });
         Some((book, make))
@@ -506,10 +556,13 @@ fn title(definitions: &std::path::Path) -> Option<String> {
     table.get("title")?.as_str().map(str::to_string)
 }
 
+/// The broker of `repo`'s pools: its project pools in the project's state store, or on the remote
+/// authority when `remote` is given; its machine pools in the machine store either way.
 async fn open_broker(
     repo: ProjectRepo,
     settings: PoolsSettings,
     profile: Option<Rc<dyn PoolsProfileSource>>,
+    remote: Option<RemoteAuthority>,
     foreground: gpui::ForegroundExecutor,
     background: gpui::BackgroundExecutor,
 ) -> Result<Rc<PoolBroker>> {
@@ -554,20 +607,75 @@ async fn open_broker(
         &location.id,
         profile.as_deref(),
     );
-    let broker = Rc::new(PoolBroker::new(BrokerParts {
-        project,
-        project_store: Arc::new(project_store),
-        machine: Some(machine),
-        readers: Arc::new(SystemGuardReaders),
-        definitions,
-        disk_root: location.folder.clone(),
-        timing: BrokerTiming::from_settings(&settings),
-        foreground,
-        background,
-        keep: pin.map(|pin| Box::new(pin) as Box<dyn std::any::Any>),
-    }));
+    let project_store = Arc::new(project_store);
+    let project_pools = match remote {
+        None => ProjectPools::Local(project_store.clone()),
+        Some(remote) => ProjectPools::Remote(Arc::new(remote_pool_store(
+            remote,
+            project_store.context().clone(),
+            &background,
+        ))),
+    };
+    let broker = Rc::new(PoolBroker::with_project_pools(
+        BrokerParts {
+            project,
+            project_store,
+            machine: Some(machine),
+            readers: Arc::new(SystemGuardReaders),
+            definitions,
+            disk_root: location.folder.clone(),
+            timing: BrokerTiming::from_settings(&settings),
+            foreground,
+            background,
+            keep: pin.map(|pin| Box::new(pin) as Box<dyn std::any::Any>),
+        },
+        project_pools,
+    ));
     broker.declare(project_configs, machine_configs).await?;
     Ok(broker)
+}
+
+/// The project pools of this engine's dispatcher on `remote`, transacting as `context` (this
+/// process and its clock). Another engine's holds show as stale after
+/// [`DEFAULT_LOCK_EXPIRY_SECONDS`] without a change to its ledger ref; no setting changes that yet.
+pub(crate) fn remote_pool_store(
+    remote: RemoteAuthority,
+    context: StoreContext,
+    background: &gpui::BackgroundExecutor,
+) -> RemotePoolStore {
+    RemotePoolStore::new(
+        remote.engine,
+        remote.state,
+        context,
+        remote.retry,
+        Arc::new(ExecutorWaiter::new(background.clone())),
+        DEFAULT_LOCK_EXPIRY_SECONDS,
+    )
+}
+
+/// The queues of this engine on `remote`. Another engine's items show as stale after
+/// [`DEFAULT_LOCK_EXPIRY_SECONDS`], as its pool holds do.
+pub(crate) fn remote_queue_store(
+    remote: RemoteAuthority,
+    background: &gpui::BackgroundExecutor,
+) -> RemoteQueueStore {
+    RemoteQueueStore::new(
+        remote.engine,
+        remote.state,
+        system_seconds(),
+        remote.retry,
+        Arc::new(ExecutorWaiter::new(background.clone())),
+        DEFAULT_LOCK_EXPIRY_SECONDS,
+    )
+}
+
+/// The wall clock in Unix seconds.
+fn system_seconds() -> SecondsClock {
+    Arc::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_secs())
+    })
 }
 
 /// The texts of a commit's definitions that this feature reads.
@@ -581,6 +689,8 @@ pub struct CommitTexts {
     pub queues: String,
     /// `triggers/triggers.toml`; empty when the commit has none.
     pub triggers: String,
+    /// `github/github.toml`; `None` when the commit has none.
+    pub hosted: Option<String>,
     /// The commit's pinned `definitions/` folder, which its guard scripts run in; `None` when it
     /// was not kept.
     pub definitions: Option<CommitPin>,
@@ -642,6 +752,10 @@ pub(crate) fn read_commit(repo: ProjectRepo, background: BackgroundExecutor) -> 
                             .unwrap_or_default(),
                         triggers: std::fs::read_to_string(definitions.join(TRIGGERS_FILE))
                             .unwrap_or_default(),
+                        hosted: std::fs::read_to_string(
+                            definitions.join(crate::references::HOSTED_FILE),
+                        )
+                        .ok(),
                         definitions: Some(pinned),
                     }
                 })
@@ -730,17 +844,29 @@ impl QueueWatch {
                 return;
             }
         };
-        for (queue, item) in notices {
+        for notice in notices {
             self.events.emit(QueueEvent::Exhausted {
                 project: self.project.clone(),
-                queue: queue.clone(),
-                item,
+                queue: notice.queue.clone(),
+                item: notice.item,
             });
-            (self.notices)(
-                &self.project,
-                &format!("queue {queue}: item {item} exhausted its attempts"),
-                cx,
-            );
+            (self.notices)(&self.project, &notice.text(), cx);
+        }
+        // Each needs-you item owed is delivered once, then cleared; the swaps that failed on the
+        // remote are settled again first, so the remote decides them.
+        if let Some(pulls) = &self.pulls {
+            pulls.resettle_unsettled(&self.project, writer);
+        }
+        match take_owed_needs_you(writer) {
+            Ok(owed) => {
+                for (_, text) in owed {
+                    (self.notices)(&self.project, &text, cx);
+                }
+            }
+            Err(error) => log::error!(
+                "queues: taking the needs-you items of {}: {error:#}",
+                self.project
+            ),
         }
     }
 
@@ -756,8 +882,15 @@ impl QueueWatch {
     /// could take an item of those queues), reads the claims again, clears every refused start
     /// when the commit is a new one (not the commit a writer start found), then wakes the idle
     /// lanes.
-    pub(crate) fn commit(&self, queues: &str, new_commit: bool, cx: &mut App) {
+    pub(crate) fn commit(
+        &self,
+        queues: &str,
+        hosted: Option<&str>,
+        new_commit: bool,
+        cx: &mut App,
+    ) {
         self.book.set_text(&self.project, queues);
+        self.follow_repair(hosted, cx);
         if !self.booked.replace(true) {
             self.reconcile(cx);
         }
@@ -780,6 +913,145 @@ impl QueueWatch {
         }
         drop(writer);
         (self.wake)(&self.project, cx);
+    }
+
+    /// Sets the repair rule of the commit's `[self_healing]` settings (none while self-healing is
+    /// off, or the settings are missing or do not parse) on both the pulls and the project's
+    /// remote queues, the same rule for each: a remote exhaustion below the repair depth files its
+    /// repair there as the local one does. The book already holds the commit's queues, so the rule
+    /// de-duplicates on the field the fix queue declares.
+    pub(crate) fn follow_repair(&self, hosted: Option<&str>, cx: &App) {
+        let rule = hosted
+            .and_then(|text| bongos_hosted_model::HostedSettings::parse(text).ok())
+            .and_then(|settings| RepairRule::from_settings(&settings.self_healing))
+            .map(|rule| {
+                let decl = self.book.queue(&self.project, &rule.queue);
+                rule.declared_by(decl.as_ref())
+            });
+        self.claims
+            .set_following_repair(&self.project, rule.is_some());
+        if let Some(pulls) = &self.pulls {
+            pulls.set_repair(rule.clone());
+        }
+        if let Some(remote) = cx
+            .try_global::<RemoteQueues>()
+            .and_then(|remotes| remotes.get(&self.project))
+        {
+            remote.set_repair(rule, &self.project);
+        }
+    }
+
+    /// With `queues.links` on, reconciles the links of the project's queues with the pick graph
+    /// of the verified commit `commit` ([`QueueWatch::reconcile_links_with`]); with it off nothing
+    /// is read or written. The tree is read from `repo` at `commit` itself (its definitions joined
+    /// with the current state), never from the Work view's last read, which may lag the commit or
+    /// hold a half-edited `task.toml`. A tree that cannot be read, or that [`trusted_graph`]
+    /// refuses, writes nothing; the next verified commit tries again.
+    pub(crate) fn reconcile_links(
+        &self,
+        repo: &ProjectRepo,
+        commit: &str,
+        cx: &mut App,
+    ) -> Task<()> {
+        if !QueuesSettings::try_get(cx).is_some_and(|settings| settings.links) {
+            return Task::ready(());
+        }
+        let loading = repo.work_tree_at(TreeRef::Commit(CommitId(commit.to_string())), cx);
+        let remote = cx
+            .try_global::<RemoteQueues>()
+            .and_then(|remotes| remotes.get(&self.project));
+        let watch = self.clone();
+        let commit = commit.to_string();
+        cx.spawn(async move |cx| {
+            let graph = match loading.await {
+                Ok(tree) => cx.update(|cx| {
+                    trusted_graph(&tree, &watch.project, &bongos_lanes::live_facts(&tree, cx))
+                }),
+                Err(error) => Err(format!("{error:#}")),
+            };
+            let graph = match graph {
+                Ok(graph) => Some(Arc::new(graph)),
+                Err(reason) => {
+                    log::warn!(
+                        "queues: the task graph of {} at {commit} is not trusted, so no link is \
+                         reconciled: {reason}",
+                        watch.project
+                    );
+                    return;
+                }
+            };
+            let reconciling =
+                cx.update(|cx| watch.reconcile_links_with(graph, remote, system_clock()(), cx));
+            reconciling.await;
+        })
+    }
+
+    /// Reconciles the links of the project's declared queues with `graph`
+    /// ([`reconcile_links`](crate::queue_links::reconcile_links)), on `remote` when given (one
+    /// swap per queue) or else in the local store (one transaction per queue), the notes stamped
+    /// `at`, and tells a person of each link dropped as a cycle. With no graph nothing is
+    /// written: a link to a missing task already counts as satisfied, and the next verified
+    /// commit tries again.
+    pub(crate) fn reconcile_links_with(
+        &self,
+        graph: Option<Arc<PickGraph>>,
+        remote: Option<Arc<RemoteQueueStore>>,
+        at: String,
+        cx: &mut App,
+    ) -> Task<()> {
+        let Some(graph) = graph else {
+            log::warn!(
+                "queues: no task graph of {} to reconcile the links with",
+                self.project
+            );
+            return Task::ready(());
+        };
+        let Some(writer) = self.writer.upgrade() else {
+            return Task::ready(());
+        };
+        let tasks = LinkTasks::with_slugs(Some(graph), []);
+        let queues: Vec<String> = self
+            .book
+            .queues(&self.project)
+            .iter()
+            .map(|decl| decl.name.clone())
+            .collect();
+        match remote {
+            None => {
+                let reconciled = reconcile_local(&writer, &queues, &tasks, &at);
+                drop(writer);
+                self.links_reconciled(reconciled, cx);
+                Task::ready(())
+            }
+            Some(remote) => {
+                drop(writer);
+                let watch = self.clone();
+                let async_cx = cx.to_async();
+                cx.foreground_executor().spawn(async move {
+                    let reconciled = reconcile_remote(&remote, &queues, &tasks, &at).await;
+                    async_cx.update(|cx| watch.links_reconciled(reconciled, cx));
+                })
+            }
+        }
+    }
+
+    fn links_reconciled(&self, reconciled: LinksReconciled, cx: &mut App) {
+        for failed in &reconciled.failed {
+            log::warn!(
+                "queues: reconciling the links of {}: {failed}",
+                self.project
+            );
+        }
+        if !reconciled.changed.is_empty() {
+            log::info!(
+                "queues: the links of {} items of {} reconciled with the task graph",
+                reconciled.changed.len(),
+                self.project
+            );
+        }
+        for notice in &reconciled.notices {
+            (self.notices)(&self.project, notice, cx);
+        }
     }
 }
 
@@ -867,14 +1139,30 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
         .clone()
         .spawn(async move {
             let mut events = events;
-            if let Ok(Some(verified)) = repo.verified_commit() {
-                match read(verified.0).await {
-                    Ok(texts) => cx.update(|cx| queues.commit(&texts.queues, false, cx)),
-                    Err(error) => {
-                        log::warn!("queues: reading the queues of {}: {error}", queues.project)
+            let read_first = match repo.verified_commit() {
+                Ok(Some(verified)) => match read(verified.0).await {
+                    Ok(texts) => {
+                        cx.update(|cx| {
+                            queues.commit(&texts.queues, texts.hosted.as_deref(), false, cx)
+                        });
+                        true
                     }
-                }
+                    Err(error) => {
+                        log::warn!("queues: reading the queues of {}: {error}", queues.project);
+                        false
+                    }
+                },
+                _ => false,
+            };
+            if !read_first {
+                // No queue is declared until a verified commit's are read, and the lanes that wait
+                // for the book (the holds of `QueuePulls`) pick without them.
+                queues.book.set(&queues.project, Vec::new());
+                cx.update(|cx| (queues.wake)(&queues.project, cx));
             }
+            // The links' reconcile of the newest commit runs on its own, so a slow remote never
+            // holds up the next commit's queues; a newer commit drops the one still running.
+            let mut _reconciling: Option<Task<()>> = None;
             while let Some(event) = events.next().await {
                 let RepoEvent::VerifiedCommitChanged { commit } = event else {
                     continue;
@@ -883,7 +1171,13 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
                     return;
                 }
                 match read(commit.clone()).await {
-                    Ok(texts) => cx.update(|cx| queues.commit(&texts.queues, true, cx)),
+                    Ok(texts) => {
+                        // Then the items' links follow the new commit's task graph.
+                        _reconciling = Some(cx.update(|cx| {
+                            queues.commit(&texts.queues, texts.hosted.as_deref(), true, cx);
+                            queues.reconcile_links(&repo, &commit, cx)
+                        }));
+                    }
                     Err(error) => {
                         log::warn!("queues: reading the queues of commit {commit}: {error}")
                     }
@@ -896,6 +1190,7 @@ fn keep_queue_book(repo: ProjectRepo, queues: QueueWatch, cx: &mut App) {
 fn refresh_claims(project: &str, writer: &StateWriter, book: &QueueBook, claims: &QueueClaims) {
     if let Err(error) = writer.read(|read| claims.refresh(project, read, book)) {
         log::error!("queues: reading the claims of {project}: {error:#}");
+        claims.mark_unreadable(project);
     }
 }
 
@@ -997,6 +1292,8 @@ pub(crate) fn watch_queues(queues: QueueWatch, cx: &mut App) {
                     refresh_claims(&project, &writer, &book, &claims);
                     drop(writer);
                     cx.update(|cx| wake(&project, cx));
+                    // An item that became `Done` (its fix job ended) is the closer's to verify.
+                    cx.update(crate::flaky_queue::queues_written);
                 }
             }
             claims.forget(&project);

@@ -1,0 +1,35 @@
+schema = 1
+name = "investigate throughput"
+description = "Find why the lanes were slow, from the throughput report and the exported ledger files"
+start = "investigate"
+
+# A project run a person asks for after reading the throughput report. The report text and the
+# paths of the exported ledger files are the inputs a start overrides; nothing starts it unasked.
+[inputs]
+report = { type = "text", from = "literal:(no report text was given)" }
+ledger_files = { type = "text", from = "literal:(no ledger files were given)" }
+
+[defaults]
+agent = "claude"
+model = "sonnet"
+permission_mode = "dontAsk"
+allowed_tools = ["Read", "Glob", "Grep"]
+max_turns = 40
+max_cost_usd = 5.0
+max_minutes = 30
+retries = 1
+
+# Read-only: the agent reads the report and the files and writes its findings as a document.
+[nodes.investigate]
+kind = "agent"
+purpose = "Find why the lanes were slow and what to change"
+prompt = "investigate.md"
+tier = "auto"
+step_kind = "review"
+risk = "high"
+output = { findings = { type = "path", outcome = "document" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+outcomes = ["document"]

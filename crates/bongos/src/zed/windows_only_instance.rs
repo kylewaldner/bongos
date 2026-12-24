@@ -157,12 +157,11 @@ fn send_args_to_instance(args: &Args) -> anyhow::Result<()> {
             diff_paths,
             diff_all: false,
             wait: false,
-            wsl: args.wsl.clone(),
             open_behavior: Default::default(),
             env: None,
             user_data_dir: args.user_data_dir.clone(),
-            dev_container: args.dev_container,
             cwd: std::env::current_dir().ok(),
+            new_window: false,
         }
     };
 
@@ -191,6 +190,7 @@ fn send_args_to_instance(args: &Args) -> anyhow::Result<()> {
                                 behavior: cli::CliBehaviorSetting::ExistingWindow,
                             })?;
                         }
+                        CliResponse::Status { .. } | CliResponse::QuitBlockers(_) => {}
                     }
                 }
                 Ok(())

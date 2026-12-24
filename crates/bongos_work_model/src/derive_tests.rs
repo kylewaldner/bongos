@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use crate::commands::default_todos;
 use crate::derive::*;
 use crate::store::{Project, Task, WorkTree};
 use crate::*;
@@ -225,6 +226,43 @@ fn pr_ship_ready_in_progress_review_implemented() {
             State::Review
         );
     }
+}
+
+/// A `review` leaf with the todos prepare and review, `adjust` applied.
+fn review_state(adjust: impl FnOnce(&mut TaskFile)) -> State {
+    let mut file = TaskFile::new("review", Kind::Review);
+    file.todos = default_todos(Kind::Review);
+    adjust(&mut file);
+    state_of(&tree(vec![task("review", file)]), "review")
+}
+
+#[test]
+fn a_review_leaf_with_an_open_pr_result_is_in_review() {
+    assert_eq!(review_state(|_| {}), State::Ready);
+    // Started without a PR result: it has no branch of its own, so it is still In Progress.
+    assert_eq!(
+        review_state(|file| file.todos[0].started = Some(AT.parse().unwrap())),
+        State::InProgress
+    );
+    for result in [ResultState::Open, ResultState::Approved] {
+        assert_eq!(
+            review_state(|file| {
+                file.todos[0].started = Some(AT.parse().unwrap());
+                file.result = Some(pr_result(result));
+            }),
+            State::Review
+        );
+    }
+    // Every todo done: the review is done.
+    assert_eq!(
+        review_state(|file| {
+            for todo in &mut file.todos {
+                todo.state = TodoState::Done;
+            }
+            file.result = Some(pr_result(ResultState::Open));
+        }),
+        State::Done
+    );
 }
 
 #[test]
@@ -688,12 +726,13 @@ fn planned_leaf(kind: Kind, plan: TodoState, plan_started: bool) -> Task {
     task("p", file)
 }
 
-const ALL_KINDS: [Kind; 6] = [
+const ALL_KINDS: [Kind; 7] = [
     Kind::PrShip,
     Kind::PrMerge,
     Kind::Document,
     Kind::Spike,
     Kind::Babysit,
+    Kind::Review,
     Kind::Other,
 ];
 

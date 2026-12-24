@@ -11,10 +11,10 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bongos_builder_model::grammar::{kind_name, unblock_name};
+use bongos_builder_model::grammar::{Located, kind_name, unblock_name};
 use bongos_builder_model::validate::ProposalFile;
 use bongos_builder_model::{
-    Checks, Edge, LiveSet, Node, Op, Parsed, Problem, Severity, TaskRef, diff, parse, validate,
+    By, Checks, Edge, LiveSet, Node, Op, Parsed, Problem, Severity, TaskRef, diff, parse, validate,
 };
 use bongos_work::WorkStore;
 use bongos_work::model::Kind;
@@ -31,7 +31,7 @@ use gpui::{
 use language::{Buffer, BufferEvent, Point};
 use project::buffer_store::BufferStoreEvent;
 use project::{Project, ProjectPath};
-use settings::Settings as _;
+use settings::{ChatTextProposals, Settings as _};
 use ui::{
     Color, Icon, IconName, Label, LabelCommon as _, LabelSize, ListItem, ListItemSpacing, h_flex,
     prelude::*,
@@ -43,6 +43,15 @@ use crate::actions::show_toast;
 use crate::choose::{self, Chosen};
 use crate::live::KnownNames;
 use crate::{TaskBuilderSettings, live};
+
+/// The error on the `by` line of a text proposal from the chat `id` while
+/// `task_builder.chat_text_proposals` is `refuse`.
+pub(crate) fn refused_text_message(id: &str) -> String {
+    format!(
+        "chats propose with the propose_tasks tool; this text proposal from chat {id} is \
+         refused. To apply it yourself, change its `by` line to `by kyle`"
+    )
+}
 
 /// What a task line of the proposal does to the tree, as the row says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -94,20 +103,14 @@ pub(crate) struct Analysis {
     facts: HashMap<String, Fact>,
 }
 
-/// Parses `text`, validates it as proposal `number` of the task `task_id`, and diffs it against
-/// `tree` and the running work `live` for the marks, so a split of a leaf with a running chat
-/// shows as `kept`.
-pub(crate) fn analyze(
-    text: &str,
+/// What [`analyze`] validates proposal `number` of the task `task_id` against.
+pub(crate) fn checks(
     number: u32,
     task_id: &str,
-    tree: &WorkTree,
-    live: &LiveSet,
     todo_warning: u32,
-    workflow_names: KnownNames,
-) -> Analysis {
-    let parsed = parse(text);
-    let checks = Checks {
+    workflow_names: &KnownNames,
+) -> Checks {
+    Checks {
         workflows: workflow_names.workflows.as_deref().cloned(),
         check_sets: workflow_names.check_sets.as_deref().cloned(),
         todo_warning: todo_warning as usize,
@@ -116,9 +119,36 @@ pub(crate) fn analyze(
             task_id: task_id.to_string(),
         }),
         cross_task_edges: workflow_names.cross_task_edges,
-    };
+    }
+}
+
+/// Parses `text`, validates it as proposal `number` of the task `task_id`, and diffs it against
+/// `tree` and the running work `live` for the marks, so a split of a leaf with a running chat
+/// shows as `kept`. With `chat_text` set to refuse (`task_builder.chat_text_proposals`), a file
+/// whose `by` line names a chat has an error on that line.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn analyze(
+    text: &str,
+    number: u32,
+    task_id: &str,
+    tree: &WorkTree,
+    live: &LiveSet,
+    todo_warning: u32,
+    chat_text: ChatTextProposals,
+    workflow_names: KnownNames,
+) -> Analysis {
+    let parsed = parse(text);
+    let checks = checks(number, task_id, todo_warning, &workflow_names);
     let mut problems = parsed.problems.clone();
     problems.extend(validate(&parsed, tree, &checks));
+    if chat_text == ChatTextProposals::Refuse
+        && let Some(Located {
+            value: By::Chat(id),
+            line,
+        }) = &parsed.header.by
+    {
+        problems.push(Problem::error(*line, refused_text_message(id)));
+    }
     problems.sort_by_key(|problem| problem.line);
     let diff = diff(&parsed, tree, live, &workflow_names.choices());
     let mut ops: HashMap<&str, Mark> = HashMap::new();
@@ -653,6 +683,7 @@ impl ProposalView {
                 tree,
                 &live::collect(tree, cx),
                 TaskBuilderSettings::get_global(cx).todo_warning,
+                TaskBuilderSettings::get_global(cx).chat_text_proposals,
                 live::known_names(cx),
             )),
             _ => None,

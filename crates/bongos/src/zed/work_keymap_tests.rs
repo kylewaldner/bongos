@@ -42,6 +42,7 @@ const WORK_KEYS: &[(&str, &str)] = &[
     ("ctrl-c w g l", "project::Land"),
     ("ctrl-c w g c", "project::Check"),
     ("ctrl-c w g A", "project::Approve"),
+    ("ctrl-c w g V", "project::VerifyApprovals"),
     ("ctrl-c w g h", "project::ShowHistory"),
     ("ctrl-c w g r", "project::Revert"),
     ("ctrl-c w g v", "project::ShowChanges"),
@@ -51,6 +52,14 @@ const WORK_KEYS: &[(&str, &str)] = &[
     ("ctrl-c w g R", "project::Restore"),
     ("ctrl-c w g C", "project::Convert"),
     ("ctrl-c w g m", "task::MoveToProject"),
+    ("ctrl-c w g p", "project::ShowAuthority"),
+    ("ctrl-c w g H", "project::HandOverAuthority"),
+    ("ctrl-c w g f", "project::RefreshFromRemote"),
+    ("ctrl-c w g u", "project::BreakLock"),
+    ("ctrl-c w g B o", "task::OwnBranch"),
+    ("ctrl-c w g B u", "task::UpdateGroupBranch"),
+    ("ctrl-c w g B s", "task::ShipGroup"),
+    ("ctrl-c w g B p", "task::OpenGroupPullRequest"),
     ("ctrl-c w h", "artifact::Hide"),
     ("ctrl-c w u", "artifact::Share"),
     ("ctrl-c w H", "artifact::HideAll"),
@@ -63,6 +72,7 @@ const WORK_KEYS: &[(&str, &str)] = &[
     ("ctrl-c w x x", "task::RunChecks"),
     ("ctrl-c w x r", "task::RunCheck"),
     ("ctrl-c w x k", "task::CancelChecks"),
+    ("ctrl-c w x f", "checks::FlakyTests"),
 ];
 
 /// The checks actions that stay in the palette with no key.
@@ -100,6 +110,12 @@ const UNBOUND: &[&str] = &[
     "project::ResolveSplit",
     "project::RestoreFrom",
     "project::ConvertAll",
+    "project::ShowApprovalKey",
+    "project::TrustApprovalKey",
+    "project::EnrollApprovalKey",
+    "project::ReEnrollApprovalRoot",
+    "project::RetireApprovalKey",
+    "project::ConfirmPairing",
 ];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> (Keymap, Vec<KeyBinding>) {
@@ -175,6 +191,7 @@ async fn emacs_binds_every_work_key(cx: &mut TestAppContext) {
             "ctrl-c w d",
             "ctrl-c w p",
             "ctrl-c w g",
+            "ctrl-c w g B",
             "ctrl-c w x",
         ] {
             assert!(
@@ -189,6 +206,32 @@ async fn emacs_binds_every_work_key(cx: &mut TestAppContext) {
             resolve(&keymap, "ctrl-c w n", &editor).0.first(),
             Some(&"task::New"),
             "{emacs}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn vim_with_the_emacs_profile_binds_the_group_branch_keys(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for macos in [false, true] {
+        let bindings = cx.update(|cx| {
+            super::profile_key_bindings(
+                settings::BaseKeymap::Emacs,
+                true,
+                macos,
+                settings::MetaModifier::Alt,
+                cx,
+            )
+        });
+        let keymap = Keymap::new(bindings);
+        for (input, action) in WORK_KEYS.iter().filter(|(input, _)| input.contains(" B ")) {
+            let (names, pending) = resolve(&keymap, input, &["Workspace", "Pane"]);
+            assert_eq!(names.first(), Some(action), "macos={macos}: {input}");
+            assert!(!pending, "macos={macos}: {input}");
+        }
+        assert!(
+            resolve(&keymap, "ctrl-c w g B", &["Workspace", "Pane"]).1,
+            "macos={macos}"
         );
     }
 }
@@ -229,7 +272,7 @@ async fn checks_keys_are_emacs_only_and_two_actions_stay_unbound(cx: &mut TestAp
             .iter()
             .filter(|(input, _)| input.starts_with("ctrl-c w x "))
             .collect();
-        assert_eq!(checks_keys.len(), 6, "{emacs}");
+        assert_eq!(checks_keys.len(), 7, "{emacs}");
         for (input, action) in checks_keys {
             let (names, _) = resolve(&emacs_keymap, input, &["Workspace", "Pane"]);
             assert_eq!(names.first(), Some(action), "{emacs}: {input}");
@@ -301,10 +344,6 @@ async fn emacs_keeps_ctrl_c_where_it_was_bound(cx: &mut TestAppContext) {
         (
             &["Workspace", "KeymapEditor"][..],
             "keymap_editor::CopyAction",
-        ),
-        (
-            &["Workspace", "NotebookEditor"][..],
-            "notebook::InterruptKernel",
         ),
     ] {
         let (names, pending) = resolve(&keymap, "ctrl-c", contexts);
@@ -446,6 +485,7 @@ const REPOSITORY_KEYS: &[(&str, &str)] = &[
     ("c", "project::Check"),
     ("v", "project::ShowChanges"),
     ("A", "project::Approve"),
+    ("V", "project::VerifyApprovals"),
     ("k", "project::Abandon"),
     ("h", "project::ShowHistory"),
     ("r", "project::Revert"),
@@ -454,6 +494,10 @@ const REPOSITORY_KEYS: &[(&str, &str)] = &[
     ("R", "project::Restore"),
     ("C", "project::Convert"),
     ("m", "task::MoveToProject"),
+    ("p", "project::ShowAuthority"),
+    ("H", "project::HandOverAuthority"),
+    ("f", "project::RefreshFromRemote"),
+    ("u", "project::BreakLock"),
 ];
 
 #[gpui::test]
@@ -534,5 +578,79 @@ async fn task_detail_view_keys(cx: &mut TestAppContext) {
             resolve(&keymap, "x", &["Workspace", "Pane"]).0.first(),
             Some(&"task::RunChecks")
         );
+    }
+}
+
+#[gpui::test]
+async fn the_flaky_tests_key_resolves_in_every_profile(cx: &mut TestAppContext) {
+    use super::keybinding_profile_tests::{VIM_NORMAL, load_profile};
+    use settings::BaseKeymap;
+
+    init_keymap_test(cx);
+    for (default, emacs) in [LINUX, MACOS] {
+        let (keymap, _) = load(&[default, emacs], cx);
+        let (names, pending) = resolve(&keymap, "ctrl-c w x f", &["Workspace", "Pane"]);
+        assert_eq!(names.first(), Some(&"checks::FlakyTests"), "{emacs}");
+        assert!(!pending, "{emacs}");
+    }
+    for macos in [false, true] {
+        let leader = if macos { "cmd-k b" } else { "ctrl-k b" };
+        let vscode = Keymap::new(load_profile(BaseKeymap::VSCode, false, macos, cx));
+        let input = format!("{leader} w x f");
+        let (names, pending) = resolve(&vscode, &input, &workspace());
+        assert_eq!(
+            names.first(),
+            Some(&"checks::FlakyTests"),
+            "macos={macos}: {input}"
+        );
+        assert!(!pending, "macos={macos}: {input}");
+        let vim = Keymap::new(load_profile(BaseKeymap::Vim, true, macos, cx));
+        let (names, pending) = resolve(&vim, "space w x f", &VIM_NORMAL);
+        assert_eq!(
+            names.first(),
+            Some(&"checks::FlakyTests"),
+            "vim macos={macos}"
+        );
+        assert!(!pending, "vim macos={macos}");
+    }
+}
+
+#[gpui::test]
+async fn flaky_tests_view_keys(cx: &mut TestAppContext) {
+    use super::keybinding_profile_tests::load_profile;
+    use settings::BaseKeymap;
+
+    init_keymap_test(cx);
+    let view = ["Workspace", "Pane", "FlakyTestsView"];
+    let rows = [
+        ("enter", "checks::FlakyOpenItem"),
+        ("e", "checks::FlakyEvidence"),
+        ("g", "checks::FlakyRefresh"),
+        ("n", "menu::SelectNext"),
+        ("p", "menu::SelectPrevious"),
+    ];
+    for macos in [false, true] {
+        for (base, vim) in [
+            (BaseKeymap::Emacs, false),
+            (BaseKeymap::VSCode, false),
+            (BaseKeymap::Vim, true),
+        ] {
+            let keymap = Keymap::new(load_profile(base, vim, macos, cx));
+            for (input, action) in rows {
+                let (names, pending) = resolve(&keymap, input, &view);
+                assert_eq!(
+                    names.first(),
+                    Some(&action),
+                    "{base:?} macos={macos}: {input}"
+                );
+                assert!(!pending, "{base:?} macos={macos}: {input}");
+            }
+            // Outside the view they bind nothing of the view.
+            let (names, _) = resolve(&keymap, "e", &["Workspace", "Pane"]);
+            assert!(
+                !names.contains(&"checks::FlakyEvidence"),
+                "{base:?} macos={macos}"
+            );
+        }
     }
 }

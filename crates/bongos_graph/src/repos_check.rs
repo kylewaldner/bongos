@@ -71,11 +71,18 @@ impl LandingCheck for RepositoriesValid {
         ) {
             (Ok(new), master) => {
                 let master = master.unwrap_or_default();
+                // A repository the project declares travels with it, so it is known here.
+                let mut machine = self.machine.names();
+                for declared in bongos_project_repo_model::declared_repositories(input.project) {
+                    if !machine.contains(&declared.name) {
+                        machine.push(declared.name);
+                    }
+                }
                 CheckOutcome::from_refusals(refusals(
                     &new,
                     &master,
                     &input.project.repositories,
-                    &self.machine.names(),
+                    &machine,
                     &|task| input.live.started(task),
                 ))
             }

@@ -65,9 +65,10 @@ pub mod task {
             /// Picks a task and an activity and files it as a one-off. Asks first. A task of a
             /// project repository moves like `task: move to project`, to the one-offs project.
             MakeOneOff,
-            /// Picks an open leaf (pr-ship, pr-merge, spike or babysit) and creates its branch and
-            /// worktree in its repository, then runs the repository's setup command there. A
-            /// babysit task asks which of its PRs to check out.
+            /// Picks an open leaf (pr-ship, pr-merge, spike, babysit or review) and creates its
+            /// branch and worktree in its repository, then runs the repository's setup command
+            /// there. A babysit task asks which of its PRs to check out; a review task checks out
+            /// its PR.
             Start,
             /// Picks a task and switches the window to its worktree, or to its directory for a
             /// group or a leaf with no worktree. The workspace left behind stays open in the same
@@ -80,6 +81,19 @@ pub mod task {
             OpenWorktree,
             /// Picks a task whose result is a PR and opens it in the browser.
             OpenPr,
+            /// Makes the group at point own one branch for its children: asks for the branch name
+            /// and how it lands. Hidden while `task_groups.branches` is off.
+            OwnBranch,
+            /// Asks for the branch of the group at point to be brought up to date with its base.
+            /// Hidden while `task_groups.branches` is off.
+            UpdateGroupBranch,
+            /// Asks for the finish run of the group at point once every child is done, landed or
+            /// cancelled; retakes a failed design or finish. Hidden while `task_groups.branches`
+            /// is off.
+            ShipGroup,
+            /// Opens the pull request of the group at point, or says why it has none. Hidden while
+            /// `task_groups.branches` is off.
+            OpenGroupPullRequest,
             /// Picks a task and copies the path of its worktree, or of its directory when it has
             /// no worktree.
             CopyPath,
@@ -227,6 +241,61 @@ pub mod project {
             /// Like `project: convert`, for every old-format project not converted yet (the old
             /// one-offs among them), after one preview and one question.
             ConvertAll,
+            /// Shows the line naming this machine's approval key, for the person at the
+            /// keyboard, and copies it, to paste into `project: trust approval key` on another
+            /// machine. Makes the key the first time.
+            ShowApprovalKey,
+            /// Asks for the line `project: show approval key` showed on another machine, checks
+            /// it, and adds that key to the trusted approvers, signed by this machine's trusted
+            /// key. A key already trusted is left as it is.
+            TrustApprovalKey,
+            /// Makes this machine's approval key when there is none and enrolls it as the root
+            /// of the trusted approvers when they have no root yet.
+            EnrollApprovalKey,
+            /// Accepts the trusted approvers' current root, which must be this machine's
+            /// approval key, as the pinned root. The only way to change the pinned root.
+            ReEnrollApprovalRoot,
+            /// Asks for the id of a trusted approval key and retires it, signed by this
+            /// machine's trusted key. The key stays listed.
+            RetireApprovalKey,
+            /// Asks for the pairing request line a machine without an approval key store
+            /// showed, shows the project, change, approver and code it names, and on yes signs
+            /// the approval with this machine's key (made the first time) and shows the response
+            /// line to paste back there.
+            ConfirmPairing,
+            /// Asks what to grant (one open change, or every change by a person or by an
+            /// agent), signs the grant with this machine's key, valid for a day, and sends it to
+            /// the host. With no key for the person here it offers to pair. Unbound.
+            GrantApproval,
+            /// Lists the project's live approval grants and revokes the one picked. Unbound.
+            RevokeApprovalGrant,
+            /// Walks every landing of the project again in the background, with a progress
+            /// line, and opens a read-only buffer with the counts, the failing approvals, then
+            /// the weaker and the pre-feature ones. Keeps the result for the landing view's
+            /// warning. Bound to `C-c w g V` in the emacs keymap.
+            VerifyApprovals,
+            /// Stops the running `project: verify approvals`; its buffer says the result is
+            /// partial. Unbound.
+            CancelVerifyApprovals,
+            /// Writes the approvals of every landing of the project to a file in the data
+            /// directory and opens it, and writes the verify buffer, the landing view and the
+            /// history as text to `approvals.txt` in the logs directory. Unbound.
+            DumpApprovals,
+            /// Shows the project's authority in a read-only buffer: the system, the handoff
+            /// number, the remote, the engines with a ledger on it and when each last wrote,
+            /// and for a flip of the authority nobody confirmed, what to do about it. Hidden
+            /// and refused while `project_authority.enabled` is off. Bound to `ctrl-c w g p`.
+            ShowAuthority,
+            /// Hands the project's authority over to another system. Hidden and refused while
+            /// `project_authority.enabled` is off. Bound to `ctrl-c w g H`.
+            HandOverAuthority,
+            /// Reads the remote's shared state again and says what changed; under the local
+            /// authority there is nothing to refresh. Hidden and refused while
+            /// `project_authority.enabled` is off. Bound to `ctrl-c w g f`.
+            RefreshFromRemote,
+            /// Breaks a lock another engine holds on the remote. Hidden and refused while
+            /// `project_authority.enabled` is off. Bound to `ctrl-c w g u`.
+            BreakLock,
         ]
     );
 }

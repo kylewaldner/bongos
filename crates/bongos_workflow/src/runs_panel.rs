@@ -1,33 +1,17 @@
-//! The Runs panel: the runs of every task in the bottom dock, key context `RunsPanel`. Each
-//! row says the state, the task, the todo, the nodes now running or at a gate, the time, the cost
-//! and the outcomes. The task, project and state filters cycle with `t`, `p` and `s` (`c` clears
-//! them); `enter` opens the run view. The panel exists only while `workflows.enabled` is true:
-//! [`init_panel`] adds and removes it as the setting changes. What the rows hold and how they are
-//! filtered and sorted is [`RunRow`] and [`Filters`], which need no window.
+//! The rows of the Runs panel and their filters: what the rows hold and how they are filtered and
+//! sorted is [`RunRow`] and [`Filters`], which need no window. The panel itself is a view,
+//! outside this crate.
 
 use std::path::Path;
 
+use bongos_workflow_model::RunState;
 use bongos_workflow_model::record::CapReached;
-use gpui::{
-    App, Context, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Pixels, Render, Styled as _, Subscription, WeakEntity,
-    Window, div, px,
-};
-use settings::{Settings as _, SettingsStore};
-use ui::{Color, IconName, Label, LabelCommon as _, LabelSize, h_flex, prelude::*, v_flex};
-use workspace::Workspace;
-use workspace::dock::{DockPosition, Panel, PanelEvent};
 
-use crate::WorkflowsSettings;
-use crate::actions::{OFF_MESSAGE, show_toast, workflow};
-use crate::engine::WorkflowEngine;
 use crate::lifecycle::{Lifecycle, RunId, RunStatus};
 use crate::outcomes::{self, RunOutcome};
-use crate::run_view::{format_cost, format_ms};
+use crate::run_view::{format_cost, format_ms, unattended_text};
 use crate::runtime::Runner;
-
-/// The key under which the dock remembers the panel.
-const PANEL_KEY: &str = "RunsPanel";
+use crate::wait_arrival::{RunArrival, with_arrival};
 
 /// One run in the panel.
 #[derive(Debug, Clone, PartialEq)]
@@ -49,22 +33,138 @@ pub struct RunRow {
     pub cap_reason: Option<String>,
     /// One chip per outcome the run reported, such as `pr`.
     pub outcomes: Vec<String>,
+    /// The class of the run's failure.
+    pub failure_class: Option<bongos_workflow_model::FailureClass>,
     /// The problems, one per line, that the start preflight refused the run with.
     pub refusal: Option<String>,
+    /// What the run waits on the environment for, while it does ([`RunState::attention`]).
+    pub env_wait: Option<String>,
+    /// Whether the run is unattended and why.
+    pub unattended: Option<bongos_workflow_model::UnattendedChoice>,
+    /// Where a hosted run runs ("github"); `None` for a run of this machine.
+    pub system: Option<String>,
+    /// The link to a hosted run's page.
+    pub run_url: Option<String>,
+    /// The branches of the run's fans placed in hosted jobs, drawn beneath the row.
+    pub branches: Vec<BranchJob>,
+}
+
+/// Where a hosted run runs and its page, by run id; set by whatever knows the hosted runs, read
+/// by the Runs panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostedRunInfos(pub std::collections::BTreeMap<String, (String, Option<String>)>);
+
+impl gpui::Global for HostedRunInfos {}
+
+impl HostedRunInfos {
+    /// Records the hosted runs: run id to its system and URL.
+    pub fn set(
+        infos: std::collections::BTreeMap<String, (String, Option<String>)>,
+        cx: &mut gpui::App,
+    ) {
+        cx.set_global(Self(infos));
+    }
+
+    /// `rows` with the system and URL of those that are hosted filled in.
+    pub fn apply(&self, mut rows: Vec<RunRow>) -> Vec<RunRow> {
+        for row in &mut rows {
+            if let Some((system, url)) = self.0.get(&row.run) {
+                row.system = Some(system.clone());
+                row.run_url = url.clone().filter(|url| !url.is_empty());
+            }
+        }
+        rows
+    }
+}
+
+/// The links of placed branches, by the request they were placed under and their index: the job's
+/// log link, or the round's run link until the job is listed. Set by whatever reads the lanes'
+/// progress, read by the Runs panel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostedBranchLinks(pub std::collections::BTreeMap<(String, u32), String>);
+
+impl gpui::Global for HostedBranchLinks {}
+
+impl HostedBranchLinks {
+    pub fn set(links: std::collections::BTreeMap<(String, u32), String>, cx: &mut gpui::App) {
+        cx.set_global(Self(links));
+    }
+
+    /// `rows` with each branch's link filled in.
+    pub fn apply(&self, rows: Vec<RunRow>) -> Vec<RunRow> {
+        rows.into_iter()
+            .map(|row| {
+                row.with_branch_links(&|request, key| {
+                    let index = key.branch.last()?.1;
+                    self.0.get(&(request.to_string(), index)).cloned()
+                })
+            })
+            .collect()
+    }
+}
+
+/// The placed branches whose hosted job was lost and run again, by the request they were placed
+/// under and their index: the round of the second attempt, `None` while it waits for one. Set by
+/// whatever reads the lanes' progress, read by the Runs panel; the driver's retry rounds are not
+/// in the run's log.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostedBranchRetries(pub std::collections::BTreeMap<(String, u32), Option<u32>>);
+
+impl gpui::Global for HostedBranchRetries {}
+
+impl HostedBranchRetries {
+    pub fn set(
+        retries: std::collections::BTreeMap<(String, u32), Option<u32>>,
+        cx: &mut gpui::App,
+    ) {
+        cx.set_global(Self(retries));
+    }
+
+    /// `rows` with each retried branch that the run's log still shows as placed marked.
+    pub fn apply(&self, mut rows: Vec<RunRow>) -> Vec<RunRow> {
+        for job in rows.iter_mut().flat_map(|row| row.branches.iter_mut()) {
+            let Some((_, index)) = job.key.branch.last() else {
+                continue;
+            };
+            if job.stage == BranchStage::Placed
+                && let Some(round) = self.0.get(&(job.request.clone(), *index))
+            {
+                job.stage = BranchStage::Retrying { round: *round };
+            }
+        }
+        rows
+    }
 }
 
 impl RunRow {
     /// The rows of every run `lifecycle` shows (those it drives, then those it reads for another
     /// process), in start order.
     pub fn all<R: Runner>(lifecycle: &Lifecycle<R>) -> Vec<Self> {
+        Self::all_with(lifecycle, &|_| None)
+    }
+
+    /// [`Self::all`] with the wait graph's verdict on each run, from `arrival_of`.
+    pub fn all_with<R: Runner>(
+        lifecycle: &Lifecycle<R>,
+        arrival_of: &dyn Fn(&str) -> Option<RunArrival>,
+    ) -> Vec<Self> {
         lifecycle
             .shown_runs()
             .iter()
-            .filter_map(|run| Self::of(lifecycle, run))
+            .filter_map(|run| Self::of_with(lifecycle, run, arrival_of(run).as_ref()))
             .collect()
     }
 
     pub fn of<R: Runner>(lifecycle: &Lifecycle<R>, run: &str) -> Option<Self> {
+        Self::of_with(lifecycle, run, None)
+    }
+
+    /// [`Self::of`] with the wait graph's verdict on the run appended to its wait text.
+    pub fn of_with<R: Runner>(
+        lifecycle: &Lifecycle<R>,
+        run: &str,
+        arrival: Option<&RunArrival>,
+    ) -> Option<Self> {
         let state = lifecycle.shown_state(run)?;
         let record = lifecycle.shown_record(run)?;
         let checkout = lifecycle.shown_task_checkout(run);
@@ -103,8 +203,33 @@ impl RunRow {
             cost_usd: state.cost_usd,
             cap_reason: state.cap_reached.as_ref().map(CapReached::reason),
             outcomes,
+            failure_class: match &state.ended {
+                Some((_, Some(failure))) => Some(failure.class),
+                _ => None,
+            },
             refusal: crate::start_preflight::refused_problems(&state),
+            env_wait: with_arrival(env_wait_text(&state), arrival),
+            unattended: record.unattended,
+            system: None,
+            run_url: None,
+            branches: lifecycle.shown_branches(run),
         })
+    }
+
+    /// The lines of the row's branches ([`BranchJob::text`]), one per branch, drawn beneath it.
+    pub fn branch_lines(&self) -> Vec<String> {
+        self.branches.iter().map(BranchJob::text).collect()
+    }
+
+    /// The row with each branch's link from `link_of` (its request and key; see [`branch_jobs`]).
+    pub fn with_branch_links(
+        mut self,
+        link_of: &dyn Fn(&str, &bongos_workflow_model::NodeKey) -> Option<String>,
+    ) -> Self {
+        for job in &mut self.branches {
+            job.link = link_of(&job.request, &job.key);
+        }
+        self
     }
 
     /// What the row says of its status: the status, or for a run the start preflight refused,
@@ -112,7 +237,11 @@ impl RunRow {
     pub fn status_text(&self) -> String {
         match &self.refusal {
             Some(problems) => crate::start_preflight::cancelled_text(problems),
-            None => self.status.label().to_string(),
+            None if self.env_wait.is_some() => self.env_wait.clone().unwrap_or_default(),
+            None => match (self.status, self.failure_class) {
+                (RunStatus::Failed, Some(class)) => format!("failed ({})", class.label()),
+                _ => self.status.label().to_string(),
+            },
         }
     }
 
@@ -134,6 +263,7 @@ impl RunRow {
         for chip in &self.outcomes {
             line.push_str(&format!(" [{chip}]"));
         }
+        line.push_str(&format!(" | {}", unattended_text(self.unattended)));
         if let Some(reason) = &self.cap_reason {
             line.push_str(&format!(" | {reason}"));
         }
@@ -141,8 +271,148 @@ impl RunRow {
     }
 }
 
+/// The attention text of a run that waits ([`RunState::attention`]): on the environment, a
+/// prerequisite, a held question, a blocked step or a judge halt. `None` for any other run, whose
+/// status says what it waits for.
+pub fn env_wait_text(state: &RunState) -> Option<String> {
+    if state.cancelled || state.ended.is_some() {
+        return None;
+    }
+    state
+        .attention()
+        .map(|attention| attention.text().to_string())
+}
+
+/// Where one branch of a placed fan-out stands in a run's log.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BranchStage {
+    /// Placed in a hosted job.
+    Placed,
+    /// Its hosted job was lost and the driver gave it another round, which is not in the run's
+    /// log; `round` is the round it runs in, `None` while it waits for the next one.
+    Retrying { round: Option<u32> },
+    /// Its job was lost (`lost`) or given back; it starts again here, as a first try.
+    Returned { lost: bool, reason: String },
+    /// The run runs it itself.
+    InsideTheRun,
+    /// Its result came back.
+    Done,
+    /// It finished with a failure; `label` is the failure's reason (`runner lost`,
+    /// `job time limit reached`, ...).
+    Failed { label: String },
+}
+
+/// One branch of a placed fan-out, as the Runs view lists it under its run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchJob {
+    pub key: bongos_workflow_model::NodeKey,
+    /// The placement request the branch was last placed under.
+    pub request: String,
+    pub index: u32,
+    pub stage: BranchStage,
+    /// The branch's job link, or its round's run link until the job is listed.
+    pub link: Option<String>,
+}
+
+impl BranchJob {
+    /// The state as the row says it.
+    pub fn state_text(&self) -> String {
+        match &self.stage {
+            BranchStage::Placed => "running in a hosted job".to_string(),
+            BranchStage::Retrying { round: None } => "lost, running again".to_string(),
+            BranchStage::Retrying { round: Some(round) } => {
+                format!("lost, running again (round {round})")
+            }
+            BranchStage::Returned { lost: true, reason } if !reason.is_empty() => {
+                format!("lost, running again ({reason})")
+            }
+            BranchStage::Returned { lost: true, .. } => "lost, running again".to_string(),
+            BranchStage::Returned {
+                lost: false,
+                reason,
+            } if !reason.is_empty() => {
+                format!("given back, running again ({reason})")
+            }
+            BranchStage::Returned { lost: false, .. } => "given back, running again".to_string(),
+            BranchStage::InsideTheRun => "inside the run".to_string(),
+            BranchStage::Done => "done".to_string(),
+            BranchStage::Failed { label } => format!("failed ({label})"),
+        }
+    }
+
+    /// The row: "branch  each  1  lost, running again (runner lost)  https://...".
+    pub fn text(&self) -> String {
+        let mut parts = vec![
+            "branch".to_string(),
+            self.key.node.clone(),
+            self.index.to_string(),
+            self.state_text(),
+        ];
+        parts.extend(self.link.clone());
+        parts.join("  ")
+    }
+}
+
+/// The branch jobs listed under a run, from its log: each key of a `FanPlaced`, in key order, with
+/// what became of it (`FanReturned`, a later start in the run itself, its finish). `link_of`
+/// gives a branch's job link from its request and key, from the progress the lane published.
+pub fn branch_jobs(
+    events: &[bongos_workflow_model::Event],
+    link_of: &dyn Fn(&str, &bongos_workflow_model::NodeKey) -> Option<String>,
+) -> Vec<BranchJob> {
+    use bongos_workflow_model::Event;
+    let mut jobs: std::collections::BTreeMap<
+        bongos_workflow_model::NodeKey,
+        (String, BranchStage),
+    > = std::collections::BTreeMap::new();
+    for event in events {
+        match event {
+            Event::FanPlaced { request, keys, .. } => {
+                for key in keys {
+                    jobs.insert(key.clone(), (request.clone(), BranchStage::Placed));
+                }
+            }
+            Event::FanReturned { key, reason, lost } => {
+                if let Some((_, stage)) = jobs.get_mut(key) {
+                    *stage = BranchStage::Returned {
+                        lost: *lost,
+                        reason: reason.clone(),
+                    };
+                }
+            }
+            Event::NodeStarted { key, .. } => {
+                if let Some((_, stage)) = jobs.get_mut(key)
+                    && matches!(stage, BranchStage::Returned { .. })
+                {
+                    *stage = BranchStage::InsideTheRun;
+                }
+            }
+            Event::NodeFinished { key, failure, .. } => {
+                if let Some((_, stage)) = jobs.get_mut(key) {
+                    *stage = match failure {
+                        Some(failure) => BranchStage::Failed {
+                            label: failure.reason.label().to_string(),
+                        },
+                        None => BranchStage::Done,
+                    };
+                }
+            }
+            _ => {}
+        }
+    }
+    jobs.into_iter()
+        .map(|(key, (request, stage))| BranchJob {
+            index: key.branch.last().map_or(0, |(_, index)| *index),
+            link: link_of(&request, &key),
+            key,
+            request,
+            stage,
+        })
+        .collect()
+}
+
 /// The cap reason `render_row` draws in the warning color, if the run halted on the cost cap.
-pub(crate) fn cap_label(row: &RunRow) -> Option<String> {
+pub fn cap_label(row: &RunRow) -> Option<String> {
     row.cap_reason.clone()
 }
 
@@ -151,6 +421,7 @@ fn chip(outcome: &RunOutcome) -> &'static str {
         RunOutcome::Pr { .. } => "pr",
         RunOutcome::Document { .. } => "document",
         RunOutcome::Tasks { .. } => "tasks",
+        RunOutcome::MergedPr { .. } => "merged pr",
     }
 }
 
@@ -271,300 +542,4 @@ impl Filters {
         }
         (!parts.is_empty()).then(|| parts.join(", "))
     }
-}
-
-/// The panel. One per workspace; every one shows the same runs.
-pub struct RunsPanel {
-    workspace: WeakEntity<Workspace>,
-    focus_handle: FocusHandle,
-    filters: Filters,
-    selected: Option<RunId>,
-    _subscription: Subscription,
-}
-
-impl EventEmitter<PanelEvent> for RunsPanel {}
-
-impl RunsPanel {
-    pub fn new(workspace: WeakEntity<Workspace>, cx: &mut Context<Self>) -> Self {
-        Self {
-            workspace,
-            focus_handle: cx.focus_handle(),
-            filters: Filters::default(),
-            selected: None,
-            _subscription: crate::status_item::observe_changes(cx, |_, cx| cx.notify()),
-        }
-    }
-
-    fn all(&self, cx: &App) -> Vec<RunRow> {
-        cx.try_global::<WorkflowEngine>()
-            .map(|engine| RunRow::all(&engine.lifecycle()))
-            .unwrap_or_default()
-    }
-
-    /// The rows shown now.
-    pub fn rows(&self, cx: &App) -> Vec<RunRow> {
-        self.filters.apply(&self.all(cx))
-    }
-
-    pub fn filters(&self) -> &Filters {
-        &self.filters
-    }
-
-    /// The selected run: the chosen one while it is shown, else the first row.
-    pub fn selected(&self, cx: &App) -> Option<RunId> {
-        let rows = self.rows(cx);
-        self.selected
-            .as_ref()
-            .filter(|run| rows.iter().any(|row| &row.run == *run))
-            .cloned()
-            .or_else(|| rows.first().map(|row| row.run.clone()))
-    }
-
-    pub fn select_offset(&mut self, offset: isize, cx: &mut Context<Self>) {
-        let rows = self.rows(cx);
-        if rows.is_empty() {
-            return;
-        }
-        let current = self
-            .selected(cx)
-            .and_then(|run| rows.iter().position(|row| row.run == run))
-            .unwrap_or(0);
-        let next = (current as isize + offset).clamp(0, rows.len() as isize - 1) as usize;
-        self.selected = Some(rows[next].run.clone());
-        cx.notify();
-    }
-
-    pub fn cycle_task(&mut self, cx: &mut Context<Self>) {
-        let all = self.all(cx);
-        self.filters.cycle_task(&all);
-        cx.notify();
-    }
-
-    pub fn cycle_project(&mut self, cx: &mut Context<Self>) {
-        let all = self.all(cx);
-        self.filters.cycle_project(&all);
-        cx.notify();
-    }
-
-    pub fn cycle_state(&mut self, cx: &mut Context<Self>) {
-        self.filters.cycle_state();
-        cx.notify();
-    }
-
-    pub fn clear_filters(&mut self, cx: &mut Context<Self>) {
-        self.filters = Filters::default();
-        cx.notify();
-    }
-
-    /// Opens the run view of the selected run.
-    pub fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(run) = self.selected(cx) else {
-            return;
-        };
-        let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() else {
-            return;
-        };
-        let workspace = self.workspace.clone();
-        window.defer(cx, move |window, cx| {
-            workspace
-                .update(cx, |workspace, cx| {
-                    crate::run_view::show(engine, run, workspace, window, cx)
-                })
-                .ok();
-        });
-    }
-
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if event.keystroke.modifiers.modified() {
-            return;
-        }
-        match event.keystroke.key.as_str() {
-            "t" => self.cycle_task(cx),
-            "p" => self.cycle_project(cx),
-            "s" => self.cycle_state(cx),
-            "c" => self.clear_filters(cx),
-            _ => {}
-        }
-    }
-
-    fn render_row(&self, row: &RunRow, selected: bool, cx: &App) -> impl IntoElement {
-        let colors = cx.theme().colors();
-        let status_color = match row.status {
-            RunStatus::WaitingOnYou => Color::Warning,
-            RunStatus::Failed => Color::Error,
-            RunStatus::Succeeded => Color::Success,
-            RunStatus::Running | RunStatus::Pausing => Color::Accent,
-            _ => Color::Muted,
-        };
-        let nodes = if row.nodes.is_empty() {
-            "-".to_string()
-        } else {
-            row.nodes.join(", ")
-        };
-        let mut line = h_flex()
-            .id(gpui::SharedString::from(format!("run-{}", row.run)))
-            .w_full()
-            .px_2()
-            .py_1()
-            .gap_3()
-            .when(selected, |line| line.bg(colors.element_selected))
-            .child(
-                Label::new(row.status_text())
-                    .size(LabelSize::Small)
-                    .color(status_color),
-            )
-            .child(Label::new(row.task.clone()).size(LabelSize::Small))
-            .child(
-                Label::new(row.todo.clone())
-                    .size(LabelSize::Small)
-                    .color(Color::Muted),
-            )
-            .child(Label::new(nodes).size(LabelSize::Small))
-            .child(Label::new(format_ms(row.elapsed_ms)).size(LabelSize::Small))
-            .child(Label::new(format_cost(row.cost_usd)).size(LabelSize::Small));
-        if let Some(reason) = cap_label(row) {
-            line = line.child(
-                Label::new(reason)
-                    .size(LabelSize::Small)
-                    .color(Color::Warning),
-            );
-        }
-        for chip in &row.outcomes {
-            line = line.child(
-                div()
-                    .px_1()
-                    .rounded_sm()
-                    .border_1()
-                    .border_color(colors.border)
-                    .child(Label::new(chip.clone()).size(LabelSize::XSmall)),
-            );
-        }
-        line
-    }
-}
-
-impl Render for RunsPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let rows = self.rows(cx);
-        let selected = self.selected(cx);
-        let header = self
-            .filters
-            .text()
-            .map(|text| format!("Filters: {text} (c clears)"))
-            .unwrap_or_else(|| "Filters: none (t task, p project, s state)".to_string());
-        let body = if rows.is_empty() {
-            div()
-                .p_3()
-                .child(Label::new("No runs").color(Color::Muted))
-                .into_any_element()
-        } else {
-            v_flex()
-                .children(rows.iter().map(|row| {
-                    let is_selected = selected.as_ref() == Some(&row.run);
-                    self.render_row(row, is_selected, cx)
-                }))
-                .into_any_element()
-        };
-        v_flex()
-            .id("runs-panel")
-            .key_context("RunsPanel")
-            .track_focus(&self.focus_handle)
-            .on_action(cx.listener(|this, _: &menu::SelectNext, _, cx| this.select_offset(1, cx)))
-            .on_action(
-                cx.listener(|this, _: &menu::SelectPrevious, _, cx| this.select_offset(-1, cx)),
-            )
-            .on_action(
-                cx.listener(|this, _: &menu::Confirm, window, cx| this.open_selected(window, cx)),
-            )
-            .on_key_down(cx.listener(Self::on_key))
-            .size_full()
-            .child(
-                div().px_2().py_1().child(
-                    Label::new(header)
-                        .size(LabelSize::Small)
-                        .color(Color::Muted),
-                ),
-            )
-            .child(body)
-    }
-}
-
-impl Focusable for RunsPanel {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Panel for RunsPanel {
-    fn persistent_name() -> &'static str {
-        "Runs Panel"
-    }
-
-    fn panel_key() -> &'static str {
-        PANEL_KEY
-    }
-
-    fn position(&self, _: &Window, _: &App) -> DockPosition {
-        DockPosition::Bottom
-    }
-
-    fn position_is_valid(&self, position: DockPosition) -> bool {
-        position == DockPosition::Bottom
-    }
-
-    fn set_position(&mut self, _: DockPosition, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn default_size(&self, _: &Window, _: &App) -> Pixels {
-        px(240.)
-    }
-
-    fn icon(&self, _: &Window, _: &App) -> Option<IconName> {
-        Some(IconName::PlayOutlined)
-    }
-
-    fn icon_tooltip(&self, _: &Window, _: &App) -> Option<&'static str> {
-        Some("Runs Panel")
-    }
-
-    fn toggle_action(&self) -> Box<dyn gpui::Action> {
-        Box::new(workflow::ShowRuns)
-    }
-
-    fn activation_priority(&self) -> u32 {
-        8
-    }
-}
-
-/// Adds the Runs panel to `workspace` while `workflows.enabled` is true and removes it while
-/// false, now and whenever the settings change.
-pub fn init_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    sync_panel(workspace, window, cx);
-    cx.observe_global_in::<SettingsStore>(window, |workspace, window, cx| {
-        sync_panel(workspace, window, cx)
-    })
-    .detach();
-}
-
-fn sync_panel(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let enabled = WorkflowsSettings::get_global(cx).enabled;
-    match (enabled, workspace.panel::<RunsPanel>(cx)) {
-        (true, None) => {
-            let weak = cx.entity().downgrade();
-            let panel = cx.new(|cx| RunsPanel::new(weak, cx));
-            workspace.add_panel(panel, window, cx);
-        }
-        (false, Some(panel)) => workspace.remove_panel(&panel, window, cx),
-        _ => {}
-    }
-}
-
-/// `workflow: show runs`: focuses the Runs panel, or hides it when it already has focus.
-pub(crate) fn register(workspace: &mut Workspace) {
-    workspace.register_action(|workspace, _: &workflow::ShowRuns, window, cx| {
-        if !WorkflowsSettings::get_global(cx).enabled {
-            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            return;
-        }
-        workspace.toggle_panel_focus::<RunsPanel>(window, cx);
-    });
 }

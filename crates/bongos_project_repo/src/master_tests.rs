@@ -20,7 +20,7 @@ use crate::{
 
 /// A project whose first change has landed, so there is a verified commit, pushing to a bare
 /// remote.
-fn landed_project(root: &TempDir, hooks: &StateApplyHooks) -> (ProjectRepo, PathBuf) {
+pub(crate) fn landed_project(root: &TempDir, hooks: &StateApplyHooks) -> (ProjectRepo, PathBuf) {
     let mut repo = fixture_project_with_hooks(root, hooks);
     let remote = root.path().join("remote.git");
     std::fs::create_dir_all(&remote).unwrap();
@@ -86,7 +86,7 @@ fn an_outside_commit_is_checked_kept_out_until_approved_and_its_adoption_runs_th
     assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
 
     // Approved by a person, it becomes the verified commit, and the hooks see it.
-    let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test())).unwrap();
+    let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test(), start())).unwrap();
     assert_eq!(adopted, outside);
     assert_eq!(verified(&repo).as_deref(), Some(outside.as_str()));
     assert_eq!(hook.call_count(), calls + 1);
@@ -116,7 +116,7 @@ fn an_outside_commit_that_fails_the_checks_cannot_be_approved() {
     };
     assert!(!seen.passed);
     assert!(seen.problems[0].contains("junk.txt"));
-    assert!(block_on(repo.approve_outside(PersonAtKeyboard::for_test())).is_err());
+    assert!(block_on(repo.approve_outside(PersonAtKeyboard::for_test(), start())).is_err());
     assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
 }
 
@@ -215,7 +215,10 @@ fn a_forged_change_trailer_is_outside_and_crash_recovery_ignores_it() {
 
 /// Lands a change while an outside commit (with forged trailers) moves master after the
 /// re-check and before the ref move. Returns the landed commit and the outside commit.
-fn split_by_outside_commit(repo: &ProjectRepo, remote: &PathBuf) -> (String, String, String) {
+pub(crate) fn split_by_outside_commit(
+    repo: &ProjectRepo,
+    remote: &PathBuf,
+) -> (String, String, String) {
     let author = person();
     let copy = new_copy(repo, "amber-otter-0001", &author);
     add_task(&copy, "alpha", "a1");
@@ -443,6 +446,50 @@ fn a_lane_landing_during_the_split_waits_and_resumes_after_the_resolve() {
 }
 
 #[test]
+fn a_checkout_naming_a_remote_authority_records_its_main_as_verified_once() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project_with_hooks(&root, &StateApplyHooks::new());
+    assert_eq!(verified(&repo), None);
+
+    // Under the local authority a commit made outside landing stays an outside change.
+    outside_document(&repo, "note.md", "an edit made with git");
+    assert_eq!(block_on(repo.verify_main_when_unverified()).unwrap(), None);
+    assert_eq!(verified(&repo), None);
+
+    // A main that names a remote authority (a checkout of a handed-over project) is recorded.
+    let project = run_git(&repo, &["show", "main:definitions/project.toml"]);
+    let remote = block_on(outside_commit(
+        repo.git().clone(),
+        repo.location().repository.clone(),
+        vec![(
+            "definitions/project.toml".to_string(),
+            format!(
+                "{project}\n[authority]\nsystem = \"github\"\nhandoff = 1\n\
+                 remote = \"https://example.invalid/project.git\"\n"
+            ),
+        )],
+        "hand over to github".to_string(),
+    ));
+    assert!(matches!(
+        block_on(repo.check_master()).unwrap(),
+        MasterStatus::Outside(_)
+    ));
+    assert_eq!(
+        block_on(repo.verify_main_when_unverified()).unwrap(),
+        Some(remote.clone())
+    );
+    assert_eq!(verified(&repo).as_deref(), Some(remote.as_str()));
+    assert_eq!(repo.authority_record().unwrap().system, "github");
+    assert!(repo.outside_change().unwrap().is_none());
+    assert_eq!(block_on(repo.check_master()).unwrap(), MasterStatus::Clean);
+
+    // Recorded once: a later call leaves the verified commit alone.
+    outside_document(&repo, "later.md", "a later edit");
+    assert_eq!(block_on(repo.verify_main_when_unverified()).unwrap(), None);
+    assert_eq!(verified(&repo).as_deref(), Some(remote.as_str()));
+}
+
+#[test]
 fn an_outside_commit_before_the_first_landing_is_outside_not_adopted() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project_with_hooks(&root, &StateApplyHooks::new());
@@ -473,12 +520,58 @@ fn an_outside_commit_before_the_first_landing_is_outside_not_adopted() {
     assert_eq!(main_commit(&repo), outside);
 
     // Approved, it is adopted like any other outside commit, and landings go on from it.
-    let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test())).unwrap();
+    let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test(), start())).unwrap();
     assert_eq!(adopted, outside);
     assert_eq!(verified(&repo).as_deref(), Some(outside.as_str()));
     let commit = landed(land(&repo, &copy, &author));
     assert_eq!(
         run_git(&repo, &["rev-parse", &format!("{commit}^")]),
         outside
+    );
+}
+
+#[test]
+fn an_adoption_cut_short_before_its_ref_move_is_completed_by_the_next_check() {
+    let root = TempDir::new().unwrap();
+    let (repo, _) = landed_project(&root, &StateApplyHooks::new());
+    let before = verified(&repo).unwrap();
+    // The remote main the adoption reached: a commit on the verified one that main is not at.
+    let adopted = outside_document(&repo, "note.md", "landed by another engine");
+    run_git(&repo, &["update-ref", "refs/heads/main", &before]);
+    // The adoption's state transaction committed, and the process stopped before main moved.
+    let definitions = Arc::new(
+        block_on(crate::load_definition_tree(
+            repo.git(),
+            &repo.location().repository,
+            &crate::TreeRef::Commit(crate::CommitId(adopted.clone())),
+        ))
+        .unwrap(),
+    );
+    let in_flight = crate::landing::InFlight {
+        change_id: crate::master::ADOPTION_IN_FLIGHT.to_string(),
+        commit: adopted.clone(),
+        old: before,
+    };
+    let text = toml::to_string(&in_flight).unwrap();
+    repo.writer_or_error()
+        .unwrap()
+        .transact(|tx| {
+            tx.set_verified_commit(&adopted, definitions.clone())?;
+            tx.set_meta(crate::landing::LANDING_IN_FLIGHT_KEY, &text)
+        })
+        .unwrap();
+
+    assert_eq!(block_on(repo.check_master()).unwrap(), MasterStatus::Clean);
+    assert_eq!(
+        main_commit(&repo),
+        adopted,
+        "main follows the verified commit"
+    );
+    assert_eq!(verified(&repo).as_deref(), Some(adopted.as_str()));
+    assert_eq!(repo.in_flight().unwrap(), None);
+    assert_eq!(
+        repo.outside_change().unwrap(),
+        None,
+        "no outside change is recorded"
     );
 }

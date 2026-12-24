@@ -1,3 +1,4 @@
+mod applied;
 mod base_keymap_setting;
 mod content_into_gpui;
 #[cfg(test)]
@@ -5,6 +6,9 @@ mod default_globs_tests;
 mod editable_setting_control;
 mod editorconfig_store;
 pub mod emacs_ghosts;
+mod held_write;
+#[cfg(test)]
+mod held_write_tests;
 mod keymap_file;
 mod keymap_profiles;
 #[cfg(test)]
@@ -12,8 +16,12 @@ mod keymap_profiles_tests;
 mod meta_keymap;
 #[cfg(test)]
 mod meta_keymap_tests;
+mod schema_defaults;
+#[cfg(test)]
+mod schema_defaults_tests;
 mod settings_file;
 mod settings_store;
+mod settings_validation;
 mod vscode_import;
 
 pub use settings_macros::RegisterSetting;
@@ -40,12 +48,14 @@ use std::{borrow::Cow, fmt, str};
 use util::asset_str;
 
 pub use ::settings_content::*;
+pub use applied::SettingsApplied;
 pub use base_keymap_setting::*;
 pub use content_into_gpui::IntoGpui;
 pub use editable_setting_control::*;
 pub use editorconfig_store::{
     Editorconfig, EditorconfigEvent, EditorconfigProperties, EditorconfigStore,
 };
+pub use held_write::{WriteMode, WriteOutcome};
 pub use keymap_file::{
     KeyBindingValidator, KeyBindingValidatorRegistration, KeybindSource, KeybindUpdateOperation,
     KeybindUpdateTarget, KeymapFile, KeymapFileLoadResult,
@@ -63,6 +73,7 @@ pub use settings_store::{
     LocalSettingsKind, LocalSettingsPath, MigrationStatus, Settings, SettingsFile,
     SettingsJsonSchemaParams, SettingsKey, SettingsLocation, SettingsParseResult, SettingsStore,
 };
+pub use settings_validation::{SettingsTextProblem, validate_user_settings_text};
 
 pub use vscode_import::{VsCodeSettings, VsCodeSettingsSource};
 

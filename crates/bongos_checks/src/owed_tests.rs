@@ -1429,7 +1429,7 @@ mod registered_in_init {
     //! The hook on the global registry, registered by `init` before any project opens. Runs
     //! alone in its process, as every test does under nextest.
 
-    use bongos_work::DoneHolds;
+    use bongos_work::registry_engine::DoneHolds;
     use gpui::{BorrowAppContext as _, TestAppContext};
     use settings::SettingsStore;
 

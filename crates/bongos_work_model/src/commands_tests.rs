@@ -67,6 +67,21 @@ fn new_child_under_a_group_gets_the_default_todos_and_a_history_entry() {
     );
 }
 
+#[test]
+fn a_new_review_leaf_gets_the_prepare_and_review_todos() {
+    let t = tree(vec![pr_ship("a")]);
+    let new = NewTask {
+        kind: Some(Kind::Review),
+        ..goal("Review the proration change")
+    };
+    let change = new_child(&t, &ctx(), &id_of(&t, "p"), new).unwrap();
+    let file = change.file().unwrap();
+    assert_eq!(file.kind, Kind::Review);
+    let names: Vec<&str> = file.todos.iter().map(|todo| todo.name.as_str()).collect();
+    assert_eq!(names, ["prepare", "review"]);
+    assert_eq!(kind_name(Kind::Review), "review");
+}
+
 fn refusal(outcome: Outcome) -> String {
     outcome.expect_err("the command should be refused")
 }
@@ -684,4 +699,188 @@ fn history_beyond_the_limit_moves_to_history_old() {
     assert_eq!(old.history.len(), 5);
     assert_eq!(old.history[0].event, "project created");
     assert!(!layout::op_file(dir).exists());
+}
+
+fn extra_of(key: &str, value: &str) -> toml::Table {
+    let mut extra = toml::Table::new();
+    extra.insert(key.to_string(), toml::Value::String(value.to_string()));
+    extra
+}
+
+#[test]
+fn no_docs_home_reads_as_git() {
+    assert_eq!(effective_docs_home(None), DocsHomeKind::Git);
+    let file = ProjectFile::new("p");
+    assert_eq!(effective_docs_home(Some(&file)), DocsHomeKind::Git);
+    let mut file = ProjectFile::new("p");
+    file.docs_home = Some(DocsHome::Notion {
+        page: "https://www.notion.so/Docs-0123".to_string(),
+        extra: toml::Table::new(),
+    });
+    assert_eq!(
+        effective_docs_home(Some(&file)),
+        DocsHomeKind::Notion {
+            root: Some("https://www.notion.so/Docs-0123".to_string())
+        }
+    );
+    file.docs_home = Some(DocsHome::Notion {
+        page: String::new(),
+        extra: toml::Table::new(),
+    });
+    assert_eq!(
+        effective_docs_home(Some(&file)),
+        DocsHomeKind::Notion { root: None }
+    );
+}
+
+#[test]
+fn set_docs_home_keeps_extra_across_a_round_trip() {
+    let mut t = tree(vec![]);
+    t.projects[0].file.as_mut().unwrap().docs_home = Some(DocsHome::Git {
+        path: "docs".to_string(),
+        extra: extra_of("mirror", "m"),
+    });
+    let notion = DocsHome::Notion {
+        page: "root".to_string(),
+        extra: toml::Table::new(),
+    };
+    let change = set_docs_home(&t, &ctx(), "p", notion).unwrap();
+    assert_eq!(change.entry.event, "docs home: notion");
+    let file = change.project_file().unwrap().clone();
+    assert_eq!(
+        file.docs_home,
+        Some(DocsHome::Notion {
+            page: "root".to_string(),
+            extra: extra_of("mirror", "m"),
+        })
+    );
+    assert_eq!(change.file().unwrap().history.last(), Some(&change.entry));
+    t.projects[0].file = Some(file);
+    let git = DocsHome::Git {
+        path: "docs".to_string(),
+        extra: toml::Table::new(),
+    };
+    let change = set_docs_home(&t, &ctx(), "p", git).unwrap();
+    assert_eq!(change.entry.event, "docs home: git");
+    assert_eq!(
+        change.project_file().unwrap().docs_home,
+        Some(DocsHome::Git {
+            path: "docs".to_string(),
+            extra: extra_of("mirror", "m"),
+        })
+    );
+}
+
+#[test]
+fn set_docs_home_unchanged_leaves_the_project_file_byte_identical() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let tree = load(root);
+    let change = project_new(
+        &tree,
+        &ctx(),
+        NewProject {
+            title: "Invoicing".to_string(),
+            repositories: Vec::new(),
+        },
+    )
+    .unwrap();
+    apply(root, &change).unwrap();
+    let tree = reload(root, &tree);
+    let home = DocsHome::Notion {
+        page: "root".to_string(),
+        extra: extra_of("k", "v"),
+    };
+    apply(
+        root,
+        &set_docs_home(&tree, &ctx(), "invoicing", home.clone()).unwrap(),
+    )
+    .unwrap();
+    let tree = reload(root, &tree);
+    let path = layout::project_file(&layout::project_dir(root, "invoicing"));
+    let before = fs::read(&path).unwrap();
+    assert!(
+        set_docs_home(&tree, &ctx(), "invoicing", home)
+            .unwrap_err()
+            .contains("already")
+    );
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let file = tree.projects[0].file.as_ref().unwrap();
+    let text = io::serialize_project(file).unwrap();
+    let again = io::serialize_project(&io::parse_project(&text).unwrap()).unwrap();
+    assert_eq!(text, again);
+}
+
+fn group_branch(name: &str) -> GroupBranch {
+    GroupBranch {
+        name: name.to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Default::default(),
+    }
+}
+
+#[test]
+fn own_branch_is_accepted_on_a_task_with_no_children() {
+    let t = tree(vec![leaf("g", Status::Open)]);
+    let change = set_group_branch(&t, &ctx(), &id_of(&t, "g"), group_branch("topic/g")).unwrap();
+    let file = change
+        .task_file(Path::new("/w/projects/p/tasks/g"))
+        .unwrap();
+    assert_eq!(file.group_branch.as_ref().unwrap().name, "topic/g");
+}
+
+#[test]
+fn own_branch_drops_the_unstarted_todos_of_a_task_with_no_children() {
+    let mut task = leaf("g", Status::Open);
+    task.file.as_mut().unwrap().todos = default_todos(Kind::PrShip);
+    let t = tree(vec![task]);
+    let change = set_group_branch(&t, &ctx(), &id_of(&t, "g"), group_branch("topic/g")).unwrap();
+    let file = change
+        .task_file(Path::new("/w/projects/p/tasks/g"))
+        .unwrap();
+    assert!(file.todos.is_empty());
+    assert_eq!(file.group_branch.as_ref().unwrap().name, "topic/g");
+    let detail = file.history.last().unwrap().detail.clone().unwrap();
+    assert!(
+        detail.contains("todos removed: implement, review, ship"),
+        "{detail}"
+    );
+}
+
+#[test]
+fn own_branch_is_refused_when_a_todo_has_started() {
+    let mut task = leaf("g", Status::Open);
+    let file = task.file.as_mut().unwrap();
+    file.todos = default_todos(Kind::PrShip);
+    file.todos[0].started = Some(now());
+    let t = tree(vec![task]);
+    let said = refusal(set_group_branch(
+        &t,
+        &ctx(),
+        &id_of(&t, "g"),
+        group_branch("topic/g"),
+    ));
+    assert_eq!(
+        said,
+        "g has todos; remove them first, a task that owns a branch holds steps, not todos"
+    );
+}
+
+#[test]
+fn own_branch_is_refused_when_a_child_has_started() {
+    let mut started = leaf("c", Status::Open);
+    started.file.as_mut().unwrap().branch = Some("topic/c".to_string());
+    let t = tree(vec![group("g", vec![started])]);
+    let said = refusal(set_group_branch(
+        &t,
+        &ctx(),
+        &id_of(&t, "g"),
+        group_branch("topic/g"),
+    ));
+    assert!(said.starts_with("g has a started child c"), "{said}");
 }

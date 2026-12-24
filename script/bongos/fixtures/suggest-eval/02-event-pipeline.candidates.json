@@ -1,0 +1,51 @@
+{
+  "context": {
+    "task_goal": "Handle late events",
+    "plan_headings": [
+      "Late arrival window",
+      "Backfill"
+    ],
+    "module_names": [
+      "ingest",
+      "normalize",
+      "alerts"
+    ],
+    "diagram_titles": [
+      "Deployment",
+      "Retention"
+    ]
+  },
+  "candidates": {
+    "origin": "call_hierarchy",
+    "items": [
+      {
+        "title": "AlertRouter",
+        "binding": {
+          "path": "src/alertrouter.kt",
+          "startLine": 10,
+          "endLine": 40,
+          "symbol": "AlertRouter"
+        },
+        "label": "new rows"
+      },
+      {
+        "title": "ErrorTranslator",
+        "binding": {
+          "path": "src/errortranslator.kt",
+          "startLine": 5,
+          "endLine": 25,
+          "symbol": "ErrorTranslator"
+        }
+      },
+      {
+        "title": "MetricsRecorder",
+        "binding": {
+          "path": "src/metricsrecorder.kt",
+          "startLine": 6,
+          "endLine": 26,
+          "symbol": "MetricsRecorder"
+        }
+      }
+    ]
+  }
+}

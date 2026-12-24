@@ -6,9 +6,8 @@
 //!
 //! Starting the dispatcher and the commands that need it (`start`, `pick`) belong to the engine
 //! host process, not to a window: a window that holds the writer hands it over to an engine host
-//! on `lanes: start` (see `actions.rs`), and answers another process's `start` that they run
-//! there. The engine host keeps the dispatcher it started in [`HostDispatcher`] until its run
-//! ends.
+//! on `lanes: start`, and answers another process's `start` that they run there. The engine host
+//! keeps the dispatcher it started in [`HostDispatcher`] until its run ends.
 
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
@@ -22,11 +21,14 @@ use bongos_lanes_model::{
     RunSubject, StampFile, TaskId, TokenValues, WaitReason, from_work_tree, parse, short_run,
 };
 use bongos_project_repo::{
-    ChangeFilter, ChangeState, LandingEvent, LandingResult, PeerIdentity, PersonClaim, ProjectRepo,
-    RepoEvent, SnapshotReason,
+    AuthoritySettings, AuthoritySystems, ChangeFilter, ChangeState, LandingEvent, LandingResult,
+    PeerIdentity, PersonClaim, ProjectRepo, RepoEvent, SharedWrites, SnapshotReason,
 };
+use bongos_project_repo_model::authority::{EngineId, LOCAL};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
-use bongos_work::{OpenProjectRepos, WorkStore};
+use bongos_work_engine::WorkStore;
+use bongos_work_engine::branch_sync;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_work_model::store::WorkTree;
 use bongos_workflow::worktrees::{Git, run_branch_name};
 use bongos_workflow::{RunStatus, WorkflowEngine};
@@ -40,25 +42,27 @@ use settings::Settings as _;
 
 use crate::LanesSettings;
 use crate::accept_graph::{accept_graph_for_peer, file_at, read_stamp};
-use crate::actions::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 use crate::adopt::{AdoptRequest, LeftWork};
 use crate::definitions::{LANES_FILE, LANES_FOLDER};
 use crate::dispatcher::{
-    AheadLanding, Dispatcher, JobEngine, JobSetup, Lanes, LanesHost, LanesParts, StartLanes,
-    VerifiedCommitPolicy,
+    AheadLanding, Dispatcher, JobDefinitionPolicies, JobEngine, JobSetup, Lanes, LanesHost,
+    LanesParts, StartLanes,
 };
 use crate::job_trees::{
-    JobRepositories, JobRepository, LaneJobRequest, forbidden_for, prepare_lane_job,
+    JobRepositories, JobRepository, LaneJobRequest, RunSync, forbidden_for, prepare_lane_job,
 };
 use crate::lane_control::{LaneTarget, LanesStatus};
 use crate::lane_tree::{LastEnd, LastRun, ResetRequest, git_tree_maker};
 use crate::locations::{LocationInputs, check_lanes};
+use crate::pick_extension::PickExtensions;
 use crate::prepare::{PrepareRequest, system_free_space};
 use crate::profile::LaneProfiles;
-use crate::read_modes::{Pick, load, pick_answer, read_pick_state};
+use crate::read_modes::{Pick, load, pick_read_answer, read_pick_state_with};
+use crate::remote_claims::{LanesAuthority, RemoteAuthority};
 use crate::staleness::PinnedTree;
 use crate::store::read_state;
 use crate::task_trees::LaneTaskTrees;
+use crate::window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 
 /// What a `lanes:` command carries besides its verb.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -85,6 +89,9 @@ pub struct LanesPayload {
     /// `"off"`; unset leaves it to the lane kind or the project.
     #[serde(default, deserialize_with = "on_off")]
     pub unattended: Option<bool>,
+    /// A start limited to this lane kind (`--only-kind`): its lane `<kind>-1` runs and no other.
+    #[serde(default)]
+    pub only_kind: Option<String>,
     /// The person at the sending window's keyboard. The writer takes it as the author only from a
     /// window of its own executable; a command-line peer's is ignored.
     pub person: Option<String>,
@@ -133,6 +140,7 @@ pub(crate) fn start_request(payload: &LanesPayload, by: Author) -> Result<StartL
         bound: start_bound(payload)?,
         max_jobs: payload.max_jobs,
         unattended: payload.unattended,
+        only_kind: payload.only_kind.clone(),
         by,
     })
 }
@@ -199,9 +207,7 @@ fn handle(
     if matches!(verb, LanesVerb::DryRun | LanesVerb::Pick) {
         return read_pick(verb, &payload, cx);
     }
-    let lanes = ensure_window_lanes(cx).ok_or_else(|| {
-        anyhow!("lanes need exactly one project repository open here, with its writer")
-    })?;
+    let lanes = window_lanes(cx)?;
     match verb {
         LanesVerb::Adopt => {
             let request = AdoptRequest {
@@ -298,18 +304,27 @@ fn read_pick(
         None => None,
     };
     let repo = sole_writer_repo(cx)?;
-    let read = repo
+    let state = repo
         .state()
-        .ok_or_else(|| anyhow!("the project's state is not open"))?
-        .read(read_pick_state)?;
+        .cloned()
+        .ok_or_else(|| anyhow!("the project's state is not open"))?;
     let location = repo.location().clone();
     let project = location.id.clone();
     let limit = LanesSettings::get_global(cx).dry_run_limit as usize;
+    let extensions = PickExtensions::extensions(cx);
+    let refreshes = extensions
+        .iter()
+        .map(|extension| extension.refresh(&project, cx))
+        .collect::<Vec<_>>();
     let loading = cx.background_spawn(async move { load(&location, limit).await });
     Ok(cx.spawn(async move |cx| {
+        futures::future::join_all(refreshes).await;
         let mut loaded = loading.await?;
+        // The holds are read with the state, over the graph the answer picks in.
+        let read =
+            state.read(|read| read_pick_state_with(read, &extensions, &project, &loaded.graph))?;
         cx.update(|cx| loaded.use_options_now(&read, &project, cx));
-        let (text, doc) = pick_answer(view, lane.as_ref(), &loaded, &read.state)?;
+        let (text, doc) = pick_read_answer(view, lane.as_ref(), &loaded, &read)?;
         Ok(json!({ "message": text, "pick": doc }))
     }))
 }
@@ -355,7 +370,7 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
         .and_then(|store| store.read(cx).snapshot())
         .and_then(|tree| from_work_tree(&tree, &project, &live_facts(&tree, cx)));
     let engine = cx.try_global::<WorkflowEngine>().cloned();
-    crate::status_doc::status_doc_with(
+    let mut doc = crate::status_doc::status_doc_with_arrivals(
         status,
         &crate::status_doc::StatusFacts {
             project: &project,
@@ -367,17 +382,23 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
                     .map(|task| task.name.clone())
             },
             run_lifecycle: &|run| {
-                engine
-                    .as_ref()
-                    .and_then(|engine| engine.lifecycle().status(run))
-                    .map(|status| format!("{status:?}").to_lowercase())
+                engine.as_ref().and_then(|engine| {
+                    crate::lanes_rows::run_lifecycle_text(&engine.lifecycle(), run)
+                })
             },
             // A running job of a lane waits on the landing while master is split; the
             // landing's own wait event is not tracked per lane here.
             waits_on_landing: &|_| true,
         },
         &crate::wait_text::WaitTextFormatters::global(cx),
-    )
+        &|task| bongos_work_engine::wait_arrival::task_arrival(&project, &task.0, cx),
+    );
+    // A hosted job ends its lane's work at a usage limit and pauses lane starts until it resets.
+    crate::status_doc::add_usage_limits(&mut doc, &|run| {
+        let state = engine.as_ref()?.lifecycle().state(run)?;
+        crate::status_doc::usage_limit_of(&state)
+    });
+    doc
 }
 
 fn status_text(status: &LanesStatus) -> String {
@@ -493,7 +514,7 @@ pub(crate) fn running_dispatcher(cx: &App) -> Option<Dispatcher> {
 /// happens when none runs here.
 pub fn pick_now_in(project: &str, cx: &mut App) {
     let window = cx
-        .try_global::<crate::actions::WindowLanes>()
+        .try_global::<WindowLanes>()
         .and_then(|lanes| lanes.0.clone())
         .and_then(|lanes| lanes.dispatcher());
     let found = running_dispatcher(cx)
@@ -508,6 +529,17 @@ pub fn pick_now_in(project: &str, cx: &mut App) {
 /// Whether this process runs the lanes' dispatcher now (the engine host is busy while it does).
 pub fn dispatcher_running(cx: &App) -> bool {
     running_dispatcher(cx).is_some()
+}
+
+/// Whether any live dispatcher runs in this process: the engine host's, or the one a window's
+/// lanes started.
+pub fn any_dispatcher_here(cx: &App) -> bool {
+    dispatcher_running(cx)
+        || cx
+            .try_global::<WindowLanes>()
+            .and_then(|lanes| lanes.0.clone())
+            .and_then(|lanes| lanes.dispatcher())
+            .is_some_and(|dispatcher| !dispatcher.has_ended())
 }
 
 /// Asks the dispatcher this process runs to stop every lane: no new job is picked, running jobs
@@ -537,29 +569,99 @@ fn sole_writer_repo(cx: &App) -> Result<ProjectRepo> {
 /// The lanes of the only project this process holds the writer of, made on first use and kept in
 /// [`WindowLanes`]. `None` with no such project or while workflows are off.
 pub fn ensure_window_lanes(cx: &mut App) -> Option<Rc<Lanes>> {
+    match window_lanes(cx) {
+        Ok(lanes) => Some(lanes),
+        Err(error) => {
+            log::error!("lanes: {error:#}");
+            None
+        }
+    }
+}
+
+/// [`ensure_window_lanes`], saying why when there are no lanes: no sole writer, workflows off, or
+/// a project authority that could not be opened (the lanes never run under a local fallback).
+pub fn window_lanes(cx: &mut App) -> Result<Rc<Lanes>> {
     if let Some(lanes) = cx
         .try_global::<WindowLanes>()
         .and_then(|window_lanes| window_lanes.0.clone())
     {
-        return Some(lanes);
+        return Ok(lanes);
     }
-    let repo = sole_writer_repo(cx).ok()?;
-    let writer = repo.state()?.writer()?.clone();
-    let engine = WorkflowEngine::ensure(cx)?;
-    let mut project_host = ProjectLanesHost::new(repo);
+    let no_writer =
+        || anyhow!("lanes need exactly one project repository open here, with its writer");
+    let repo = sole_writer_repo(cx).map_err(|_| no_writer())?;
+    let writer = repo
+        .state()
+        .and_then(|state| state.writer())
+        .ok_or_else(no_writer)?
+        .clone();
+    let engine =
+        WorkflowEngine::ensure(cx).ok_or_else(|| anyhow!("workflows are off, so lanes are off"))?;
+    let policy = JobDefinitionPolicies::current_for(&repo.location().id, cx);
+    // A window and a headless engine host open the project's authority alike, so under a remote
+    // authority their lanes claim each task there before they start it.
+    let mut project_host = lanes_host_with_authority(
+        repo,
+        AuthoritySettings::try_get(cx),
+        AuthoritySystems::global(),
+        bongos_work_engine::this_engine,
+    )?;
     if EngineHostProcess::is_running(cx) {
         project_host.id_prefix = HOST_PREFIX;
+    }
+    if let Some(remote) = project_host
+        .authority
+        .as_ref()
+        .and_then(LanesAuthority::remote)
+    {
+        crate::remote_claims::follow_results(remote, cx);
     }
     let host: Rc<dyn LanesHost> = Rc::new(project_host);
     let engine: Rc<dyn JobEngine> = Rc::new(engine);
     let lanes = Rc::new(Lanes::new(LanesParts {
         host,
         engine,
-        policy: Rc::new(VerifiedCommitPolicy),
+        policy,
         writer,
     }));
     cx.set_global(WindowLanes(Some(lanes.clone())));
-    Some(lanes)
+    Ok(lanes)
+}
+
+/// The lanes host of `repo` with its project's authority open (`settings` is `None` where the
+/// authority settings are not registered). A project whose authority is not `local` and cannot
+/// be opened here (an unknown system, a failing open, no engine id, no settings) is refused: its
+/// lanes would claim tasks where no other engine sees the claims. With project authority off
+/// (`project_authority.enabled`) the lanes keep their claims locally, as the stores do.
+pub fn lanes_host_with_authority(
+    repo: ProjectRepo,
+    settings: Option<&AuthoritySettings>,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<ProjectLanesHost> {
+    let mut host = ProjectLanesHost::new(repo);
+    let refused = |error: anyhow::Error| {
+        anyhow!(
+            "the lanes do not start: the project's authority could not be opened, and they never \
+             fall back to local claims under a shared authority: {error:#}"
+        )
+    };
+    match settings {
+        Some(settings) if !settings.enabled => {}
+        Some(settings) => host
+            .open_project_authority(settings, systems, engine)
+            .map_err(refused)?,
+        None => {
+            let record = host.repo.authority_record()?;
+            if record.system != LOCAL {
+                return Err(refused(anyhow!(
+                    "the authority settings are not loaded for system `{}`",
+                    record.system
+                )));
+            }
+        }
+    }
+    Ok(host)
 }
 
 /// What the app tells the lanes of one project repository: its table and stamp at a commit, its
@@ -572,6 +674,9 @@ pub struct ProjectLanesHost {
     loaded: Rc<RefCell<HashMap<String, AtCommit>>>,
     /// How [`LanesHost::host_id`] names this process: [`WINDOW_PREFIX`] or [`HOST_PREFIX`].
     pub id_prefix: &'static str,
+    /// The project's authority, once [`Self::open_authority`] opened it; `None` writes lane
+    /// claims in the lanes transaction.
+    pub authority: Option<LanesAuthority>,
 }
 
 /// The prefix of a window's host id.
@@ -607,13 +712,141 @@ impl ProjectLanesHost {
             repo,
             loaded: Rc::default(),
             id_prefix: WINDOW_PREFIX,
+            authority: None,
         }
+    }
+
+    /// Opens the project's authority for the engine `engine` (`ProjectRepo::authority`) with the
+    /// project's retry policy, so the dispatcher writes lane claims the way that authority says.
+    pub fn open_authority(&mut self, engine: EngineId, settings: &AuthoritySettings) -> Result<()> {
+        self.open_authority_with(engine, settings, AuthoritySystems::global())
+    }
+
+    /// [`Self::open_authority`] from `systems`.
+    pub fn open_authority_with(
+        &mut self,
+        engine: EngineId,
+        settings: &AuthoritySettings,
+        systems: &AuthoritySystems,
+    ) -> Result<()> {
+        let system = self.repo.authority_with(engine, settings, systems)?;
+        let retry = self.repo.retry_policy(&settings.retry_default);
+        self.authority = Some(LanesAuthority { system, retry });
+        Ok(())
+    }
+
+    /// Opens the project's authority from `systems` for this machine's engine (`engine` reads
+    /// its id) when the project names one other than `local`, so its lanes claim their tasks
+    /// where that authority keeps the shared state. A local project opens nothing and asks for
+    /// no engine id: its lanes keep their claims in the lanes transaction, as before.
+    pub fn open_project_authority(
+        &mut self,
+        settings: &AuthoritySettings,
+        systems: &AuthoritySystems,
+        engine: impl FnOnce() -> Result<EngineId>,
+    ) -> Result<()> {
+        if self.repo.authority_record()?.system == LOCAL {
+            return Ok(());
+        }
+        self.open_authority_with(engine()?, settings, systems)
     }
 
     fn table_path() -> String {
         format!("{DEFINITIONS_DIR}/{LANES_FOLDER}/{LANES_FILE}")
     }
+}
 
+/// The remote side of `repo`'s authority for this machine's engine, for the stores that live on
+/// it (the project pools, the ledger's engine ref): `None` under a local authority or while
+/// project authority is off. An error when the project names a shared authority that cannot be
+/// opened here (or the authority settings are not loaded): the stores then do not start, as the
+/// lanes do not, rather than keep local marks no other engine sees. See [`remote_authority_with`].
+pub fn remote_authority(repo: &ProjectRepo, cx: &App) -> Result<Option<RemoteAuthority>> {
+    Ok(project_authority(repo, cx)?.and_then(|authority| authority.remote()))
+}
+
+/// `repo`'s authority for this machine's engine, as [`remote_authority`] opens it, whatever side
+/// its shared state writes on: for what asks the system itself (whether approvals are given
+/// here). `None` under a local authority or while project authority is off; an error when a
+/// shared authority cannot be opened (see [`project_authority_from`]).
+pub fn project_authority(repo: &ProjectRepo, cx: &App) -> Result<Option<LanesAuthority>> {
+    project_authority_from(
+        repo,
+        AuthoritySettings::try_get(cx),
+        AuthoritySystems::global(),
+        bongos_work_engine::this_engine,
+    )
+}
+
+/// [`project_authority`] with `settings` `None` where the authority settings are not registered.
+/// A project whose authority is not `local` and cannot be opened (an unknown system, a failing
+/// open, no engine id, no settings) is refused, never treated as local.
+pub fn project_authority_from(
+    repo: &ProjectRepo,
+    settings: Option<&AuthoritySettings>,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<Option<LanesAuthority>> {
+    let refused = |error: anyhow::Error| {
+        anyhow!(
+            "the authority of project {} could not be opened, and its shared stores never fall \
+             back to local marks: {error:#}",
+            repo.location().id
+        )
+    };
+    match settings {
+        Some(settings) => project_authority_with(repo, settings, systems, engine).map_err(refused),
+        None => {
+            let record = repo.authority_record()?;
+            if record.system == LOCAL {
+                Ok(None)
+            } else {
+                Err(refused(anyhow!(
+                    "the authority settings are not loaded for system `{}`",
+                    record.system
+                )))
+            }
+        }
+    }
+}
+
+/// [`remote_authority`] from `systems`, with `engine` reading this machine's engine id. A project
+/// whose authority is `local` opens nothing and reads no engine id. The system the project
+/// already opened (the lanes open it the same way) is used while its record is the project's,
+/// without reading the engine id again; otherwise it is opened as
+/// [`ProjectLanesHost::open_project_authority`] does.
+pub fn remote_authority_with(
+    repo: &ProjectRepo,
+    settings: &AuthoritySettings,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<Option<RemoteAuthority>> {
+    Ok(project_authority_with(repo, settings, systems, engine)?
+        .and_then(|authority| authority.remote()))
+}
+
+/// [`project_authority`] from `systems`, opened as [`remote_authority_with`] says.
+pub fn project_authority_with(
+    repo: &ProjectRepo,
+    settings: &AuthoritySettings,
+    systems: &AuthoritySystems,
+    engine: impl FnOnce() -> Result<EngineId>,
+) -> Result<Option<LanesAuthority>> {
+    let record = repo.authority_record()?;
+    if record.system == LOCAL || !settings.enabled {
+        return Ok(None);
+    }
+    let retry = repo.retry_policy(&settings.retry_default);
+    if let Some(system) = repo.opened_authority()
+        && *system.record() == record
+    {
+        return Ok(Some(LanesAuthority { system, retry }));
+    }
+    let system = repo.authority_with(engine()?, settings, systems)?;
+    Ok(Some(LanesAuthority { system, retry }))
+}
+
+impl ProjectLanesHost {
     /// The task's repository checkout and branch, from the work tree.
     fn task_repository(
         &self,
@@ -644,6 +877,10 @@ impl LanesHost for ProjectLanesHost {
 
     fn is_repository_project(&self) -> bool {
         true
+    }
+
+    fn authority(&self) -> Option<LanesAuthority> {
+        self.authority.clone()
     }
 
     /// The project repository's events: a landed definition change or a new accepted stamp moves
@@ -881,6 +1118,20 @@ impl LanesHost for ProjectLanesHost {
         })
         .detach();
     }
+
+    /// The hosted settings' `timing.push_interval_minutes` at the verified commit; their default
+    /// when there is no such file, or it cannot be read.
+    fn snapshot_interval(&self, cx: &mut App) -> Task<std::time::Duration> {
+        let repo = self.repo.clone();
+        let verified = self.verified_commit();
+        cx.background_spawn(async move {
+            let minutes = match verified {
+                Some(commit) => crate::github_host::push_interval_minutes(&repo, &commit).await,
+                None => bongos_hosted_model::Timing::default().push_interval_minutes,
+            };
+            crate::dispatcher::push_interval(minutes)
+        })
+    }
 }
 
 /// What one landing event of a change an ahead run waits on says: `None` while it is landing.
@@ -978,7 +1229,9 @@ impl ProjectLanesHost {
             .lane_table(commit)
             .map_err(|error| WaitReason::Environment(format!("the lane table: {error}")))?;
         let profile = LaneProfiles::source(cx);
-        let table_lanes = crate::locations::table_lane_ids(&table, &project, profile.as_deref());
+        let scope = crate::EngineScope::current(cx);
+        let table_lanes =
+            crate::locations::table_lane_ids(&table, &project, profile.as_deref(), &scope);
         let state = self
             .repo
             .state()
@@ -1050,6 +1303,7 @@ impl ProjectLanesHost {
         let leases = LaneTaskTrees::global(cx)
             .map(|trees| trees.leases())
             .unwrap_or_default();
+        let sync = primary.as_ref().and_then(|_| self.run_sync(job, cx));
         Ok(LaneJobRequest {
             prepare: PrepareRequest {
                 inputs,
@@ -1070,6 +1324,25 @@ impl ProjectLanesHost {
             forbidden,
             git: Git::new("git"),
             leases,
+            sync,
+        })
+    }
+
+    /// The branch sync of `job`'s task at its start, when it applies: under a remote authority
+    /// with `github_lanes.enabled` on, for a task with a branch in a repository with a URL
+    /// ([`branch_sync::task_target`]).
+    fn run_sync(&self, job: &JobRecord, cx: &App) -> Option<RunSync> {
+        let RunSubject::Task(task) = &job.subject else {
+            return None;
+        };
+        let remote = self
+            .authority
+            .as_ref()
+            .is_some_and(|authority| matches!(authority.system.shared(), SharedWrites::Remote(_)));
+        let (target, _) = branch_sync::task_target(&task.0, remote, cx)?;
+        Some(RunSync {
+            target,
+            task_id: task.0.clone(),
         })
     }
 
@@ -1092,7 +1365,13 @@ impl ProjectLanesHost {
         let verified = self.verified_commit()?;
         let table = self.lane_table(&verified).ok()?;
         let profile = LaneProfiles::source(cx);
-        let ids = crate::locations::table_lane_ids(&table, &self.project_id(), profile.as_deref());
+        let scope = crate::EngineScope::current(cx);
+        let ids = crate::locations::table_lane_ids(
+            &table,
+            &self.project_id(),
+            profile.as_deref(),
+            &scope,
+        );
         let all = check_lanes(&inputs, &table, &ids, profile.as_deref()).ok()?;
         let locations = all
             .iter()

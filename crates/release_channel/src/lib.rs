@@ -7,8 +7,6 @@ use std::{env, str::FromStr, sync::LazyLock};
 use gpui::{App, Global};
 use semver::Version;
 
-const ZED_DOCS_URL: &str = "https://zed.dev/docs";
-
 /// stable | dev | nightly | preview
 pub static RELEASE_CHANNEL_NAME: LazyLock<String> = LazyLock::new(|| {
     if cfg!(debug_assertions) {
@@ -35,10 +33,10 @@ pub static RELEASE_CHANNEL: LazyLock<ReleaseChannel> =
 #[cfg(target_os = "windows")]
 pub fn app_identifier() -> &'static str {
     match *RELEASE_CHANNEL {
-        ReleaseChannel::Dev => "Zed-Editor-Dev",
-        ReleaseChannel::Nightly => "Zed-Editor-Nightly",
-        ReleaseChannel::Preview => "Zed-Editor-Preview",
-        ReleaseChannel::Stable => "Zed-Editor-Stable",
+        ReleaseChannel::Dev => "Bongos-Editor-Dev",
+        ReleaseChannel::Nightly => "Bongos-Editor-Nightly",
+        ReleaseChannel::Preview => "Bongos-Editor-Preview",
+        ReleaseChannel::Stable => "Bongos-Editor-Stable",
     }
 }
 
@@ -160,14 +158,6 @@ pub fn init_test(app_version: Version, release_channel: ReleaseChannel, cx: &mut
     cx.set_global(GlobalReleaseChannel(release_channel))
 }
 
-/// Returns the Zed docs URL for the current release channel for the given
-/// `slug`.
-pub fn docs_url(slug: &str, cx: &App) -> String {
-    ReleaseChannel::try_global(cx)
-        .unwrap_or(*RELEASE_CHANNEL)
-        .docs_url(slug)
-}
-
 impl ReleaseChannel {
     /// All release channels.
     pub const ALL: [ReleaseChannel; 4] = [
@@ -234,23 +224,6 @@ impl ReleaseChannel {
             Self::Stable => None,
         }
     }
-
-    /// Returns the Zed docs URL for this [`ReleaseChannel`] for the given
-    /// `slug`.
-    pub fn docs_url(&self, slug: &str) -> String {
-        let channel_path_segment = match self {
-            Self::Dev | Self::Nightly => Some("nightly"),
-            Self::Preview => Some("preview"),
-            Self::Stable => None,
-        };
-
-        match channel_path_segment {
-            Some(channel) if slug.is_empty() => format!("{ZED_DOCS_URL}/{channel}"),
-            Some(channel) => format!("{ZED_DOCS_URL}/{channel}/{slug}"),
-            None if slug.is_empty() => ZED_DOCS_URL.to_string(),
-            None => format!("{ZED_DOCS_URL}/{slug}"),
-        }
-    }
 }
 
 /// Error indicating that release channel string does not match any known release channel names.
@@ -276,26 +249,6 @@ mod tests {
     use super::ReleaseChannel;
 
     #[test]
-    fn test_docs_url_for_release_channel() {
-        assert_eq!(
-            ReleaseChannel::Dev.docs_url("settings"),
-            "https://zed.dev/docs/nightly/settings"
-        );
-        assert_eq!(
-            ReleaseChannel::Nightly.docs_url("settings"),
-            "https://zed.dev/docs/nightly/settings"
-        );
-        assert_eq!(
-            ReleaseChannel::Preview.docs_url("settings"),
-            "https://zed.dev/docs/preview/settings"
-        );
-        assert_eq!(
-            ReleaseChannel::Stable.docs_url("settings"),
-            "https://zed.dev/docs/settings"
-        );
-    }
-
-    #[test]
     fn test_bongos_app_id_and_display_name() {
         assert_eq!(ReleaseChannel::Stable.app_id(), "dev.bongos.Bongos");
         assert_eq!(ReleaseChannel::Dev.app_id(), "dev.bongos.Bongos-Dev");
@@ -309,5 +262,67 @@ mod tests {
         );
         assert_eq!(ReleaseChannel::Stable.display_name(), "bongos");
         assert_eq!(ReleaseChannel::Dev.display_name(), "bongos Dev");
+    }
+
+    const ALL_CHANNELS: [ReleaseChannel; 4] = [
+        ReleaseChannel::Dev,
+        ReleaseChannel::Nightly,
+        ReleaseChannel::Preview,
+        ReleaseChannel::Stable,
+    ];
+
+    fn zed_app_id(channel: ReleaseChannel) -> &'static str {
+        match channel {
+            ReleaseChannel::Dev => "dev.zed.Zed-Dev",
+            ReleaseChannel::Nightly => "dev.zed.Zed-Nightly",
+            ReleaseChannel::Preview => "dev.zed.Zed-Preview",
+            ReleaseChannel::Stable => "dev.zed.Zed",
+        }
+    }
+
+    #[test]
+    fn app_id_never_matches_the_stock_app_on_any_channel() {
+        let mut seen = std::collections::HashSet::new();
+        for channel in ALL_CHANNELS {
+            let app_id = channel.app_id();
+            assert_ne!(app_id, zed_app_id(channel), "{channel:?}");
+            assert!(
+                app_id.starts_with("dev.bongos.Bongos") && !app_id.to_lowercase().contains("zed"),
+                "{channel:?} app id {app_id} is not a bongos id"
+            );
+            assert!(
+                !ALL_CHANNELS
+                    .iter()
+                    .any(|other| zed_app_id(*other) == app_id),
+                "{app_id} is a stock zed id"
+            );
+            assert!(seen.insert(app_id), "{app_id} is used by two channels");
+        }
+    }
+
+    #[test]
+    fn bundle_scripts_use_the_app_ids_of_the_release_channels() {
+        let expected: std::collections::HashSet<&str> = ALL_CHANNELS
+            .iter()
+            .map(|channel| channel.app_id())
+            .collect();
+        for (name, script) in [
+            (
+                "bundle-linux",
+                include_str!("../../../script/bongos/bundle-linux"),
+            ),
+            (
+                "bundle-mac",
+                include_str!("../../../script/bongos/bundle-mac"),
+            ),
+        ] {
+            let mut found = std::collections::HashSet::new();
+            for part in script.split("app_id=\"").skip(1) {
+                if let Some((value, _)) = part.split_once('"') {
+                    found.insert(value);
+                }
+            }
+            assert_eq!(found, expected, "app ids in script/bongos/{name}");
+        }
     }
 }

@@ -18,7 +18,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use bongos_checks_model::evidence::{EvidenceRecord, Output, StartedBy, TreeKind};
+use bongos_checks_model::evidence::{
+    EvidenceRecord, Output, Params, StartedBy, TreeKind, cleared_fail,
+};
 use bongos_checks_model::verdict::{NoVerdictReason, Verdict};
 use bongos_checks_model::{CheckDecl, Severity, decl, effective_set, loosening, validate};
 use bongos_project_repo::{
@@ -29,12 +31,15 @@ use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use futures::FutureExt as _;
 use futures::channel::oneshot;
 use futures::future::BoxFuture;
-use gpui::{App, Context, Entity};
+use gpui::{App, AsyncApp, Context, Entity, WeakEntity};
 use settings::{Settings as _, SettingsStore};
 
 use crate::definitions::named_sets;
-use crate::engine::{ChecksEngine, check_digest};
+use crate::engine::{ChecksEngine, check_digest, classify_and_file};
 use crate::evidence_store::LANDING_PREFIX;
+use crate::flaky_history::{PassedRow, included_of, record_passed};
+use crate::flaky_run::{Classified, FailedRow};
+use crate::flaky_seams::HostedRunner;
 use crate::pin::{Pin, master_definitions};
 use crate::pools::{CheckClock, CheckPoolsRegistry};
 use crate::process::{StopHandle, part_output_path};
@@ -91,6 +96,13 @@ pub fn register(engine: &Entity<ChecksEngine>, cx: &mut App) {
 /// Parses the declaration a `run = { check = { ... } }` table holds: one check, as a task's
 /// `[[checks.check]]` entry declares it, whose `name` defaults to what it runs.
 pub fn parse_landing_check(value: &toml::Value) -> Result<Arc<dyn LandingCheck>, String> {
+    Ok(Arc::new(TaskCheckLanding {
+        decl: parse_landing_decl(value)?,
+    }))
+}
+
+/// The declaration a `run = { check = { ... } }` table holds (see [`parse_landing_check`]).
+pub fn parse_landing_decl(value: &toml::Value) -> Result<CheckDecl, String> {
     let mut entry = value
         .as_table()
         .cloned()
@@ -133,12 +145,11 @@ pub fn parse_landing_check(value: &toml::Value) -> Result<Arc<dyn LandingCheck>,
     if !errors.is_empty() {
         return Err(format!("check: {}", errors.join("; ")));
     }
-    let decl = parsed
+    parsed
         .check
         .into_iter()
         .next()
-        .ok_or("check must be a table with run or command")?;
-    Ok(Arc::new(TaskCheckLanding { decl }))
+        .ok_or_else(|| "check must be a table with run or command".to_string())
 }
 
 /// A `[[landing.checks]]` entry `run = { check = { ... } }`: runs the declaration through the
@@ -203,6 +214,101 @@ pub(crate) fn send_job(
             .unwrap_or_else(|_| CheckOutcome::no_verdict("the checks engine stopped"))
     }
     .boxed()
+}
+
+/// Where landing jobs go now: the engine [`register`] set up, none while the feature is off.
+pub(crate) fn engine_jobs() -> Option<smol::channel::Sender<LandingJob>> {
+    LANDING_JOBS
+        .get()
+        .filter(|_| ENABLED.load(Ordering::SeqCst))
+        .cloned()
+}
+
+/// Resolves the tree id of a work tree: what a landing check's record is stored under.
+pub type TreeIdOf = Arc<dyn Fn(&Path) -> Result<String, String> + Send + Sync>;
+
+/// The landing checks of a group branch's leaf, run through the checks engine on the merged tree
+/// of a landing in a bare directory. Each check goes to the engine as a [`LandingJob`], as an
+/// ordinary landing's `check` kind sends it, so the main-thread engine runs it with master's copy
+/// of the scripts. A failure, and an answer that is no verdict, both stop the landing: a check
+/// that could not run cannot vouch for the tree.
+pub struct GroupLandingChecks {
+    jobs: Option<smol::channel::Sender<LandingJob>>,
+    decls: Vec<CheckDecl>,
+    master: String,
+    project_id: String,
+    tree_of: TreeIdOf,
+}
+
+impl GroupLandingChecks {
+    /// Checks `decls`, read from master commit `master` of project `project_id`, through the
+    /// engine `register` set up (none while the feature is off).
+    pub fn new(
+        decls: Vec<CheckDecl>,
+        master: String,
+        project_id: String,
+        tree_of: TreeIdOf,
+    ) -> Self {
+        Self::with_jobs(engine_jobs(), decls, master, project_id, tree_of)
+    }
+
+    pub(crate) fn with_jobs(
+        jobs: Option<smol::channel::Sender<LandingJob>>,
+        decls: Vec<CheckDecl>,
+        master: String,
+        project_id: String,
+        tree_of: TreeIdOf,
+    ) -> Self {
+        Self {
+            jobs,
+            decls,
+            master,
+            project_id,
+            tree_of,
+        }
+    }
+}
+
+impl bongos_work::group_landing::LandingChecksRun for GroupLandingChecks {
+    fn run<'a>(&'a self, tree: &'a Path) -> BoxFuture<'a, Result<(), String>> {
+        async move {
+            if self.decls.is_empty() {
+                return Ok(());
+            }
+            let Some(jobs) = self.jobs.as_ref() else {
+                return Err(CHECKS_OFF.to_string());
+            };
+            let tree_id = (self.tree_of)(tree)?;
+            for decl in &self.decls {
+                let (reply, answer) = oneshot::channel();
+                let job = LandingJob {
+                    decl: decl.clone(),
+                    master: self.master.clone(),
+                    tree: tree_id.clone(),
+                    root: tree.to_path_buf(),
+                    project_id: self.project_id.clone(),
+                    reply,
+                };
+                if jobs.try_send(job).is_err() {
+                    return Err("the checks engine is not running".to_string());
+                }
+                let outcome = answer
+                    .await
+                    .unwrap_or_else(|_| CheckOutcome::no_verdict("the checks engine stopped"));
+                match outcome {
+                    CheckOutcome::Pass => {}
+                    CheckOutcome::Fail { message, .. } => {
+                        return Err(format!("{}: {message}", decl.name));
+                    }
+                    CheckOutcome::NoVerdict { reason, .. } => {
+                        return Err(format!("{}: no verdict: {reason}", decl.name));
+                    }
+                }
+            }
+            Ok(())
+        }
+        .boxed()
+    }
 }
 
 /// A landing check the engine runs now.
@@ -308,7 +414,7 @@ impl ChecksEngine {
             stop,
         };
         cx.spawn(async move |this, cx| {
-            let outcome = run_landing(plan).await;
+            let outcome = run_landing(plan, &this, cx).await;
             let outcome = this
                 .update(cx, |engine, _| {
                     let moving = engine.landing.remove(&id).is_some_and(|run| run.moving);
@@ -339,7 +445,11 @@ fn output_of(outcome: &CheckOutcome) -> Option<PathBuf> {
 }
 
 /// Runs the check of `plan` with master's copy of its scripts on the landing's tree.
-async fn run_landing(plan: LandingPlan) -> CheckOutcome {
+async fn run_landing(
+    plan: LandingPlan,
+    this: &WeakEntity<ChecksEngine>,
+    cx: &mut AsyncApp,
+) -> CheckOutcome {
     let pin = match Pin::materialize(&plan.project, &plan.master).await {
         Ok(pin) => Arc::new(pin),
         Err(error) => {
@@ -366,45 +476,154 @@ async fn run_landing(plan: LandingPlan) -> CheckOutcome {
             ));
         }
     };
+    let digest = digest.to_string();
     let output_dir = plan.output_dir.clone();
-    let check_run = CheckRun {
+    let started_by = StartedBy::Landing {
+        tree: plan.tree.clone(),
+    };
+    let check_run = landing_run(
+        &plan,
+        &pin,
+        &digest,
+        &key_inputs,
+        None,
+        started_by,
+        false,
+        plan.settings.clone(),
+        plan.stop.clone(),
+    );
+    let mut record = match check_run.run().await {
+        Ok(record) => record,
+        Err(error) => return CheckOutcome::no_verdict(format!("the check run: {error:#}")),
+    };
+    // The flaky registry clears a landing's registered flakes as it clears a task gate's.
+    if plan.settings.flaky_registry {
+        let included = included_of(&output_dir, &record);
+        if record.verdict == Verdict::Fail {
+            let failed = FailedRow {
+                enabled: true,
+                decl: &plan.decl,
+                pin: &pin,
+                writer: &plan.writer,
+                record: &record,
+                stop: &plan.stop,
+                clock: plan.clock.as_ref(),
+                hosted: cx.update(|cx| HostedRunner::get(cx)),
+                included: &included,
+            };
+            let rerun = |params: Params, started_by: StartedBy, stop: StopHandle| {
+                // A landing has no base branch, so a base rerun has no tree to run on.
+                let run = (params.tree != Some(TreeKind::Base)).then(|| {
+                    let settings = TaskChecksSettings {
+                        no_verdict_reruns: 0,
+                        ..plan.settings.clone()
+                    };
+                    landing_run(
+                        &plan,
+                        &pin,
+                        &digest,
+                        &key_inputs,
+                        Some(params),
+                        started_by,
+                        true,
+                        settings,
+                        stop,
+                    )
+                });
+                async move {
+                    match run?.run().await {
+                        Ok(record) => Some(record),
+                        Err(error) => {
+                            log::error!("checks: a flaky rerun of a landing check: {error:#}");
+                            None
+                        }
+                    }
+                }
+            };
+            let classified =
+                classify_and_file(failed, &plan.project_id, &plan.writer, rerun, this, cx).await;
+            match classified {
+                Classified::Written(outcome) => record.flaky = Some(outcome),
+                Classified::Stopped => {
+                    retry_flaky(&plan, this, cx);
+                    return CheckOutcome::no_verdict(NoVerdictReason::Cancelled.text());
+                }
+                Classified::NotApplicable | Classified::Unwritten(_) => {}
+            }
+        } else if record.verdict == Verdict::Pass {
+            record_passed(PassedRow {
+                enabled: true,
+                decl: &plan.decl,
+                pin: &pin,
+                writer: &plan.writer,
+                record: &record,
+                included: &included,
+            });
+        }
+        retry_flaky(&plan, this, cx);
+    }
+    if record.verdict == Verdict::Fail && cleared_fail(&plan.decl, &record) {
+        return CheckOutcome::Pass;
+    }
+    outcome_of(&record, &output_dir)
+}
+
+/// Tries again what earlier filings of the landing's project still owe, as a task gate does.
+fn retry_flaky(plan: &LandingPlan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp) {
+    this.update(cx, |engine, cx| {
+        engine.retry_flaky(&plan.project_id, &plan.writer, cx)
+    })
+    .ok();
+}
+
+/// The run of `plan`'s check on the landing's tree with `params`, `started_by`, `clean`,
+/// `settings` and `stop`: the landing's own run, or one of its flaky reruns.
+#[allow(clippy::too_many_arguments)]
+fn landing_run(
+    plan: &LandingPlan,
+    pin: &Arc<Pin>,
+    digest: &str,
+    key_inputs: &str,
+    params: Option<Params>,
+    started_by: StartedBy,
+    clean: bool,
+    settings: TaskChecksSettings,
+    stop: StopHandle,
+) -> CheckRun {
+    CheckRun {
         task_id: LANDING_PREFIX.to_string(),
         digest: digest.to_string(),
-        pin,
+        pin: pin.clone(),
         master: master_definitions(&plan.project),
-        tree: plan.root,
+        tree: plan.root.clone(),
         other_trees: Vec::new(),
         tree_kind: TreeKind::Tip,
         base: None,
         tree_key: plan.tree.clone(),
-        key_inputs,
+        key_inputs: key_inputs.to_string(),
         git: TaskGit::of(&plan.project),
         base_branch: None,
         env: EnvBase::Own,
-        output_dir: plan.output_dir,
+        output_dir: plan.output_dir.clone(),
         evidence: None,
-        params: None,
-        started_by: StartedBy::Landing { tree: plan.tree },
-        clean: false,
-        settings: plan.settings,
-        writer: plan.writer,
-        stop: plan.stop,
-        now: plan.now,
+        params,
+        started_by,
+        clean,
+        settings,
+        writer: plan.writer.clone(),
+        stop,
+        now: plan.now.clone(),
         on_changed: None,
-        project_id: plan.project_id,
+        project_id: plan.project_id.clone(),
         node: None,
-        pools: plan.pools,
-        clock: plan.clock,
+        pools: plan.pools.clone(),
+        clock: plan.clock.clone(),
         on_live: None,
-        decl: plan.decl,
+        decl: plan.decl.clone(),
         #[cfg(test)]
         fail_part_end: None,
         #[cfg(test)]
         sandbox_probe: None,
-    };
-    match check_run.run().await {
-        Ok(record) => outcome_of(&record, &output_dir),
-        Err(error) => CheckOutcome::no_verdict(format!("the check run: {error:#}")),
     }
 }
 

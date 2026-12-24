@@ -40,6 +40,7 @@ pub enum Kind {
     Document,
     Spike,
     Babysit,
+    Review,
     Other,
 }
 
@@ -257,6 +258,70 @@ pub struct StackedOn {
     pub unblock: UnblockPoint,
     #[serde(flatten)]
     pub extra: Extra,
+}
+
+/// How a branch-owning group lands its branch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LandingMode {
+    Direct,
+    PullRequest,
+}
+
+/// The `[group_branch]` table: a task that owns one branch for all of its children.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroupBranch {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing: Option<LandingMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landing_retries: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_when_behind: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_workflow: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finish_workflow: Option<String>,
+    #[serde(flatten)]
+    pub extra: Extra,
+}
+
+const LANDED_KEY: &str = "landed";
+
+/// Where a leaf's work landed on a group branch: the branch, the commit and the time.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Landed {
+    pub into: String,
+    pub commit: String,
+    pub at: Timestamp,
+}
+
+impl TaskResult {
+    /// The `landed` record kept in `extra`; `None` when absent or unreadable.
+    pub fn landed(&self) -> Option<Landed> {
+        let table = self.extra.get(LANDED_KEY)?.as_table()?;
+        Some(Landed {
+            into: table.get("into")?.as_str()?.to_string(),
+            commit: table.get("commit")?.as_str()?.to_string(),
+            at: table.get("at")?.as_datetime().copied()?,
+        })
+    }
+
+    /// Sets or clears the `landed` record.
+    pub fn set_landed(&mut self, landed: Option<Landed>) {
+        let Some(landed) = landed else {
+            self.extra.remove(LANDED_KEY);
+            return;
+        };
+        let mut table = toml::Table::new();
+        table.insert("into".to_string(), toml::Value::String(landed.into));
+        table.insert("commit".to_string(), toml::Value::String(landed.commit));
+        table.insert("at".to_string(), toml::Value::Datetime(landed.at));
+        self.extra
+            .insert(LANDED_KEY.to_string(), toml::Value::Table(table));
+    }
 }
 
 /// The marker left when the owner ships a task while its parent is not yet in the state the
@@ -481,6 +546,9 @@ pub struct TaskFile {
     pub after: Vec<Edge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stacked_on: Option<StackedOn>,
+    /// Set on a group that owns one branch for its children.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_branch: Option<Box<GroupBranch>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub todos: Vec<Todo>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -528,6 +596,7 @@ impl TaskFile {
             ship_overridden: None,
             after: Vec::new(),
             stacked_on: None,
+            group_branch: None,
             todos: Vec::new(),
             result: None,
             planned_result: None,

@@ -535,7 +535,7 @@ fn until_landing_event(
 }
 
 #[test]
-fn a_revert_from_a_peer_names_a_landed_change_and_a_person_claim_approves_only_a_persons_revert() {
+fn a_revert_from_a_peer_names_a_landed_change_and_waits_without_a_signed_approval() {
     let root = TempDir::new().unwrap();
     let repo = bare_fixture_project(&root);
     let person = person();
@@ -569,22 +569,19 @@ fn a_revert_from_a_peer_names_a_landed_change_and_a_person_claim_approves_only_a
     assert!(repo.approvals(&waiting).unwrap().is_empty());
     block_on(repo.abandon_now(&waiting, start())).unwrap();
 
-    // A person's revert from a verified window lands as the person's own change.
-    let reverted = sent_revert(&repo, &copy.change_id, &person, &window()).unwrap();
-    until_landing_event(&mut events, &reverted, |event| {
-        matches!(event, LandingEvent::Landed { .. })
+    // A person's revert from a verified window carries no signed approval, so it waits too, and
+    // the definitions stay.
+    let waiting = sent_revert(&repo, &copy.change_id, &person, &window()).unwrap();
+    until_landing_event(&mut events, &waiting, |event| {
+        matches!(event, LandingEvent::Waiting { .. })
     });
     assert!(
-        !repo
-            .location()
+        repo.location()
             .repository
             .join("definitions/tasks/alpha")
             .exists()
     );
-    assert_eq!(
-        repo.change(&reverted).unwrap().unwrap().state,
-        ChangeState::Landed
-    );
+    block_on(repo.abandon_now(&waiting, start())).unwrap();
 }
 
 #[test]

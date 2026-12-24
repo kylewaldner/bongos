@@ -719,17 +719,16 @@ fn apply_worktree_label_mode(
     worktrees
 }
 
-/// Shows a [`RemoteConnectionModal`] on the given workspace and establishes
-/// an SSH connection. Suitable for passing to
+/// Remote connections are not supported. Passed to
 /// [`MultiWorkspace::find_or_create_workspace`] as the `connect_remote`
-/// argument.
+/// argument; always fails.
 fn connect_remote(
-    modal_workspace: Entity<Workspace>,
-    connection_options: RemoteConnectionOptions,
-    window: &mut Window,
-    cx: &mut Context<MultiWorkspace>,
+    _modal_workspace: Entity<Workspace>,
+    _connection_options: RemoteConnectionOptions,
+    _window: &mut Window,
+    _cx: &mut Context<MultiWorkspace>,
 ) -> gpui::Task<anyhow::Result<Option<Entity<remote::RemoteClient>>>> {
-    remote_connection::connect_with_modal(&modal_workspace, connection_options, window, cx)
+    gpui::Task::ready(Err(anyhow::anyhow!("remote connections are not supported")))
 }
 
 // Per-project-group cache of the remote default branch, used to populate the
@@ -1292,7 +1291,6 @@ impl Sidebar {
         let host = project_group_key.host();
         let provisional_key = Some(project_group_key.clone());
         let active_workspace = multi_workspace.read(cx).workspace().clone();
-        let modal_workspace = active_workspace.clone();
 
         let task = multi_workspace.update(cx, |this, cx| {
             this.find_or_create_workspace(
@@ -1308,9 +1306,8 @@ impl Sidebar {
             )
         });
 
-        cx.spawn_in(window, async move |_this, cx| {
+        cx.spawn_in(window, async move |_this, _cx| {
             let result = task.await;
-            remote_connection::dismiss_connection_modal(&modal_workspace, cx);
             result?;
             anyhow::Ok(())
         })
@@ -4003,7 +4000,6 @@ impl Sidebar {
         let host = project_group_key.host();
         let provisional_key = Some(project_group_key.clone());
         let active_workspace = multi_workspace.read(cx).workspace().clone();
-        let modal_workspace = active_workspace.clone();
 
         let open_task = multi_workspace.update(cx, |this, cx| {
             this.find_or_create_workspace(
@@ -4021,9 +4017,6 @@ impl Sidebar {
 
         cx.spawn_in(window, async move |this, cx| {
             let result = open_task.await;
-            // Dismiss the modal as soon as the open attempt completes so
-            // failures or cancellations do not leave a stale connection modal behind.
-            remote_connection::dismiss_connection_modal(&modal_workspace, cx);
 
             if result.is_err() {
                 this.update(cx, |this, _cx| {
@@ -4614,7 +4607,6 @@ impl Sidebar {
         let host = project_group_key.host();
         let provisional_key = Some(project_group_key.clone());
         let active_workspace = multi_workspace.read(cx).workspace().clone();
-        let modal_workspace = active_workspace.clone();
 
         let open_task = multi_workspace.update(cx, |this, cx| {
             this.find_or_create_workspace(
@@ -4632,7 +4624,6 @@ impl Sidebar {
 
         cx.spawn_in(window, async move |this, cx| {
             let result = open_task.await;
-            remote_connection::dismiss_connection_modal(&modal_workspace, cx);
             let workspace = result?;
             this.update_in(cx, |this, window, cx| {
                 this.activate_terminal_in_workspace(&workspace, metadata, false, window, cx);
@@ -4919,14 +4910,13 @@ impl Sidebar {
         project_group_key: ProjectGroupKey,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<(Task<anyhow::Result<Entity<Workspace>>>, Entity<Workspace>)> {
+    ) -> Option<Task<anyhow::Result<Entity<Workspace>>>> {
         let Some(multi_workspace) = self.multi_workspace.upgrade() else {
             return None;
         };
 
         let host = project_group_key.host();
         let active_workspace = multi_workspace.read(cx).workspace().clone();
-        let modal_workspace = active_workspace.clone();
 
         let open_task = multi_workspace.update(cx, |this, cx| {
             this.find_or_create_workspace(
@@ -4942,7 +4932,7 @@ impl Sidebar {
             )
         });
 
-        Some((open_task, modal_workspace))
+        Some(open_task)
     }
 
     fn open_workspace_and_archive_thread(
@@ -4953,7 +4943,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((open_task, modal_workspace)) =
+        let Some(open_task) =
             self.open_workspace_for_archive(folder_paths, project_group_key, window, cx)
         else {
             return;
@@ -4961,7 +4951,6 @@ impl Sidebar {
 
         cx.spawn_in(window, async move |this, cx| {
             let result = open_task.await;
-            remote_connection::dismiss_connection_modal(&modal_workspace, cx);
             let workspace = result?;
             Self::wait_for_archive_workspace_metadata(&workspace, cx).await;
 
@@ -4982,7 +4971,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((open_task, modal_workspace)) =
+        let Some(open_task) =
             self.open_workspace_for_archive(folder_paths, project_group_key, window, cx)
         else {
             return;
@@ -4990,7 +4979,6 @@ impl Sidebar {
 
         cx.spawn_in(window, async move |this, cx| {
             let result = open_task.await;
-            remote_connection::dismiss_connection_modal(&modal_workspace, cx);
             let workspace = result?;
             Self::wait_for_archive_workspace_metadata(&workspace, cx).await;
 
@@ -6831,7 +6819,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((open_task, modal_workspace)) =
+        let Some(open_task) =
             self.open_workspace_for_archive(folder_paths, project_group_key, window, cx)
         else {
             return;
@@ -6839,7 +6827,6 @@ impl Sidebar {
 
         cx.spawn_in(window, async move |this, cx| {
             let result = open_task.await;
-            remote_connection::dismiss_connection_modal(&modal_workspace, cx);
             let workspace = result?;
             Self::wait_for_archive_workspace_metadata(&workspace, cx).await;
 

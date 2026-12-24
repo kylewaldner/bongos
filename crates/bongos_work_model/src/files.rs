@@ -12,11 +12,32 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     write_atomic_with(path, |file| file.write_all(bytes))
 }
 
+/// [`write_atomic`] with `check` run after the temporary file is written and synced and before
+/// the rename, for a writer that compares the target with what it read just before replacing it.
+/// When `check` fails, the temporary file is removed, the target is left untouched and the error
+/// of `check` is returned. The check narrows the window in which an outside write is replaced but
+/// does not close it: a write landing between `check` and the rename is still overwritten.
+pub fn write_atomic_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl FnOnce() -> io::Result<()>,
+) -> io::Result<()> {
+    write_atomic_inner(path, |file| file.write_all(bytes), check)
+}
+
 /// [`write_atomic`] with the write step supplied by the caller. This is the seam tests use to
 /// inject a write failure.
 pub(crate) fn write_atomic_with(
     path: &Path,
     write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    write_atomic_inner(path, write, || Ok(()))
+}
+
+fn write_atomic_inner(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+    check: impl FnOnce() -> io::Result<()>,
 ) -> io::Result<()> {
     let name = path
         .file_name()
@@ -38,6 +59,7 @@ pub(crate) fn write_atomic_with(
         // The temporary file is private by default; keep the mode the target already had.
         temp.as_file().set_permissions(metadata.permissions())?;
     }
+    check()?;
     temp.persist(path).map_err(|error| error.error)?;
     File::open(directory)?.sync_all()
 }

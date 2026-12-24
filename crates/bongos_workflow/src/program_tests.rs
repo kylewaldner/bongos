@@ -159,6 +159,8 @@ impl Fixture {
                 elapsed_ms: 0,
                 session_id: None,
                 confinement_refusals: Vec::new(),
+                tokens: None,
+                stop: Default::default(),
             },
         ]);
         let state = state_doc::build(
@@ -189,6 +191,7 @@ impl Fixture {
             script: script_path,
             output: declared.output.clone(),
             schema: declared.schema.clone(),
+            failure_reasons: Vec::new(),
             permissions: declared.permissions.clone().unwrap_or_default(),
             caps: ProgramCaps::resolve(declared, &settings),
             polls: declared
@@ -213,6 +216,7 @@ impl Fixture {
             permit: Permit::Allowed(AllowedBy::Setting),
             mode: Mode::Allow,
             trees: Vec::new(),
+            git_credential: None,
         }
     }
 
@@ -1584,6 +1588,91 @@ fn use_real_sandbox(fixture: &mut Fixture) -> bool {
 }
 
 #[test]
+fn a_node_with_a_bound_token_variable_pushes_to_the_declared_origin() {
+    let Some(mut fixture) = Fixture::new() else {
+        return;
+    };
+    let Some(common) = git_repo(&fixture) else {
+        return;
+    };
+    let remote = fixture.path("remote.git");
+    std::fs::create_dir_all(&remote).unwrap();
+    if git(fixture.root.path(), &remote, &["init", "-q", "--bare"]).is_none() {
+        return;
+    }
+    let url = remote.to_string_lossy().into_owned();
+    // The repository's own configuration names no `origin`: the node's environment does.
+    let mut node = private_node(
+        &fixture,
+        &common,
+        &script(
+            "count = int(os.environ['GIT_CONFIG_COUNT'])\n\
+             config = [(os.environ[f'GIT_CONFIG_KEY_{n}'], os.environ[f'GIT_CONFIG_VALUE_{n}']) \
+             for n in range(count)]\n\
+             urls = [value for key, value in config if key == 'remote.origin.url']\n\
+             helpers = [value for key, value in config if key == 'credential.helper']\n\
+             assert urls == [os.environ['EXPECTED_URL']], urls\n\
+             assert helpers[-1].endswith(\"--git-credential 'REPO_PAT'\"), helpers\n\
+             assert 'repo-token-value' not in ' '.join(os.environ[k] for k in os.environ \
+             if k.startswith('GIT_CONFIG_')), 'the token is in the git configuration'\n\
+             subprocess.run(['git', 'push', '-q', 'origin', 'HEAD:refs/heads/pushed'], check=True)",
+            "'done'",
+        ),
+        &[],
+    );
+    node.env = vec![
+        bongos_workflow_model::EnvEdit::secret(
+            "REPO_PAT".to_string(),
+            "APP_TOKEN".to_string(),
+            "repo-token-value".to_string(),
+        ),
+        bongos_workflow_model::EnvEdit::Set {
+            name: "EXPECTED_URL".to_string(),
+            value: url.clone(),
+        },
+    ];
+    let access = crate::repo_access::RepoAccess {
+        name: "app".to_string(),
+        url,
+        token: "APP_TOKEN".to_string(),
+    };
+    node.git_credential = crate::repo_access::git_credential(
+        &access,
+        &node.env,
+        Path::new("/opt/bongos/bongos-headless"),
+    );
+    assert!(node.git_credential.is_some());
+    let finish = fixture.run_node(node);
+    assert_eq!(
+        finish.outcome,
+        Ok(json!({ "status": "done" })),
+        "{finish:?}"
+    );
+    let pushed = git(
+        fixture.root.path(),
+        &remote,
+        &["rev-parse", "--verify", "refs/heads/pushed"],
+    );
+    assert!(pushed.is_some_and(|sha| !sha.is_empty()));
+}
+
+#[test]
+fn a_node_with_no_bound_token_variable_sees_no_git_configuration() {
+    let Some(mut fixture) = Fixture::new() else {
+        return;
+    };
+    let finish = fixture.run(&script(
+        "assert not any(k.startswith('GIT_CONFIG') for k in os.environ), 'git config is set'",
+        "'done'",
+    ));
+    assert_eq!(
+        finish.outcome,
+        Ok(json!({ "status": "done" })),
+        "{finish:?}"
+    );
+}
+
+#[test]
 fn a_commit_without_the_sandbox_reaches_the_shared_branch() {
     let Some(mut fixture) = Fixture::new() else {
         return;
@@ -2505,6 +2594,37 @@ fn a_bad_script_result_gets_the_one_validation_message() {
         outcome.unwrap_err().detail,
         "Result failed validation at `/status`: expected one of \"one-shot\", \"planned\", \"waiting\", \"done\", got \"maybe\""
     );
+}
+
+#[test]
+fn a_declared_bongos_failure_result_fails_the_node_with_its_class() {
+    use bongos_workflow_model::FailureClass;
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let mut node = fixture.node("pass");
+    node.failure_reasons = vec![("flaky_vpn".to_string(), FailureClass::Environment)];
+    let classify = |node: &ProgramNode, text: &str| {
+        crate::runner_program::classify(
+            &key(),
+            node,
+            crate::runner_program::Exit::Code(0),
+            false,
+            &crate::runner_program::DenialLog::ended(Vec::new()),
+            crate::runner_program::ResultFile::Text(text.to_string()),
+            "",
+        )
+    };
+    let failure = classify(&node, "{\"bongos_failure\": \"flaky_vpn\"}").unwrap_err();
+    assert_eq!(failure.reason, FailureReason::ProgramDeclared);
+    assert_eq!(failure.class, FailureClass::Environment);
+    assert_eq!(failure.detail, "flaky_vpn");
+    assert_eq!(failure.node, Some(key()));
+    let unknown = classify(&node, "{\"bongos_failure\": \"other\"}").unwrap_err();
+    assert_eq!(unknown.reason, FailureReason::ProgramResultInvalid);
+    // A null `bongos_failure` is absent: the result is checked as the schema says.
+    let nulled = classify(&node, "{\"status\": \"done\", \"bongos_failure\": null}");
+    assert!(nulled.is_ok(), "{nulled:?}");
 }
 
 /// Starts `node` and returns the refusal, checking that nothing of the try was written.

@@ -17,16 +17,20 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::definitions::{
-    DefinitionError, SHIPPED_FILES, materialize, new_definition_from, validate_definitions,
+    DefinitionError, SHIPPED_FILES, definition_hash, materialize, new_definition_from,
+    shipped_definition_hash, shipped_definition_text, validate_definitions,
 };
 use crate::shipped::{
-    DISPATCHERS, FILES, LANDING_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template,
-    files_of, template,
+    DISPATCHERS, FILES, HEAL, INVESTIGATE_THROUGHPUT, LANDING_WORKFLOWS, PROGRESS_REPORT,
+    PROJECT_WORKFLOWS, REBALANCE, REVIEW_GRAPH_EDIT, TEMPLATES, Template, files_of, template,
 };
 
 /// The templates and the workflows landing checks start: every shipped definition with nodes.
 fn with_nodes() -> impl Iterator<Item = &'static Template> {
-    TEMPLATES.iter().chain(LANDING_WORKFLOWS)
+    TEMPLATES
+        .iter()
+        .chain(LANDING_WORKFLOWS)
+        .chain(PROJECT_WORKFLOWS)
 }
 
 fn contents(dir: &str, file: &str) -> &'static str {
@@ -138,11 +142,24 @@ fn every_shipped_back_edge_sets_its_own_max_passes() {
 }
 
 #[test]
-fn the_shipped_set_has_the_four_definitions_and_every_file_belongs_to_one() {
+fn the_shipped_set_has_its_definitions_and_every_file_belongs_to_one() {
     let names: Vec<_> = TEMPLATES.iter().map(|template| template.name).collect();
     assert_eq!(
         names,
-        ["implement PR", "implement tasks", "ship PR", "babysit PR"]
+        [
+            "implement PR",
+            "implement tasks",
+            "ship PR",
+            "babysit PR",
+            "explain PR",
+            "PR risk findings",
+            "full PR review",
+            "explain and diagram PR",
+            "diagram code",
+            "update group branch",
+            "design group",
+            "ship group"
+        ]
     );
     let paths: BTreeSet<_> = FILES.iter().map(|file| file.path).collect();
     assert_eq!(paths.len(), FILES.len(), "no file is listed twice");
@@ -173,7 +190,7 @@ fn every_shipped_definition_validates_clean_against_an_empty_mcp_set() {
     let report = validate_definitions(&dirs, None).unwrap();
     assert_eq!(
         report.definitions.len(),
-        TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len()
+        TEMPLATES.len() + DISPATCHERS.len() + LANDING_WORKFLOWS.len() + PROJECT_WORKFLOWS.len()
     );
     assert_eq!(report.error_count(), 0, "{}", report.render());
     assert_eq!(report.warning_count(), 0, "{}", report.render());
@@ -443,9 +460,13 @@ fn implement_tasks_is_one_agent_node() {
     assert_eq!(run.started.len(), 1);
 }
 
+/// The pull request `publish` hands on in the scripted runs.
+const SHIPPED_PR: &str = "https://github.com/acme/widgets/pull/7";
+
 fn ship_pr_run() -> FakeRunner {
     let mut run = runner("ship-pr");
-    run.script("rebase", [ok(json!({ "result": "unchanged" }))])
+    run.script("publish", [ok(json!({ "pr": SHIPPED_PR }))])
+        .script("rebase", [ok(json!({ "result": "unchanged" }))])
         .script("resolve", [ok(json!({ "summary": "resolved" }))])
         .script("push", [ok(json!({ "result": "pushed" }))])
         .script("ci", [ok(json!({ "result": "green" }))])
@@ -461,7 +482,7 @@ fn ship_pr_merges_a_green_pr_and_waits_for_the_deploy() {
     let state = run.run();
     assert_succeeded(&state);
     let order: Vec<_> = run.started.iter().map(|key| key.node.as_str()).collect();
-    assert_eq!(order, ["rebase", "ci", "merge", "deploy"]);
+    assert_eq!(order, ["publish", "rebase", "ci", "merge", "deploy"]);
     assert!(
         definition("ship-pr")
             .node("merge")
@@ -508,7 +529,9 @@ fn ship_pr_fixes_a_red_check_pushes_and_checks_again() {
     let order: Vec<_> = run.started.iter().map(|key| key.node.as_str()).collect();
     assert_eq!(
         order,
-        ["rebase", "ci", "fix", "push", "ci", "merge", "deploy"]
+        [
+            "publish", "rebase", "ci", "fix", "push", "ci", "merge", "deploy"
+        ]
     );
 }
 
@@ -520,7 +543,9 @@ fn ship_pr_resolves_a_rebase_conflict_with_an_agent() {
     let order: Vec<_> = run.started.iter().map(|key| key.node.as_str()).collect();
     assert_eq!(
         order,
-        ["rebase", "resolve", "push", "ci", "merge", "deploy"]
+        [
+            "publish", "rebase", "resolve", "push", "ci", "merge", "deploy"
+        ]
     );
 }
 
@@ -546,9 +571,59 @@ fn ship_pr_fails_when_the_push_is_rejected_or_the_merge_is_blocked() {
     assert!(failed_end(&run.run()).contains("could not be merged"));
 }
 
+/// `ship PR` and `babysit PR` start with `publish`, whose `pr` is the task's pull request; no
+/// node, script or prompt reads `inputs.pr` (empty for a task whose pull request publish opened),
+/// and the merge takes the method the task's repository declares.
+#[test]
+fn ship_and_babysit_start_with_publish_and_read_its_pull_request() {
+    for dir in ["ship-pr", "babysit-pr"] {
+        let definition = definition(dir);
+        assert_eq!(definition.start_node(), "publish", "{dir}");
+        let publish = definition.node("publish").unwrap();
+        assert_eq!(publish.use_node.as_ref().unwrap().value, "publish");
+        let pr = publish.output.iter().find(|field| field.name == "pr");
+        assert!(pr.is_some_and(|field| !field.optional), "{dir}");
+        assert!(
+            contents(dir, DEFINITION_FILE).contains("outcome = \"pr\""),
+            "{dir}"
+        );
+        for (relative, text) in files_of(template(dir).unwrap()) {
+            assert!(!text.contains("inputs.pr"), "{dir}/{relative}");
+            assert!(!text.contains("[\"inputs\"]"), "{dir}/{relative}");
+        }
+        for node in definition
+            .nodes
+            .iter()
+            .filter(|node| node.name != "publish")
+        {
+            if node.script.is_some() || node.use_node.is_some() {
+                assert_eq!(
+                    node.with.get("pr").and_then(toml::Value::as_str),
+                    Some("{{nodes.publish.pr}}"),
+                    "{dir}/{}",
+                    node.name
+                );
+            }
+        }
+        let merge = definition.node("merge").unwrap();
+        assert_eq!(
+            merge.with.get("method").and_then(toml::Value::as_str),
+            Some("{{inputs.merge_method}}")
+        );
+        assert!(
+            definition
+                .inputs
+                .iter()
+                .any(|input| input.name == "merge_method" && input.from == "task.merge_method"),
+            "{dir}"
+        );
+    }
+}
+
 fn babysit_run() -> FakeRunner {
     let mut run = runner("babysit-pr");
-    run.script("check", [ok(json!({ "result": "green" }))])
+    run.script("publish", [ok(json!({ "pr": SHIPPED_PR }))])
+        .script("check", [ok(json!({ "result": "green" }))])
         .script("fix", [ok(json!({ "summary": "fixed" }))])
         .script("push", [ok(json!({ "result": "pushed" }))])
         .script("merge", [ok(json!({ "result": "merged" }))]);
@@ -911,7 +986,7 @@ fn a_project_layer_rebalance_overrides_the_shipped_one() {
 }
 
 #[test]
-fn only_four_shipped_workflows_run_programs_or_waits() {
+fn only_thirteen_shipped_workflows_run_programs_or_waits() {
     let mut running = BTreeSet::new();
     for file in FILES
         .iter()
@@ -932,9 +1007,235 @@ fn only_four_shipped_workflows_run_programs_or_waits() {
     }
     assert_eq!(
         running,
-        ["babysit-pr", "implement-pr", "rebalance", "ship-pr"]
-            .map(String::from)
-            .into_iter()
-            .collect::<BTreeSet<_>>()
+        [
+            "babysit-pr",
+            "design-group",
+            "explain-diagram-pr",
+            "explain-pr",
+            "full-pr-review",
+            "heal",
+            "implement-pr",
+            "pr-risk-findings",
+            "rebalance",
+            "ship-group",
+            "ship-pr",
+            "update-group",
+        ]
+        .map(String::from)
+        .into_iter()
+        .collect::<BTreeSet<_>>()
     );
+}
+
+#[test]
+fn investigate_throughput_is_one_read_only_agent_node_routed_by_its_step_kind() {
+    use bongos_workflow_model::definition::NodeKind;
+    let shipped = &PROJECT_WORKFLOWS[0];
+    assert_eq!(shipped.name, INVESTIGATE_THROUGHPUT);
+    let definition = definition(shipped.dir);
+    assert_eq!(definition.nodes.len(), 1);
+    let node = &definition.nodes[0];
+    assert_eq!(node.kind.value, NodeKind::Agent);
+    assert_eq!(node.tier.as_ref().unwrap().value, "auto");
+    let text = contents(shipped.dir, DEFINITION_FILE);
+    assert!(text.contains("step_kind = \"review\"") && text.contains("risk = \"high\""));
+    assert!(text.contains("outcome = \"document\""));
+    for tool in ["Edit", "Write", "Bash"] {
+        assert!(
+            !text.contains(&format!("\"{tool}")),
+            "{tool} is not read-only"
+        );
+    }
+}
+
+#[test]
+fn the_progress_report_prompt_is_the_summary_and_the_ask_and_the_node_has_no_tools() {
+    use bongos_workflow_model::definition::NodeKind;
+    let shipped = PROJECT_WORKFLOWS
+        .iter()
+        .find(|shipped| shipped.name == PROGRESS_REPORT)
+        .unwrap();
+    assert_eq!(shipped.name, bongos_unattended_model::progress::WORKFLOW);
+    assert_eq!(
+        contents(shipped.dir, "report.md"),
+        format!(
+            "{{{{inputs.summary}}}}\n\n{}\n",
+            bongos_unattended_model::progress::ASK
+        )
+    );
+    let definition = definition(shipped.dir);
+    assert_eq!(definition.nodes.len(), 1);
+    assert_eq!(definition.nodes[0].kind.value, NodeKind::Agent);
+    let text = contents(shipped.dir, DEFINITION_FILE);
+    assert!(text.contains("allowed_tools = []"));
+    assert!(text.contains("tier = \"auto\"") && text.contains("risk = \"low\""));
+}
+
+#[test]
+fn the_heal_definition_names_its_tiers_and_reads_every_result_from_a_fenced_block() {
+    use bongos_workflow_model::definition::{NodeKind, ResultMode};
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let report = validate_definitions(&dirs, None).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    let shipped = PROJECT_WORKFLOWS
+        .iter()
+        .find(|shipped| shipped.name == HEAL)
+        .unwrap();
+    let definition = definition(shipped.dir);
+    assert_eq!(definition.result, ResultMode::Fenced);
+    for (name, tier) in [
+        ("triage", "light"),
+        ("fix", "standard"),
+        ("review", "standard"),
+        ("review_raised", "standard"),
+    ] {
+        let node = definition.node(name).unwrap();
+        assert_eq!(node.kind.value, NodeKind::Agent);
+        assert_eq!(node.tier.as_ref().unwrap().value, tier);
+    }
+    for node in &definition.nodes {
+        assert_ne!(
+            node.tier.as_ref().map(|tier| tier.value.as_str()),
+            Some("auto")
+        );
+    }
+    let check = definition.node("check").unwrap();
+    assert_eq!(check.use_node.as_ref().unwrap().value, "heal-check");
+    let ends: BTreeSet<_> = definition
+        .ends
+        .iter()
+        .map(|end| end.name.as_str())
+        .collect();
+    assert_eq!(
+        ends,
+        ["escalated", "landable", "proposal", "refused"]
+            .into_iter()
+            .collect()
+    );
+    assert!(
+        definition.defaults.model.is_none(),
+        "the tier chooses the model"
+    );
+    assert!(
+        definition
+            .nodes
+            .iter()
+            .all(|node| node.settings.model.is_none())
+    );
+    assert!(contents(shipped.dir, "triage.md").contains("at most 15 lines"));
+}
+
+#[test]
+fn no_shipped_definition_turns_healing_on() {
+    let mut checked = 0;
+    for file in FILES
+        .iter()
+        .filter(|file| file.path.ends_with("/workflow.toml"))
+    {
+        let definition = bongos_workflow_model::definition::parse(file.contents)
+            .unwrap_or_else(|error| panic!("{}: {error}", file.path));
+        let enabled = definition
+            .heal
+            .and_then(|heal| heal.enabled)
+            .map(|enabled| enabled.value)
+            .unwrap_or(false);
+        assert!(!enabled, "{} turns healing on", file.path);
+        checked += 1;
+    }
+    assert!(checked >= 10, "{checked}");
+}
+
+/// The hash of a shipped definition by its name is the hash a run copied from its folder records,
+/// and the text by name and hash is its `workflow.toml`; a name bongos does not ship has neither.
+#[test]
+fn the_shipped_hash_of_each_definition_is_the_hash_of_its_folder() {
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let shipped = dirs.shipped.unwrap();
+    let mut folders: Vec<&str> = SHIPPED_FILES
+        .iter()
+        .filter_map(|file| file.path.split_once('/').map(|(dir, _)| dir))
+        .collect();
+    folders.sort_unstable();
+    folders.dedup();
+    let mut checked = 0;
+    for folder in folders {
+        let Some(text) = FILES
+            .iter()
+            .find(|file| file.path == format!("{folder}/{DEFINITION_FILE}"))
+            .map(|file| file.contents)
+        else {
+            continue;
+        };
+        let name = parse(text).unwrap().name;
+        let hash = definition_hash(&shipped.join(folder));
+        assert_eq!(shipped_definition_hash(&name), Some(hash.clone()), "{name}");
+        assert_eq!(shipped_definition_text(&name, &hash), Some(text), "{name}");
+        assert_eq!(shipped_definition_text(&name, "fnv1a64:0"), None, "{name}");
+        checked += 1;
+    }
+    assert!(checked >= 5, "{checked}");
+    assert_eq!(shipped_definition_hash("not-shipped"), None);
+}
+
+fn update_group_run() -> FakeRunner {
+    let mut run = runner("update-group");
+    run.script("update", [ok(json!({ "result": "merged", "oid": "abc" }))])
+        .script("resolve", [ok(json!({ "summary": "resolved" }))])
+        .script("give_back", [ok(json!({ "result": "given-back" }))]);
+    run
+}
+
+#[test]
+fn the_shipped_update_group_validates_and_ends_in_its_give_back() {
+    let (_temp, dirs) = shipped_dir_on_disk();
+    let report = validate_definitions(&dirs, Some(crate::shipped::UPDATE_GROUP)).unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    assert_eq!(report.warning_count(), 0, "{}", report.render());
+    let definition = definition("update-group");
+    assert!(crate::task_link::has_group_give_back(&definition));
+    let give_back = definition.node("give_back").unwrap();
+    assert_eq!(
+        give_back.use_node.as_ref().unwrap().value,
+        crate::task_link::GROUP_GIVE_BACK_USE
+    );
+    assert_eq!(
+        definition
+            .node("update")
+            .unwrap()
+            .use_node
+            .as_ref()
+            .unwrap()
+            .value,
+        crate::builtin_group_update::GROUP_UPDATE_USE
+    );
+    for (result, order) in [
+        ("merged", vec!["update", "give_back"]),
+        ("up-to-date", vec!["update", "give_back"]),
+        ("conflict", vec!["update", "resolve", "give_back"]),
+    ] {
+        let mut run = update_group_run();
+        run.script("update", [ok(json!({ "result": result }))]);
+        assert_succeeded(&run.run());
+        let started: Vec<_> = run.started.iter().map(|key| key.node.as_str()).collect();
+        assert_eq!(started, order, "{result}");
+    }
+}
+
+#[test]
+fn the_shipped_update_group_fails_when_the_update_is_contended() {
+    let mut run = update_group_run();
+    run.script(
+        "update",
+        [ok(json!({ "result": "halted", "message": "lost 2 races" }))],
+    );
+    assert!(failed_end(&run.run()).contains("lost more races"));
+    assert_eq!(run.starts_of("give_back"), 0);
+}
+
+#[test]
+fn the_update_group_prompt_merges_here_and_never_pushes() {
+    let prompt = contents("update-group", "resolve.md");
+    assert!(prompt.contains("git merge --no-ff origin/"), "{prompt}");
+    assert!(prompt.contains("Do not push"), "{prompt}");
+    assert!(prompt.contains("git commit"), "{prompt}");
 }

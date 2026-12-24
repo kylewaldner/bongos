@@ -73,6 +73,15 @@ impl TaskSource for FakeSource {
     fn task(&self, task_id: &str, _: &gpui::App) -> Option<TaskChecks> {
         self.tasks.borrow().get(task_id).cloned()
     }
+
+    fn projects(&self, _: &gpui::App) -> Vec<ProjectRepo> {
+        self.tasks
+            .borrow()
+            .values()
+            .map(|task| task.project.clone())
+            .take(1)
+            .collect()
+    }
 }
 
 /// The workflow engine's answers, set by the test; it is only ever asked.
@@ -941,6 +950,23 @@ pub(crate) fn finish<T: 'static>(cx: &mut TestAppContext, task: Task<T>) -> T {
     }
 }
 
+/// Runs the scheduler until `done` holds, polling with a generous hang guard: for what real
+/// processes (git among them) must finish first, which one park may not outlast.
+pub(crate) fn settle_until(cx: &mut TestAppContext, what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+    loop {
+        cx.run_until_parked();
+        if done() {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "never happened: {what}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 pub(crate) fn set_kill_grace(cx: &mut TestAppContext, seconds: u32) {
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
@@ -1277,4 +1303,447 @@ async fn engine_an_undrain_before_the_drain_resolves_lets_new_runs_write_live_ro
             .engine
             .read_with(cx, |engine, _| engine.keeps_live_task(TASK))
     );
+}
+
+// The flaky registry through `execute`: a real check script run by the engine, its reruns
+// inside the same run of the task. The cancel below waits for the rerun's marker file through
+// `when_blocked`, the harness's way of seeing a real process reach a point.
+
+/// `suite` writes a result file and holds a slot of the pool `gpu` while it runs.
+const FLAKY_CHECKS: &str = "
+[[checks.check]]
+name = \"suite\"
+run = \"checks/flaky-log\"
+result_file = true
+needs = [\"gpu\"]
+";
+
+/// Registers `billing::retry` of `suite`.
+const FLAKY_REGISTRY: &str = "version = 1
+
+[registry]
+queue = \"fixes\"
+
+[[test]]
+check = \"suite\"
+key = \"billing::retry\"
+";
+
+/// The whole run fails `billing::retry`. Run alone (with items) it passes, fails when
+/// `scope-regress` exists in the tree, and blocks until stopped when `block-at` exists. Logs its
+/// scope to `scope-log`. Every file it reads or writes in the tree is ignored there.
+const FLAKY_SCRIPT: &str = "#!/bin/sh
+echo \"${BONGOS_CHECK_SCOPE-unset}\" >> scope-log
+if [ \"${BONGOS_CHECK_SCOPE-}\" = items ]; then
+    if [ -f block-at ]; then
+        touch blocked-1
+        sleep 60
+    fi
+    if [ -f scope-regress ]; then
+        printf '{\"summary\":\"1 failed\",\"failing\":[\"billing::retry\"]}' > \"$BONGOS_CHECK_RESULT\"
+        exit 1
+    fi
+    printf '{\"summary\":\"1 passed\"}' > \"$BONGOS_CHECK_RESULT\"
+    exit 0
+fi
+printf '{\"summary\":\"1 failed\",\"failing\":[\"billing::retry\"]}' > \"$BONGOS_CHECK_RESULT\"
+exit 1
+";
+
+/// A world whose task runs [`FLAKY_CHECKS`] with [`FLAKY_REGISTRY`] committed on master (so at
+/// the pin), `task_checks.flaky_registry` on, scratch trees under the world's folder, and the
+/// pool `gpu` of one slot.
+fn flaky_world(cx: &mut TestAppContext) -> (World, FakePool) {
+    let clock = FakeClock::manual();
+    let world = World::with_checks(cx, true, clock.clone(), FLAKY_CHECKS);
+    let repository = world.repo.location().repository.clone();
+    let checks = repository.join("definitions/checks");
+    std::fs::write(checks.join("flaky.toml"), FLAKY_REGISTRY).unwrap();
+    let script = checks.join("flaky-log");
+    std::fs::write(&script, FLAKY_SCRIPT).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    commit_everything(&repository, "add the flaky registry");
+    let scratch = world.root().join("scratch");
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                let checks = content.task_checks.get_or_insert_default();
+                checks.flaky_registry = Some(true);
+                checks.scratch_dir = Some(scratch.to_string_lossy().into_owned());
+            });
+        });
+    });
+    let pool = FakePool::new("gpu", 1, clock);
+    cx.update(|cx| CheckPoolsRegistry::set(Rc::new(pool.clone()), cx));
+    (world, pool)
+}
+
+/// The record of `suite` the whole run wrote (not a rerun).
+fn whole_run(world: &World) -> EvidenceRecord {
+    let mut whole: Vec<EvidenceRecord> = world
+        .records("suite")
+        .into_iter()
+        .filter(|record| record.variant.params.is_none())
+        .collect();
+    assert_eq!(whole.len(), 1, "{whole:?}");
+    whole.remove(0)
+}
+
+/// The `suite` row of the task's Checks section.
+fn suite_row(world: &World, cx: &mut TestAppContext) -> bongos_checks_model::section::SectionRow {
+    let status = world
+        .engine
+        .read_with(cx, |engine, cx| engine.status(TASK, cx))
+        .expect("the task is known");
+    status
+        .section
+        .rows
+        .into_iter()
+        .find(|row| row.id == "suite")
+        .unwrap_or_else(|| panic!("no suite row"))
+}
+
+/// Nothing a rerun lent or made is left: every pool slot went back, once each, no scratch tree
+/// and no evidence file remains, and the task's run is over.
+fn assert_reruns_left_nothing(world: &World, cx: &mut TestAppContext, pool: &FakePool) {
+    pool.assert_all_released();
+    let scratch = world.root().join("scratch");
+    let left: Vec<_> = std::fs::read_dir(&scratch)
+        .map(|entries| entries.flatten().map(|entry| entry.path()).collect())
+        .unwrap_or_default();
+    assert!(left.is_empty(), "{left:?}");
+    let evidence: Vec<_> = std::fs::read_dir(&world.output)
+        .map(|entries| {
+            entries
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .is_some_and(|name| name.to_string_lossy().starts_with("evidence-"))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(evidence.is_empty(), "{evidence:?}");
+    assert!(
+        !world
+            .engine
+            .read_with(cx, |engine, _| engine.is_running(TASK))
+    );
+}
+
+#[gpui::test]
+async fn engine_a_registered_flake_is_rerun_inside_the_run_and_the_row_is_satisfied(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (world, pool) = flaky_world(cx);
+
+    let report = world.run(cx, world.only(&["suite"])).await;
+    cx.run_until_parked();
+
+    // The run reports the whole run's fail: the verdict stays a fail.
+    assert_eq!(names(&report), ["suite"]);
+    assert_eq!(report.results()[0].verdict, Verdict::Fail);
+    assert!(!report.cancelled());
+    let failed = whole_run(&world);
+    assert_eq!(report.results()[0].record_id.as_ref(), Some(&failed.id));
+    assert_eq!(failed.failing, ["billing::retry"]);
+    // The whole run, then three reruns of the test alone, all inside this one run of the task:
+    // one check finished, and four records, each rerun on the same tree.
+    assert_eq!(
+        world.lines("scope-log"),
+        ["unset", "items", "items", "items"]
+    );
+    assert_eq!(world.finished(), [("suite".to_string(), Verdict::Fail)]);
+    let records = world.records("suite");
+    assert_eq!(records.len(), 4);
+    let reruns: Vec<&EvidenceRecord> = records
+        .iter()
+        .filter(|record| record.variant.params.is_some())
+        .collect();
+    assert_eq!(reruns.len(), 3);
+    for rerun in &reruns {
+        assert_eq!(rerun.verdict, Verdict::Pass);
+        assert_eq!(rerun.tree_key, failed.tree_key);
+        assert_eq!(rerun.started_by, failed.started_by);
+        assert_eq!(
+            rerun.variant.params.as_ref().unwrap().items,
+            ["billing::retry"]
+        );
+    }
+    // The outcome is on the failed record and clears its failing test.
+    let outcome = failed.flaky.clone().expect("the outcome is on the record");
+    assert!(outcome.clears(&failed.failing), "{outcome:?}");
+    assert!(matches!(
+        &outcome.tests[0].verdict,
+        bongos_checks_model::flaky::TestVerdict::Known { reruns } if reruns.len() == 3
+    ));
+    // The row is satisfied with the flaky note.
+    let row = suite_row(&world, cx);
+    assert!(row.text.contains("flaky"), "{row:?}");
+    assert_eq!(
+        row.tone,
+        bongos_checks_model::section::Tone::Success,
+        "{row:?}"
+    );
+    // One slot for the whole run and one for each rerun, each let go.
+    assert_eq!(pool.state().released.len(), 4);
+    assert_reruns_left_nothing(&world, cx, &pool);
+}
+
+#[gpui::test]
+async fn engine_a_registered_test_failing_alone_leaves_the_row_failing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (world, pool) = flaky_world(cx);
+    world.write("scope-regress", "");
+
+    let report = world.run(cx, world.only(&["suite"])).await;
+    cx.run_until_parked();
+
+    assert_eq!(report.results()[0].verdict, Verdict::Fail);
+    // Decided at the first rerun: it failed alone, so it is not rerun further.
+    assert_eq!(world.lines("scope-log"), ["unset", "items"]);
+    let failed = whole_run(&world);
+    let outcome = failed.flaky.clone().expect("the outcome is on the record");
+    assert!(matches!(
+        &outcome.tests[0].verdict,
+        bongos_checks_model::flaky::TestVerdict::Regression { .. }
+    ));
+    assert!(!outcome.clears(&failed.failing));
+    let row = suite_row(&world, cx);
+    assert_eq!(
+        row.tone,
+        bongos_checks_model::section::Tone::Error,
+        "{row:?}"
+    );
+    assert_eq!(world.finished(), [("suite".to_string(), Verdict::Fail)]);
+    assert_eq!(pool.state().released.len(), 2);
+    assert_reruns_left_nothing(&world, cx, &pool);
+}
+
+#[gpui::test]
+async fn engine_a_cancel_mid_rerun_leaves_the_fail_and_the_next_run_classifies_it(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (world, pool) = flaky_world(cx);
+    world.write("block-at", "");
+    let blocked = when_blocked(&world, 1);
+
+    let run = world.run(cx, world.only(&["suite"]));
+    blocked.await.unwrap();
+    assert!(world.engine.update(cx, |engine, _| engine.cancel(TASK)));
+    let report = finish(cx, run);
+    cx.run_until_parked();
+
+    // Stopped while classifying: the run ends cancelled, the fail keeps no outcome and counts
+    // as failing.
+    assert!(report.cancelled());
+    assert_eq!(report.results()[0].verdict, Verdict::Fail);
+    let failed = whole_run(&world);
+    assert_eq!(failed.flaky, None);
+    assert_eq!(
+        suite_row(&world, cx).tone,
+        bongos_checks_model::section::Tone::Error
+    );
+    assert_eq!(world.lines("scope-log"), ["unset", "items"]);
+    assert_reruns_left_nothing(&world, cx, &pool);
+
+    // The next run finds the same finished fail (it is not run again) and classifies it.
+    world.forget("block-at");
+    world.forget("scope-log");
+    let again = world.run(cx, world.only(&["suite"])).await;
+    cx.run_until_parked();
+
+    assert_eq!(again.results()[0].record_id.as_ref(), Some(&failed.id));
+    assert_eq!(
+        world.lines("scope-log"),
+        ["items", "items", "items"],
+        "only the reruns ran"
+    );
+    let failed = whole_run(&world);
+    assert!(
+        failed
+            .flaky
+            .as_ref()
+            .is_some_and(|outcome| outcome.clears(&failed.failing)),
+        "{:?}",
+        failed.flaky
+    );
+    assert!(suite_row(&world, cx).text.contains("flaky"));
+    assert_reruns_left_nothing(&world, cx, &pool);
+}
+
+/// A fix queue that records each sighting filed and each watcher, and refuses every call, so no
+/// registry change follows a filing.
+#[derive(Clone, Default)]
+struct RecordingQueue {
+    filed: Rc<RefCell<Vec<String>>>,
+    watchers: Rc<Cell<u32>>,
+}
+
+impl RecordingQueue {
+    fn filed(&self) -> Vec<String> {
+        self.filed.borrow().clone()
+    }
+}
+
+impl crate::flaky_seams::FlakyQueue for RecordingQueue {
+    fn file(
+        &self,
+        _queue: &str,
+        sighting: &crate::flaky_seams::Sighting,
+    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
+        self.filed.borrow_mut().push(sighting.key.clone());
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn item(&self, _queue: &str, _id: &str) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn note(
+        &self,
+        _queue: &str,
+        _id: &str,
+        _note: &str,
+    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn reopen_counted(
+        &self,
+        _queue: &str,
+        _id: &str,
+        _why: &str,
+    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn close(
+        &self,
+        _queue: &str,
+        _id: &str,
+        _why: &str,
+    ) -> Task<Result<crate::flaky_seams::ItemRef, String>> {
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn done_items(
+        &self,
+        _queue: &str,
+    ) -> Task<Result<Vec<(crate::flaky_seams::ItemRef, String)>, String>> {
+        Task::ready(Err(crate::flaky_seams::NO_QUEUE.to_string()))
+    }
+
+    fn changed(&self, _callback: Box<dyn Fn(&mut gpui::App)>) {
+        self.watchers.set(self.watchers.get() + 1);
+    }
+}
+
+const OTHER: &str = "billing::other";
+
+/// Installs a [`RecordingQueue`] and writes a pending sighting of `billing::other`, which an
+/// earlier filing left.
+fn owed_world(cx: &mut TestAppContext, world: &World) -> RecordingQueue {
+    let queue = RecordingQueue::default();
+    cx.update(|cx| crate::flaky_seams::FlakyQueueRegistry::set(Rc::new(queue.clone()), cx));
+    let row = crate::flaky_state::PendingRow {
+        kind: crate::flaky_file::SIGHTING.to_string(),
+        check: "suite".to_string(),
+        key: OTHER.to_string(),
+        group: None,
+        task: TASK.to_string(),
+        run: None,
+        evidence: "earlier".to_string(),
+        first_time: false,
+        note: None,
+        queue: Some("fixes".to_string()),
+        error: None,
+        item: None,
+        sent: None,
+    };
+    let signature = bongos_checks_model::flaky::signature("suite", OTHER);
+    world
+        .writer()
+        .transact(|tx| crate::flaky_state::put_pending(tx, &signature, &row))
+        .unwrap();
+    queue
+}
+
+/// The keys of the pending filings, in order.
+fn pending_keys(world: &World) -> Vec<String> {
+    world
+        .writer()
+        .read(crate::flaky_state::scan_pending)
+        .unwrap()
+        .into_iter()
+        .map(|(_, row)| row.key)
+        .collect()
+}
+
+#[gpui::test]
+async fn engine_flaky_filing_on_files_each_flake_and_retries_what_is_owed(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (world, pool) = flaky_world(cx);
+    let queue = owed_world(cx, &world);
+
+    world.run(cx, world.only(&["suite"])).await;
+    settle_until(
+        cx,
+        "the run's flake and the earlier filing are filed",
+        || {
+            let filed = queue.filed();
+            filed.iter().any(|key| key == "billing::retry") && filed.iter().any(|key| key == OTHER)
+        },
+    );
+
+    // The run's flake is filed, and the earlier filing is retried after the run.
+    let filed = queue.filed();
+    assert!(filed.iter().any(|key| key == "billing::retry"), "{filed:?}");
+    assert!(filed.iter().any(|key| key == OTHER), "{filed:?}");
+    // The queue refused both: both stay owed.
+    let mut keys = pending_keys(&world);
+    keys.sort();
+    assert_eq!(keys, [OTHER, "billing::retry"]);
+    assert_eq!(queue.watchers.get(), 0);
+
+    // Taking the project's writer retries what is owed and watches the queue from then on.
+    let before = queue.filed().len();
+    world
+        .engine
+        .update(cx, |engine, cx| engine.follow_project(&world.repo, cx));
+    settle_until(cx, "both owed filings are retried", || {
+        queue.filed().len() >= before + 2
+    });
+    assert_eq!(queue.watchers.get(), 1);
+    assert_eq!(queue.filed().len(), before + 2, "{:?}", queue.filed());
+    assert_reruns_left_nothing(&world, cx, &pool);
+}
+
+#[gpui::test]
+async fn engine_flaky_filing_off_files_and_retries_nothing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (world, _pool) = flaky_world(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.task_checks.get_or_insert_default().flaky_registry = Some(false);
+            });
+        });
+    });
+    let queue = owed_world(cx, &world);
+
+    let report = world.run(cx, world.only(&["suite"])).await;
+    world
+        .engine
+        .update(cx, |engine, cx| engine.follow_project(&world.repo, cx));
+    cx.run_until_parked();
+
+    assert_eq!(report.results()[0].verdict, Verdict::Fail);
+    assert_eq!(whole_run(&world).flaky, None);
+    assert!(queue.filed().is_empty(), "{:?}", queue.filed());
+    assert_eq!(queue.watchers.get(), 0);
+    assert_eq!(pending_keys(&world), [OTHER]);
 }

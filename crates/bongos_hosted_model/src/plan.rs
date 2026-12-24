@@ -1,0 +1,1253 @@
+//! The hosted plan: one value that the workflow generator and the requirements list both read, so
+//! the list cannot differ from what runs.
+//!
+//! [`HostedPlan::build`] is the pure union of the hosted settings (`github.toml`), the lane table
+//! (which kinds are hosted, on which runner label), the project's declared code repositories and
+//! gate rules, and the profiles that select runners: hosted kinds with labels and caps,
+//! repositories and their tokens, every secret with its purpose, the scope its token should have,
+//! where it is stored and the kinds whose nodes receive it, caches, the workflow host, switches,
+//! timing, gate rules that do not ask, and the release pin.
+//!
+//! A project with no hosted kind gives [`HostedPlan::default`], which is empty, and no error. A
+//! project with one that cannot be planned gives every [`PlanError`] found.
+//!
+//! The registry of engine-only secrets lives with the project profile, a crate this model does not
+//! depend on, so the names are derived here from the same three settings it holds: the project
+//! token, the wake token and the Actions credential (unless it is the job's own token).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use bongos_lanes_model::{LaneKind, LaneTable};
+use bongos_project_profile_model::Profile;
+use bongos_project_profile_model::format::CacheSave;
+use bongos_project_repo_model::{DeclaredRepository, GateRule, declared_repositories, gate_rules};
+use bongos_work_model::ProjectFile;
+
+use crate::{Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
+
+/// What a token of the project repository should be able to do.
+pub const SCOPE_PROJECT_TOKEN: &str =
+    "contents and pull requests of the project repository, read and write, and nothing else";
+/// The project repository's URL is a value, not a credential.
+pub const SCOPE_PROJECT_REPOSITORY: &str = "none: it holds a clone URL, not a credential";
+/// The Actions credential, when it is a secret and not the job's own token.
+pub const SCOPE_ACTIONS: &str =
+    "actions: write on the workflow host (starts and cancels runs) and nothing else";
+/// The wake token, held by the project repository when another repository hosts the workflows.
+pub const SCOPE_WAKE: &str =
+    "permission to send a repository dispatch to the workflow host and nothing else";
+/// The agent's credential.
+pub const SCOPE_AGENT: &str = "what the agent needs, as its provider issues it";
+/// A secret a profile declares.
+pub const SCOPE_PROFILE: &str = "what the tools that read it need, and nothing more";
+
+/// A runner label that is a moving alias.
+const MOVING_LABEL_SUFFIX: &str = "-latest";
+
+/// Where the workflows run.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum WorkflowHost {
+    /// The project repository itself.
+    #[default]
+    ProjectRepository,
+    /// A declared code repository, by name.
+    Repository(String),
+}
+
+impl WorkflowHost {
+    /// Whether the workflows run in a repository other than the project repository (so a wake
+    /// workflow and token are needed).
+    pub fn is_separate(&self) -> bool {
+        matches!(self, WorkflowHost::Repository(_))
+    }
+}
+
+/// A hosted lane kind.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanKind {
+    pub name: String,
+    /// The runner label of `runs-on`.
+    pub label: String,
+    /// The label ends in `-latest`: the provider moves it, so the requirements list warns.
+    pub moving_label: bool,
+    /// The most jobs of this kind at once: its entry in `caps.kind`, else 1.
+    pub cap: u32,
+    /// The profiles whose `[runner] labels` hold the label, in the order given.
+    pub profiles: Vec<String>,
+}
+
+/// A declared code repository of a project with a hosted kind; its token is always set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanRepository {
+    pub name: String,
+    pub url: String,
+    pub default_branch: Option<String>,
+    pub merge_method: String,
+    pub merge_is_ship: bool,
+    pub deployments: bool,
+    /// The secret name of the repository's token.
+    pub token: String,
+    /// The secret name of a read-only token, when declared.
+    pub read_token: Option<String>,
+    /// Whether this repository hosts the workflows.
+    pub is_host: bool,
+}
+
+/// What a secret is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SecretRole {
+    ProjectToken,
+    ProjectRepository,
+    Actions,
+    Wake,
+    Agent,
+    RepositoryToken,
+    RepositoryReadToken,
+    Profile,
+}
+
+/// The repository whose Actions secrets hold a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretHome {
+    /// The workflow host (the project repository when the host is not separate).
+    Host,
+    /// The project repository.
+    ProjectRepository,
+}
+
+/// A kind whose nodes receive a secret, and the profile variable that binds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretReceiver {
+    pub kind: String,
+    pub profile: String,
+    /// The variable's scope (`all`, `kind:<name>`, `lane:<name>`).
+    pub scope: String,
+    /// The environment variable the node sees it as.
+    pub variable: String,
+}
+
+/// A secret by name, never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanSecret {
+    pub name: String,
+    pub role: SecretRole,
+    pub purpose: String,
+    /// What the token behind it should be able to do.
+    pub scope: String,
+    /// The code repository it belongs to, for a repository token.
+    pub repository: Option<String>,
+    pub home: SecretHome,
+    /// Whether the lane workflow maps it into the job's `env`.
+    pub in_lane_env: bool,
+    /// Whether it must never be bound to a node.
+    pub engine_only: bool,
+    /// The nodes that receive it, by variable; empty for an engine-only secret.
+    pub receivers: Vec<SecretReceiver>,
+}
+
+/// A profile's cache and the kinds that use it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanCache {
+    pub profile: String,
+    pub name: String,
+    pub paths: Vec<String>,
+    pub key_files: Vec<String>,
+    pub key_env: Vec<String>,
+    /// The hosted kinds that restore it: those running on the profile.
+    pub kinds: Vec<String>,
+    /// The kinds that save it; empty for `save = "never"`.
+    pub saved_by: Vec<String>,
+}
+
+/// A branch of a declared code repository that a `push` trigger watches: a push to it wakes the
+/// dispatcher when that repository hosts the workflows.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PushBranch {
+    /// The declared code repository, by name.
+    pub repository: String,
+    pub branch: String,
+}
+
+/// What the generator and the requirements list read.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostedPlan {
+    pub kinds: Vec<PlanKind>,
+    pub repositories: Vec<PlanRepository>,
+    pub secrets: Vec<PlanSecret>,
+    pub caches: Vec<PlanCache>,
+    pub host: WorkflowHost,
+    /// The hosted kind that runs a trigger's workflow action.
+    pub trigger_kind: Option<String>,
+    pub release_source: Option<String>,
+    /// `[release] version` of `project.toml`: `None` means the newest release listed.
+    pub release_pin: Option<String>,
+    pub switches: Switches,
+    pub caps: Caps,
+    pub timing: Timing,
+    /// The `[fan]` table: the branch jobs' length and cache.
+    pub fan: FanSettings,
+    /// The secret names, as set (`actions` may be [`crate::JOB_TOKEN`]).
+    pub tokens: Tokens,
+    /// The gate rules that do not ask (`ask = false`): the ones that let work through.
+    pub gates_not_asked: Vec<GateRule>,
+    /// The branches the project's `push` triggers watch; [`HostedPlan::build`] leaves it empty,
+    /// since the triggers are read from the definitions ([`HostedPlan::with_push_branches`]).
+    pub push_branches: Vec<PushBranch>,
+}
+
+/// A reason a plan cannot be built.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlanError {
+    /// `caps.kind` has an entry for a name that is no hosted kind of the lane table.
+    UnknownCapKind { kind: String },
+    /// There is a hosted kind and `trigger_kind` is not set.
+    MissingTriggerKind,
+    /// `trigger_kind` names something that is no hosted kind.
+    TriggerKindNotHosted { kind: String },
+    /// A declared code repository has no `token`.
+    RepositoryWithoutToken { repository: String },
+    /// A declared code repository's `token` is the project token's name.
+    RepositoryUsesProjectToken { repository: String, secret: String },
+    /// A profile variable binds a secret that only the engine may hold.
+    EngineOnlySecretBound {
+        profile: String,
+        scope: String,
+        variable: String,
+        secret: String,
+    },
+    /// `workflow_host` names a repository the project does not declare.
+    UndeclaredHost { host: String },
+}
+
+impl fmt::Display for PlanError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            PlanError::UnknownCapKind { kind } => write!(
+                f,
+                "caps.kind names \"{kind}\", which is not a hosted lane kind of the lane table"
+            ),
+            PlanError::MissingTriggerKind => write!(
+                f,
+                "trigger_kind is not set; name the hosted kind that runs a trigger's workflow"
+            ),
+            PlanError::TriggerKindNotHosted { kind } => write!(
+                f,
+                "trigger_kind names \"{kind}\", which is not a hosted lane kind of the lane table"
+            ),
+            PlanError::RepositoryWithoutToken { repository } => write!(
+                f,
+                "code repository \"{repository}\" has no token; declare the name of its secret"
+            ),
+            PlanError::RepositoryUsesProjectToken { repository, secret } => write!(
+                f,
+                "code repository \"{repository}\" uses the project token's name \"{secret}\"; \
+                 give it a token of its own"
+            ),
+            PlanError::EngineOnlySecretBound {
+                profile,
+                scope,
+                variable,
+                secret,
+            } => write!(
+                f,
+                "profile \"{profile}\" binds variable {variable} (scope {scope}) to secret \
+                 \"{secret}\", which only the engine may hold"
+            ),
+            PlanError::UndeclaredHost { host } => write!(
+                f,
+                "workflow_host names \"{host}\", which is not a declared code repository"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for PlanError {}
+
+impl HostedPlan {
+    /// Whether the project has no hosted kind: no lane or wake file is generated and nothing is required.
+    pub fn is_empty(&self) -> bool {
+        self.kinds.is_empty()
+    }
+
+    /// Whether the generator writes the fan workflow: a hosted kind and a `caps.fan_out` above 0.
+    pub fn has_fan_file(&self) -> bool {
+        !self.is_empty() && self.caps.fan_out > 0
+    }
+
+    /// The secret names the fan workflow's branch job holds in its `env`, sorted and without
+    /// repeats: the project token and repository URL, the code repositories' tokens (never their
+    /// read tokens) and the agent's credential. Empty without a fan file.
+    pub fn fan_branch_env_names(&self) -> Vec<&str> {
+        if !self.has_fan_file() {
+            return Vec::new();
+        }
+        let names: BTreeSet<&str> = self
+            .secrets
+            .iter()
+            .filter(|secret| secret.in_lane_env)
+            .filter(|secret| {
+                matches!(
+                    secret.role,
+                    SecretRole::ProjectToken
+                        | SecretRole::ProjectRepository
+                        | SecretRole::RepositoryToken
+                        | SecretRole::Agent
+                )
+            })
+            .map(|secret| secret.name.as_str())
+            .collect();
+        names.into_iter().collect()
+    }
+
+    /// The code repositories' token names the dispatcher's `env` holds on top of its own with a
+    /// fan file (its pass deletes the refs of finished fans), sorted and without repeats.
+    pub fn fan_dispatcher_token_names(&self) -> Vec<&str> {
+        if !self.has_fan_file() {
+            return Vec::new();
+        }
+        let names: BTreeSet<&str> = self
+            .secrets
+            .iter()
+            .filter(|secret| secret.role == SecretRole::RepositoryToken)
+            .map(|secret| secret.name.as_str())
+            .collect();
+        names.into_iter().collect()
+    }
+
+    /// The names the lane workflow maps into `env`, sorted and without repeats.
+    pub fn lane_env_names(&self) -> Vec<&str> {
+        let names: BTreeSet<&str> = self
+            .secrets
+            .iter()
+            .filter(|secret| secret.in_lane_env)
+            .map(|secret| secret.name.as_str())
+            .collect();
+        names.into_iter().collect()
+    }
+
+    /// Builds the plan, or returns every problem found.
+    pub fn build(
+        project: &ProjectFile,
+        hosted: &HostedSettings,
+        lanes: &LaneTable,
+        profiles: &[Profile],
+    ) -> Result<HostedPlan, Vec<PlanError>> {
+        let hosted_kinds: Vec<&LaneKind> = lanes.kinds.iter().filter(|k| k.is_hosted()).collect();
+        if hosted_kinds.is_empty() {
+            return Ok(HostedPlan::default());
+        }
+        let declared = declared_repositories(project);
+        let mut errors = Vec::new();
+
+        for kind in hosted.caps.kinds.keys() {
+            if !hosted_kinds.iter().any(|k| &k.name == kind) {
+                errors.push(PlanError::UnknownCapKind { kind: kind.clone() });
+            }
+        }
+        match &hosted.trigger_kind {
+            None => errors.push(PlanError::MissingTriggerKind),
+            Some(kind) if !hosted_kinds.iter().any(|k| &k.name == kind) => {
+                errors.push(PlanError::TriggerKindNotHosted { kind: kind.clone() });
+            }
+            Some(_) => {}
+        }
+        let host = match &hosted.workflow_host {
+            None => WorkflowHost::ProjectRepository,
+            Some(name) => {
+                if !declared.iter().any(|repository| &repository.name == name) {
+                    errors.push(PlanError::UndeclaredHost { host: name.clone() });
+                }
+                WorkflowHost::Repository(name.clone())
+            }
+        };
+        for repository in &declared {
+            match repository.token.as_deref() {
+                None => errors.push(PlanError::RepositoryWithoutToken {
+                    repository: repository.name.clone(),
+                }),
+                Some(token) if hosted.tokens.project.as_deref() == Some(token) => {
+                    errors.push(PlanError::RepositoryUsesProjectToken {
+                        repository: repository.name.clone(),
+                        secret: token.to_string(),
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        let engine_only = engine_only_names(&hosted.tokens);
+        for profile in profiles {
+            for variable in &profile.variable {
+                if let Some(secret) = variable.secret.as_deref()
+                    && engine_only.contains(secret)
+                {
+                    errors.push(PlanError::EngineOnlySecretBound {
+                        profile: profile.name.clone(),
+                        scope: variable.scope.clone(),
+                        variable: variable.name.clone(),
+                        secret: secret.to_string(),
+                    });
+                }
+            }
+        }
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+
+        let kinds: Vec<PlanKind> = hosted_kinds
+            .iter()
+            .map(|kind| {
+                let label = kind.runner.as_ref().map(|r| r.value.clone());
+                let label = label.unwrap_or_default();
+                PlanKind {
+                    name: kind.name.clone(),
+                    moving_label: label.ends_with(MOVING_LABEL_SUFFIX),
+                    cap: hosted.caps.kind_cap(&kind.name),
+                    profiles: profiles
+                        .iter()
+                        .filter(|profile| profile.runner.labels.contains(&label))
+                        .map(|profile| profile.name.clone())
+                        .collect(),
+                    label,
+                }
+            })
+            .collect();
+
+        let host_name = match &host {
+            WorkflowHost::Repository(name) => Some(name.as_str()),
+            WorkflowHost::ProjectRepository => None,
+        };
+        let repositories: Vec<PlanRepository> = declared
+            .iter()
+            .map(|repository| plan_repository(repository, host_name))
+            .collect();
+
+        let receivers = receivers_by_secret(profiles, &kinds);
+        let secrets = plan_secrets(
+            &hosted.tokens,
+            &repositories,
+            profiles,
+            &kinds,
+            &engine_only,
+            &receivers,
+        );
+        let caches = plan_caches(profiles, &kinds);
+
+        Ok(HostedPlan {
+            kinds,
+            repositories,
+            secrets,
+            caches,
+            host,
+            trigger_kind: hosted.trigger_kind.clone(),
+            release_source: hosted.release_source.clone(),
+            release_pin: release_pin(project),
+            switches: hosted.switches,
+            caps: hosted.caps.clone(),
+            timing: hosted.timing.clone(),
+            fan: hosted.fan.clone(),
+            tokens: hosted.tokens.clone(),
+            gates_not_asked: gate_rules(project)
+                .into_iter()
+                .filter(|rule| !rule.ask)
+                .collect(),
+            push_branches: Vec::new(),
+        })
+    }
+
+    /// This plan with the branches the project's `push` triggers watch, sorted and without
+    /// repeats.
+    pub fn with_push_branches(mut self, branches: impl IntoIterator<Item = PushBranch>) -> Self {
+        self.push_branches = branches
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        self
+    }
+
+    /// The branches of the workflow host a push wakes the dispatcher for: those the `push`
+    /// triggers watch in the declared repository that hosts the workflows. Empty when the project
+    /// repository hosts them.
+    pub fn host_push_branches(&self) -> Vec<&str> {
+        let WorkflowHost::Repository(host) = &self.host else {
+            return Vec::new();
+        };
+        self.push_branches
+            .iter()
+            .filter(|watched| &watched.repository == host)
+            .map(|watched| watched.branch.as_str())
+            .collect()
+    }
+}
+
+pub(crate) fn engine_only_names(tokens: &Tokens) -> BTreeSet<&str> {
+    let actions = tokens
+        .actions
+        .as_deref()
+        .filter(|name| *name != crate::JOB_TOKEN);
+    [tokens.project.as_deref(), tokens.wake.as_deref(), actions]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn plan_repository(repository: &DeclaredRepository, host: Option<&str>) -> PlanRepository {
+    PlanRepository {
+        name: repository.name.clone(),
+        url: repository.url.clone(),
+        default_branch: repository.default_branch.clone(),
+        merge_method: repository.merge_method.clone(),
+        merge_is_ship: repository.merge_is_ship,
+        deployments: repository.deployments,
+        token: repository.token.clone().unwrap_or_default(),
+        read_token: repository.read_token.clone(),
+        is_host: host == Some(repository.name.as_str()),
+    }
+}
+
+/// `[release] version` of `project.toml`, as written.
+fn release_pin(project: &ProjectFile) -> Option<String> {
+    project
+        .extra
+        .get("release")?
+        .as_table()?
+        .get("version")?
+        .as_str()
+        .map(str::to_string)
+}
+
+/// The kind a `lane:` scope's lane name belongs to: `<kind>-<index>` or `<kind>-{lane_index}`.
+fn lane_name_kind(name: &str) -> &str {
+    match name.rsplit_once('-') {
+        Some((kind, index))
+            if index == "{lane_index}"
+                || (!index.is_empty() && index.bytes().all(|b| b.is_ascii_digit())) =>
+        {
+            kind
+        }
+        _ => name,
+    }
+}
+
+fn scope_reaches(scope: &str, kind: &str) -> bool {
+    if scope == "all" {
+        return true;
+    }
+    if let Some(named) = scope.strip_prefix("kind:") {
+        return named == kind;
+    }
+    scope
+        .strip_prefix("lane:")
+        .is_some_and(|lane| lane_name_kind(lane) == kind)
+}
+
+/// The nodes that receive each secret: the hosted kinds on a profile, by the profile's variables.
+fn receivers_by_secret(
+    profiles: &[Profile],
+    kinds: &[PlanKind],
+) -> BTreeMap<String, Vec<SecretReceiver>> {
+    let mut out: BTreeMap<String, Vec<SecretReceiver>> = BTreeMap::new();
+    for profile in profiles {
+        for variable in &profile.variable {
+            let Some(secret) = variable.secret.as_deref() else {
+                continue;
+            };
+            for kind in kinds
+                .iter()
+                .filter(|kind| kind.profiles.contains(&profile.name))
+                .filter(|kind| scope_reaches(&variable.scope, &kind.name))
+            {
+                out.entry(secret.to_string())
+                    .or_default()
+                    .push(SecretReceiver {
+                        kind: kind.name.clone(),
+                        profile: profile.name.clone(),
+                        scope: variable.scope.clone(),
+                        variable: variable.name.clone(),
+                    });
+            }
+        }
+    }
+    out
+}
+
+fn plan_secrets(
+    tokens: &Tokens,
+    repositories: &[PlanRepository],
+    profiles: &[Profile],
+    kinds: &[PlanKind],
+    engine_only: &BTreeSet<&str>,
+    receivers: &BTreeMap<String, Vec<SecretReceiver>>,
+) -> Vec<PlanSecret> {
+    let mut out: Vec<PlanSecret> = Vec::new();
+    let mut add = |name: &str,
+                   role: SecretRole,
+                   purpose: String,
+                   scope: &str,
+                   repository: Option<&str>,
+                   home: SecretHome,
+                   in_lane_env: bool| {
+        // A profile secret that is already planned under another role keeps that role.
+        if role == SecretRole::Profile && out.iter().any(|secret| secret.name == name) {
+            return;
+        }
+        out.push(PlanSecret {
+            name: name.to_string(),
+            role,
+            purpose,
+            scope: scope.to_string(),
+            repository: repository.map(str::to_string),
+            home,
+            in_lane_env,
+            engine_only: engine_only.contains(name),
+            receivers: receivers.get(name).cloned().unwrap_or_default(),
+        });
+    };
+
+    if let Some(name) = &tokens.project {
+        add(
+            name,
+            SecretRole::ProjectToken,
+            "reads and writes the project repository: the engine's clone and the work branches"
+                .to_string(),
+            SCOPE_PROJECT_TOKEN,
+            None,
+            SecretHome::Host,
+            true,
+        );
+    }
+    if let Some(name) = &tokens.project_repository {
+        add(
+            name,
+            SecretRole::ProjectRepository,
+            "holds the project repository's clone URL, so the URL never appears in a workflow file"
+                .to_string(),
+            SCOPE_PROJECT_REPOSITORY,
+            None,
+            SecretHome::Host,
+            true,
+        );
+    }
+    if let Some(name) = tokens.actions.as_deref().filter(|n| *n != crate::JOB_TOKEN) {
+        add(
+            name,
+            SecretRole::Actions,
+            "the engine's credential for the Actions API of the workflow host".to_string(),
+            SCOPE_ACTIONS,
+            None,
+            SecretHome::Host,
+            true,
+        );
+    }
+    if let Some(name) = &tokens.wake {
+        add(
+            name,
+            SecretRole::Wake,
+            "lets the project repository's wake workflow start the dispatcher in the host"
+                .to_string(),
+            SCOPE_WAKE,
+            None,
+            SecretHome::ProjectRepository,
+            false,
+        );
+    }
+    if let Some(name) = &tokens.agent {
+        add(
+            name,
+            SecretRole::Agent,
+            "the agent's credential".to_string(),
+            SCOPE_AGENT,
+            None,
+            SecretHome::Host,
+            true,
+        );
+    }
+    for repository in repositories {
+        let scope = format!(
+            "contents and pull requests of {} and nothing else",
+            repository.name
+        );
+        add(
+            &repository.token,
+            SecretRole::RepositoryToken,
+            format!(
+                "clones, pushes and merges for code repository {}",
+                repository.name
+            ),
+            &scope,
+            Some(&repository.name),
+            SecretHome::Host,
+            true,
+        );
+        if let Some(read) = &repository.read_token {
+            let scope = format!("read-only contents of {} and nothing else", repository.name);
+            add(
+                read,
+                SecretRole::RepositoryReadToken,
+                format!("reads code repository {}", repository.name),
+                &scope,
+                Some(&repository.name),
+                SecretHome::Host,
+                true,
+            );
+        }
+    }
+
+    // Secrets a profile of a hosted kind declares or binds, by name.
+    let mut profile_names: BTreeMap<String, String> = BTreeMap::new();
+    for profile in profiles.iter().filter(|profile| {
+        kinds
+            .iter()
+            .any(|kind| kind.profiles.contains(&profile.name))
+    }) {
+        let bound = profile.variable.iter().filter_map(|v| v.secret.as_deref());
+        for name in profile.secrets.keys().map(String::as_str).chain(bound) {
+            profile_names
+                .entry(name.to_string())
+                .or_insert_with(|| profile.name.clone());
+        }
+    }
+    for (name, profile) in profile_names {
+        add(
+            &name,
+            SecretRole::Profile,
+            format!("declared by profile {profile}"),
+            SCOPE_PROFILE,
+            None,
+            SecretHome::Host,
+            true,
+        );
+    }
+    out
+}
+
+fn plan_caches(profiles: &[Profile], kinds: &[PlanKind]) -> Vec<PlanCache> {
+    let mut out = Vec::new();
+    for profile in profiles {
+        let used_by: Vec<String> = kinds
+            .iter()
+            .filter(|kind| kind.profiles.contains(&profile.name))
+            .map(|kind| kind.name.clone())
+            .collect();
+        if used_by.is_empty() {
+            continue;
+        }
+        for cache in &profile.cache {
+            let saved_by = match &cache.save {
+                CacheSave::Never => Vec::new(),
+                CacheSave::Kinds(saving) => used_by
+                    .iter()
+                    .filter(|kind| saving.contains(kind))
+                    .cloned()
+                    .collect(),
+            };
+            out.push(PlanCache {
+                profile: profile.name.clone(),
+                name: cache.name.clone(),
+                paths: cache.paths.clone(),
+                key_files: cache.key_files.clone(),
+                key_env: cache.key_env.clone(),
+                kinds: used_by.clone(),
+                saved_by,
+            });
+        }
+    }
+    out
+}
+
+/// The two projects whose plans become golden files, built from text so a test of another crate
+/// reads the same inputs.
+#[cfg(any(test, feature = "test-support"))]
+pub mod fixtures {
+    use super::*;
+
+    /// The inputs of [`HostedPlan::build`].
+    #[derive(Debug, Clone)]
+    pub struct Fixture {
+        pub project: ProjectFile,
+        pub hosted: HostedSettings,
+        pub lanes: LaneTable,
+        pub profiles: Vec<Profile>,
+    }
+
+    impl Fixture {
+        pub fn build(&self) -> Result<HostedPlan, Vec<PlanError>> {
+            HostedPlan::build(&self.project, &self.hosted, &self.lanes, &self.profiles)
+        }
+    }
+
+    fn assemble(project: &str, hosted: &str, lanes: &str, profiles: &[&str]) -> Fixture {
+        Fixture {
+            project: toml::from_str(project).expect("fixture project.toml"),
+            hosted: HostedSettings::parse(hosted).expect("fixture github.toml"),
+            lanes: bongos_lanes_model::parse(lanes).expect("fixture lane table"),
+            profiles: profiles
+                .iter()
+                .map(|text| {
+                    bongos_project_profile_model::parse_profile("profile.toml", text)
+                        .expect("fixture profile")
+                })
+                .collect(),
+        }
+    }
+
+    const LANES: &str = r#"
+schema = 1
+[[kind]]
+name = "implement"
+runner = "ubuntu-24.04"
+[[kind]]
+name = "review"
+count = 1
+"#;
+
+    const PROFILE: &str = r#"
+schema = 1
+name = "ci"
+[runner]
+labels = ["ubuntu-24.04"]
+[secrets.APP_TOKEN]
+from = ["env"]
+required = true
+[[variable]]
+scope = "kind:implement"
+name = "GH_TOKEN"
+secret = "APP_TOKEN"
+[[cache]]
+name = "cargo"
+paths = ["{home}/.cargo/registry"]
+key_files = ["Cargo.lock"]
+save = ["implement"]
+"#;
+
+    /// The workflow host is the project repository: one code repository, one hosted kind, the
+    /// job's own Actions token and no wake token.
+    pub fn host_is_project() -> Fixture {
+        assemble(
+            r#"
+title = "Solo"
+repositories = ["app"]
+[release]
+version = "0.4.7"
+[code_repository.app]
+url = "https://example.com/owner/app.git"
+token = "APP_TOKEN"
+[[gates]]
+workflow = "ship PR"
+layer = "shipped"
+hash = "9f2c"
+node = "merge"
+ask = false
+"#,
+            r#"
+schema = 1
+release_source = "https://example.com/owner/repo/releases"
+trigger_kind = "implement"
+[switches]
+dispatch = true
+[caps]
+kind = { implement = 4 }
+[tokens]
+project = "PROJECT_TOKEN"
+project_repository = "PROJECT_REPOSITORY"
+actions = "job"
+agent = "AGENT_TOKEN"
+"#,
+            LANES,
+            &[PROFILE],
+        )
+    }
+
+    const LANES_TWO: &str = r#"
+schema = 1
+[[kind]]
+name = "implement"
+runner = "ubuntu-24.04"
+[[kind]]
+name = "finish"
+runner = "ubuntu-latest"
+"#;
+
+    const PROFILE_TWO: &str = r#"
+schema = 1
+name = "ci"
+[runner]
+labels = ["ubuntu-24.04", "ubuntu-latest"]
+[[variable]]
+scope = "all"
+name = "GH_TOKEN"
+secret = "APP_TOKEN"
+[[variable]]
+scope = "lane:finish-{lane_index}"
+name = "DEPLOY_KEY"
+secret = "DEPLOY_TOKEN"
+[[cache]]
+name = "npm"
+paths = ["{home}/.npm"]
+save = "never"
+"#;
+
+    /// The project repository is private and another declared repository hosts the workflows:
+    /// two hosted kinds (one on a moving label), a wake token and an Actions secret.
+    pub fn private_with_host() -> Fixture {
+        assemble(
+            r#"
+title = "Private"
+repositories = ["app", "actions-host"]
+[code_repository.app]
+url = "https://example.com/owner/app.git"
+token = "APP_TOKEN"
+read_token = "APP_READ_TOKEN"
+merge_method = "rebase"
+[code_repository.actions-host]
+url = "https://example.com/owner/actions-host.git"
+default_branch = "trunk"
+token = "HOST_TOKEN"
+[[gates]]
+workflow = "ship PR"
+layer = "shipped"
+hash = "9f2c"
+node = "merge"
+repository = "app"
+ask = false
+[[gates]]
+workflow = "ship PR"
+layer = "shipped"
+hash = "9f2c"
+node = "deploy"
+ask = true
+"#,
+            r#"
+schema = 1
+workflow_host = "actions-host"
+release_source = "https://example.com/owner/repo/releases"
+trigger_kind = "implement"
+[caps]
+kind = { implement = 8, finish = 2 }
+[tokens]
+project = "PROJECT_TOKEN"
+project_repository = "PROJECT_REPOSITORY"
+actions = "ACTIONS_TOKEN"
+wake = "WAKE_TOKEN"
+"#,
+            LANES_TWO,
+            &[PROFILE_TWO],
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixtures::{host_is_project, private_with_host};
+    use super::*;
+
+    fn secret<'a>(plan: &'a HostedPlan, name: &str) -> &'a PlanSecret {
+        plan.secrets
+            .iter()
+            .find(|secret| secret.name == name)
+            .unwrap_or_else(|| panic!("no secret {name}: {:?}", plan.secrets))
+    }
+
+    fn only_error(fixture: &fixtures::Fixture) -> PlanError {
+        let errors = fixture.build().unwrap_err();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        errors.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn plan_of_a_project_whose_host_is_the_project_repository() {
+        let plan = host_is_project().build().unwrap();
+        assert!(!plan.is_empty());
+        assert_eq!(plan.host, WorkflowHost::ProjectRepository);
+        assert!(!plan.host.is_separate());
+        assert_eq!(
+            plan.kinds,
+            vec![PlanKind {
+                name: "implement".into(),
+                label: "ubuntu-24.04".into(),
+                moving_label: false,
+                cap: 4,
+                profiles: vec!["ci".into()],
+            }]
+        );
+        assert_eq!(plan.trigger_kind.as_deref(), Some("implement"));
+        assert_eq!(plan.release_pin.as_deref(), Some("0.4.7"));
+        assert_eq!(
+            plan.release_source.as_deref(),
+            Some("https://example.com/owner/repo/releases")
+        );
+        assert!(plan.switches.dispatch && !plan.switches.cancel);
+        assert_eq!(plan.timing, Timing::default());
+        assert_eq!(plan.caps.kind_cap("implement"), 4);
+        assert_eq!(plan.repositories.len(), 1);
+        assert_eq!(plan.repositories[0].token, "APP_TOKEN");
+        assert!(!plan.repositories[0].is_host);
+        assert_eq!(plan.gates_not_asked.len(), 1);
+
+        let names: Vec<&str> = plan.secrets.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "PROJECT_TOKEN",
+                "PROJECT_REPOSITORY",
+                "AGENT_TOKEN",
+                "APP_TOKEN"
+            ]
+        );
+        let project = secret(&plan, "PROJECT_TOKEN");
+        assert!(project.engine_only && project.receivers.is_empty());
+        assert_eq!(project.scope, SCOPE_PROJECT_TOKEN);
+        assert_eq!(project.home, SecretHome::Host);
+        let app = secret(&plan, "APP_TOKEN");
+        assert_eq!(app.role, SecretRole::RepositoryToken);
+        assert_eq!(app.repository.as_deref(), Some("app"));
+        assert_eq!(
+            app.scope,
+            "contents and pull requests of app and nothing else"
+        );
+        assert_eq!(
+            app.receivers,
+            vec![SecretReceiver {
+                kind: "implement".into(),
+                profile: "ci".into(),
+                scope: "kind:implement".into(),
+                variable: "GH_TOKEN".into(),
+            }]
+        );
+        assert_eq!(
+            plan.lane_env_names(),
+            [
+                "AGENT_TOKEN",
+                "APP_TOKEN",
+                "PROJECT_REPOSITORY",
+                "PROJECT_TOKEN"
+            ]
+        );
+        assert_eq!(plan.caches.len(), 1);
+        assert_eq!(plan.caches[0].name, "cargo");
+        assert_eq!(plan.caches[0].kinds, ["implement"]);
+        assert_eq!(plan.caches[0].saved_by, ["implement"]);
+    }
+
+    #[test]
+    fn plan_of_a_private_project_repository_with_a_declared_host() {
+        let plan = private_with_host().build().unwrap();
+        assert_eq!(plan.host, WorkflowHost::Repository("actions-host".into()));
+        assert!(plan.host.is_separate());
+        assert_eq!(plan.release_pin, None);
+        let kinds: Vec<(&str, &str, bool, u32)> = plan
+            .kinds
+            .iter()
+            .map(|k| (k.name.as_str(), k.label.as_str(), k.moving_label, k.cap))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                ("implement", "ubuntu-24.04", false, 8),
+                ("finish", "ubuntu-latest", true, 2)
+            ]
+        );
+        let hosts: Vec<(&str, bool)> = plan
+            .repositories
+            .iter()
+            .map(|r| (r.name.as_str(), r.is_host))
+            .collect();
+        assert_eq!(hosts, [("actions-host", true), ("app", false)]);
+
+        let wake = secret(&plan, "WAKE_TOKEN");
+        assert_eq!(wake.home, SecretHome::ProjectRepository);
+        assert!(wake.engine_only && !wake.in_lane_env);
+        let actions = secret(&plan, "ACTIONS_TOKEN");
+        assert_eq!(actions.role, SecretRole::Actions);
+        assert!(actions.engine_only && actions.in_lane_env);
+        assert_eq!(
+            secret(&plan, "APP_READ_TOKEN").role,
+            SecretRole::RepositoryReadToken
+        );
+
+        // `all` reaches both kinds; a `lane:` scope reaches the kind its lane name belongs to.
+        let app: Vec<&str> = secret(&plan, "APP_TOKEN")
+            .receivers
+            .iter()
+            .map(|r| r.kind.as_str())
+            .collect();
+        assert_eq!(app, ["implement", "finish"]);
+        let deploy = secret(&plan, "DEPLOY_TOKEN");
+        assert_eq!(deploy.role, SecretRole::Profile);
+        assert_eq!(deploy.receivers.len(), 1);
+        assert_eq!(deploy.receivers[0].kind, "finish");
+
+        // Only the rule that does not ask is listed.
+        assert_eq!(plan.gates_not_asked.len(), 1);
+        assert_eq!(plan.gates_not_asked[0].node, "merge");
+        assert_eq!(plan.caches[0].name, "npm");
+        assert!(plan.caches[0].saved_by.is_empty());
+        assert_eq!(plan.caches[0].kinds, ["implement", "finish"]);
+    }
+
+    #[test]
+    fn plan_a_project_with_no_hosted_kind_is_empty_without_error() {
+        let mut fixture = host_is_project();
+        fixture.lanes =
+            bongos_lanes_model::parse("schema = 1\n[[kind]]\nname = \"review\"\n").unwrap();
+        // Even settings that would be errors with a hosted kind are not judged.
+        fixture.hosted.trigger_kind = None;
+        fixture.hosted.workflow_host = Some("nowhere".into());
+        let plan = fixture.build().unwrap();
+        assert!(plan.is_empty());
+        assert_eq!(plan, HostedPlan::default());
+        assert!(plan.secrets.is_empty() && plan.lane_env_names().is_empty());
+    }
+
+    #[test]
+    fn plan_error_a_cap_for_an_unknown_kind() {
+        let mut fixture = host_is_project();
+        fixture.hosted.caps.kinds.insert("deploy".into(), 2);
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::UnknownCapKind {
+                kind: "deploy".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "caps.kind names \"deploy\", which is not a hosted lane kind of the lane table"
+        );
+        // A kind of the table that is not hosted has no job to cap either.
+        fixture.hosted.caps.kinds.clear();
+        fixture.hosted.caps.kinds.insert("review".into(), 1);
+        assert_eq!(
+            only_error(&fixture),
+            PlanError::UnknownCapKind {
+                kind: "review".into()
+            }
+        );
+    }
+
+    #[test]
+    fn plan_error_a_missing_trigger_kind() {
+        let mut fixture = host_is_project();
+        fixture.hosted.trigger_kind = None;
+        let error = only_error(&fixture);
+        assert_eq!(error, PlanError::MissingTriggerKind);
+        assert_eq!(
+            error.to_string(),
+            "trigger_kind is not set; name the hosted kind that runs a trigger's workflow"
+        );
+    }
+
+    #[test]
+    fn plan_error_a_trigger_kind_that_is_not_hosted() {
+        let mut fixture = host_is_project();
+        fixture.hosted.trigger_kind = Some("review".into());
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::TriggerKindNotHosted {
+                kind: "review".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "trigger_kind names \"review\", which is not a hosted lane kind of the lane table"
+        );
+    }
+
+    #[test]
+    fn plan_error_a_code_repository_without_a_token() {
+        let mut fixture = host_is_project();
+        fixture.project = toml::from_str(
+            "title = \"x\"\nrepositories = [\"app\"]\n[code_repository.app]\nurl = \"https://example.com/o/app.git\"\n",
+        )
+        .unwrap();
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::RepositoryWithoutToken {
+                repository: "app".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "code repository \"app\" has no token; declare the name of its secret"
+        );
+    }
+
+    #[test]
+    fn plan_error_a_code_repository_with_the_project_tokens_name() {
+        let mut fixture = host_is_project();
+        fixture.hosted.tokens.project = Some("APP_TOKEN".into());
+        // The profile also binds that name to a node, which is its own error.
+        fixture.profiles[0].variable.clear();
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::RepositoryUsesProjectToken {
+                repository: "app".into(),
+                secret: "APP_TOKEN".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "code repository \"app\" uses the project token's name \"APP_TOKEN\"; give it a token of its own"
+        );
+    }
+
+    #[test]
+    fn plan_error_a_variable_bound_to_an_engine_only_secret() {
+        for (secret, setup) in [
+            ("PROJECT_TOKEN", 0),
+            ("WAKE_TOKEN", 1),
+            ("ACTIONS_TOKEN", 1),
+        ] {
+            let mut fixture = if setup == 0 {
+                host_is_project()
+            } else {
+                private_with_host()
+            };
+            fixture.profiles[0].variable[0].secret = Some(secret.into());
+            let error = only_error(&fixture);
+            let scope = fixture.profiles[0].variable[0].scope.clone();
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "profile \"ci\" binds variable GH_TOKEN (scope {scope}) to secret \"{secret}\", which only the engine may hold"
+                )
+            );
+        }
+        // The job's own token is no secret, so a secret that happens to be named "job" is not
+        // engine-only.
+        let mut fixture = host_is_project();
+        fixture.hosted.tokens.actions = Some("job".into());
+        fixture.profiles[0].variable[0].secret = Some("job".into());
+        assert!(fixture.build().is_ok());
+    }
+
+    #[test]
+    fn plan_error_a_host_that_is_not_declared() {
+        let mut fixture = private_with_host();
+        fixture.hosted.workflow_host = Some("elsewhere".into());
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::UndeclaredHost {
+                host: "elsewhere".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "workflow_host names \"elsewhere\", which is not a declared code repository"
+        );
+    }
+
+    #[test]
+    fn plan_every_error_is_reported_at_once() {
+        let mut fixture = host_is_project();
+        fixture.hosted.trigger_kind = None;
+        fixture.hosted.workflow_host = Some("elsewhere".into());
+        fixture.hosted.caps.kinds.insert("deploy".into(), 2);
+        assert_eq!(fixture.build().unwrap_err().len(), 3);
+    }
+}

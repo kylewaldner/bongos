@@ -14,11 +14,13 @@ use bongos_navigation_model::{
     mru,
     rows::{PanePosition, pane_name},
 };
+use editor::Editor;
 use gpui::{App, AppContext as _, Axis, Context, Entity, EntityId, SharedString, Window};
+use language::Buffer;
 use project::ProjectPath;
 use settings::Settings as _;
 use std::collections::HashSet;
-use workspace::{ItemHandle, Pane, Workspace, pane_group::Member};
+use workspace::{ItemHandle, MultiWorkspace, Pane, Workspace, pane_group::Member};
 
 use crate::NavigationSettings;
 use crate::goto_file_open::{self, FileTarget};
@@ -42,6 +44,12 @@ pub mod extensions;
 pub(crate) struct HiddenTarget {
     label: SharedString,
     kind: SharedString,
+}
+
+/// What a session row stands for when this window shows no item of the buffer: opening it opens
+/// the buffer in the active pane of the workspace of its project.
+pub(crate) struct BufferTarget {
+    buffer: Entity<Buffer>,
 }
 
 /// What a row stands for: an item and the pane that holds it.
@@ -212,6 +220,8 @@ fn open_row(
             PaneChoice::Letter(pane) => activate(workspace, pane, target.item, window, cx),
             _ => activate(workspace, &target.pane, target.item, window, cx),
         }
+    } else if let Some(target) = value.downcast_ref::<BufferTarget>() {
+        open_buffer(workspace, &target.buffer, choice, window, cx);
     } else if let Some(target) = value.downcast_ref::<HiddenTarget>() {
         let open = extensions::hidden_rows(workspace, cx)
             .into_iter()
@@ -223,6 +233,86 @@ fn open_row(
     } else if let Some(target) = value.downcast_ref::<FileTarget>() {
         goto_file_open::open(workspace, target, choice, window, cx);
     }
+}
+
+/// Opens `buffer` in the active pane (or the pane `choice` names) of the workspace of its project,
+/// switching the window to that workspace first.
+fn open_buffer(
+    workspace: &mut Workspace,
+    buffer: &Entity<Buffer>,
+    choice: &PaneChoice,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let current = cx.entity();
+    let buffer = buffer.clone();
+    let chosen_pane = match choice {
+        PaneChoice::Letter(pane) => Some(pane.clone()),
+        _ => None,
+    };
+    let _ = workspace;
+    // Switching the window updates the workspaces, which cannot happen while this one updates.
+    window.defer(cx, move |window, cx| {
+        let target = project_workspace(&current, &buffer, window, cx);
+        let same = target == current;
+        if !same && let Some(multi_workspace) = window.root::<MultiWorkspace>().flatten() {
+            multi_workspace.update(cx, |multi_workspace, cx| {
+                multi_workspace.activate(target.clone(), None, window, cx)
+            });
+        }
+        target.update(cx, |workspace, cx| {
+            let project = workspace.project().clone();
+            let editor = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
+            let pane = chosen_pane
+                .filter(|_| same)
+                .unwrap_or_else(|| workspace.active_pane().clone());
+            workspace.add_item(pane, Box::new(editor), None, true, true, window, cx);
+        });
+    });
+}
+
+/// The workspace of the window whose project holds `buffer`: `current` when it does or when none
+/// does.
+fn project_workspace(
+    current: &Entity<Workspace>,
+    buffer: &Entity<Buffer>,
+    window: &Window,
+    cx: &App,
+) -> Entity<Workspace> {
+    let id = buffer.read(cx).remote_id();
+    let holds = |workspace: &Entity<Workspace>| {
+        workspace
+            .read(cx)
+            .project()
+            .read(cx)
+            .buffer_store()
+            .read(cx)
+            .get(id)
+            .is_some()
+    };
+    if holds(current) {
+        return current.clone();
+    }
+    window
+        .root::<MultiWorkspace>()
+        .flatten()
+        .and_then(|multi_workspace| {
+            multi_workspace
+                .read(cx)
+                .workspaces()
+                .find(|workspace| holds(workspace))
+                .cloned()
+        })
+        .unwrap_or_else(|| current.clone())
+}
+
+/// The buffer an editor item shows, when it is an editor of one buffer.
+fn editor_buffer(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Buffer>> {
+    item.act_as::<Editor>(cx)?
+        .read(cx)
+        .buffer()
+        .read(cx)
+        .as_singleton()
 }
 
 /// Opens the dock of `pane` when it sits in a closed one, then activates the item in it.
@@ -277,12 +367,46 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
             rows.push((id, row(item.as_ref(), &pane, name, in_dock, cx)));
         }
     }
-    let mut rows: Vec<Candidate> = mru::order(stamps, current)
+    let session = workspace::session_buffers(cx).map(|_| workspace::session_buffers_by_recency(cx));
+    let mut buffer_rows = Vec::new();
+    if let Some(buffers) = session {
+        // One row per session buffer, in the session's recency: the item this window shows in the
+        // pane it used last, or a row that opens the buffer. Items of those buffers get no row of
+        // their own; the window's other items follow.
+        let mut shown: Vec<(Entity<Buffer>, EntityId, u64)> = Vec::new();
+        for pane in workspace.item_panes(cx) {
+            for item in pane.read(cx).items() {
+                if let Some(buffer) = editor_buffer(item.as_ref(), cx) {
+                    let id = item.item_id();
+                    let stamp = stamps
+                        .iter()
+                        .find(|(stamped, _)| *stamped == id)
+                        .map_or(0, |(_, stamp)| *stamp);
+                    shown.push((buffer, id, stamp));
+                }
+            }
+        }
+        for buffer in &buffers {
+            let best = shown
+                .iter()
+                .filter(|(shown_buffer, _, _)| shown_buffer == buffer)
+                .max_by_key(|(_, _, stamp)| *stamp)
+                .map(|(_, id, _)| *id);
+            match best.and_then(|id| rows.iter().position(|(row_id, _)| *row_id == id)) {
+                Some(position) => buffer_rows.push(rows.remove(position).1),
+                None => buffer_rows.push(buffer_row(buffer, cx)),
+            }
+        }
+        let hidden: HashSet<EntityId> = shown.iter().map(|(_, id, _)| *id).collect();
+        rows.retain(|(id, _)| !hidden.contains(id));
+        stamps.retain(|(id, _)| !hidden.contains(id));
+    }
+    let mut rows: Vec<Candidate> = buffer_rows
         .into_iter()
-        .filter_map(|id| {
+        .chain(mru::order(stamps, current).into_iter().filter_map(|id| {
             let position = rows.iter().position(|(row_id, _)| *row_id == id)?;
             Some(rows.swap_remove(position).1)
-        })
+        }))
         .collect();
     rows.extend(
         extensions::hidden_rows(workspace, cx)
@@ -302,6 +426,28 @@ pub(crate) fn candidates(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
         rows.extend(recently_closed(workspace, cx));
     }
     rows
+}
+
+/// The row of a session buffer this window shows no item of.
+fn buffer_row(buffer: &Entity<Buffer>, cx: &App) -> Candidate {
+    let buffer_ref = buffer.read(cx);
+    let dirty = if buffer_ref.is_dirty() { "● " } else { "" };
+    let file = buffer_ref.file();
+    let name = file
+        .map(|file| file.file_name(cx).to_string())
+        .unwrap_or_else(|| "untitled".to_string());
+    let directory = file
+        .and_then(|file| file.path().parent())
+        .map(|parent| parent.as_unix_str().to_string())
+        .filter(|directory| !directory.is_empty());
+    Candidate::new(
+        name,
+        BufferTarget {
+            buffer: buffer.clone(),
+        },
+    )
+    .secondary(directory.unwrap_or_default())
+    .kind(format!("{dirty}session"))
 }
 
 /// The files of the recent navigation history that no pane holds open, newest first and dimmed.
@@ -425,3 +571,7 @@ mod tests;
 #[cfg(test)]
 #[path = "switcher_extensions_tests.rs"]
 mod extension_tests;
+
+#[cfg(test)]
+#[path = "switcher_session_tests.rs"]
+mod session_tests;

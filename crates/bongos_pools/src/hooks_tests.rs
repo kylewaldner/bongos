@@ -122,7 +122,12 @@ impl HookHost for FakeHost {
         _cx: &App,
     ) -> Option<Vec<LaneId>> {
         let table = parse_accepting(lanes_toml?, &LANE_TABLE_KEYS).ok()?;
-        Some(bongos_lanes::table_lane_ids(&table, project, None))
+        Some(bongos_lanes::table_lane_ids(
+            &table,
+            project,
+            None,
+            &bongos_lanes::EngineScope::default(),
+        ))
     }
 
     fn files_dir(&self, project: &str) -> Option<PathBuf> {
@@ -1465,6 +1470,7 @@ async fn each_new_verified_commit_declares_its_pools(cx: &mut TestAppContext) {
                 lanes: Some(format!("lanes of {commit}")),
                 queues: String::new(),
                 triggers: String::new(),
+                hosted: None,
                 definitions: Some(CommitPin {
                     path: std::path::PathBuf::from(format!("/pins/{commit}/definitions")),
                     keep: std::sync::Arc::new(()),

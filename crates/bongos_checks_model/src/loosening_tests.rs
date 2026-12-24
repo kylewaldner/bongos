@@ -240,3 +240,103 @@ fn a_row_accepted_by_itself_reports_no_acceptor_loosening() {
             .all(|l| !matches!(l.kind, K::AcceptorLoosened { .. } | K::AcceptorAdded { .. }))
     );
 }
+
+fn flaky(body: &str) -> String {
+    format!("[flaky]\n{body}")
+}
+
+fn flaky_kinds(old: &str, new: &str) -> Vec<K> {
+    kinds(&flaky(old), &flaky(new))
+}
+
+fn flaky_key(kind: &K) -> &'static str {
+    match kind {
+        K::FlakyLoosened { key, .. } => key,
+        other => panic!("not a flaky loosening: {other:?}"),
+    }
+}
+
+#[test]
+fn a_looser_flaky_key_is_found() {
+    for (old, new, key) in [
+        ("tip_reruns = 3\n", "tip_reruns = 2\n", "tip_reruns"),
+        ("base_reruns = 3\n", "base_reruns = 1\n", "base_reruns"),
+        (
+            "close_repeats = 10\n",
+            "close_repeats = 5\n",
+            "close_repeats",
+        ),
+        (
+            "first_time_cap = 2\n",
+            "first_time_cap = 3\n",
+            "first_time_cap",
+        ),
+        ("rate_percent = 50\n", "rate_percent = 60\n", "rate_percent"),
+        (
+            "hosted_base_budget_minutes = 10\n",
+            "hosted_base_budget_minutes = 11\n",
+            "hosted_base_budget_minutes",
+        ),
+        (
+            "rerun_registered = true\n",
+            "rerun_registered = false\n",
+            "rerun_registered",
+        ),
+        ("enabled = true\n", "enabled = false\n", "enabled"),
+    ] {
+        let found = flaky_kinds(old, new);
+        assert_eq!(found.len(), 1, "{key}: {found:?}");
+        assert_eq!(flaky_key(&found[0]), key);
+    }
+}
+
+#[test]
+fn a_flaky_key_against_the_default_when_the_table_is_added_or_removed() {
+    assert_eq!(kinds("", &flaky("tip_reruns = 1\n")).len(), 1);
+    assert_eq!(kinds(&flaky("tip_reruns = 1\n"), "").len(), 0);
+    assert_eq!(kinds(&flaky("enabled = false\n"), "").len(), 0);
+    assert_eq!(kinds("", &flaky("enabled = false\n")).len(), 1);
+}
+
+#[test]
+fn a_tighter_or_neutral_flaky_change_loosens_nothing() {
+    assert!(flaky_kinds("tip_reruns = 3\n", "tip_reruns = 4\n").is_empty());
+    assert!(flaky_kinds("base_reruns = 3\n", "base_reruns = 4\n").is_empty());
+    assert!(flaky_kinds("close_repeats = 10\n", "close_repeats = 11\n").is_empty());
+    assert!(flaky_kinds("first_time_cap = 2\n", "first_time_cap = 1\n").is_empty());
+    assert!(flaky_kinds("rate_percent = 50\n", "rate_percent = 40\n").is_empty());
+    assert!(flaky_kinds("enabled = false\n", "enabled = true\n").is_empty());
+    assert!(flaky_kinds("rerun_registered = false\n", "rerun_registered = true\n").is_empty());
+    // Writing the defaults out, or a table of them, changes nothing.
+    assert!(kinds("", &flaky("")).is_empty());
+    assert!(
+        kinds(
+            "",
+            &flaky(
+                "enabled = true\ntip_reruns = 3\nbase_reruns = 3\nrerun_registered = true\nfirst_time_cap = 2\nrate_percent = 50\nrate_window = 20\nclose_repeats = 10\nhosted_base_budget_minutes = 10\n"
+            )
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn a_loosened_flaky_policy_has_a_readable_message() {
+    let found = loosening(
+        &set(vec![row("")]),
+        &set(vec![row(&flaky("tip_reruns = 1\n"))]),
+    );
+    assert_eq!(found[0].to_string(), "check tests: flaky.tip_reruns 3 -> 1");
+}
+
+#[test]
+fn a_loosened_flaky_policy_of_an_accepting_check_is_found() {
+    let found = accept_sets(
+        "required = false\n",
+        &flaky("tip_reruns = 1\n").replace("[flaky]", "required = false\n[flaky]"),
+    );
+    assert!(matches!(
+        &found[..],
+        [K::AcceptorLoosened { by, kind }] if by == "flake" && matches!(**kind, K::FlakyLoosened { .. })
+    ));
+}

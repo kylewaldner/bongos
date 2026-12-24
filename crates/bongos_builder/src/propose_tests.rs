@@ -14,7 +14,9 @@ use tempfile::TempDir;
 
 use crate::actions::LastToast;
 use crate::auto_apply::{auto_apply_allowed, effective_auto_apply, toggled_message};
-use crate::propose::{LastPaste, hint, is_untouched, prefilled, propose_on, write_next};
+use crate::propose::{
+    LastPaste, hint, is_untouched, prefilled, propose_with, tool_hint, write_next,
+};
 use crate::view_tests::{LAYERS, dispatch, harness, proposal, snapshot, wait_for_in};
 
 fn read(path: &Path) -> Option<String> {
@@ -131,13 +133,14 @@ fn prefilled_rewrites_only_the_header() {
 }
 
 #[gpui::test]
-async fn a_proposal_for_a_chat_names_it_and_the_hint_is_pasted_without_submitting(
+async fn with_the_tool_unlisted_a_proposal_for_a_chat_names_it_and_the_hint_is_pasted(
     cx: &mut TestAppContext,
 ) {
     let (h, workspace, cx) = harness(cx, true, Some("b"), &[]).await;
     cx.update(|_, cx| bongos_chat::ChatsSettings::register(cx));
     workspace.update_in(cx, |workspace, window, cx| {
-        propose_on(
+        propose_with(
+            false,
             "b".to_string(),
             Some("chat-7".to_string()),
             workspace,
@@ -162,6 +165,41 @@ async fn a_proposal_for_a_chat_names_it_and_the_hint_is_pasted_without_submittin
         "{written}"
     );
     assert!(is_untouched(&written, &snapshot(cx), &LiveSet::default()));
+}
+
+#[gpui::test]
+async fn with_the_tool_listed_propose_on_a_chat_pastes_the_tool_line_and_writes_no_file(
+    cx: &mut TestAppContext,
+) {
+    let (h, workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    cx.update(|_, cx| bongos_chat::ChatsSettings::register(cx));
+    workspace.update_in(cx, |workspace, window, cx| {
+        propose_with(
+            true,
+            "b".to_string(),
+            Some("chat-7".to_string()),
+            workspace,
+            window,
+            cx,
+        )
+    });
+    wait_for_in(cx, "the paste", |cx| {
+        cx.update(|_, cx| cx.has_global::<LastPaste>())
+    })
+    .await;
+    let (chat, text, submitted) = cx.update(|_, cx| {
+        let paste = cx.global::<LastPaste>();
+        (paste.0.clone(), paste.1.clone(), paste.2)
+    });
+    assert_eq!(chat, "chat-7");
+    assert_eq!(text, tool_hint("b"));
+    assert_eq!(
+        text,
+        "Propose the tasks you found with the propose_tasks tool for task b."
+    );
+    assert!(!submitted);
+    cx.run_until_parked();
+    assert!(read(&h.file(1)).is_none(), "a proposal file was written");
 }
 
 #[test]

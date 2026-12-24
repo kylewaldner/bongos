@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 /// The files, relative to the workspace's `crates/` directory, that may call `from_action`.
 const ALLOWED: &[&str] = &[
     "bongos_work/src/commands.rs",
+    // `project: authority` confirms a stopped handoff as the person who pressed the button.
+    "bongos_work/src/authority_commands.rs",
     "bongos_work/src/structure.rs",
     "bongos_builder/src/apply.rs",
     "bongos_builder/src/plan.rs",
@@ -18,25 +20,42 @@ const ALLOWED: &[&str] = &[
     "bongos_project_repo/src/commands.rs",
     "bongos_project_repo/src/landing_view.rs",
     // `task: edit checks` makes a working copy as the person who pressed the key.
-    "bongos_checks/src/actions.rs",
+    "bongos_checks_ui/src/actions.rs",
     // `lanes: accept graph` lands the graph stamp, and `lanes: adopt` records who adopted.
-    "bongos_lanes/src/actions.rs",
+    "bongos_lanes_ui/src/actions.rs",
     // Enter on "Start lanes" confirms what the summary's sections showed the person.
-    "bongos_lanes/src/surfaces.rs",
+    "bongos_lanes_ui/src/surfaces.rs",
     // Enter on Start of `workflow: run` confirms what the summary's lines showed the person.
-    "bongos_workflow/src/picker.rs",
+    "bongos_workflow_ui/src/picker.rs",
     // The pool, queue and trigger actions run work as the person who pressed the key.
-    "bongos_pools/src/actions.rs",
+    "bongos_pools_ui/src/actions.rs",
     // `y` and `A` of `project profile: install` confirm the profile the view showed the person.
-    "bongos_project_profile/src/install_view.rs",
+    "bongos_project_profile_ui/src/install_view.rs",
     // `project profile: new` makes a working copy as the person who pressed the key.
-    "bongos_project_profile/src/actions.rs",
+    "bongos_project_profile_ui/src/actions.rs",
+    // `decision: accept` and `decision: overturn` act as the person who pressed the key.
+    "bongos_unattended_ui/src/decision_command.rs",
+    // `workflow: resume` of a judge-halted run passes the judge as the person who pressed the key.
+    "bongos_workflow_ui/src/commands.rs",
     // `notes: new` and `notes: add link` write the note as the person who answered the prompt.
     "bongos_notes/src/commands.rs",
     // `notes: move to project` and `notes: move to task` move the note as the person who chose it.
     "bongos_notes/src/move_commands.rs",
+    // Enter on Start of the review start dialog skips `prepare` as the person who pressed it.
+    "bongos_review/src/start_dialog.rs",
+    // `y` to the question after `review: submit` marks the review todo done as the person who
+    // answered it.
+    "bongos_review/src/submit.rs",
     // The note edit actions write the note as the person who pressed the key.
     "bongos_notes/src/edit_commands.rs",
+    // The Notion pull, push and new page commands write the note as the person who ran them.
+    "bongos_notion/src/bridge.rs",
+    // `docs home` writes the setting as the person who chose the home.
+    "bongos_notion/src/docs_home.rs",
+    // `diagram: toggle human-only` hides or shares the diagram as the person who pressed the key.
+    "bongos_diagram/src/actions.rs",
+    // The hosted set up actions act as the person who pressed the key.
+    "bongos_hosted_ui/src/actions.rs",
 ];
 
 /// The one file that defines `from_action`.

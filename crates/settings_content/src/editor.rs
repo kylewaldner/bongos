@@ -1,7 +1,6 @@
 use std::fmt::Display;
 use std::num;
 
-use collections::HashMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use settings_macros::{MergeFrom, with_fallible_options};
@@ -42,6 +41,8 @@ pub struct EditorSettingsContent {
     /// server based on the current cursor location.
     ///
     /// Default: 75
+    #[schemars(extend("x-label" = "LSP highlight debounce"))]
+    #[schemars(range(min = 0, max = 10000))]
     pub lsp_highlight_debounce: Option<DelayMs>,
     /// Whether to show the informational hover box when moving the mouse
     /// over symbols in the editor.
@@ -52,6 +53,7 @@ pub struct EditorSettingsContent {
     /// This delay also applies to auto signature help when `auto_signature_help` is enabled.
     ///
     /// Default: 300
+    #[schemars(range(min = 0, max = 10000))]
     pub hover_popover_delay: Option<DelayMs>,
     /// Whether the hover popover sticks when the mouse moves toward it,
     /// allowing interaction with its contents before it disappears.
@@ -63,6 +65,7 @@ pub struct EditorSettingsContent {
     /// Only applies when `hover_popover_sticky` is enabled.
     ///
     /// Default: 300
+    #[schemars(range(min = 0, max = 10000))]
     pub hover_popover_hiding_delay: Option<DelayMs>,
     /// Toolbar related settings
     pub toolbar: Option<ToolbarContent>,
@@ -80,8 +83,9 @@ pub struct EditorSettingsContent {
     pub scroll_beyond_last_line: Option<ScrollBeyondLastLine>,
     /// The number of lines to keep above/below the cursor when auto-scrolling.
     ///
-    /// Default: 3.
+    /// Default: 3
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub vertical_scroll_margin: Option<f32>,
     /// Whether to scroll when clicking near the edge of the visible text area.
     ///
@@ -89,14 +93,16 @@ pub struct EditorSettingsContent {
     pub autoscroll_on_clicks: Option<bool>,
     /// The number of characters to keep on either side when scrolling with the mouse.
     ///
-    /// Default: 5.
+    /// Default: 5
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub horizontal_scroll_margin: Option<f32>,
     /// Scroll sensitivity multiplier. This multiplier is applied
     /// to both the horizontal and vertical delta values while scrolling.
     ///
     /// Default: 1.0
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub scroll_sensitivity: Option<f32>,
     /// Whether to zoom the editor font size with the mouse wheel
     /// while holding the primary modifier key (Cmd on macOS, Ctrl on other platforms).
@@ -109,6 +115,7 @@ pub struct EditorSettingsContent {
     ///
     /// Default: 4.0
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub fast_scroll_sensitivity: Option<f32>,
     /// Settings for sticking scopes to the top of the editor.
     ///
@@ -124,6 +131,9 @@ pub struct EditorSettingsContent {
     ///
     /// Default: always
     pub seed_search_query_from_cursor: Option<SeedQuerySetting>,
+    /// Whether a search is case sensitive only when its query has an uppercase letter.
+    ///
+    /// Default: false
     pub use_smartcase_search: Option<bool>,
     /// Determines the modifier to be used to add multiple cursors with the mouse. The open hover link mouse gestures will adapt such that it do not conflict with the multicursor modifier.
     ///
@@ -138,12 +148,14 @@ pub struct EditorSettingsContent {
 
     /// How many lines to expand the multibuffer excerpts by default
     ///
-    /// Default: 3
+    /// Default: 5
+    #[schemars(range(min = 0, max = 1000))]
     pub expand_excerpt_lines: Option<u32>,
 
     /// How many lines of context to provide in multibuffer excerpts by default
     ///
     /// Default: 2
+    #[schemars(range(min = 0, max = 1000))]
     pub excerpt_context_lines: Option<u32>,
 
     /// Whether to enable middle-click paste on Linux
@@ -196,9 +208,6 @@ pub struct EditorSettingsContent {
     /// Default: center
     pub go_to_definition_scroll_strategy: Option<GoToDefinitionScrollStrategy>,
 
-    /// Jupyter REPL settings.
-    pub jupyter: Option<JupyterContent>,
-
     /// Which level to use to filter out diagnostics displayed in the editor.
     ///
     /// Affects the editor rendering only, and does not interrupt
@@ -208,7 +217,7 @@ pub struct EditorSettingsContent {
     ///
     /// Shows all diagnostics if not specified.
     ///
-    /// Default: warning
+    /// Default: all
     pub diagnostics_max_severity: Option<DiagnosticSeverityContent>,
 
     /// Whether to show code action button at start of buffer line.
@@ -226,7 +235,8 @@ pub struct EditorSettingsContent {
 
     /// How to render LSP `textDocument/documentColor` colors in the editor.
     ///
-    /// Default: [`DocumentColorsRenderMode::Inlay`]
+    /// Default: inlay
+    #[schemars(extend("x-label" = "LSP document colors"))]
     pub lsp_document_colors: Option<DocumentColorsRenderMode>,
     /// Whether to query and display LSP `textDocument/documentLink` links in the editor.
     ///
@@ -272,6 +282,7 @@ pub struct EditorSettingsContent {
     /// enough. Set to 0 to disable automatic switching.
     ///
     /// Default: 100
+    #[schemars(range(min = 0.0, max = 1000.0))]
     pub minimum_split_diff_width: Option<f32>,
 }
 
@@ -385,11 +396,15 @@ pub struct ToolbarContent {
 pub struct NavigationHistoryContent {
     /// Whether a cursor move of ten or more rows is recorded in the navigation history.
     ///
-    /// Default: null (false under the Emacs base keymap without vim or helix mode, true otherwise)
+    /// Leave it unset to record them except under the Emacs base keymap without vim or helix mode.
+    ///
+    /// Default: null
     pub record_large_moves: Option<bool>,
     /// Whether switching to another item is recorded in the navigation history.
     ///
-    /// Default: null (false under the Emacs base keymap without vim or helix mode, true otherwise)
+    /// Leave it unset to record them except under the Emacs base keymap without vim or helix mode.
+    ///
+    /// Default: null
     pub record_item_switches: Option<bool>,
 }
 
@@ -450,7 +465,7 @@ pub struct MinimapContent {
 
     /// Where to show the minimap in the editor.
     ///
-    /// Default: [`DisplayIn::ActiveEditor`]
+    /// Default: active_editor
     pub display_in: Option<DisplayIn>,
 
     /// When to show the minimap thumb.
@@ -465,12 +480,15 @@ pub struct MinimapContent {
 
     /// How to highlight the current line in the minimap.
     ///
-    /// Default: inherits editor line highlights setting
+    /// Leave it unset to inherit the editor line highlights setting.
+    ///
+    /// Default: null
     pub current_line_highlight: Option<CurrentLineHighlight>,
 
     /// Maximum number of columns to display in the minimap.
     ///
     /// Default: 80
+    #[schemars(range(min = 1, max = 500))]
     pub max_width_columns: Option<num::NonZeroU32>,
 }
 
@@ -500,6 +518,7 @@ pub struct GutterContent {
     /// Minimum number of characters to reserve space for in the gutter.
     ///
     /// Default: 4
+    #[schemars(range(min = 0, max = 20))]
     pub min_line_number_digits: Option<usize>,
     /// Whether to show runnable buttons in the gutter.
     ///
@@ -828,6 +847,7 @@ pub struct EmacsSettingsContent {
     /// Time in milliseconds Avy jump waits after the last typed character before it shows the labels.
     ///
     /// Default: 500
+    #[schemars(range(min = 0, max = 10000))]
     pub avy_timeout: Option<DelayMs>,
     /// Which key acts as Meta on macOS while the base keymap is Emacs: "option" keeps Option as
     /// Meta and its special characters, "command" makes Command the Meta key and leaves Option
@@ -841,6 +861,7 @@ pub struct EmacsSettingsContent {
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_macos_meta_key"
     )]
+    #[schemars(extend("x-label" = "macOS meta key"))]
     pub macos_meta_key: std::option::Option<MacMetaKeyContent>,
 }
 
@@ -1067,21 +1088,6 @@ pub struct SearchSettingsContent {
     pub center_on_match: Option<bool>,
 }
 
-#[with_fallible_options]
-#[derive(Default, Clone, Debug, Serialize, Deserialize, PartialEq, Eq, JsonSchema, MergeFrom)]
-#[serde(rename_all = "snake_case")]
-pub struct JupyterContent {
-    /// Whether the Jupyter feature is enabled.
-    ///
-    /// Default: true
-    pub enabled: Option<bool>,
-
-    /// Default kernels to select for each language.
-    ///
-    /// Default: `{}`
-    pub kernel_selections: Option<HashMap<String, String>>,
-}
-
 /// Whether to allow drag and drop text selection in buffer.
 #[with_fallible_options]
 #[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
@@ -1094,6 +1100,7 @@ pub struct DragAndDropSelectionContent {
     /// The delay in milliseconds that must elapse before drag and drop is allowed. Otherwise, a new text selection is created.
     ///
     /// Default: 300
+    #[schemars(range(min = 0, max = 10000))]
     pub delay: Option<DelayMs>,
 }
 

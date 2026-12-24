@@ -4,7 +4,6 @@ pub mod test;
 mod proxy;
 pub mod telemetry;
 pub mod user;
-pub mod zed_urls;
 
 use anyhow::{Context as _, Result, anyhow};
 use async_tungstenite::tungstenite::{
@@ -21,7 +20,7 @@ use futures::{
     future::BoxFuture, stream::BoxStream,
 };
 use gpui::{App, AsyncApp, Entity, Global, Task, WeakEntity};
-use http_client::{HttpClient, HttpClientWithUrl, http, read_proxy_from_env};
+use http_client::{HttpClient, HttpClientWithUrl, http};
 use parking_lot::{Mutex, RwLock};
 use postage::watch;
 use proxy::connect_proxy_stream;
@@ -29,7 +28,7 @@ use rand::prelude::*;
 use release_channel::{AppVersion, ReleaseChannel};
 use rpc::proto::{AnyTypedEnvelope, EnvelopedMessage, PeerId, RequestMessage};
 use serde::Deserialize;
-use settings::{RegisterSetting, Settings, SettingsContent};
+use settings::{RegisterSetting, Settings};
 use std::{
     any::TypeId,
     future::Future,
@@ -86,54 +85,22 @@ pub struct ClientSettings {
     pub credentials_url: Option<String>,
 }
 
+/// The server URL used when the `ZED_SERVER_URL` environment variable is unset.
+/// There is no server: this address never resolves.
+pub const SERVER_URL: &str = "https://bongos.invalid";
+
 impl Settings for ClientSettings {
     fn from_settings(content: &settings::SettingsContent) -> Self {
-        if let Some(server_url) = &*ZED_SERVER_URL {
-            return Self {
-                server_url: server_url.clone(),
-                credentials_url: content.credentials_url.clone(),
-            };
-        }
         Self {
-            server_url: content.server_url.clone().unwrap(),
+            server_url: ZED_SERVER_URL
+                .clone()
+                .unwrap_or_else(|| SERVER_URL.to_string()),
             credentials_url: content.credentials_url.clone(),
         }
     }
 }
 
-#[derive(Deserialize, Default, RegisterSetting)]
-pub struct ProxySettings {
-    pub proxy: Option<String>,
-}
-
-impl ProxySettings {
-    pub fn proxy_url(&self) -> Option<Url> {
-        self.proxy
-            .as_deref()
-            .map(str::trim)
-            .filter(|input| !input.is_empty())
-            .and_then(|input| {
-                input
-                    .parse::<Url>()
-                    .inspect_err(|e| log::error!("Error parsing proxy settings: {}", e))
-                    .ok()
-            })
-            .or_else(read_proxy_from_env)
-    }
-}
-
-impl Settings for ProxySettings {
-    fn from_settings(content: &settings::SettingsContent) -> Self {
-        Self {
-            proxy: content
-                .proxy
-                .as_deref()
-                .map(str::trim)
-                .filter(|proxy| !proxy.is_empty())
-                .map(ToOwned::to_owned),
-        }
-    }
-}
+pub use bongos_net::ProxySettings;
 
 pub type MessageToClientHandler = Box<dyn Fn(&MessageToClient, &mut App) + Send + Sync + 'static>;
 
@@ -472,24 +439,6 @@ impl<T: 'static> Drop for PendingEntitySubscription<T> {
                     log::info!("unhandled message {}", message.payload_type_name());
                 }
             }
-        }
-    }
-}
-
-#[derive(Copy, Clone, Deserialize, Debug, RegisterSetting)]
-pub struct TelemetrySettings {
-    pub diagnostics: bool,
-    pub metrics: bool,
-    pub anthropic_retention: bool,
-}
-
-impl settings::Settings for TelemetrySettings {
-    fn from_settings(content: &SettingsContent) -> Self {
-        let telemetry = content.telemetry.as_ref().unwrap();
-        Self {
-            diagnostics: telemetry.diagnostics.unwrap(),
-            metrics: telemetry.metrics.unwrap(),
-            anthropic_retention: telemetry.anthropic_retention.unwrap(),
         }
     }
 }
@@ -1535,6 +1484,22 @@ mod tests {
     use http_client::FakeHttpClient;
     use parking_lot::Mutex;
     use proto::TypedEnvelope;
+    use settings::{SettingsContent, SettingsStore};
+
+    #[test]
+    fn url_scheme_is_not_the_stock_zed_scheme() {
+        assert_ne!(BONGOS_URL_SCHEME, "zed");
+        let bundle_script = include_str!("../../../script/bongos/bundle-mac");
+        assert!(
+            bundle_script.contains(&format!("url_scheme=\"{BONGOS_URL_SCHEME}\"")),
+            "script/bongos/bundle-mac must register the {BONGOS_URL_SCHEME} scheme"
+        );
+        let desktop_entry = include_str!("../../../script/bongos/packaging/bongos.desktop.in");
+        assert!(
+            !desktop_entry.contains("x-scheme-handler/zed"),
+            "the desktop entry must not claim the stock zed scheme"
+        );
+    }
 
     #[test]
     fn linux_desktop_entry_claims_bongos_url_scheme() {
@@ -1560,7 +1525,6 @@ mod tests {
             );
         }
     }
-    use settings::SettingsStore;
     use std::future;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -1575,6 +1539,24 @@ mod tests {
             ProxySettings::from_settings(&content).proxy.as_deref(),
             Some("http://127.0.0.1:10809")
         );
+    }
+
+    #[test]
+    fn test_proxy_settings_read_the_proxy_key_through_both_paths() {
+        assert_eq!(
+            std::any::TypeId::of::<ProxySettings>(),
+            std::any::TypeId::of::<bongos_net::ProxySettings>()
+        );
+
+        let mut content = SettingsContent::default();
+        content.proxy = Some(" http://127.0.0.1:10809 ".to_owned());
+        let through_client = ProxySettings::from_settings(&content);
+        let through_net = <bongos_net::ProxySettings as Settings>::from_settings(&content);
+        assert_eq!(
+            through_client.proxy.as_deref(),
+            Some("http://127.0.0.1:10809")
+        );
+        assert_eq!(through_net.proxy, through_client.proxy);
     }
 
     #[gpui::test(iterations = 10)]

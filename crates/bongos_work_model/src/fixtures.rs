@@ -65,6 +65,40 @@ pub fn group(slug: &str, children: Vec<Task>) -> Task {
     task
 }
 
+/// A group that owns the branch `branch`.
+pub fn branch_group(slug: &str, branch: &str, children: Vec<Task>) -> Task {
+    let mut task = group(slug, children);
+    file_mut(&mut task).group_branch = Some(Box::new(GroupBranch {
+        name: branch.to_string(),
+        repository: None,
+        landing: None,
+        landing_retries: None,
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Extra::new(),
+    }));
+    task
+}
+
+/// `task` with its `landed` marker set.
+pub fn landed(mut task: Task, into: &str) -> Task {
+    let mut result = TaskResult {
+        kind: ResultKind::Branch,
+        url: None,
+        state: None,
+        urls: Vec::new(),
+        extra: Extra::new(),
+    };
+    result.set_landed(Some(Landed {
+        into: into.to_string(),
+        commit: "abc123".to_string(),
+        at: at("2026-11-08T10:00:00Z"),
+    }));
+    file_mut(&mut task).result = Some(result);
+    task
+}
+
 pub fn file_mut(task: &mut Task) -> &mut TaskFile {
     task.file.as_mut().unwrap()
 }

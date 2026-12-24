@@ -521,3 +521,152 @@ fn suggest_puts_the_host_name_match_first() {
     assert!(ranked[0].1.host);
     assert_eq!(ranked[1].1.drive_labels, 2);
 }
+
+#[test]
+fn a_runner_table_lists_labels_and_no_table_means_none() {
+    assert!(parsed(EXAMPLE).runner.labels.is_empty());
+    assert!(problems(EXAMPLE).iter().all(|p| p.warning));
+    let text = with("[runner]\nlabels = [\"linux-x64\", \"ci_1.a\"]");
+    assert_eq!(parsed(&text).runner.labels, ["linux-x64", "ci_1.a"]);
+    assert!(problems(&text).iter().all(|p| p.warning));
+}
+
+#[test]
+fn a_bad_runner_label_names_file_and_line() {
+    let text = with("[runner]\nlabels = [\n  \"ok\",\n  \"has space\",\n]");
+    assert_one_error(
+        &problems(&text),
+        line_of(&text, "\"has space\""),
+        "runner label `has space`",
+    );
+    let text = with("[runner]\nlabels = [\"\"]");
+    assert_one_error(
+        &problems(&text),
+        line_of(&text, "labels = [\"\"]"),
+        "runner label ``",
+    );
+    let text = with("[runner]\nlabels = [\"a\",\n \"a\"]");
+    assert_one_error(&problems(&text), line_of(&text, "\"a\"]"), "listed twice");
+}
+
+#[test]
+fn runner_settings_hold_only_the_sections_a_runner_may_set() {
+    let text = with("[runner.settings.lanes]\ncount = 2\n[runner.settings.pools]\nsize = 1");
+    let profile = parsed(&text);
+    assert_eq!(profile.runner.settings.len(), 2);
+    assert!(problems(&text).iter().all(|p| p.warning));
+    for section in crate::format::RUNNER_SETTABLE {
+        let text = with(&format!("[runner.settings.{section}]\nx = 1"));
+        assert!(problems(&text).iter().all(|p| p.warning), "{section}");
+    }
+    let text = with("[runner.settings.theme]\nx = 1");
+    let found = problems(&text);
+    assert_one_error(
+        &found,
+        line_of(&text, "[runner.settings.theme]"),
+        "section `theme` is not allowed",
+    );
+}
+
+#[test]
+fn the_settings_table_of_a_profile_still_validates_against_the_overridable_keys() {
+    let text = with("[runner]\nlabels = [\"mac\"]\n[runner.settings.lanes]\nx = 1");
+    assert!(problems(&text).iter().all(|p| p.warning));
+    let text = with("[settings.other]\nx = 1\n[runner.settings.lanes]\nx = 1");
+    let found = validate(FILE, &parsed(&text), &Rules::with_defaults(vec![]));
+    assert!(
+        found
+            .iter()
+            .any(|p| p.reason.contains("may not be overridden"))
+    );
+    let ok = validate(
+        FILE,
+        &parsed(EXAMPLE),
+        &Rules::with_defaults(vec!["repository.snapshot_interval_minutes".to_string()]),
+    );
+    assert!(ok.iter().all(|p| p.warning), "{ok:?}");
+}
+
+#[test]
+fn cache_declarations_parse() {
+    let text = with(
+        "[[cache]]\nname = \"cargo\"\npaths = [\"{home}/.cargo/registry\", \"{drive.fast}/target\"]\n\
+         key_files = [\"Cargo.lock\"]\nkey_env = [\"RUSTFLAGS\"]\nsave = [\"build\"]\n\
+         [[cache]]\nname = \"npm\"\npaths = [\"{home}/.npm\"]",
+    );
+    let profile = parsed(&text);
+    assert_eq!(profile.cache.len(), 2);
+    assert_eq!(profile.cache[0].name, "cargo");
+    assert_eq!(profile.cache[0].key_files, ["Cargo.lock"]);
+    assert_eq!(profile.cache[0].key_env, ["RUSTFLAGS"]);
+    assert_eq!(
+        profile.cache[0].save,
+        crate::format::CacheSave::Kinds(vec!["build".to_string()])
+    );
+    assert_eq!(profile.cache[1].save, crate::format::CacheSave::Never);
+    assert!(problems(&text).iter().all(|p| p.warning));
+    let again = parsed(&format!("schema = 1\nname = \"x\"\n{}", {
+        let toml = profile.to_toml().unwrap();
+        toml.split_once("[[cache]]")
+            .map(|(_, rest)| format!("[[cache]]{rest}"))
+            .unwrap()
+    }));
+    assert_eq!(again.cache, profile.cache);
+    let never = parsed(&with(
+        "[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nsave = \"never\"",
+    ));
+    assert_eq!(never.cache[0].save, crate::format::CacheSave::Never);
+}
+
+#[test]
+fn each_bad_cache_form_is_refused_with_a_message_naming_it() {
+    let one = |body: &str, part: &str| {
+        let text = with(&format!("[[cache]]\n{body}"));
+        let found = problems(&text);
+        let errors: Vec<_> = found.iter().filter(|p| !p.warning).collect();
+        assert_eq!(errors.len(), 1, "{body}: {found:?}");
+        assert!(errors[0].reason.contains(part), "{body}: {}", errors[0]);
+    };
+    one("name = \"\"\npaths = [\"{home}/a\"]", "cache name is empty");
+    one(
+        "name = \"Bad Name\"\npaths = [\"{home}/a\"]",
+        "cache name `Bad Name`",
+    );
+    one("name = \"a\"\npaths = []", "has no paths");
+    one("name = \"a\"\npaths = [\"{nope}/a\"]", "nope");
+    one("name = \"a\"\npaths = [\"\"]", "cache path is empty");
+    one(
+        "name = \"a\"\npaths = [\"{home}/a\"]\nkey_files = [\"/etc/passwd\"]",
+        "is absolute",
+    );
+    one(
+        "name = \"a\"\npaths = [\"{home}/a\"]\nkey_env = [\"1BAD\"]",
+        "key_env `1BAD`",
+    );
+    one(
+        "name = \"a\"\npaths = [\"{home}/a\"]\nkey_env = [\"API_TOKEN\"]",
+        "looks like a secret",
+    );
+    one(
+        "name = \"a\"\npaths = [\"{home}/a\"]\nkey_env = [\"X\", \"X\"]",
+        "listed twice",
+    );
+    one(
+        "name = \"a\"\npaths = [\"{home}/a\"]\nsave = []",
+        "lists no lane kind",
+    );
+    one(
+        "name = \"a\"\npaths = [\"{home}/a\"]\nsave = [\"b\", \"b\"]",
+        "lists `b` twice",
+    );
+    one(
+        "name = \"a\"\npaths = [\"{home}/a\"]\n[[cache]]\nname = \"a\"\npaths = [\"{home}/b\"]",
+        "declared twice",
+    );
+    let text = with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nsave = \"always\"");
+    let error = parse_profile(FILE, &text).unwrap_err();
+    assert!(error.reason.contains("save `always`"), "{error}");
+    assert_eq!(error.line, line_of(&text, "save = \"always\""));
+    let text = with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nextra = 1");
+    assert!(parse_profile(FILE, &text).is_err());
+}

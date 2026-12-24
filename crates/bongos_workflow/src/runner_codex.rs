@@ -153,7 +153,7 @@ impl CodexCli {
             HealthState::LoggedOut => {
                 return Err(refuse(fix_logged_out(Agent::Codex, &command.command)));
             }
-            HealthState::Unchecked | HealthState::Ready { .. } => {}
+            HealthState::Unchecked | HealthState::Waiting | HealthState::Ready { .. } => {}
         }
         let Some(caps) = health.caps.clone() else {
             return Err(refuse(format!(
@@ -819,6 +819,7 @@ impl CodexRunner {
             elapsed_ms: entry.started.elapsed().as_millis() as u64,
             session_id: classified.session_id,
             confinement_refusals: settled.refusals,
+            agent: crate::runtime::AgentEnd::default(),
         }
     }
 }

@@ -73,8 +73,8 @@ const REMOVED_WORDS: &[&str] = &[
     "releasenotes",
 ];
 
-// `zed::Extensions` and `zed::ReloadExtensions` stay on purpose: local extensions (installed and
-// dev) remain usable, and nothing is fetched from the gallery, which is gone.
+// `bongos::Extensions` and `bongos::ReloadExtensions` stay on purpose: local extensions (installed
+// and dev) remain usable, and nothing is fetched from the gallery, which is gone.
 /// Actions that must survive: the core editor and workspace surface.
 const KEPT_ACTIONS: &[&str] = &[
     "editor::Copy",
@@ -85,9 +85,77 @@ const KEPT_ACTIONS: &[&str] = &[
     "workspace::ToggleLeftDock",
     "command_palette::Toggle",
     "file_finder::Toggle",
-    "zed::OpenSettings",
-    "zed::Extensions",
-    "zed::ReloadExtensions",
+    "bongos::OpenSettings",
+    "bongos::Extensions",
+    "bongos::ReloadExtensions",
+];
+
+/// Names removed by the Zed leftovers removal, one slice per removal step. An entry ending in `::` is a
+/// namespace: every action in it is removed. Each step fills only its own slice.
+const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
+    // Step 3: the three bongos themes.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 4: the icon theme choice.
+    &["icon_theme_selector::"],
+    // Step 5: the icon theme setting and its readers.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 6: Import Zed Settings.
+    &["bongos::ImportZedSettings"],
+    // Step 7: the remote ways in from the app and command line.
+    &["remote_debug::"],
+    // Step 8: recent projects trimmed to local projects.
+    &["projects::OpenRemote", "projects::OpenDevContainer"],
+    // Step 9: the callers of the remote connection crates.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 10: the remote connection and remote server crates.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 11: the Jupyter REPL crate and its commands.
+    &["repl::", "notebook::"],
+    // Step 12: the jupyter and repl settings.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 13: Zed documentation links in the app crate and starter files.
+    &["zed::OpenDocs"],
+    // Step 14: Zed links and buttons in the theme selector, debugger panel and Python banner.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 15: Zed links in workspace, editor, client, settings, project, release channel and remote.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 16: the extension marketplace buttons.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 17: dead settings rows.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 18: settings keys of removed features.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 19: dead commands.
+    &[
+        "workspace::OpenComponentPreview",
+        "dev::OpenUrlPrompt",
+        "journal::",
+    ],
+    // Step 20: the zed action namespace renamed to bongos.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 21: what other programs see.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 22: the keyring label.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 23: Zed in the font aliases, edit prediction line and create-skill skill.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
+    // Step 24: Zed in log messages and other remaining text.
+    // Add names this step removes; an entry ending in `::` is a namespace.
+    &[],
 ];
 
 #[gpui::test]
@@ -102,6 +170,15 @@ async fn available_actions(cx: &mut TestAppContext) {
             let flat = name.replace('_', "").to_lowercase();
             if REMOVED_NAMESPACES.contains(&namespace)
                 || REMOVED_ACTIONS.contains(name)
+                || REMOVED_BY_ZED_LEFTOVERS
+                    .iter()
+                    .flat_map(|slice| slice.iter())
+                    .any(|removed| match removed.strip_suffix("::") {
+                        Some(removed_namespace) => {
+                            namespace == removed_namespace || name.starts_with(removed)
+                        }
+                        None => name == removed,
+                    })
                 || REMOVED_WORDS.iter().any(|word| flat.contains(word))
             {
                 offenders.push(*name);
@@ -116,6 +193,192 @@ async fn available_actions(cx: &mut TestAppContext) {
             assert!(names.contains(kept), "kept action is missing: {kept}");
         }
     });
+}
+
+/// No removed name resolves, directly or through the namespace alias that builds `bongos::X` for an
+/// unregistered `zed::X`.
+#[gpui::test]
+async fn removed_names_do_not_resolve_through_the_namespace_alias(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let exact_names = REMOVED_ACTIONS
+            .iter()
+            .chain(
+                REMOVED_BY_ZED_LEFTOVERS
+                    .iter()
+                    .flat_map(|slice| slice.iter()),
+            )
+            .filter(|name| !name.ends_with("::"));
+        for name in exact_names {
+            match cx.build_action(name, None) {
+                Err(gpui::ActionBuildError::NotFound { .. }) => {}
+                Err(error) => panic!("removed action {name} resolves: {error}"),
+                Ok(action) => panic!("removed action {name} resolves to {}", action.name()),
+            }
+        }
+    });
+}
+
+/// Every action of the `bongos` namespace is also reached by its old `zed::` name, with no
+/// deprecation entry, and the old name builds the same action.
+#[gpui::test]
+async fn old_namespace_names_build_bongos_actions(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let action = cx
+            .build_action("zed::OpenSettings", None)
+            .expect("zed::OpenSettings resolves through the alias");
+        assert!(action.partial_eq(&zed_actions::OpenSettings));
+        assert_eq!(action.name(), "bongos::OpenSettings");
+        assert!(
+            cx.build_action("zed::Quit", None)
+                .unwrap()
+                .partial_eq(&zed_actions::Quit)
+        );
+
+        let names: Vec<&str> = cx.all_action_names().to_vec();
+        for name in names.iter().filter(|name| name.starts_with("bongos::")) {
+            let old = name.replacen("bongos::", "zed::", 1);
+            assert!(!names.contains(&old.as_str()), "{old} is registered");
+            assert!(
+                !cx.deprecated_actions_to_preferred_actions()
+                    .contains_key(old.as_str()),
+                "{old} is a deprecated alias"
+            );
+            match (cx.build_action(name, None), cx.build_action(&old, None)) {
+                (Ok(current), Ok(aliased)) => {
+                    assert!(aliased.partial_eq(current.as_ref()), "{old}");
+                    assert_eq!(aliased.name(), *name);
+                }
+                (Err(gpui::ActionBuildError::BuildError { .. }), Err(error)) => assert!(
+                    matches!(error, gpui::ActionBuildError::BuildError { .. }),
+                    "{old}: {error}"
+                ),
+                (current, aliased) => panic!(
+                    "{name} and {old} differ: {:?} / {:?}",
+                    current.map(|action| action.name()),
+                    aliased.map(|action| action.name())
+                ),
+            }
+        }
+    });
+}
+
+/// M-x lists no `zed:` command: the only names left in the `zed` namespace are gpui's built-in
+/// `NoAction` and `Unbind`.
+#[gpui::test]
+async fn no_command_is_in_the_zed_namespace(cx: &mut TestAppContext) {
+    use gpui::Action as _;
+
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let builtin = [gpui::NoAction.name(), gpui::Unbind::name_for_type()];
+        let zed_names: Vec<&str> = cx
+            .all_action_names()
+            .iter()
+            .copied()
+            .filter(|name| {
+                name.starts_with("zed::")
+                    || command_palette::humanize_action_name(name).starts_with("zed:")
+            })
+            .collect();
+        assert_eq!(zed_names.len(), 2, "{zed_names:?}");
+        for name in zed_names {
+            assert!(builtin.contains(&name), "{name} is in the zed namespace");
+        }
+        assert_eq!(
+            command_palette::humanize_action_name("bongos::OpenSettings"),
+            "bongos: open settings"
+        );
+    });
+}
+
+/// A user keymap written with the old `zed::` names, including gpui's `zed::NoAction` and
+/// `zed::Unbind`, loads with no error or warning and binds the `bongos` actions.
+#[gpui::test]
+async fn user_keymap_with_old_namespace_rows_loads_cleanly(cx: &mut TestAppContext) {
+    use gpui::Keystroke;
+    use settings::{KeymapFile, KeymapFileLoadResult};
+
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let content = r#"[
+            {
+                "bindings": {
+                    "ctrl-alt-q": "zed::Quit",
+                    "ctrl-alt-s": "zed::OpenSettings",
+                    "ctrl-alt-=": ["zed::IncreaseBufferFontSize", { "persist": false }],
+                    "ctrl-alt-n": "zed::NoAction",
+                    "ctrl-alt-h": ["zed::Unbind", "zed::Hide"]
+                }
+            },
+            { "unbind": { "ctrl-alt-m": "zed::Minimize" } }
+        ]"#;
+        let bindings = match KeymapFile::load(content, cx) {
+            KeymapFileLoadResult::Success { key_bindings } => key_bindings,
+            KeymapFileLoadResult::SomeFailedToLoad { error_message, .. } => {
+                panic!("the keymap warned: {}", error_message.0)
+            }
+            KeymapFileLoadResult::JsonParseFailure { error } => panic!("{error}"),
+        };
+        let action_for = |keys: &str| {
+            let keystrokes = keys
+                .split(' ')
+                .map(|key| Keystroke::parse(key).unwrap())
+                .collect::<Vec<_>>();
+            bindings
+                .iter()
+                .find(|binding| {
+                    binding
+                        .keystrokes()
+                        .iter()
+                        .map(|keystroke| keystroke.inner().clone())
+                        .eq(keystrokes.iter().cloned())
+                })
+                .unwrap_or_else(|| panic!("no binding for {keys}"))
+                .action()
+                .boxed_clone()
+        };
+        assert!(action_for("ctrl-alt-q").partial_eq(&zed_actions::Quit));
+        assert!(action_for("ctrl-alt-s").partial_eq(&zed_actions::OpenSettings));
+        assert!(
+            action_for("ctrl-alt-=")
+                .partial_eq(&zed_actions::IncreaseBufferFontSize { persist: false })
+        );
+        assert!(gpui::is_no_action(action_for("ctrl-alt-n").as_ref()));
+        let unbind = action_for("ctrl-alt-h");
+        let unbind = unbind.as_any().downcast_ref::<gpui::Unbind>().unwrap();
+        assert!(gpui::action_name_refers_to(&unbind.0, "bongos::Hide"));
+        assert!(action_for("ctrl-alt-m").partial_eq(&gpui::Unbind("bongos::Minimize".into())));
+    });
+}
+
+fn menu_item_names(items: &[gpui::MenuItem], names: &mut Vec<String>) {
+    for item in items {
+        match item {
+            gpui::MenuItem::Action { name, .. } => names.push(name.to_string()),
+            gpui::MenuItem::Submenu(menu) => menu_item_names(&menu.items, names),
+            _ => {}
+        }
+    }
+}
+
+#[gpui::test]
+async fn app_menus_have_no_icon_theme_item(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let mut names = Vec::new();
+    cx.update(|cx| {
+        for menu in super::app_menus(cx) {
+            menu_item_names(&menu.items, &mut names);
+        }
+    });
+    assert!(names.iter().any(|name| name == "Select Theme..."));
+    assert!(
+        !names
+            .iter()
+            .any(|name| name.to_lowercase().contains("icon theme")),
+        "an icon theme menu item is back: {names:?}"
+    );
 }
 
 #[gpui::test]
@@ -1844,9 +2107,9 @@ async fn task_checks_commands_dispatch_by_name(cx: &mut TestAppContext) {
         assert!(
             cx.build_action("task::RunChecks", None)
                 .unwrap()
-                .partial_eq(&bongos_checks::task::RunChecks)
+                .partial_eq(&bongos_checks_ui::task::RunChecks)
         );
-        assert_eq!(CHECKS_ACTIONS.len(), bongos_checks::action_types().len());
+        assert_eq!(CHECKS_ACTIONS.len(), bongos_checks_ui::action_types().len());
         for kept in ["task::Spawn", "task::Rerun", "task::Close"] {
             assert!(names.contains(&kept), "{kept} is gone");
         }
@@ -1867,7 +2130,8 @@ async fn task_checks_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut
     let app_state = super::tests::init_test(cx);
     cx.update(|cx| {
         bongos_checks::init(cx);
-        bongos_checks::init_palette(cx);
+        bongos_checks_ui::init(cx);
+        bongos_checks_ui::init_palette(cx);
     });
     cx.update(|cx| {
         cx.update_global::<SettingsStore, _>(|store, cx| {
@@ -1909,7 +2173,7 @@ async fn task_checks_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut
     let workspace = multi_workspace
         .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
         .unwrap();
-    let id = NotificationId::unique::<bongos_checks::ChecksToast>();
+    let id = NotificationId::unique::<bongos_checks_ui::ChecksToast>();
     for (name, _) in CHECKS_ACTIONS {
         workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
         assert!(!workspace.read_with(cx, |workspace, _| {
@@ -1944,4 +2208,738 @@ async fn task_checks_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut
     for (name, _) in CHECKS_ACTIONS {
         assert!(!palette_hidden(name, cx), "{name} shows while on");
     }
+}
+
+#[gpui::test]
+async fn app_menus_have_no_documentation_item(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let mut names = Vec::new();
+    cx.update(|cx| {
+        for menu in super::app_menus(cx) {
+            menu_item_names(&menu.items, &mut names);
+        }
+    });
+    assert!(
+        !names.iter().any(|name| name.contains("Documentation")),
+        "a documentation menu item is back: {names:?}"
+    );
+}
+
+/// Every starter file parses as JSONC and names no Zed link or Zed text. The `$ZED_` task variables
+/// are real variable names and are not counted.
+#[test]
+fn starter_files_parse_and_name_no_zed() {
+    let files = [
+        (
+            "initial_user_settings",
+            settings::initial_user_settings_content(),
+        ),
+        (
+            "initial_local_settings",
+            settings::initial_project_settings_content(),
+        ),
+        (
+            "initial_server_settings",
+            settings::initial_server_settings_content(),
+        ),
+        ("initial_tasks", settings::initial_tasks_content()),
+        (
+            "initial_debug_tasks",
+            settings::initial_debug_tasks_content(),
+        ),
+        (
+            "initial_local_debug_tasks",
+            settings::initial_local_debug_tasks_content(),
+        ),
+        ("initial keymap", settings::initial_keymap_content()),
+    ];
+    for (name, content) in files {
+        settings::parse_json_with_comments::<serde_json::Value>(&content)
+            .unwrap_or_else(|error| panic!("{name} does not parse: {error}"));
+        let visible = content.replace("$ZED_", "");
+        assert!(!visible.to_lowercase().contains("zed"), "{name} names zed");
+    }
+}
+
+/// Every diagram action, by name: the `diagram` ones and the two of the `review` namespace.
+fn diagram_action_names() -> Vec<&'static str> {
+    bongos_diagram::actions::IGNORED
+        .iter()
+        .chain(bongos_diagram::actions::READS)
+        .chain(bongos_diagram::actions::COUNTED)
+        .chain(bongos_diagram::actions::review::NAMES)
+        .copied()
+        .collect()
+}
+
+#[gpui::test]
+async fn diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let names: Vec<&str> = cx.all_action_names().iter().copied().collect();
+        let all = diagram_action_names();
+        for name in &all {
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} is registered"));
+            assert_eq!(action.name(), *name);
+            assert_eq!(
+                names.iter().filter(|existing| *existing == name).count(),
+                1,
+                "{name} is taken by another action"
+            );
+            assert_eq!(
+                all.iter().filter(|other| *other == name).count(),
+                1,
+                "{name} is listed twice"
+            );
+        }
+        assert_eq!(all.len(), bongos_diagram::action_types().len());
+        for name in [
+            "diagram::Open",
+            "diagram::List",
+            "diagram::RevealFiles",
+            "diagram::SendToChat",
+            "diagram::DumpState",
+            "diagram::Generate",
+            "diagram::Regenerate",
+            "diagram::Fit",
+            "diagram::PanLeft",
+            "diagram::PanLargeDown",
+            "diagram::ZoomIn",
+            "diagram::ZoomOut",
+            "diagram::SelectNextBox",
+            "diagram::SelectPreviousBox",
+            "diagram::SelectUp",
+            "diagram::SelectDown",
+            "diagram::SelectLeft",
+            "diagram::SelectRight",
+            "diagram::FollowEdgeOut",
+            "diagram::FollowEdgeIn",
+            "diagram::SelectParent",
+            "diagram::SelectFirstChild",
+            "diagram::Expand",
+            "diagram::Collapse",
+            "diagram::ExpandAll",
+            "diagram::CollapseAll",
+            "diagram::FitSelection",
+            "diagram::AutoLayout",
+            "diagram::ToggleDirection",
+            "diagram::ClearSelection",
+            "diagram::Close",
+            "diagram::AddNote",
+            "diagram::ShowNotes",
+            "diagram::ListStale",
+            "diagram::Rebind",
+            "diagram::RebindAllMoved",
+            "diagram::Focus",
+            "diagram::FocusNext",
+            "diagram::FocusPrevious",
+            "diagram::FocusParent",
+            "diagram::FocusChild",
+            "diagram::ToggleStrip",
+            "diagram::ExitFocus",
+            "diagram::SearchBoxes",
+            "diagram::SearchNext",
+            "diagram::SearchPrevious",
+            "diagram::ToggleSearchRegexp",
+            "diagram::ToggleMinimap",
+            "diagram::OpenCode",
+            "diagram::OpenDiff",
+            "review::SetNodeClick",
+            "review::ShowInDiagram",
+            "diagram::AcceptProposals",
+        ] {
+            assert!(all.contains(&name), "{name} is declared");
+        }
+        // The search and the minimap are dispatched by name, and no key is bound to them yet.
+        for name in bongos_diagram::search::SEARCH_ACTIONS
+            .iter()
+            .chain(bongos_diagram::minimap::MINIMAP_ACTIONS)
+        {
+            assert!(all.contains(name), "{name} is declared");
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} builds by name"));
+            assert_eq!(action.name(), *name);
+        }
+        // Focus mode's actions are the workspace's, and dispatch by name.
+        for name in bongos_diagram::focus::FOCUS_ACTIONS {
+            assert!(all.contains(name), "{name} is declared");
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} builds by name"));
+            assert_eq!(action.name(), *name);
+        }
+        // Every action the diagram tab handles is declared, and dispatches by name.
+        for name in bongos_diagram::view::CANVAS_ACTIONS {
+            assert!(all.contains(name), "{name} is declared");
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} builds by name"));
+            assert_eq!(action.name(), *name);
+        }
+        assert!(
+            !bongos_diagram::view::CANVAS_ACTIONS.contains(&"diagram::Open"),
+            "opening is the workspace's"
+        );
+        for name in bongos_diagram::actions::COUNTED {
+            let action = cx
+                .build_action(name, Some(serde_json::json!({ "count": 3 })))
+                .unwrap_or_else(|_| panic!("{name} takes a count"));
+            assert_eq!(action.name(), *name);
+        }
+    });
+}
+
+#[gpui::test]
+async fn diagram_commands_say_what_they_do_with_a_prefix_argument(cx: &mut TestAppContext) {
+    use bongos_emacs::prefix_arg::{Meaning, meaning};
+
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        bongos_diagram::init(cx);
+        for name in bongos_diagram::actions::COUNTED {
+            assert!(
+                matches!(meaning(cx, name), Some(Meaning::CountField)),
+                "{name} reads the count"
+            );
+        }
+        for name in [
+            "diagram::SelectNextBox",
+            "diagram::SelectPreviousBox",
+            "diagram::SelectUp",
+            "diagram::FollowEdgeOut",
+            "diagram::PanLargeLeft",
+            "diagram::ZoomIn",
+        ] {
+            assert!(bongos_diagram::actions::COUNTED.contains(&name), "{name}");
+        }
+        for name in [
+            "diagram::Generate",
+            "diagram::AutoLayout",
+            "diagram::Rebind",
+        ] {
+            assert!(
+                matches!(meaning(cx, name), Some(Meaning::Reads)),
+                "{name} reads the prefix"
+            );
+            assert!(bongos_diagram::actions::READS.contains(&name), "{name}");
+        }
+        for name in bongos_diagram::actions::IGNORED
+            .iter()
+            .chain(bongos_diagram::actions::review::NAMES)
+        {
+            assert!(
+                matches!(meaning(cx, name), Some(Meaning::Ignored)),
+                "{name} ignores the prefix"
+            );
+        }
+    });
+}
+
+/// In the whole app with `diagram.enabled` off (set by the test), a diagram command is hidden from the
+/// palette, finds a handler by name and says diagrams are off; turned on, it shows again.
+#[gpui::test]
+async fn diagram_commands_are_hidden_and_toast_in_the_app_while_off(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+    use serde_json::json;
+    use settings::{Settings as _, SettingsStore};
+    use util::path;
+    use workspace::MultiWorkspace;
+    use workspace::notifications::NotificationId;
+
+    let app_state = super::tests::init_test(cx);
+    cx.update(|cx| {
+        bongos_diagram::init(cx);
+        bongos_diagram::init_palette(cx);
+        assert!(bongos_diagram::DiagramSettings::get_global(cx).enabled);
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+    let palette_hidden = |name: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let action = cx.build_action(name, None).unwrap();
+            command_palette_hooks::CommandPaletteFilter::try_global(cx)
+                .expect("the palette filter exists")
+                .is_hidden(&*action)
+        })
+    };
+    let names = diagram_action_names();
+    for name in &names {
+        assert!(palette_hidden(name, cx), "{name} is hidden while off");
+    }
+
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/root"), json!({ "a": null }))
+        .await;
+    cx.update(|cx| {
+        workspace::open_paths(
+            &[path!("/root/a").into()],
+            app_state.clone(),
+            workspace::OpenOptions::default(),
+            cx,
+        )
+    })
+    .await
+    .unwrap();
+    let multi_workspace = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    let workspace = multi_workspace
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let id = NotificationId::unique::<bongos_diagram::DiagramToast>();
+    for name in &names {
+        workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
+        assert!(!workspace.read_with(cx, |workspace, _| {
+            workspace.notification_ids().contains(&id)
+        }));
+        let available = multi_workspace
+            .update(cx, |_, window, cx| {
+                let action = cx.build_action(name, None).unwrap();
+                let available = window.is_action_available(action.as_ref(), cx);
+                window.dispatch_action(action, cx);
+                available
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(available, "{name} has a handler");
+        assert!(
+            workspace.read_with(cx, |workspace, _| workspace
+                .notification_ids()
+                .contains(&id)),
+            "{name} says diagrams are off"
+        );
+    }
+
+    // Turned on, the commands show in the palette again and no longer toast.
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().enabled = Some(true);
+            });
+        });
+    });
+    for name in &names {
+        assert!(!palette_hidden(name, cx), "{name} shows while on");
+    }
+    workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
+    multi_workspace
+        .update(cx, |_, window, cx| {
+            // The canvas actions are the tab's: with no diagram tab in focus the workspace does
+            // nothing.
+            for name in bongos_diagram::view::CANVAS_ACTIONS {
+                window.dispatch_action(cx.build_action(name, None).unwrap(), cx);
+            }
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(!workspace.read_with(cx, |workspace, _| {
+        workspace.notification_ids().contains(&id)
+    }));
+
+    // The stale actions work from anywhere; with no diagram open they say so.
+    for name in [
+        "diagram::ListStale",
+        "diagram::Rebind",
+        "diagram::RebindAllMoved",
+    ] {
+        workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
+        multi_workspace
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(cx.build_action(name, None).unwrap(), cx);
+            })
+            .unwrap();
+        cx.run_until_parked();
+        assert!(
+            workspace.read_with(cx, |workspace, _| workspace
+                .notification_ids()
+                .contains(&id)),
+            "{name} says no diagram is open"
+        );
+    }
+}
+
+#[gpui::test]
+async fn diagram_settings_default_to_on_with_the_documented_values(cx: &mut TestAppContext) {
+    use settings::{DiagramDirection, DiagramReviewClickMode, Settings as _};
+
+    super::tests::init_test(cx);
+    cx.update(|cx| {
+        let settings = bongos_diagram::DiagramSettings::get_global(cx);
+        assert!(settings.enabled);
+        assert_eq!(settings.direction, DiagramDirection::Right);
+        assert!(!settings.minimap);
+        assert_eq!(settings.review_click_mode, DiagramReviewClickMode::Diff);
+        assert_eq!(settings.rebind_debounce_ms, 1000);
+        assert_eq!(settings.max_boxes, 2000);
+        assert_eq!(settings.generate_workflow, "diagram code");
+        assert!(settings.freeform, "freeform diagrams start on");
+        assert_eq!(settings.grid_size, 16);
+        assert!(settings.snap);
+        assert!(settings.palette);
+        assert_eq!(
+            settings.handoff_prompt,
+            "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous."
+        );
+        assert_eq!(settings.export_scale, 2);
+        assert!(settings.publish, "publishing starts on");
+        assert!(!settings.publish_permalinks);
+        assert_eq!(settings.publish_hosts, vec!["claude.ai".to_string()]);
+        assert_eq!(settings.publish_timeout_secs, 600);
+        let suggestions = &settings.suggestions;
+        assert!(suggestions.enabled, "suggestions start on");
+        assert_eq!(suggestions.call_cap, 300);
+        assert_eq!(suggestions.model, "claude-haiku-5-5");
+        assert_eq!(suggestions.local_endpoint, None);
+        assert_eq!(suggestions.idle_ms, 600);
+        assert_eq!(suggestions.turns_per_process, 30);
+        assert_eq!(suggestions.silence_after, 20);
+        assert_eq!(suggestions.silence_min_accepted, 1);
+    });
+}
+
+#[gpui::test]
+async fn diagram_suggestion_settings_read_user_overrides(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+    use settings::{Settings as _, SettingsStore};
+
+    super::tests::init_test(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                let suggestions = content
+                    .diagram
+                    .get_or_insert_default()
+                    .suggestions
+                    .get_or_insert_default();
+                suggestions.call_cap = Some(5);
+                suggestions.local_endpoint = Some("http://localhost:11434".to_string());
+            });
+        });
+        let suggestions = &bongos_diagram::DiagramSettings::get_global(cx).suggestions;
+        assert_eq!(suggestions.call_cap, 5);
+        assert_eq!(
+            suggestions.local_endpoint.as_deref(),
+            Some("http://localhost:11434")
+        );
+        assert_eq!(
+            suggestions.model, "claude-haiku-5-5",
+            "others keep defaults"
+        );
+    });
+}
+
+/// The publish commands resolve under the emacs, vim and VS Code profiles on Linux and macOS, and
+/// the binding page, which is checked in, lists them.
+#[gpui::test]
+async fn the_publish_commands_resolve_in_every_profile(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let (rendered, checked_in) = super::keybinding_page_tests::rendered_and_checked_in(cx);
+    assert_eq!(rendered, checked_in, "docs/keybindings.md is out of date");
+    for (action, tail) in [
+        ("diagram::Publish", "d p"),
+        ("diagram::OpenPublished", "d w"),
+        ("diagram::Unpublish", "d u"),
+    ] {
+        let row = checked_in
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{action}`")))
+            .unwrap_or_else(|| panic!("the page has no row for {action}"));
+        for chord in [
+            format!("`ctrl-c {tail}`"),
+            format!("`space {tail}`"),
+            format!("`ctrl-k b {tail}`"),
+            format!("`cmd-k b {tail}`"),
+        ] {
+            assert!(row.contains(&chord), "{chord} is not in {row}");
+        }
+    }
+}
+
+/// Every action of freeform diagrams, by name.
+fn freeform_action_names() -> Vec<&'static str> {
+    bongos_diagram::actions::FREEFORM_IGNORED
+        .iter()
+        .chain(bongos_diagram::actions::FREEFORM_COUNTED)
+        .copied()
+        .collect()
+}
+
+#[gpui::test]
+async fn freeform_diagram_commands_dispatch_by_name(cx: &mut TestAppContext) {
+    use bongos_emacs::prefix_arg::{Meaning, meaning};
+
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        bongos_diagram::init(cx);
+        let registered: Vec<&str> = cx.all_action_names().iter().copied().collect();
+        let all = freeform_action_names();
+        let others = diagram_action_names();
+        assert_eq!(all.len(), bongos_diagram::freeform_action_types().len());
+        for name in [
+            "diagram::NewFreeform",
+            "diagram::DuplicateDiagram",
+            "diagram::ConvertToReview",
+            "diagram::Export",
+            "diagram::SelectTool",
+            "diagram::BoxTool",
+            "diagram::TextTool",
+            "diagram::ArrowTool",
+            "diagram::NoteTool",
+            "diagram::TogglePalette",
+            "diagram::ToggleSnap",
+            "diagram::NewBox",
+            "diagram::NewConnectedBox",
+            "diagram::NewBranchBox",
+            "diagram::NewSiblingUp",
+            "diagram::NewSiblingDown",
+            "diagram::ReturnToSource",
+            "diagram::EditTitle",
+            "diagram::EditLabel",
+            "diagram::SetKind",
+            "diagram::ArrowStyle",
+            "diagram::ReverseArrow",
+            "diagram::Connect",
+            "diagram::Disconnect",
+            "diagram::Group",
+            "diagram::DeleteSelection",
+            "diagram::SelectAll",
+            "diagram::CopySelection",
+            "diagram::CutSelection",
+            "diagram::PasteClipboard",
+            "diagram::DuplicateSelection",
+            "diagram::UndoEdit",
+            "diagram::RedoEdit",
+            "diagram::UndoTree",
+            "diagram::AlignLeft",
+            "diagram::AlignRight",
+            "diagram::AlignTop",
+            "diagram::AlignBottom",
+            "diagram::AlignCenter",
+            "diagram::DistributeHorizontal",
+            "diagram::DistributeVertical",
+            "diagram::ResizeUp",
+            "diagram::ResizeDown",
+            "diagram::ResizeLeft",
+            "diagram::ResizeRight",
+            "diagram::FineResizeUp",
+            "diagram::FineResizeDown",
+            "diagram::FineResizeLeft",
+            "diagram::FineResizeRight",
+        ] {
+            assert!(all.contains(&name), "{name} is declared");
+        }
+        for name in &all {
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} is registered"));
+            assert_eq!(action.name(), *name);
+            assert_eq!(
+                registered
+                    .iter()
+                    .filter(|existing| *existing == name)
+                    .count(),
+                1,
+                "{name} is taken by another action"
+            );
+            assert_eq!(
+                all.iter().filter(|other| *other == name).count(),
+                1,
+                "{name}"
+            );
+            assert!(!others.contains(name), "{name} is in the other list too");
+        }
+        for name in bongos_diagram::actions::FREEFORM_COUNTED {
+            let action = cx
+                .build_action(name, Some(serde_json::json!({ "count": 3 })))
+                .unwrap_or_else(|_| panic!("{name} takes a count"));
+            assert_eq!(action.name(), *name);
+            assert!(
+                matches!(meaning(cx, name), Some(Meaning::CountField)),
+                "{name} reads the count"
+            );
+        }
+        for name in bongos_diagram::actions::FREEFORM_IGNORED {
+            assert!(
+                matches!(meaning(cx, name), Some(Meaning::Ignored)),
+                "{name} ignores the prefix"
+            );
+        }
+    });
+}
+
+/// With `diagram.freeform` off and `diagram.enabled` on, the freeform commands are
+/// hidden from the palette, find a handler by name and say freeform diagrams are off; the other
+/// diagram commands show. Turned on, they show and no longer toast.
+#[gpui::test]
+async fn freeform_diagram_commands_are_hidden_and_toast_while_off(cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+    use serde_json::json;
+    use settings::{Settings as _, SettingsStore};
+    use util::path;
+    use workspace::MultiWorkspace;
+    use workspace::notifications::NotificationId;
+
+    let app_state = super::tests::init_test(cx);
+    cx.update(|cx| {
+        // Freeform diagrams are on by default; this test starts with them off.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().freeform = Some(false);
+            });
+        });
+        bongos_diagram::init(cx);
+        bongos_diagram::init_palette(cx);
+        let settings = bongos_diagram::DiagramSettings::get_global(cx);
+        assert!(settings.enabled);
+        assert!(!settings.freeform);
+    });
+    let palette_hidden = |name: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let action = cx.build_action(name, None).unwrap();
+            command_palette_hooks::CommandPaletteFilter::try_global(cx)
+                .expect("the palette filter exists")
+                .is_hidden(&*action)
+        })
+    };
+    let names = freeform_action_names();
+    for name in &names {
+        assert!(palette_hidden(name, cx), "{name} is hidden while off");
+    }
+    for name in diagram_action_names() {
+        assert!(
+            !palette_hidden(name, cx),
+            "{name} shows while diagrams are on"
+        );
+    }
+
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(path!("/root"), json!({ "a": null }))
+        .await;
+    cx.update(|cx| {
+        workspace::open_paths(
+            &[path!("/root/a").into()],
+            app_state.clone(),
+            workspace::OpenOptions::default(),
+            cx,
+        )
+    })
+    .await
+    .unwrap();
+    let multi_workspace = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    let workspace = multi_workspace
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let id = NotificationId::unique::<bongos_diagram::DiagramToast>();
+    let toasted = |cx: &mut TestAppContext| {
+        workspace.read_with(cx, |workspace, _| {
+            workspace.notification_ids().contains(&id)
+        })
+    };
+    // Records the text of every toast and lets it show as usual.
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    cx.update(|cx| {
+        let seen = seen.clone();
+        cx.default_global::<workspace::MinibufferRouting>()
+            .set_toast_hook(Some(std::rc::Rc::new(move |toast, _, _| {
+                seen.borrow_mut().push(toast.message().to_string());
+                false
+            })));
+    });
+    let dispatch = |name: &str, cx: &mut TestAppContext| {
+        seen.borrow_mut().clear();
+        workspace.update(cx, |workspace, cx| workspace.dismiss_notification(&id, cx));
+        assert!(!toasted(cx));
+        let available = multi_workspace
+            .update(cx, |_, window, cx| {
+                let action = cx.build_action(name, None).unwrap();
+                let available = window.is_action_available(action.as_ref(), cx);
+                window.dispatch_action(action, cx);
+                available
+            })
+            .unwrap();
+        cx.run_until_parked();
+        available
+    };
+    for name in &names {
+        assert!(dispatch(name, cx), "{name} has a handler");
+        assert!(toasted(cx), "{name} says freeform diagrams are off");
+    }
+
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().freeform = Some(true);
+            });
+        });
+    });
+    for name in &names {
+        assert!(!palette_hidden(name, cx), "{name} shows while on");
+    }
+    // The workspace commands of the lifecycle toast that there is no task or diagram to act on.
+    let needs_a_target = [
+        "diagram::NewFreeform",
+        "diagram::DuplicateDiagram",
+        "diagram::ConvertToReview",
+        "diagram::Export",
+    ];
+    for name in &names {
+        assert!(dispatch(name, cx), "{name} has a handler");
+        assert_eq!(
+            toasted(cx),
+            needs_a_target.contains(name),
+            "{name} no longer says freeform diagrams are off"
+        );
+        let messages = seen.borrow();
+        assert!(
+            messages
+                .iter()
+                .all(|message| message != bongos_diagram::actions::FREEFORM_OFF_MESSAGE),
+            "{name} still says freeform diagrams are off: {messages:?}"
+        );
+    }
+
+    // Diagrams off hides them again, whatever `diagram.freeform` says.
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.diagram.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+    for name in &names {
+        assert!(
+            palette_hidden(name, cx),
+            "{name} is hidden while diagrams are off"
+        );
+    }
+}
+
+/// Only the Emacs base binds diagram actions; no other keymap of the app does.
+#[test]
+fn only_the_emacs_keymaps_bind_a_diagram_action() {
+    fn visit(dir: &std::path::Path, found: &mut usize) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "json") {
+                *found += 1;
+                let text = std::fs::read_to_string(&path).unwrap();
+                let emacs = path.file_name().is_some_and(|name| name == "emacs.json");
+                assert_eq!(text.contains("diagram::"), emacs, "{}", path.display());
+            }
+        }
+    }
+    let keymaps = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps");
+    let mut found = 0;
+    visit(&keymaps, &mut found);
+    assert!(found >= 5, "the keymaps were read");
 }

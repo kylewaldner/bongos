@@ -33,6 +33,19 @@ impl BuilderDirs {
     }
 }
 
+/// What `format.txt` holds while the tool is listed: chats no longer get the format.
+pub const FORMAT_NOTE: &str = "Chats no longer get the proposal format: they propose with the \
+propose_tasks tool.\nA proposal written by hand carries the format in its header comments.\n";
+
+/// The content of the format file: the format, or while the tool is listed only [`FORMAT_NOTE`].
+pub(crate) fn format_text(listed: bool) -> &'static str {
+    if listed {
+        FORMAT_NOTE
+    } else {
+        bongos_builder_model::help::FORMAT
+    }
+}
+
 /// Writes `contents` to `path` unless the file already holds exactly that. Returns whether it
 /// wrote.
 pub(crate) async fn write_if_different(fs: &dyn Fs, path: &Path, contents: &str) -> Result<bool> {
@@ -52,8 +65,12 @@ pub(crate) async fn write_if_different(fs: &dyn Fs, path: &Path, contents: &str)
 pub(crate) fn write_at_init(fs: Arc<dyn Fs>, dirs: BuilderDirs, cx: &mut App) {
     cx.background_spawn(async move {
         let path = dirs.format_path();
-        if let Err(error) =
-            write_if_different(fs.as_ref(), &path, bongos_builder_model::help::FORMAT).await
+        if let Err(error) = write_if_different(
+            fs.as_ref(),
+            &path,
+            format_text(crate::context::tool_listed()),
+        )
+        .await
         {
             log::warn!("task builder: could not write {}: {error}", path.display());
         }

@@ -25,6 +25,15 @@
 //! `task_checks.scratch_dir` that is removed when the check ends, however it ends. The task's
 //! own tree is never touched. Every check gets `BONGOS_CHECK_EVIDENCE`: the records of the task
 //! on its tree and on its base tree, and those of the same workflow run.
+//!
+//! A check that fails is classified against the flaky test registry at the run's pin before the
+//! next check runs ([`crate::flaky_run`]): its failing tests run again alone inside this run, and
+//! the outcome is written onto its record. With `task_checks.flaky_registry` off, or no registry
+//! at the pin, nothing of that runs. A finished check, failed or passed, also appends one entry to
+//! the flake history of each registered test it included ([`crate::flaky_history`]).
+//! The fix item of a flaky test whose fix landed closes after repeat runs at the head of the base
+//! branch ([`crate::flaky_close`]); a closing that found the task's run live is tried again when
+//! that run ends.
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -54,7 +63,10 @@ use settings::Settings as _;
 use crate::base_tree::{LentTreeError, TempTree, check_out_lent_tree, sweep_scratch};
 use crate::changed_files::merge_base;
 use crate::command_logic::dump_text;
-use crate::evidence_store::{scan_records, task_prefix};
+use crate::evidence_store::{scan_records, scan_task_records, task_prefix};
+use crate::flaky_history::{Included, PassedRow, included_of, record_passed};
+use crate::flaky_run::{self, Classified, FailedRow};
+use crate::flaky_seams::HostedRunner;
 use crate::live::{Flush, LiveRow, LiveRows};
 use crate::pin::{Pin, master_definitions};
 use crate::pools::{CheckClock, CheckPoolsRegistry, ExecutorClock};
@@ -250,6 +262,39 @@ struct Plan {
     recorded: Option<RecordedTrees>,
 }
 
+impl Plan {
+    /// The plan of one rerun of a check of this run for the flaky registry: clean, with
+    /// `params` and `started_by`, stopped through `stop`, on the same trees, leases and settings.
+    fn rerun(&self, params: Params, started_by: StartedBy, stop: StopHandle) -> Plan {
+        Plan {
+            request: RunChecksRequest {
+                task_id: self.request.task_id.clone(),
+                checks: None,
+                clean: true,
+                started_by,
+                node: self.request.node.clone(),
+                params: Some(params),
+            },
+            task: self.task.clone(),
+            rows: Vec::new(),
+            tree: self.tree.clone(),
+            writer: self.writer.clone(),
+            stop,
+            // One try per rerun: a rerun with no verdict is inconclusive, not paused and retried.
+            settings: TaskChecksSettings {
+                no_verdict_reruns: 0,
+                ..self.settings.clone()
+            },
+            pools: self.pools.clone(),
+            trees: self.trees.clone(),
+            clock: self.clock.clone(),
+            now: self.now.clone(),
+            leases: self.leases.clone(),
+            recorded: self.recorded.clone(),
+        }
+    }
+}
+
 /// Trees a run checks instead of a task's own: tree objects a tree key named, each written out
 /// in a tree a lane lends or under the scratch folder by whoever starts the run (who releases
 /// or removes it afterward). A check's
@@ -343,7 +388,7 @@ pub(crate) struct Preflight {
 /// The rows to run, in order: every judged row, or those named, in the order of the set with a
 /// check an `or_accepted` names moved to right after the check that names it. `Err` when the
 /// task has no checks or `only` names a check it does not have.
-pub(crate) fn plan_rows(task: &TaskChecks, only: Option<&[String]>) -> Result<Vec<Row>, Refusal> {
+pub fn plan_rows(task: &TaskChecks, only: Option<&[String]>) -> Result<Vec<Row>, Refusal> {
     let judged = task.set.judged();
     if task.set.applicability != Applicability::Checks || judged.is_empty() {
         return Err(Refusal::NoChecks {
@@ -380,12 +425,12 @@ pub(crate) fn plan_rows(task: &TaskChecks, only: Option<&[String]>) -> Result<Ve
     Ok(order)
 }
 
-/// Every record of the task, oldest key first; none when its project has no state store.
-pub(crate) fn task_records(task: &TaskChecks) -> Vec<EvidenceRecord> {
+/// Every record of the task, oldest first; none when its project has no state store.
+pub fn task_records(task: &TaskChecks) -> Vec<EvidenceRecord> {
     task.writer()
         .and_then(|writer| {
             writer
-                .read(|read| scan_records(read, &task_prefix(&task.task_id)))
+                .read(|read| scan_task_records(read, &task.task_id))
                 .ok()
         })
         .unwrap_or_default()
@@ -426,6 +471,13 @@ pub struct ChecksEngine {
     /// over this engine: whether their checks run, or they wait (for the next repeat, behind
     /// another run of the task, or for the drain to end). A drain names them all.
     pub(crate) node_tries: Vec<NodeTries>,
+    /// Files flaky tests and retries what they owe ([`crate::flaky_file`]), made at first use.
+    pub(crate) flaky_filer: Option<Rc<crate::flaky_file::Filer>>,
+    /// Whether the engine follows the changes of the fix queue.
+    pub(crate) flaky_watching: bool,
+    /// Closes the fix items of flaky tests after repeat runs ([`crate::flaky_close`]), made at
+    /// first use.
+    pub(crate) flaky_closer: Option<Rc<crate::flaky_close::Closer>>,
 }
 
 /// Reads the `(run, key)` of a checks node's tries in flight.
@@ -462,6 +514,9 @@ impl ChecksEngine {
             next_landing: 0,
             landing_jobs: None,
             node_tries: Vec::new(),
+            flaky_filer: None,
+            flaky_watching: false,
+            flaky_closer: None,
         }
     }
 
@@ -516,6 +571,17 @@ impl ChecksEngine {
             .is_some_and(|task| plan_rows(&task, None).is_ok())
     }
 
+    /// The rows [`Self::preflight`] would run, for the views that only name them.
+    pub fn preflight_rows(
+        &self,
+        task_id: &str,
+        only: Option<&[String]>,
+        cx: &App,
+    ) -> Result<Vec<Row>, Refusal> {
+        self.preflight(task_id, only, cx)
+            .map(|preflight| preflight.rows)
+    }
+
     /// Why a run of `only` (or every check) of `task_id` would be refused, if it would.
     pub(crate) fn preflight(
         &self,
@@ -562,6 +628,12 @@ impl ChecksEngine {
             live,
             running: self.active.contains_key(task_id),
         })
+    }
+
+    /// What the task's checks are now, from the last run's keys: the `current` that
+    /// [`bongos_checks_model::evidence::satisfied`] reads. Empty before any run.
+    pub fn current(&self, task_id: &str) -> Current {
+        self.current.get(task_id).cloned().unwrap_or_default()
     }
 
     /// Every record of the task, oldest first; none when the task is unknown.
@@ -786,6 +858,8 @@ impl ChecksEngine {
                 engine.active.remove(&id);
                 engine.live_rows.release(&id);
                 engine.tell_idle();
+                // A closing the task's run kept waiting is tried again now that it ended.
+                engine.flaky_close_after_run(&id, cx);
                 cx.emit(ChecksEvent::Changed {
                     task_id: id.clone(),
                 });
@@ -1203,32 +1277,20 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
             break;
         }
         let name = row.decl.name.clone();
-        let (sender, mut messages) = mpsc::unbounded();
+        let (sender, messages) = mpsc::unbounded();
         let mut leftovers = Leftovers::default();
         let prepared = prepare(&plan, row, &pin, sender, &mut leftovers).await;
+        let mut ended = None;
         let (verdict, record_id, state) = match prepared {
             Err(reason) => (Verdict::NoVerdict(reason), None, None),
             Ok((check_run, state)) => {
-                let mut running = Box::pin(check_run.run()).fuse();
-                let result = loop {
-                    select_biased! {
-                        result = running => break result,
-                        message = messages.next() => {
-                            if let Some(message) = message {
-                                this.update(cx, |engine, cx| {
-                                    engine.apply(&task_id, &name, message, cx)
-                                })
-                                .ok();
-                            }
-                        }
+                match drive(check_run, messages, &task_id, &name, this, cx).await {
+                    Ok(record) => {
+                        let verdict = record.verdict.clone();
+                        let id = record.id.clone();
+                        ended = Some(record);
+                        (verdict, Some(id), state)
                     }
-                };
-                while let Ok(message) = messages.try_recv() {
-                    this.update(cx, |engine, cx| engine.apply(&task_id, &name, message, cx))
-                        .ok();
-                }
-                match result {
-                    Ok(record) => (record.verdict.clone(), Some(record.id), state),
                     Err(error) => (
                         Verdict::NoVerdict(start_failed("the check run", format!("{error:#}"))),
                         None,
@@ -1239,11 +1301,35 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
         };
         leftovers.clear().await;
         plan.leases.borrow_mut().clear();
+        // Before the next row, so before the row's `or_accepted` check runs or is read.
+        let mut classifying_stopped = false;
+        if let Some(record) = &ended
+            && plan.request.params.is_none()
+            && plan.settings.flaky_registry
+        {
+            let included = included_of(&plan.task.output_dir, record);
+            if verdict == Verdict::Fail {
+                classifying_stopped =
+                    classify_failed_row(&plan, row, &pin, record, &included, this, cx).await
+                        == Classified::Stopped;
+            } else if verdict == Verdict::Pass {
+                // The flake history keeps a not-flaked entry for each registered test it ran.
+                record_passed(PassedRow {
+                    enabled: true,
+                    decl: &row.decl,
+                    pin: &pin,
+                    writer: &plan.writer,
+                    record,
+                    included: &included,
+                });
+            }
+        }
         this.update(cx, |engine, cx| {
             engine.finished(&task_id, &name, state, &verdict, cx)
         })
         .ok();
-        let ended_cancelled = verdict == Verdict::NoVerdict(NoVerdictReason::Cancelled);
+        let ended_cancelled =
+            classifying_stopped || verdict == Verdict::NoVerdict(NoVerdictReason::Cancelled);
         results.push(CheckResult {
             check: name,
             verdict,
@@ -1254,7 +1340,160 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
             break;
         }
     }
+    // What earlier filings of this project still owe is tried again after each run.
+    if plan.settings.flaky_registry && plan.request.params.is_none() {
+        let project = plan.task.project.location().id.clone();
+        this.update(cx, |engine, cx| {
+            engine.retry_flaky(&project, &plan.writer, cx)
+        })
+        .ok();
+    }
     RunOutcome::Ran { results, cancelled }
+}
+
+/// Runs `check_run` to its end, telling the engine what it says on the way.
+async fn drive(
+    check_run: CheckRun,
+    mut messages: mpsc::UnboundedReceiver<Message>,
+    task_id: &str,
+    name: &str,
+    this: &WeakEntity<ChecksEngine>,
+    cx: &mut AsyncApp,
+) -> anyhow::Result<EvidenceRecord> {
+    let mut running = Box::pin(check_run.run()).fuse();
+    let result = loop {
+        select_biased! {
+            result = running => break result,
+            message = messages.next() => {
+                if let Some(message) = message {
+                    this.update(cx, |engine, cx| engine.apply(task_id, name, message, cx))
+                        .ok();
+                }
+            }
+        }
+    };
+    while let Ok(message) = messages.try_recv() {
+        this.update(cx, |engine, cx| engine.apply(task_id, name, message, cx))
+            .ok();
+    }
+    result
+}
+
+/// Classifies the failing tests of `record`, the fail `row` just ended with, against the flaky
+/// registry at `pin` (see [`crate::flaky_run`]); its reruns run inside this run of the task.
+async fn classify_failed_row(
+    plan: &Plan,
+    row: &Row,
+    pin: &Arc<Pin>,
+    record: &EvidenceRecord,
+    included: &Included,
+    this: &WeakEntity<ChecksEngine>,
+    cx: &mut AsyncApp,
+) -> Classified {
+    // A parameterized run satisfies nothing, so there is nothing to clear.
+    if plan.request.params.is_some() {
+        return Classified::NotApplicable;
+    }
+    let failed = FailedRow {
+        enabled: plan.settings.flaky_registry,
+        decl: &row.decl,
+        pin,
+        writer: &plan.writer,
+        record,
+        stop: &plan.stop,
+        clock: plan.clock.as_ref(),
+        hosted: cx.update(|cx| HostedRunner::get(cx)),
+        included,
+    };
+    let project = plan.task.project.location().id.clone();
+    let rerun_cx = cx.clone();
+    let classified = classify_and_file(
+        failed,
+        &project,
+        &plan.writer,
+        |params, started_by, stop| {
+            let this = this.clone();
+            let mut cx = rerun_cx.clone();
+            async move { run_rerun(plan, row, pin, params, started_by, stop, &this, &mut cx).await }
+        },
+        this,
+        cx,
+    )
+    .await;
+    // Each rerun lets go of its second trees when it ends; none is held past the reruns.
+    plan.leases.borrow_mut().clear();
+    classified
+}
+
+/// Classifies the failing tests of `failed` against the flaky registry at its pin through
+/// [`flaky_run::classify_failed`], running each rerun through `rerun`, and files a written
+/// outcome for `project`. The task gate and landing checks both classify through this.
+pub(crate) async fn classify_and_file<F, Fut>(
+    failed: FailedRow<'_>,
+    project: &str,
+    writer: &Arc<StateWriter>,
+    rerun: F,
+    this: &WeakEntity<ChecksEngine>,
+    cx: &mut AsyncApp,
+) -> Classified
+where
+    F: FnMut(Params, StartedBy, StopHandle) -> Fut,
+    Fut: Future<Output = Option<EvidenceRecord>>,
+{
+    let pin = failed.pin;
+    let record = failed.record;
+    let classified = flaky_run::classify_failed(failed, rerun).await;
+    // The outcome alone decides the row; filing it runs on its own and changes nothing of it.
+    if let Classified::Written(outcome) = &classified
+        && let Some(registry) = flaky_run::registry_at(pin)
+    {
+        this.update(cx, |engine, cx| {
+            engine.file_flaky(project, writer, &registry, record, outcome, cx)
+        })
+        .ok();
+    }
+    classified
+}
+
+/// One rerun of `row` for the flaky registry: a clean run on the same pin with `params` and
+/// `started_by`, stopped through `stop`. Its temporary trees and leases go when it ends, as for
+/// any check. The record it wrote, or `None` when it wrote none.
+#[allow(clippy::too_many_arguments)]
+async fn run_rerun(
+    plan: &Plan,
+    row: &Row,
+    pin: &Arc<Pin>,
+    params: Params,
+    started_by: StartedBy,
+    stop: StopHandle,
+    this: &WeakEntity<ChecksEngine>,
+    cx: &mut AsyncApp,
+) -> Option<EvidenceRecord> {
+    let rerun = plan.rerun(params, started_by, stop);
+    let name = &row.decl.name;
+    let (sender, messages) = mpsc::unbounded();
+    let mut leftovers = Leftovers::default();
+    let record = match prepare(&rerun, row, pin, sender, &mut leftovers).await {
+        Err(reason) => {
+            log::info!(
+                "checks: a flaky rerun of {name} did not start: {}",
+                reason.text()
+            );
+            None
+        }
+        Ok((check_run, _)) => {
+            match drive(check_run, messages, &plan.request.task_id, name, this, cx).await {
+                Ok(record) => Some(record),
+                Err(error) => {
+                    log::error!("checks: a flaky rerun of {name}: {error:#}");
+                    None
+                }
+            }
+        }
+    };
+    leftovers.clear().await;
+    plan.leases.borrow_mut().clear();
+    record
 }
 
 /// What a check's run leaves to undo when it ends: its temporary trees and its evidence file.
@@ -1350,12 +1589,18 @@ pub(crate) async fn key_of(
         .map_err(|error| NoVerdictReason::TreeUnavailable(error.to_string()))
 }
 
-/// The merge-base of each tip's `HEAD` and the task's base branch, resolved now.
+/// The commits a base-kind run checks out: those `at` names, else the merge-base of each tip's
+/// `HEAD` and the task's base branch, resolved now.
 async fn base_commits(
     git: &TaskGit,
     tips: &[RepoTree],
     branch: Option<&str>,
+    at: Option<&str>,
 ) -> Result<Vec<String>, String> {
+    if let Some(at) = at {
+        let repos: Vec<&str> = tips.iter().map(|tip| tip.repo.as_str()).collect();
+        return at_commits(&repos, at);
+    }
     let branch = branch.ok_or_else(|| "the task has no base branch".to_string())?;
     let mut commits = Vec::with_capacity(tips.len());
     for tip in tips {
@@ -1367,9 +1612,49 @@ async fn base_commits(
     Ok(commits)
 }
 
+/// The commits of a run's `at`, one per repository of the tips, in their order: the one commit for a single
+/// repository, else `<repository>=<commit>` pairs separated by spaces (as `base_text` writes).
+pub(crate) fn at_commits(repos: &[&str], at: &str) -> Result<Vec<String>, String> {
+    let words: Vec<&str> = at.split_whitespace().collect();
+    if words.is_empty() {
+        return Err("the base commit is empty".to_string());
+    }
+    if let ([_], [word]) = (repos, &words[..])
+        && !word.contains('=')
+    {
+        return Ok(vec![word.to_string()]);
+    }
+    let mut pairs = Vec::with_capacity(words.len());
+    for word in &words {
+        let (repo, commit) = word
+            .split_once('=')
+            .filter(|(repo, commit)| !repo.is_empty() && !commit.is_empty())
+            .ok_or_else(|| format!("the base commit {word:?} is not <repository>=<commit>"))?;
+        if !repos.contains(&repo) {
+            return Err(format!(
+                "the base commit names an unknown repository {repo:?}"
+            ));
+        }
+        if pairs.iter().any(|(seen, _): &(&str, &str)| *seen == repo) {
+            return Err(format!("the base commit names {repo:?} twice"));
+        }
+        pairs.push((repo, commit));
+    }
+    repos
+        .iter()
+        .map(|repo| {
+            pairs
+                .iter()
+                .find(|(named, _)| named == repo)
+                .map(|(_, commit)| commit.to_string())
+                .ok_or_else(|| format!("the base commit names no commit for {repo:?}"))
+        })
+        .collect()
+}
+
 /// The base commits as a record keeps them: the commit for one repository, else
 /// `<repository>=<commit>` pairs separated by spaces.
-fn base_text(tips: &[RepoTree], commits: &[String]) -> String {
+pub(crate) fn base_text(tips: &[RepoTree], commits: &[String]) -> String {
     match commits {
         [commit] => commit.clone(),
         _ => tips
@@ -1554,7 +1839,13 @@ async fn prepare(
     let tips = tip_trees(plan, &decl)?;
     let tip_key = key_of(&git, &tips, &task.index_dir).await?;
     let kind = plan.request.tree_kind();
-    let commits = base_commits(&git, &tips, task.base_branch.as_deref()).await;
+    let at = plan
+        .request
+        .params
+        .as_ref()
+        .and_then(|params| params.at.as_deref())
+        .filter(|_| kind == TreeKind::Base);
+    let commits = base_commits(&git, &tips, task.base_branch.as_deref(), at).await;
     let base = commits
         .as_ref()
         .ok()

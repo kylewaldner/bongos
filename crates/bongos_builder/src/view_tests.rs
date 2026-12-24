@@ -776,6 +776,20 @@ async fn dispatch_by_name_works_while_on_and_says_so_while_off(cx: &mut TestAppC
     wait_for_in(cx, "the view", |cx| the_view(&ws, cx).is_some()).await;
 }
 
+/// Sets `task_builder.chat_text_proposals`.
+pub(crate) fn set_chat_text_in(cx: &mut VisualTestContext, value: settings::ChatTextProposals) {
+    cx.update(|_, cx| {
+        SettingsStore::update_global(cx, |store, cx| {
+            store.update_user_settings(cx, |content| {
+                content
+                    .task_builder
+                    .get_or_insert_default()
+                    .chat_text_proposals = Some(value);
+            });
+        });
+    });
+}
+
 pub(crate) fn set_settings_in(cx: &mut VisualTestContext, builder: bool) {
     cx.update(|_, cx| {
         SettingsStore::update_global(cx, |store, cx| {

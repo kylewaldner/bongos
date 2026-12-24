@@ -416,6 +416,8 @@ kind = "success"
         elapsed_ms: 0,
         session_id: None,
         confinement_refusals: Vec::new(),
+        tokens: None,
+        stop: Default::default(),
     };
     let stage = |node: &str, try_number, id: &str| Event::GraphEditsStaged {
         key: key(node),

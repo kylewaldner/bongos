@@ -251,7 +251,7 @@ impl ChecksEngine {
         self.decider
             .projects
             .retain(|_, followed| followed.writer.strong_count() > 0);
-        for loaded in bongos_work::OpenProjectRepos::global(cx).list() {
+        for loaded in bongos_work::project_repos::OpenProjectRepos::global(cx).list() {
             self.follow_project(loaded.repo(), cx);
         }
         if self.decider.store_subscription.is_none()
@@ -365,6 +365,8 @@ impl ChecksEngine {
             })
             .ok();
         });
+        // A writer taken anew: the flaky filings it owes are tried again.
+        self.start_flaky(&project, &writer, cx);
         let retention = self.start_retention(&writer, repo.location().files.clone(), cx);
         self.decider.projects.insert(
             project,
@@ -896,7 +898,7 @@ pub(crate) fn still_deciding(this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
 
 /// The pinned definitions of `repo`'s verified commit (or, before one is recorded, of the
 /// commit shown), reused while that commit stays.
-async fn pinned(
+pub(crate) async fn pinned(
     this: &WeakEntity<ChecksEngine>,
     repo: &ProjectRepo,
     cx: &mut AsyncApp,

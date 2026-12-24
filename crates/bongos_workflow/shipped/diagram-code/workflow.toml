@@ -1,0 +1,30 @@
+schema = 1
+name = "diagram code"
+description = "Draw a diagram of some code as a draft the diagram canvas checks, lays out and opens"
+start = "draft"
+
+[inputs]
+request = { type = "text", from = "literal:Diagram the code in scope" }
+scope = { type = "text", from = "literal:the whole project" }
+slug = { type = "text", from = "literal:diagram" }
+
+[defaults]
+agent = "claude"
+model = "sonnet"
+permission_mode = "acceptEdits"
+allowed_tools = ["Read", "Glob", "Grep", "Write"]
+max_turns = 30
+max_cost_usd = 2.0
+max_minutes = 20
+retries = 1
+
+[nodes.draft]
+kind = "agent"
+purpose = "Read the code in scope and write the draft diagram"
+prompt = "draft.md"
+output = { diagram = { type = "path", outcome = "document" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+outcomes = ["document"]

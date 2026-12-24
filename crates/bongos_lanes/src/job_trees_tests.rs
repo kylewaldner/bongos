@@ -5,12 +5,13 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use bongos_lanes_model::{JobRecord, LaneId, RunSubject, TaskId, WaitReason};
+use bongos_work_engine::branch_sync::{SyncTarget, wip_ref};
 use bongos_work_model::store::WorkTree;
 use bongos_workflow::worktrees::run_branch_name;
 use gpui::TestAppContext;
 
 use crate::job_trees::{
-    CurrentJobTrees, JobRepositories, JobRepository, JobStart, JobTrees, LaneJobRequest,
+    CurrentJobTrees, JobRepositories, JobRepository, JobStart, JobTrees, LaneJobRequest, RunSync,
     prepare_lane_job, start_job_trees,
 };
 use crate::lane_tree::{LastEnd, git_tree_maker};
@@ -264,6 +265,7 @@ pub(crate) fn lane_job_with(
         forbidden: fixture.forbidden(),
         git: fixture.git.clone(),
         leases: SecondTreeLeases::default(),
+        sync: None,
     }
 }
 
@@ -321,6 +323,137 @@ async fn a_prepared_job_runs_in_its_lane_tree_reset_onto_its_run_branch_with_the
         ),
         "left by the halted run"
     );
+}
+
+/// Gives `app` a bare `origin` holding its `main` and task branch; the sync of the task `leaf`.
+fn with_origin(fixture: &Fixture) -> RunSync {
+    git(
+        &fixture.base,
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
+    let url = format!("file://{}", fixture.base.join("origin.git").display());
+    git(&fixture.app, &["remote", "add", "origin", &url]);
+    git(&fixture.app, &["push", "-q", "origin", "main", TASK_BRANCH]);
+    RunSync {
+        target: SyncTarget::new("app", &fixture.app)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1"),
+        task_id: "leaf".to_string(),
+    }
+}
+
+/// The run branch of `RUN_1` in `app`, empty when it was never cut.
+fn no_run_branch(fixture: &Fixture) -> String {
+    git(
+        &fixture.app,
+        &["branch", "--list", &run_branch_name(TASK_BRANCH, RUN_1, 1)],
+    )
+}
+
+/// [`lane_job`] of the task job on `ENV_TABLE`, synced by `sync`.
+fn synced_job(fixture: &Fixture, sync: RunSync) -> LaneJobRequest {
+    LaneJobRequest {
+        sync: Some(sync),
+        ..lane_job(fixture, ENV_TABLE, Some(fixture.task_job(RUN_1, None)))
+    }
+}
+
+#[gpui::test]
+async fn a_synced_lane_job_starts_its_run_at_the_tasks_descendant_snapshot(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::build(ENV_TABLE, |_| None);
+    let sync = with_origin(&fixture);
+    let tree = format!("{TASK_BRANCH}^{{tree}}");
+    let snapshot = git(
+        &fixture.app,
+        &["commit-tree", &tree, "-p", TASK_BRANCH, "-m", "wip"],
+    );
+    git(
+        &fixture.app,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{snapshot}:{}", wip_ref("leaf")),
+        ],
+    );
+
+    let setup = cx
+        .update(|cx| prepare_lane_job(synced_job(&fixture, sync), cx))
+        .await
+        .unwrap();
+
+    let tip = fixture.tip();
+    assert_eq!(setup.trees.as_ref().unwrap().primary(), tip);
+    assert_eq!(git(&tip, &["rev-parse", "HEAD"]), snapshot);
+    assert_eq!(
+        git(&tip, &["branch", "--show-current"]),
+        run_branch_name(TASK_BRANCH, RUN_1, 1)
+    );
+}
+
+#[gpui::test]
+async fn diverged_task_branches_leave_a_synced_lane_job_waiting_on_a_person(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::build(ENV_TABLE, |_| None);
+    let sync = with_origin(&fixture);
+    let tree = format!("{TASK_BRANCH}^{{tree}}");
+    let theirs = git(
+        &fixture.app,
+        &["commit-tree", &tree, "-p", TASK_BRANCH, "-m", "theirs"],
+    );
+    git(
+        &fixture.app,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("+{theirs}:refs/heads/{TASK_BRANCH}"),
+        ],
+    );
+    git(
+        &fixture.task_worktree,
+        &["commit", "-q", "--allow-empty", "-m", "mine"],
+    );
+    let mine = git(&fixture.app, &["rev-parse", TASK_BRANCH]);
+
+    let reason = cx
+        .update(|cx| prepare_lane_job(synced_job(&fixture, sync), cx))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&reason, WaitReason::Failed(text) if text.starts_with("branch sync of leaf: ")),
+        "{reason:?}"
+    );
+    assert_eq!(git(&fixture.app, &["rev-parse", TASK_BRANCH]), mine);
+    assert_eq!(no_run_branch(&fixture), "", "no run branch is cut");
+}
+
+#[gpui::test]
+async fn an_unreachable_origin_leaves_a_synced_lane_job_waiting_on_its_environment(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::build(ENV_TABLE, |_| None);
+    let sync = with_origin(&fixture);
+    let missing = format!("file://{}", fixture.base.join("missing.git").display());
+    git(&fixture.app, &["remote", "set-url", "origin", &missing]);
+
+    let reason = cx
+        .update(|cx| prepare_lane_job(synced_job(&fixture, sync), cx))
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(&reason, WaitReason::Environment(text) if text.starts_with("branch sync of leaf: ")),
+        "{reason:?}"
+    );
+    assert_eq!(no_run_branch(&fixture), "", "no run branch is cut");
 }
 
 #[gpui::test]

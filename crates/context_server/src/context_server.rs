@@ -136,13 +136,7 @@ impl ContextServer {
     async fn initialize(&self, client: Client) -> Result<()> {
         log::debug!("starting context server {}", self.id);
         let protocol = crate::protocol::ModelContextProtocol::new(client);
-        let client_info = types::Implementation {
-            name: "Zed".to_string(),
-            title: None,
-            version: env!("CARGO_PKG_VERSION").to_string(),
-            description: None,
-        };
-        let initialized_protocol = protocol.initialize(client_info).await?;
+        let initialized_protocol = protocol.initialize(client_info()).await?;
 
         log::debug!(
             "context server {} initialized: {:?}",
@@ -160,5 +154,27 @@ impl ContextServer {
             drop(protocol);
         }
         Ok(())
+    }
+}
+
+/// The client identity sent in the MCP `initialize` request.
+fn client_info() -> types::Implementation {
+    types::Implementation {
+        name: "bongos".to_string(),
+        title: None,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        description: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn initialize_sends_bongos_client_name() {
+        let info = client_info();
+        assert_eq!(info.name, "bongos");
+        assert_eq!(info.version, env!("CARGO_PKG_VERSION"));
     }
 }

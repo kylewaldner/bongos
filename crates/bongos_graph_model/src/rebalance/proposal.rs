@@ -1128,6 +1128,7 @@ fn product(
         activity: None,
         after: Vec::new(),
         stacked_on: None,
+        group_branch: source.group_branch.clone(),
         todos,
         planned_result: None,
         extra,

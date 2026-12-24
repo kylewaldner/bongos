@@ -27,7 +27,9 @@ use std::time::Duration;
 use anyhow::{Context as _, Result};
 use bongos_lanes_model::{LaneId, LaneRecord, LaneState, LanesState, WaitReason};
 use bongos_project_repo::{StateRead, StateTx};
-use bongos_work::{NeedsYou, NeedsYouRegistry, NeedsYouSource};
+use bongos_work_engine::registry_engine::NeedsYou;
+use bongos_work_engine::registry_engine::NeedsYouRegistry;
+use bongos_work_engine::registry_engine::NeedsYouSource;
 use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
 
@@ -264,6 +266,17 @@ impl WaitTracking {
     /// Has the next pass evaluate `lane` as a full pass would.
     pub(crate) fn mark_due(&mut self, lane: LaneId) {
         self.due.insert(lane);
+    }
+
+    /// Queues `lane` for the next pass, as [`Self::mark_due`] does; returns whether it was not
+    /// queued already, so a request for a queued lane merges with the one queued.
+    pub(crate) fn request(&mut self, lane: LaneId) -> bool {
+        self.due.insert(lane)
+    }
+
+    /// Whether a lane is queued for the next pass.
+    pub(crate) fn has_due(&self) -> bool {
+        !self.due.is_empty()
     }
 
     fn next_seq(&mut self) -> u64 {

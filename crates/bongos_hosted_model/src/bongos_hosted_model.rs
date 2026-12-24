@@ -1,0 +1,1351 @@
+//! The settings of GitHub-hosted lanes: `definitions/github/github.toml` parsed with line numbers,
+//! and their validation.
+//!
+//! [`HostedSettings::parse`] reads the text, refuses unknown keys, wrong types and negative or
+//! oversized numbers, then runs [`HostedSettings::validate`], so a successful parse is a valid
+//! value. `validate` can be called on its own for a value built or edited in code.
+//!
+//! Every provider limit is a value of the file (`provider_job_limit_minutes`, `account_jobs`);
+//! this crate only holds their defaults. Nothing here defaults a name: the workflow host, the
+//! release source and every token (secret) name stay `None` until the file sets them.
+
+use std::collections::BTreeMap;
+use std::ops::Range;
+
+use toml_edit::{ImDocument, Item, TableLike};
+
+pub mod actions;
+pub mod dispatch;
+pub mod fan;
+pub mod generate;
+pub mod healing;
+pub mod note;
+pub mod plan;
+pub mod requirements;
+pub mod setup;
+
+#[cfg(test)]
+mod fan_tests;
+#[cfg(test)]
+mod healing_tests;
+#[cfg(test)]
+mod requirements_tests;
+#[cfg(test)]
+mod setup_tests;
+
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// The value of `tokens.actions` that means the job's own token.
+pub const JOB_TOKEN: &str = "job";
+
+const TOP_LEVEL_KEYS: &[&str] = &[
+    "schema",
+    "workflow_host",
+    "release_source",
+    "trigger_kind",
+    "switches",
+    "caps",
+    "tokens",
+    "timing",
+    "fan",
+    "self_healing",
+    "approvals",
+];
+const APPROVALS_KEYS: &[&str] = &["unattended"];
+const SWITCH_KEYS: &[&str] = &[
+    "dispatch",
+    "health_actions",
+    "two_lanes",
+    "stacking",
+    "cancel",
+];
+const CAPS_KEYS: &[&str] = &["account_jobs", "reserve_jobs", "total", "fan_out", "kind"];
+const FAN_KEYS: &[&str] = &[
+    "max_branches",
+    "wait_minutes",
+    "retries",
+    "job_minutes",
+    "poll_seconds",
+    "cache",
+];
+const SELF_HEALING_KEYS: &[&str] = &[
+    "enabled",
+    "queue",
+    "max_heals",
+    "heal_wait_minutes",
+    "repair_depth",
+    "evidence_every_minutes",
+    "evidence_max_kib",
+    "stops_kept",
+];
+const TOKEN_KEYS: &[&str] = &["project", "project_repository", "actions", "wake", "agent"];
+const TIMING_KEYS: &[&str] = &[
+    "timer_minutes",
+    "provider_job_limit_minutes",
+    "job_minutes",
+    "stop_new_work_minutes",
+    "push_interval_minutes",
+    "progress_seconds",
+    "unknown_run_grace_minutes",
+    "start_grace_minutes",
+    "queued_grace_minutes",
+    "idle_exit_seconds",
+    "max_pause_minutes",
+    "max_attempts",
+];
+
+/// A problem with a line (1-based; 1 when the file gives none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub line: usize,
+    pub message: String,
+}
+
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "line {}: {}", self.line, self.message)
+    }
+}
+
+/// The five feature switches; all off when the file says nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Switches {
+    pub dispatch: bool,
+    pub health_actions: bool,
+    pub two_lanes: bool,
+    pub stacking: bool,
+    pub cancel: bool,
+}
+
+/// How many jobs may run at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Caps {
+    /// The concurrent jobs the account's plan allows.
+    pub account_jobs: u32,
+    /// Jobs of the account kept free for other work.
+    pub reserve_jobs: u32,
+    /// The most jobs of this project at once; with `reserve_jobs` it fits in `account_jobs`.
+    pub total: u32,
+    /// The most jobs one fan-out may run at once.
+    pub fan_out: u32,
+    /// The cap of each hosted kind, by kind name.
+    pub kinds: BTreeMap<String, u32>,
+}
+
+impl Caps {
+    pub const DEFAULT_ACCOUNT_JOBS: u32 = 20;
+    pub const DEFAULT_RESERVE_JOBS: u32 = 4;
+    pub const DEFAULT_TOTAL: u32 = 16;
+    pub const DEFAULT_FAN_OUT: u32 = 8;
+    pub const DEFAULT_KIND_CAP: u32 = 1;
+
+    /// The cap of a hosted kind: its entry, else 1.
+    pub fn kind_cap(&self, name: &str) -> u32 {
+        self.kinds
+            .get(name)
+            .copied()
+            .unwrap_or(Self::DEFAULT_KIND_CAP)
+    }
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        Self {
+            account_jobs: Self::DEFAULT_ACCOUNT_JOBS,
+            reserve_jobs: Self::DEFAULT_RESERVE_JOBS,
+            total: Self::DEFAULT_TOTAL,
+            fan_out: Self::DEFAULT_FAN_OUT,
+            kinds: BTreeMap::new(),
+        }
+    }
+}
+
+/// The names of the secrets, never their values. No name has a default.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Tokens {
+    pub project: Option<String>,
+    pub project_repository: Option<String>,
+    /// A secret name, or [`JOB_TOKEN`] for the job's own token.
+    pub actions: Option<String>,
+    pub wake: Option<String>,
+    pub agent: Option<String>,
+}
+
+impl Tokens {
+    pub fn actions_uses_job_token(&self) -> bool {
+        self.actions.as_deref() == Some(JOB_TOKEN)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Timing {
+    pub timer_minutes: u32,
+    /// The longest a job may run on the provider (a value, not a code constant).
+    pub provider_job_limit_minutes: u32,
+    pub job_minutes: u32,
+    pub stop_new_work_minutes: u32,
+    pub push_interval_minutes: u32,
+    pub progress_seconds: u32,
+    pub unknown_run_grace_minutes: u32,
+    pub start_grace_minutes: u32,
+    pub queued_grace_minutes: u32,
+    pub idle_exit_seconds: u32,
+    pub max_pause_minutes: u32,
+    pub max_attempts: u32,
+}
+
+impl Default for Timing {
+    fn default() -> Self {
+        Self {
+            timer_minutes: 10,
+            // GitHub-hosted jobs stop after 6 hours.
+            provider_job_limit_minutes: 360,
+            job_minutes: 330,
+            stop_new_work_minutes: 210,
+            push_interval_minutes: 15,
+            progress_seconds: 300,
+            unknown_run_grace_minutes: 60,
+            start_grace_minutes: 10,
+            queued_grace_minutes: 30,
+            idle_exit_seconds: 120,
+            max_pause_minutes: 360,
+            max_attempts: 3,
+        }
+    }
+}
+
+/// Whether a fan-out branch restores the cache of the run that spawned it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FanCache {
+    #[default]
+    Restore,
+    None,
+}
+
+impl FanCache {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FanCache::Restore => "restore",
+            FanCache::None => "none",
+        }
+    }
+}
+
+/// The `[fan]` table: how a job fans out over hosted jobs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FanSettings {
+    /// The most branches one fan-out may start.
+    pub max_branches: u32,
+    /// How long the parent waits for its branches.
+    pub wait_minutes: u32,
+    /// How many times a failed branch is run again.
+    pub retries: u32,
+    /// The length of one branch job, within `timing.provider_job_limit_minutes`.
+    pub job_minutes: u32,
+    /// How often the parent looks at its branches.
+    pub poll_seconds: u32,
+    pub cache: FanCache,
+}
+
+impl Default for FanSettings {
+    fn default() -> Self {
+        Self {
+            max_branches: 16,
+            wait_minutes: 30,
+            retries: 1,
+            job_minutes: 60,
+            poll_seconds: 60,
+            cache: FanCache::Restore,
+        }
+    }
+}
+
+/// The `[self_healing]` table: whether a stopped hosted run is healed, and how far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SelfHealing {
+    pub enabled: bool,
+    /// The queue heals are filed in; required when `enabled`.
+    pub queue: Option<String>,
+    /// The most heals one stop may start.
+    pub max_heals: u32,
+    /// How long a heal is waited for.
+    pub heal_wait_minutes: u32,
+    /// How many repairs deep a heal may go; at least 1.
+    pub repair_depth: u32,
+    /// How often evidence is gathered while a run is stopped.
+    pub evidence_every_minutes: u32,
+    /// The most evidence kept for one stop, in KiB.
+    pub evidence_max_kib: u32,
+    /// How many stops are kept.
+    pub stops_kept: u32,
+}
+
+impl Default for SelfHealing {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            queue: None,
+            max_heals: 2,
+            heal_wait_minutes: 45,
+            repair_depth: 2,
+            evidence_every_minutes: 10,
+            evidence_max_kib: 256,
+            stops_kept: 20,
+        }
+    }
+}
+
+impl SelfHealing {
+    /// Self-healing on, filing in `queue`, every other setting at its default. For the tests
+    /// of code that reads the table, since the file itself cannot turn it on yet.
+    pub fn on_for_tests(queue: &str) -> SelfHealing {
+        SelfHealing {
+            enabled: true,
+            queue: Some(queue.to_string()),
+            ..SelfHealing::default()
+        }
+    }
+}
+
+/// The `[approvals]` table: whether a hosted run answers its own questions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Approvals {
+    /// Whether questions are approved without a person; needs self-healing on.
+    pub unattended: bool,
+}
+
+/// Lines of the keys the file wrote, by path (`timing.job_minutes`). Never part of equality.
+#[derive(Debug, Clone, Default)]
+struct KeyLines(BTreeMap<String, usize>);
+
+impl PartialEq for KeyLines {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+impl Eq for KeyLines {}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedSettings {
+    pub schema: u32,
+    pub workflow_host: Option<String>,
+    pub release_source: Option<String>,
+    pub trigger_kind: Option<String>,
+    pub switches: Switches,
+    pub caps: Caps,
+    pub tokens: Tokens,
+    pub timing: Timing,
+    pub fan: FanSettings,
+    pub self_healing: SelfHealing,
+    pub approvals: Approvals,
+    lines: KeyLines,
+}
+
+impl Default for HostedSettings {
+    fn default() -> Self {
+        Self {
+            schema: SCHEMA_VERSION,
+            workflow_host: None,
+            release_source: None,
+            trigger_kind: None,
+            switches: Switches::default(),
+            caps: Caps::default(),
+            tokens: Tokens::default(),
+            timing: Timing::default(),
+            fan: FanSettings::default(),
+            self_healing: SelfHealing::default(),
+            approvals: Approvals::default(),
+            lines: KeyLines::default(),
+        }
+    }
+}
+
+struct LineIndex {
+    newlines: Vec<usize>,
+}
+
+impl LineIndex {
+    fn new(text: &str) -> Self {
+        let newlines = text
+            .bytes()
+            .enumerate()
+            .filter_map(|(offset, byte)| (byte == b'\n').then_some(offset))
+            .collect();
+        Self { newlines }
+    }
+
+    fn line(&self, offset: usize) -> usize {
+        self.newlines.partition_point(|&newline| newline < offset) + 1
+    }
+
+    fn of(&self, span: Option<Range<usize>>) -> usize {
+        span.map_or(1, |span| self.line(span.start))
+    }
+}
+
+struct Reader<'a> {
+    index: &'a LineIndex,
+    diagnostics: Vec<Diagnostic>,
+    positions: BTreeMap<String, usize>,
+}
+
+impl Reader<'_> {
+    fn report(&mut self, line: usize, message: String) {
+        self.diagnostics.push(Diagnostic { line, message });
+    }
+
+    fn check_keys(&mut self, table: &dyn TableLike, known: &[&str], place: &str) {
+        for (key, item) in table.iter() {
+            if known.contains(&key) {
+                continue;
+            }
+            let span = table
+                .get_key_value(key)
+                .and_then(|(key, _)| key.span())
+                .or_else(|| item.span());
+            let line = self.index.of(span);
+            self.report(line, format!("unknown key \"{key}\" in {place}"));
+        }
+    }
+
+    /// The table `name` of `parent`, if written; wrong type is reported.
+    fn section<'t>(&mut self, parent: &'t dyn TableLike, name: &str) -> Option<&'t dyn TableLike> {
+        let item = parent.get(name)?;
+        let table = item.as_table_like();
+        if table.is_none() {
+            let line = self.index.of(item.span());
+            self.report(line, format!("wrong type: [{name}] must be a table"));
+        }
+        table
+    }
+
+    fn string(&mut self, path: &str, key: &str, item: &Item) -> Option<String> {
+        let line = self.index.of(item.span());
+        self.positions.insert(path.to_string(), line);
+        match item.as_str() {
+            Some("") => {
+                self.report(line, format!("{key} must not be empty"));
+                None
+            }
+            Some(text) => Some(text.to_string()),
+            None => {
+                self.report(line, format!("wrong type: {key} must be a string"));
+                None
+            }
+        }
+    }
+
+    fn number(&mut self, path: &str, key: &str, item: &Item) -> Option<u32> {
+        let line = self.index.of(item.span());
+        self.positions.insert(path.to_string(), line);
+        let Some(value) = item.as_integer() else {
+            self.report(line, format!("wrong type: {key} must be a whole number"));
+            return None;
+        };
+        match u32::try_from(value) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                self.report(
+                    line,
+                    format!("{key} is out of range: {value} (0 to {})", u32::MAX),
+                );
+                None
+            }
+        }
+    }
+
+    fn boolean(&mut self, path: &str, key: &str, item: &Item) -> Option<bool> {
+        let line = self.index.of(item.span());
+        self.positions.insert(path.to_string(), line);
+        let value = item.as_bool();
+        if value.is_none() {
+            self.report(line, format!("wrong type: {key} must be true or false"));
+        }
+        value
+    }
+}
+
+impl HostedSettings {
+    /// Parses and validates `github.toml`. Every problem found comes back, in line order.
+    pub fn parse(text: &str) -> Result<HostedSettings, Vec<Diagnostic>> {
+        let index = LineIndex::new(text);
+        let document = match ImDocument::parse(text) {
+            Ok(document) => document,
+            Err(error) => {
+                return Err(vec![Diagnostic {
+                    line: index.of(error.span()),
+                    message: error.message().to_string(),
+                }]);
+            }
+        };
+        let mut reader = Reader {
+            index: &index,
+            diagnostics: Vec::new(),
+            positions: BTreeMap::new(),
+        };
+        let mut settings = HostedSettings::default();
+        let root = document.as_table();
+        reader.check_keys(root, TOP_LEVEL_KEYS, "the hosted settings");
+
+        match root.get("schema") {
+            None => reader.report(1, "missing key \"schema\"".to_string()),
+            Some(item) => {
+                if let Some(schema) = reader.number("schema", "schema", item) {
+                    if schema != SCHEMA_VERSION {
+                        let line = index.of(item.span());
+                        reader.report(
+                            line,
+                            format!(
+                                "unsupported schema {schema}; this version reads schema {SCHEMA_VERSION}"
+                            ),
+                        );
+                    }
+                    settings.schema = schema;
+                }
+            }
+        }
+
+        for (key, slot) in [
+            ("workflow_host", &mut settings.workflow_host),
+            ("release_source", &mut settings.release_source),
+            ("trigger_kind", &mut settings.trigger_kind),
+        ] {
+            if let Some(item) = root.get(key) {
+                *slot = reader.string(key, key, item);
+            }
+        }
+
+        if let Some(table) = reader.section(root, "switches") {
+            reader.check_keys(table, SWITCH_KEYS, "[switches]");
+            let switches = &mut settings.switches;
+            for (key, slot) in [
+                ("dispatch", &mut switches.dispatch),
+                ("health_actions", &mut switches.health_actions),
+                ("two_lanes", &mut switches.two_lanes),
+                ("stacking", &mut switches.stacking),
+                ("cancel", &mut switches.cancel),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("switches.{key}");
+                    *slot = reader.boolean(&path, key, item).unwrap_or(false);
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "caps") {
+            reader.check_keys(table, CAPS_KEYS, "[caps]");
+            let caps = &mut settings.caps;
+            for (key, slot) in [
+                ("account_jobs", &mut caps.account_jobs),
+                ("reserve_jobs", &mut caps.reserve_jobs),
+                ("total", &mut caps.total),
+                ("fan_out", &mut caps.fan_out),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("caps.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = value;
+                    }
+                }
+            }
+            if let Some(kinds) = reader.section(table, "kind") {
+                for (name, item) in kinds.iter() {
+                    let path = format!("caps.kind.{name}");
+                    if let Some(value) = reader.number(&path, name, item) {
+                        caps.kinds.insert(name.to_string(), value);
+                    }
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "tokens") {
+            reader.check_keys(table, TOKEN_KEYS, "[tokens]");
+            let tokens = &mut settings.tokens;
+            for (key, slot) in [
+                ("project", &mut tokens.project),
+                ("project_repository", &mut tokens.project_repository),
+                ("actions", &mut tokens.actions),
+                ("wake", &mut tokens.wake),
+                ("agent", &mut tokens.agent),
+            ] {
+                if let Some(item) = table.get(key) {
+                    *slot = reader.string(&format!("tokens.{key}"), key, item);
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "timing") {
+            reader.check_keys(table, TIMING_KEYS, "[timing]");
+            let timing = &mut settings.timing;
+            for (key, slot) in [
+                ("timer_minutes", &mut timing.timer_minutes),
+                (
+                    "provider_job_limit_minutes",
+                    &mut timing.provider_job_limit_minutes,
+                ),
+                ("job_minutes", &mut timing.job_minutes),
+                ("stop_new_work_minutes", &mut timing.stop_new_work_minutes),
+                ("push_interval_minutes", &mut timing.push_interval_minutes),
+                ("progress_seconds", &mut timing.progress_seconds),
+                (
+                    "unknown_run_grace_minutes",
+                    &mut timing.unknown_run_grace_minutes,
+                ),
+                ("start_grace_minutes", &mut timing.start_grace_minutes),
+                ("queued_grace_minutes", &mut timing.queued_grace_minutes),
+                ("idle_exit_seconds", &mut timing.idle_exit_seconds),
+                ("max_pause_minutes", &mut timing.max_pause_minutes),
+                ("max_attempts", &mut timing.max_attempts),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("timing.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = value;
+                    }
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "fan") {
+            reader.check_keys(table, FAN_KEYS, "[fan]");
+            let fan = &mut settings.fan;
+            for (key, slot) in [
+                ("max_branches", &mut fan.max_branches),
+                ("wait_minutes", &mut fan.wait_minutes),
+                ("retries", &mut fan.retries),
+                ("job_minutes", &mut fan.job_minutes),
+                ("poll_seconds", &mut fan.poll_seconds),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("fan.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = value;
+                    }
+                }
+            }
+            if let Some(item) = table.get("cache") {
+                if let Some(text) = reader.string("fan.cache", "cache", item) {
+                    match text.as_str() {
+                        "restore" => fan.cache = FanCache::Restore,
+                        "none" => fan.cache = FanCache::None,
+                        other => {
+                            let line = index.of(item.span());
+                            reader.report(
+                                line,
+                                format!("cache must be \"restore\" or \"none\", not \"{other}\""),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "self_healing") {
+            reader.check_keys(table, SELF_HEALING_KEYS, "[self_healing]");
+            let healing = &mut settings.self_healing;
+            if let Some(item) = table.get("enabled") {
+                if let Some(value) = reader.boolean("self_healing.enabled", "enabled", item) {
+                    healing.enabled = value;
+                }
+            }
+            if let Some(item) = table.get("queue") {
+                healing.queue = reader.string("self_healing.queue", "queue", item);
+            }
+            for (key, slot) in [
+                ("max_heals", &mut healing.max_heals),
+                ("heal_wait_minutes", &mut healing.heal_wait_minutes),
+                ("repair_depth", &mut healing.repair_depth),
+                (
+                    "evidence_every_minutes",
+                    &mut healing.evidence_every_minutes,
+                ),
+                ("evidence_max_kib", &mut healing.evidence_max_kib),
+                ("stops_kept", &mut healing.stops_kept),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("self_healing.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = value;
+                    }
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "approvals") {
+            reader.check_keys(table, APPROVALS_KEYS, "[approvals]");
+            if let Some(item) = table.get("unattended") {
+                if let Some(value) = reader.boolean("approvals.unattended", "unattended", item) {
+                    settings.approvals.unattended = value;
+                }
+            }
+        }
+
+        settings.lines = KeyLines(std::mem::take(&mut reader.positions));
+        let mut diagnostics = std::mem::take(&mut reader.diagnostics);
+        // Problems of the values themselves come first; judging values that failed to read
+        // against each other would only add noise.
+        if diagnostics.is_empty() {
+            diagnostics = settings.validate();
+        }
+        if diagnostics.is_empty() {
+            Ok(settings)
+        } else {
+            diagnostics.sort_by_key(|diagnostic| diagnostic.line);
+            Err(diagnostics)
+        }
+    }
+
+    /// Checks the values against each other and their ranges: positive durations and counts,
+    /// `job_minutes` within `provider_job_limit_minutes`, `stop_new_work_minutes` before
+    /// `job_minutes`, and `total + reserve_jobs` within `account_jobs`. Lines are those of the
+    /// text this value was parsed from (1 for a value set in code).
+    pub fn validate(&self) -> Vec<Diagnostic> {
+        let mut out = Vec::new();
+        let mut problem = |paths: &[&str], message: String| {
+            let line = paths
+                .iter()
+                .find_map(|path| self.lines.0.get(*path).copied())
+                .unwrap_or(1);
+            out.push(Diagnostic { line, message });
+        };
+
+        if self.schema != SCHEMA_VERSION {
+            problem(
+                &["schema"],
+                format!(
+                    "unsupported schema {}; this version reads schema {SCHEMA_VERSION}",
+                    self.schema
+                ),
+            );
+        }
+
+        let timing = &self.timing;
+        for (key, value) in [
+            ("timer_minutes", timing.timer_minutes),
+            (
+                "provider_job_limit_minutes",
+                timing.provider_job_limit_minutes,
+            ),
+            ("job_minutes", timing.job_minutes),
+            ("stop_new_work_minutes", timing.stop_new_work_minutes),
+            ("push_interval_minutes", timing.push_interval_minutes),
+            ("progress_seconds", timing.progress_seconds),
+            (
+                "unknown_run_grace_minutes",
+                timing.unknown_run_grace_minutes,
+            ),
+            ("start_grace_minutes", timing.start_grace_minutes),
+            ("queued_grace_minutes", timing.queued_grace_minutes),
+            ("idle_exit_seconds", timing.idle_exit_seconds),
+            ("max_pause_minutes", timing.max_pause_minutes),
+            ("max_attempts", timing.max_attempts),
+        ] {
+            if value == 0 {
+                problem(
+                    &[&format!("timing.{key}")],
+                    format!("{key} is out of range: it must be at least 1"),
+                );
+            }
+        }
+        if timing.job_minutes > timing.provider_job_limit_minutes {
+            problem(
+                &["timing.job_minutes", "timing.provider_job_limit_minutes"],
+                format!(
+                    "job_minutes ({}) is above provider_job_limit_minutes ({})",
+                    timing.job_minutes, timing.provider_job_limit_minutes
+                ),
+            );
+        }
+        if timing.stop_new_work_minutes >= timing.job_minutes {
+            problem(
+                &["timing.stop_new_work_minutes"],
+                format!(
+                    "stop_new_work_minutes ({}) must be below job_minutes ({})",
+                    timing.stop_new_work_minutes, timing.job_minutes
+                ),
+            );
+        }
+
+        let caps = &self.caps;
+        for (key, value) in [("account_jobs", caps.account_jobs), ("total", caps.total)] {
+            if value == 0 {
+                problem(
+                    &[&format!("caps.{key}")],
+                    format!("{key} is out of range: it must be at least 1"),
+                );
+            }
+        }
+        if u64::from(caps.total) + u64::from(caps.reserve_jobs) > u64::from(caps.account_jobs) {
+            problem(
+                &["caps.total", "caps.reserve_jobs", "caps.account_jobs"],
+                format!(
+                    "total ({}) plus reserve_jobs ({}) is above account_jobs ({})",
+                    caps.total, caps.reserve_jobs, caps.account_jobs
+                ),
+            );
+        }
+        // The default `fan_out` is only a ceiling; it is refused against `total` when written.
+        if self.lines.0.contains_key("caps.fan_out") && caps.fan_out > caps.total {
+            problem(
+                &["caps.fan_out", "caps.total"],
+                format!("fan_out ({}) is above total ({})", caps.fan_out, caps.total),
+            );
+        }
+        let fan = &self.fan;
+        if fan.max_branches == 0 {
+            problem(
+                &["fan.max_branches"],
+                "max_branches is out of range: it must be at least 1".to_string(),
+            );
+        }
+        if fan.job_minutes > timing.provider_job_limit_minutes {
+            problem(
+                &["fan.job_minutes", "timing.provider_job_limit_minutes"],
+                format!(
+                    "fan job_minutes ({}) is above provider_job_limit_minutes ({})",
+                    fan.job_minutes, timing.provider_job_limit_minutes
+                ),
+            );
+        }
+        let healing = &self.self_healing;
+        if healing.enabled && healing.queue.is_none() {
+            problem(
+                &["self_healing.enabled"],
+                "queue is required when self-healing is enabled".to_string(),
+            );
+        }
+        if healing.repair_depth == 0 {
+            problem(
+                &["self_healing.repair_depth"],
+                "repair_depth is out of range: it must be at least 1".to_string(),
+            );
+        }
+        if self.approvals.unattended && !healing.enabled {
+            problem(
+                &["approvals.unattended"],
+                "unattended approvals need self-healing on: its fix queue takes the questions with no default"
+                    .to_string(),
+            );
+        }
+        out
+    }
+
+    /// The most branches one fan-out may start: the smallest of `fan.max_branches`,
+    /// `caps.fan_out` and `caps.total`, with the name of the setting that set it. On a tie the
+    /// first of those names wins.
+    pub fn spread_limit(&self) -> (u32, &'static str) {
+        let mut best = (self.fan.max_branches, "fan.max_branches");
+        for candidate in [
+            (self.caps.fan_out, "caps.fan_out"),
+            (self.caps.total, "caps.total"),
+        ] {
+            if candidate.0 < best.0 {
+                best = candidate;
+            }
+        }
+        best
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXAMPLE: &str = r#"schema = 1
+workflow_host = "app"
+release_source = "https://example.com/owner/repo/releases"
+trigger_kind = "implement"
+
+[switches]
+dispatch = true
+health_actions = true
+two_lanes = false
+stacking = true
+cancel = true
+
+[caps]
+account_jobs = 20
+reserve_jobs = 4
+total = 16
+kind = { implement = 8, finish = 2 }
+
+[tokens]
+project = "PROJECT_TOKEN"
+project_repository = "PROJECT_REPOSITORY"
+actions = "job"
+wake = "WAKE_TOKEN"
+agent = "AGENT_TOKEN"
+
+[timing]
+timer_minutes = 10
+provider_job_limit_minutes = 360
+job_minutes = 330
+stop_new_work_minutes = 210
+push_interval_minutes = 15
+progress_seconds = 300
+unknown_run_grace_minutes = 60
+start_grace_minutes = 10
+queued_grace_minutes = 30
+idle_exit_seconds = 120
+max_pause_minutes = 360
+max_attempts = 3
+"#;
+
+    fn errors(text: &str) -> Vec<Diagnostic> {
+        HostedSettings::parse(text).expect_err("the text should be refused")
+    }
+
+    fn assert_error_at(text: &str, line: usize, needle: &str) {
+        let found = errors(text);
+        assert!(
+            found
+                .iter()
+                .any(|d| d.line == line && d.message.contains(needle)),
+            "no error at line {line} containing {needle:?} in {found:?}"
+        );
+    }
+
+    #[test]
+    fn hosted_the_example_parses_to_the_expected_value() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        let expected = HostedSettings {
+            schema: 1,
+            workflow_host: Some("app".into()),
+            release_source: Some("https://example.com/owner/repo/releases".into()),
+            trigger_kind: Some("implement".into()),
+            switches: Switches {
+                dispatch: true,
+                health_actions: true,
+                two_lanes: false,
+                stacking: true,
+                cancel: true,
+            },
+            caps: Caps {
+                account_jobs: 20,
+                reserve_jobs: 4,
+                total: 16,
+                fan_out: 8,
+                kinds: BTreeMap::from([("implement".to_string(), 8), ("finish".to_string(), 2)]),
+            },
+            tokens: Tokens {
+                project: Some("PROJECT_TOKEN".into()),
+                project_repository: Some("PROJECT_REPOSITORY".into()),
+                actions: Some("job".into()),
+                wake: Some("WAKE_TOKEN".into()),
+                agent: Some("AGENT_TOKEN".into()),
+            },
+            timing: Timing::default(),
+            fan: FanSettings::default(),
+            self_healing: SelfHealing::default(),
+            approvals: Approvals::default(),
+            lines: KeyLines::default(),
+        };
+        assert_eq!(parsed, expected);
+        assert!(parsed.tokens.actions_uses_job_token());
+        assert_eq!(parsed.caps.kind_cap("implement"), 8);
+        assert_eq!(parsed.caps.kind_cap("finish"), 2);
+        assert_eq!(parsed.caps.kind_cap("anything"), 1);
+        assert!(parsed.validate().is_empty());
+    }
+
+    #[test]
+    fn hosted_an_empty_file_with_the_schema_has_the_defaults_and_no_names() {
+        let parsed = HostedSettings::parse("schema = 1\n").unwrap();
+        assert_eq!(parsed, HostedSettings::default());
+        assert_eq!(parsed.switches, Switches::default());
+        assert_eq!(parsed.timing.job_minutes, 330);
+        assert_eq!(parsed.caps.account_jobs, 20);
+        assert_eq!(parsed.workflow_host, None);
+        assert_eq!(parsed.release_source, None);
+        assert_eq!(parsed.tokens, Tokens::default());
+    }
+
+    #[test]
+    fn hosted_absent_switches_are_all_false() {
+        let parsed = HostedSettings::parse("schema = 1\n[caps]\ntotal = 2\n").unwrap();
+        assert_eq!(
+            parsed.switches,
+            Switches {
+                dispatch: false,
+                health_actions: false,
+                two_lanes: false,
+                stacking: false,
+                cancel: false,
+            }
+        );
+    }
+
+    #[test]
+    fn hosted_unknown_keys_name_their_line_at_every_level() {
+        assert_error_at("schema = 1\nbogus = 1\n", 2, "unknown key \"bogus\"");
+        assert_error_at(
+            "schema = 1\n\n[switches]\ndispatch = true\nbogus = true\n",
+            5,
+            "[switches]",
+        );
+        assert_error_at("schema = 1\n[caps]\ntotal = 4\nbogus = 1\n", 4, "[caps]");
+        assert_error_at("schema = 1\n[tokens]\n\nbogus = \"X\"\n", 4, "[tokens]");
+        assert_error_at("schema = 1\n[timing]\nbogus = 1\n", 3, "[timing]");
+    }
+
+    #[test]
+    fn hosted_wrong_types_name_their_line() {
+        assert_error_at("schema = \"1\"\n", 1, "wrong type");
+        assert_error_at("schema = 1\nworkflow_host = 4\n", 2, "must be a string");
+        assert_error_at(
+            "schema = 1\n[switches]\n\ncancel = \"yes\"\n",
+            4,
+            "true or false",
+        );
+        assert_error_at("schema = 1\n[caps]\ntotal = \"x\"\n", 3, "whole number");
+        assert_error_at(
+            "schema = 1\n[caps]\nkind = { implement = \"x\" }\n",
+            3,
+            "whole number",
+        );
+        assert_error_at("schema = 1\n[tokens]\nwake = true\n", 3, "string");
+        assert_error_at(
+            "schema = 1\n[timing]\n\ntimer_minutes = 1.5\n",
+            4,
+            "whole number",
+        );
+        assert_error_at("schema = 1\ntiming = 3\n", 2, "must be a table");
+    }
+
+    #[test]
+    fn hosted_out_of_range_numbers_name_their_line() {
+        assert_error_at("schema = 1\n[timing]\ntimer_minutes = 0\n", 3, "at least 1");
+        assert_error_at("schema = 1\n[timing]\n\njob_minutes = 0\n", 4, "at least 1");
+        assert_error_at("schema = 1\n[timing]\nmax_attempts = 0\n", 3, "at least 1");
+        assert_error_at(
+            "schema = 1\n[timing]\npush_interval_minutes = 0\n",
+            3,
+            "at least 1",
+        );
+        assert_error_at(
+            "schema = 1\n[timing]\n\nprogress_seconds = 0\n",
+            4,
+            "at least 1",
+        );
+        assert_error_at(
+            "schema = 1\n[timing]\nprogress_seconds = -5\n",
+            3,
+            "out of range",
+        );
+        assert_error_at(
+            "schema = 1\n[timing]\nmax_attempts = 99999999999\n",
+            3,
+            "out of range",
+        );
+        assert_error_at("schema = 1\n[caps]\ntotal = 0\n", 3, "at least 1");
+        assert_error_at(
+            "schema = 1\n[caps]\nkind = { implement = -1 }\n",
+            3,
+            "out of range",
+        );
+    }
+
+    #[test]
+    fn hosted_an_empty_name_is_refused() {
+        assert_error_at("schema = 1\n[tokens]\nagent = \"\"\n", 3, "empty");
+    }
+
+    #[test]
+    fn hosted_a_job_longer_than_the_provider_limit_is_refused() {
+        let text = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 121\nstop_new_work_minutes = 60\n";
+        assert_error_at(text, 4, "above provider_job_limit_minutes");
+        let ok = "schema = 1\n[timing]\nprovider_job_limit_minutes = 120\njob_minutes = 120\nstop_new_work_minutes = 60\n";
+        assert!(HostedSettings::parse(ok).is_ok());
+        // The default job length is above a smaller declared limit.
+        assert_error_at(
+            "schema = 1\n[timing]\nprovider_job_limit_minutes = 100\n",
+            3,
+            "provider_job_limit_minutes",
+        );
+    }
+
+    #[test]
+    fn hosted_a_total_above_the_account_less_the_reserve_is_refused() {
+        let over = "schema = 1\n[caps]\naccount_jobs = 10\nreserve_jobs = 4\ntotal = 7\n";
+        assert_error_at(over, 5, "above account_jobs");
+        let exact = "schema = 1\n[caps]\naccount_jobs = 10\nreserve_jobs = 4\ntotal = 6\n";
+        assert!(HostedSettings::parse(exact).is_ok());
+    }
+
+    #[test]
+    fn hosted_stop_new_work_must_be_before_the_job_ends() {
+        let equal = "schema = 1\n[timing]\njob_minutes = 100\nstop_new_work_minutes = 100\n";
+        assert_error_at(equal, 4, "must be below job_minutes");
+        let above = "schema = 1\n[timing]\njob_minutes = 100\nstop_new_work_minutes = 150\n";
+        assert_error_at(above, 4, "must be below job_minutes");
+        let below = "schema = 1\n[timing]\njob_minutes = 100\nstop_new_work_minutes = 99\n";
+        assert!(HostedSettings::parse(below).is_ok());
+    }
+
+    #[test]
+    fn hosted_the_schema_must_be_present_and_one() {
+        assert_error_at("", 1, "missing key \"schema\"");
+        assert_error_at("workflow_host = \"app\"\n", 1, "missing key \"schema\"");
+        assert_error_at("\nschema = 2\n", 2, "unsupported schema 2");
+    }
+
+    #[test]
+    fn hosted_a_syntax_error_names_its_line() {
+        assert_error_at("schema = 1\n[timing\n", 2, "");
+    }
+
+    fn with_fan(extra: &str) -> String {
+        format!("{EXAMPLE}{extra}")
+    }
+
+    #[test]
+    fn hosted_fan_settings_parse_to_their_values() {
+        let text = EXAMPLE.replace("total = 16\n", "total = 16\nfan_out = 6\n")
+            + "\n[fan]\nmax_branches = 12\nwait_minutes = 20\nretries = 2\njob_minutes = 45\npoll_seconds = 30\ncache = \"none\"\n";
+        let parsed = HostedSettings::parse(&text).unwrap();
+        assert_eq!(parsed.caps.fan_out, 6);
+        assert_eq!(
+            parsed.fan,
+            FanSettings {
+                max_branches: 12,
+                wait_minutes: 20,
+                retries: 2,
+                job_minutes: 45,
+                poll_seconds: 30,
+                cache: FanCache::None,
+            }
+        );
+        let restore = with_fan("\n[fan]\ncache = \"restore\"\n");
+        assert_eq!(
+            HostedSettings::parse(&restore).unwrap().fan.cache,
+            FanCache::Restore
+        );
+    }
+
+    #[test]
+    fn hosted_fan_defaults_apply_when_absent() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        assert_eq!(parsed.caps.fan_out, 8);
+        assert_eq!(
+            parsed.fan,
+            FanSettings {
+                max_branches: 16,
+                wait_minutes: 30,
+                retries: 1,
+                job_minutes: 60,
+                poll_seconds: 60,
+                cache: FanCache::Restore,
+            }
+        );
+    }
+
+    #[test]
+    fn hosted_fan_unknown_keys_and_bad_values_name_their_line() {
+        let base = "schema = 1\n[fan]\n";
+        assert_error_at(&format!("{base}bogus = 1\n"), 3, "unknown key \"bogus\"");
+        assert_error_at(
+            "schema = 1\n[caps]\nfan_outs = 3\n",
+            3,
+            "unknown key \"fan_outs\"",
+        );
+        for key in [
+            "max_branches",
+            "wait_minutes",
+            "retries",
+            "job_minutes",
+            "poll_seconds",
+        ] {
+            assert_error_at(&format!("{base}{key} = \"x\"\n"), 3, "wrong type");
+            assert_error_at(&format!("{base}{key} = -1\n"), 3, "out of range");
+        }
+        assert_error_at("schema = 1\n[caps]\nfan_out = true\n", 3, "wrong type");
+        assert_error_at(&format!("{base}cache = 3\n"), 3, "wrong type");
+        assert_error_at(
+            &format!("{base}cache = \"warm\"\n"),
+            3,
+            "\"restore\" or \"none\"",
+        );
+        assert_error_at("schema = 1\nfan = 3\n", 2, "[fan] must be a table");
+    }
+
+    #[test]
+    fn hosted_fan_refusals() {
+        assert_error_at(
+            "schema = 1\n[caps]\ntotal = 4\nfan_out = 5\n",
+            4,
+            "fan_out (5) is above total (4)",
+        );
+        assert!(HostedSettings::parse("schema = 1\n[caps]\ntotal = 4\nfan_out = 4\n").is_ok());
+        assert_error_at(
+            "schema = 1\n[timing]\nprovider_job_limit_minutes = 100\njob_minutes = 90\nstop_new_work_minutes = 50\n[fan]\njob_minutes = 101\n",
+            7,
+            "above provider_job_limit_minutes",
+        );
+        assert_error_at("schema = 1\n[fan]\nmax_branches = 0\n", 3, "at least 1");
+    }
+
+    const HEALING_ALL: &str = "schema = 1\n[self_healing]\nqueue = \"heals\"\nmax_heals = 5\nheal_wait_minutes = 30\nrepair_depth = 3\nevidence_every_minutes = 15\nevidence_max_kib = 512\nstops_kept = 7\n";
+
+    #[test]
+    fn hosted_self_healing_is_off_with_defaults_when_absent() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        assert_eq!(parsed.self_healing, SelfHealing::default());
+        assert!(!parsed.self_healing.enabled);
+        assert_eq!(parsed.self_healing.queue, None);
+        assert_eq!(parsed.self_healing.max_heals, 2);
+        assert_eq!(parsed.self_healing.heal_wait_minutes, 45);
+        assert_eq!(parsed.self_healing.repair_depth, 2);
+        assert_eq!(parsed.self_healing.evidence_every_minutes, 10);
+        assert_eq!(parsed.self_healing.evidence_max_kib, 256);
+        assert_eq!(parsed.self_healing.stops_kept, 20);
+    }
+
+    #[test]
+    fn hosted_self_healing_keys_parse_to_their_values() {
+        let parsed = HostedSettings::parse(HEALING_ALL).unwrap();
+        assert_eq!(
+            parsed.self_healing,
+            SelfHealing {
+                enabled: false,
+                queue: Some("heals".into()),
+                max_heals: 5,
+                heal_wait_minutes: 30,
+                repair_depth: 3,
+                evidence_every_minutes: 15,
+                evidence_max_kib: 512,
+                stops_kept: 7,
+            }
+        );
+    }
+
+    #[test]
+    fn hosted_self_healing_enabled_parses_with_a_queue_and_is_refused_without() {
+        let text = "schema = 1\n[self_healing]\nqueue = \"heals\"\nenabled = true\n";
+        let parsed = HostedSettings::parse(text).unwrap();
+        assert!(parsed.self_healing.enabled);
+        assert_eq!(parsed.self_healing.queue.as_deref(), Some("heals"));
+        let found = errors("schema = 1\n[self_healing]\nenabled = true\n");
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("queue is required"), "{found:?}");
+        assert!(HostedSettings::parse("schema = 1\n[self_healing]\nenabled = false\n").is_ok());
+    }
+
+    #[test]
+    fn hosted_self_healing_unknown_keys_and_wrong_types_name_their_line() {
+        let base = "schema = 1\n[self_healing]\n";
+        assert_error_at(&format!("{base}bogus = 1\n"), 3, "unknown key \"bogus\"");
+        assert_error_at(&format!("{base}enabled = 1\n"), 3, "wrong type");
+        assert_error_at(&format!("{base}queue = 3\n"), 3, "wrong type");
+        for key in [
+            "max_heals",
+            "heal_wait_minutes",
+            "repair_depth",
+            "evidence_every_minutes",
+            "evidence_max_kib",
+            "stops_kept",
+        ] {
+            assert_error_at(&format!("{base}{key} = \"x\"\n"), 3, "wrong type");
+            assert_error_at(&format!("{base}{key} = -1\n"), 3, "out of range");
+        }
+        assert_error_at(
+            "schema = 1\nself_healing = 3\n",
+            2,
+            "[self_healing] must be a table",
+        );
+    }
+
+    #[test]
+    fn hosted_self_healing_validation_refuses_on_without_queue_and_zero_depth() {
+        let mut settings = HostedSettings::default();
+        settings.self_healing = SelfHealing::on_for_tests("heals");
+        assert!(settings.validate().is_empty());
+        settings.self_healing.queue = None;
+        let found = settings.validate();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].message.contains("queue is required"), "{found:?}");
+
+        let mut settings = HostedSettings::default();
+        settings.self_healing.repair_depth = 0;
+        assert!(settings.validate()[0].message.contains("at least 1"));
+        assert_error_at(
+            "schema = 1\n[self_healing]\nrepair_depth = 0\n",
+            3,
+            "at least 1",
+        );
+    }
+
+    #[test]
+    fn hosted_approvals_are_off_when_absent() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        assert_eq!(parsed.approvals, Approvals::default());
+        assert!(!parsed.approvals.unattended);
+        let parsed =
+            HostedSettings::parse("schema = 1\n[approvals]\nunattended = false\n").unwrap();
+        assert!(!parsed.approvals.unattended);
+    }
+
+    #[test]
+    fn hosted_approvals_unknown_keys_and_wrong_types_name_their_line() {
+        let base = "schema = 1\n[approvals]\n";
+        assert_error_at(&format!("{base}bogus = 1\n"), 3, "unknown key \"bogus\"");
+        assert_error_at(&format!("{base}unattended = 1\n"), 3, "wrong type");
+        assert_error_at(
+            "schema = 1\napprovals = 3\n",
+            2,
+            "[approvals] must be a table",
+        );
+    }
+
+    #[test]
+    fn hosted_unattended_approvals_need_self_healing_on() {
+        let mut settings = HostedSettings::default();
+        settings.approvals.unattended = true;
+        let found = settings.validate();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0]
+                .message
+                .contains("unattended approvals need self-healing on"),
+            "{found:?}"
+        );
+        settings.self_healing = SelfHealing::on_for_tests("heals");
+        assert!(settings.validate().is_empty());
+        assert_error_at(
+            "schema = 1\n[self_healing]\nenabled = false\n[approvals]\nunattended = true\n",
+            5,
+            "need self-healing on",
+        );
+    }
+
+    #[test]
+    fn hosted_spread_limit_names_the_smallest() {
+        let mut settings = HostedSettings::default();
+        settings.fan.max_branches = 3;
+        assert_eq!(settings.spread_limit(), (3, "fan.max_branches"));
+        settings.fan.max_branches = 16;
+        settings.caps.fan_out = 4;
+        assert_eq!(settings.spread_limit(), (4, "caps.fan_out"));
+        settings.caps.fan_out = 8;
+        settings.caps.total = 5;
+        assert_eq!(settings.spread_limit(), (5, "caps.total"));
+    }
+
+    #[test]
+    fn hosted_spread_limit_prefers_the_first_name_on_a_tie() {
+        let mut settings = HostedSettings::default();
+        settings.fan.max_branches = 5;
+        settings.caps.fan_out = 5;
+        settings.caps.total = 5;
+        assert_eq!(settings.spread_limit(), (5, "fan.max_branches"));
+        settings.fan.max_branches = 9;
+        assert_eq!(settings.spread_limit(), (5, "caps.fan_out"));
+    }
+
+    #[test]
+    fn hosted_validate_checks_a_value_built_in_code() {
+        let mut settings = HostedSettings::default();
+        assert!(settings.validate().is_empty());
+        settings.timing.job_minutes = 400;
+        assert_eq!(settings.validate().len(), 1);
+    }
+}

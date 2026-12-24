@@ -195,6 +195,13 @@ pub enum WaitReason {
         #[serde(default, skip_serializing_if = "String::is_empty")]
         detail: String,
     },
+    /// A queued fix holds the task: `fix` is `<queue>#<seq>`; when `exhausted` its tries are used
+    /// up and a person must close or requeue it.
+    Fix {
+        fix: String,
+        #[serde(default)]
+        exhausted: bool,
+    },
     Failed(String),
     Other(String),
 }
@@ -238,6 +245,14 @@ impl fmt::Display for WaitReason {
             WaitReason::LaneKind { kind } => write!(f, "only a {kind} lane takes it"),
             WaitReason::ActiveRun { run } => write!(f, "run {} is active", short_run(run)),
             WaitReason::Held { reason } => write!(f, "held: {reason}"),
+            WaitReason::Fix {
+                fix,
+                exhausted: false,
+            } => write!(f, "fix {fix} comes before it"),
+            WaitReason::Fix {
+                fix,
+                exhausted: true,
+            } => write!(f, "held by exhausted fix {fix}"),
             WaitReason::Bound => f.write_str("outside the bound"),
             WaitReason::Finished => f.write_str("finished"),
             WaitReason::Hook { point, message } => write!(f, "{point}: {message}"),
@@ -345,6 +360,12 @@ pub struct LaneRecord {
     pub stop_requested: Option<StopCause>,
     #[serde(default)]
     pub bound: Option<Bound>,
+    /// Where the lane's jobs run: the engine id that claimed its task on a remote authority, or
+    /// a runner label. `None` (a record written before this field, or a lane whose shared state
+    /// is written in the project's own transaction) runs on this engine; the field is left out
+    /// of a written record then, so such records are written as they always were.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<String>,
 }
 
 impl LaneRecord {
@@ -359,6 +380,7 @@ impl LaneRecord {
             pause_requested: false,
             stop_requested: None,
             bound: None,
+            runs_on: None,
         }
     }
 
@@ -810,4 +832,169 @@ pub fn adopt(
         cancel_history,
         dropped_work,
     })
+}
+
+/// How far a run has come, as the run publishes it for the watchers: the same fields the stall,
+/// overrun and stuck tests read of a local run. Times are Unix milliseconds. A hosted lane writes
+/// it into its lane record ([`Progress`] in `LaneClaim`); a record written before it existed has
+/// none.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Progress {
+    pub lifecycle: ProgressLifecycle,
+    pub attention: ProgressAttention,
+    /// When the event that raised the run's attention happened.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attention_since: Option<i64>,
+    pub test_mode: bool,
+    /// Who started the run (`person`, `healer`, `lane` and so on); empty when unknown.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub started_by: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    /// The latest commit, counted check or step of the run; only this moves the overrun deadline.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_at: Option<i64>,
+    /// The latest agent event of the run; only silence reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_event_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub time_limit_at: Option<i64>,
+    /// Whether any check or build of the run has passed.
+    pub checked: bool,
+    /// The tip of the task's branch, when the run has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_tip: Option<String>,
+    /// The phase text the Lanes view shows.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub phase: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub nodes: Vec<NodeProgress>,
+    /// The fan-outs of the run whose branches run in hosted jobs; a record written before it
+    /// existed has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fans: Vec<FanProgress>,
+}
+
+/// One fan-out of the run placed in hosted jobs: its request and where each branch stands.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FanProgress {
+    /// The request id (`f<20 hex>`).
+    pub request: String,
+    /// The node each branch runs.
+    pub node: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub indexes: Vec<IndexProgress>,
+}
+
+/// One branch of a placed fan-out.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct IndexProgress {
+    pub index: u32,
+    /// The branch's item: its text, or its compact JSON when it is not text.
+    pub item: String,
+    pub state: BranchState,
+    /// The round the branch was last given to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub round: Option<u32>,
+    /// The link of that round's run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub run_url: Option<String>,
+    /// The link of the branch's own job, once the run lists it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub job_url: Option<String>,
+    /// When the branch's job started.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+}
+
+/// Where one branch of a placed fan-out stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BranchState {
+    /// Not yet given to a hosted job.
+    #[default]
+    Requested,
+    /// Given to a round whose job has not started.
+    Dispatched,
+    /// Its job runs, or ended and its result is not read yet.
+    Running,
+    /// Its job was lost; it waits for another round.
+    Retry,
+    /// The run runs it itself.
+    Local,
+    /// Its result came back.
+    Done,
+    /// It came back with a failure.
+    Failed,
+    /// The fan ended before it ran.
+    Canceled,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressLifecycle {
+    #[default]
+    Queued,
+    Running,
+    Failed,
+    Halted,
+    Done,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressAttention {
+    #[default]
+    None,
+    Failure,
+    Prerequisite,
+    Waiting,
+}
+
+/// What a node waits on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressWait {
+    #[default]
+    None,
+    Pool,
+    Wait,
+    Gate,
+    Environment,
+    Check,
+    Parked,
+    Prerequisite,
+}
+
+/// A node of the run that has started a try.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NodeProgress {
+    pub key: String,
+    /// The try number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+    pub waiting: ProgressWait,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub try_started_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_output_at: Option<i64>,
+    /// The wait the node sits in that does not count as progress.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncounted_wait: Option<UncountedWait>,
+}
+
+/// A wait that does not count as progress, with how many times it was taken and the bound on that
+/// when there is one.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UncountedWait {
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bound: Option<u32>,
 }
