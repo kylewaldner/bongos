@@ -7,9 +7,10 @@
 //! at a time. For each it runs the test alone `close_repeats` times (the check's flaky policy) as
 //! base-kind runs of its check with `Params { items: [key], repeat_index, tree: Base, at }`, where
 //! `at` is the head of the task's base branch, on the task of the test's latest sighting this
-//! engine holds evidence of. The engine runs each one clean, in the second tree a lane lends or
-//! else in a temporary tree, which it removes when the run ends, however it ends. A repeat counts
-//! only from the record the engine just wrote (never from its output): a pass of the same check,
+//! engine holds evidence of (a project run's sighting names no task and is skipped; with only
+//! those the item gets [`NO_EVIDENCE`]). The engine runs each one clean, in the second tree a
+//! lane lends or else in a temporary tree, which it removes when the run ends, however it ends.
+//! A repeat counts only from the record the engine just wrote (never from its output): a pass of the same check,
 //! on the base tree at `at`, with those params.
 //!
 //! Every repeat passed: the closing record (`checks.flaky.closing/<signature>`: the repeat record
@@ -546,7 +547,9 @@ impl Closer {
 }
 
 /// The task of the latest sighting of `entry`'s test this state holds evidence of: the newest
-/// record whose flaky outcome names the test as a flake. `None` when there is none.
+/// record of a task whose flaky outcome names the test as a flake. A project run's record is
+/// skipped: its subject has no task or base branch to run the repeats on. `None` when there is
+/// none.
 fn latest_sighting_task(state: &StateWriter, entry: &Entry) -> Option<String> {
     let records = match state.read(|read| scan_records(read, "")) {
         Ok(records) => records,
@@ -558,19 +561,20 @@ fn latest_sighting_task(state: &StateWriter, entry: &Entry) -> Option<String> {
     records
         .into_iter()
         .filter(|record| {
-            record.flaky.as_ref().is_some_and(|outcome| {
-                outcome.tests.iter().any(|test| {
-                    test.check == entry.check
-                        && test.key == entry.key
-                        && matches!(
-                            test.verdict,
-                            TestVerdict::Known { .. }
-                                | TestVerdict::KnownNotRerun
-                                | TestVerdict::FirstTime { .. }
-                                | TestVerdict::NotAccepted { .. }
-                        )
+            record.project_run.is_none()
+                && record.flaky.as_ref().is_some_and(|outcome| {
+                    outcome.tests.iter().any(|test| {
+                        test.check == entry.check
+                            && test.key == entry.key
+                            && matches!(
+                                test.verdict,
+                                TestVerdict::Known { .. }
+                                    | TestVerdict::KnownNotRerun
+                                    | TestVerdict::FirstTime { .. }
+                                    | TestVerdict::NotAccepted { .. }
+                            )
+                    })
                 })
-            })
         })
         .max_by(|a, b| a.id.cmp(&b.id))
         .map(|record| record.task_id)

@@ -4,6 +4,7 @@
 
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
+use std::rc::Rc;
 
 use bongos_checks_model::evidence::{EvidenceRecord, StartedBy};
 use bongos_checks_model::flaky::TestVerdict;
@@ -11,10 +12,13 @@ use bongos_checks_model::verdict::{NoVerdictReason, Verdict};
 use bongos_workflow_model::NodeKey;
 use gpui::TestAppContext;
 
+use crate::base_run_tests::branch_off;
 use crate::detached_task_tests::linked_tree;
 use crate::engine::{PreparedRun, Refusal, RunChecksRequest, RunReport};
-use crate::engine_tests::{TASK, World, finish, flaky_world, when_blocked};
+use crate::engine_tests::{TASK, World, finish, flaky_world, settle_until, when_blocked};
 use crate::evidence_store::{done_record, scan_records, task_prefix};
+use crate::flaky_file_tests::FakeQueue;
+use crate::flaky_seams::FlakyQueueRegistry;
 use crate::project_run::{NO_CODE_TREE, TREE_NOT_MADE, open};
 use crate::subject::run_subject;
 use crate::task_tree::ProjectRunTree;
@@ -362,4 +366,246 @@ async fn with_no_base_a_first_time_flake_is_unclassified(cx: &mut TestAppContext
         "{outcome:?}"
     );
     assert!(!outcome.clears(&whole[0].failing));
+}
+
+// One registry, two kinds of run: a failure run through task `l1`'s run and through project run
+// `r1` (a subject run) against the same registry and history classifies the same.
+
+/// The whole run of `suite` fails `key`. Run alone it passes, except on the base tree (whose
+/// `marker.txt` is the base's) when `fails_at_base`. Logs its scope to `scope-log`.
+fn table_script(key: &str, fails_at_base: bool) -> String {
+    let at_base = if fails_at_base { "yes" } else { "no" };
+    format!(
+        "#!/bin/sh
+echo \"${{BONGOS_CHECK_SCOPE-unset}}\" >> scope-log
+if [ \"${{BONGOS_CHECK_SCOPE-}}\" = items ]; then
+    if [ {at_base} = yes ] && grep -q '^base of' marker.txt; then
+        printf '{{\"summary\":\"1 failed\",\"failing\":[\"{key}\"]}}' > \"$BONGOS_CHECK_RESULT\"
+        exit 1
+    fi
+    printf '{{\"summary\":\"1 passed\"}}' > \"$BONGOS_CHECK_RESULT\"
+    exit 0
+fi
+printf '{{\"summary\":\"1 failed\",\"failing\":[\"{key}\"]}}' > \"$BONGOS_CHECK_RESULT\"
+exit 1
+"
+    )
+}
+
+/// The set the subject run runs: the task's `suite`, the same script on the same pool.
+const SUITE_SET: &str = "[[check]]\nname = \"suite\"\nrun = \"checks/flaky-log\"\nresult_file = true\nneeds = [\"gpu\"]\n";
+
+/// A [`flaky_world`] whose `suite` runs [`table_script`] for `key`, whose task tree is one commit
+/// past `main` (its base), with the set `suite` for project run `r1` on the same tree from the
+/// same base, the run's workflow `verify`, and a fix queue that keeps every sighting. With
+/// `base` off, the project run has no base branch.
+fn table_world(
+    cx: &mut TestAppContext,
+    key: &str,
+    fails_at_base: bool,
+    base: bool,
+) -> (World, crate::pools_tests::FakePool, FakeQueue) {
+    let (world, pool) = flaky_world(cx);
+    let repository = world.repo.location().repository.clone();
+    let script = repository.join("definitions/checks/flaky-log");
+    std::fs::write(&script, table_script(key, fails_at_base)).unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+    add_sets(&world, &[("suite", SUITE_SET)]);
+    branch_off(&world.tree, "app");
+    *world.runs.project_run.borrow_mut() = Some(ProjectRunTree {
+        base: base.then(|| "main".to_string()),
+        ..facts(Some(world.tree.clone()), Some(world.tree.clone()))
+    });
+    *world.runs.workflow.borrow_mut() = Some("verify".to_string());
+    world.open_project_task(PROJECT);
+    let queue = FakeQueue::default();
+    cx.update(|cx| FlakyQueueRegistry::set(Rc::new(queue.clone()), cx));
+    (world, pool, queue)
+}
+
+/// The whole run's record of `suite` (not a rerun) among `records`, the newest.
+fn whole_of(records: Vec<EvidenceRecord>) -> EvidenceRecord {
+    records
+        .into_iter()
+        .filter(|record| record.check == "suite" && record.variant.params.is_none())
+        .max_by(|a, b| a.id.cmp(&b.id))
+        .expect("the whole run's record")
+}
+
+/// Runs `suite` once for task `l1`; its verdict and the whole run's record.
+async fn task_run(world: &World, cx: &mut TestAppContext) -> (Verdict, EvidenceRecord) {
+    let report = world.run(cx, world.only(&["suite"])).await;
+    cx.run_until_parked();
+    let verdict = report.results()[0].verdict.clone();
+    (verdict, whole_of(world.records("suite")))
+}
+
+/// Runs the set `suite` once, clean, for project run `r1`; its verdict and the whole run's
+/// record.
+async fn subject_run(world: &World, cx: &mut TestAppContext) -> (Verdict, EvidenceRecord) {
+    let prepared = open_set(world, cx, &key(), "suite").unwrap();
+    let report = world
+        .engine
+        .update(cx, |engine, cx| {
+            engine.run_prepared(
+                RunChecksRequest {
+                    clean: true,
+                    ..request(&key())
+                },
+                prepared,
+                cx,
+            )
+        })
+        .await;
+    cx.run_until_parked();
+    let verdict = report.results()[0].verdict.clone();
+    (verdict, whole_of(subject_records(world)))
+}
+
+/// What a test's verdict says, without the ids of the reruns it rests on.
+fn class(verdict: &TestVerdict) -> String {
+    match verdict {
+        TestVerdict::Known { .. } => "known".to_string(),
+        TestVerdict::KnownNotRerun => "known, not rerun".to_string(),
+        TestVerdict::FirstTime { .. } => "first time".to_string(),
+        TestVerdict::Regression { .. } => "regression".to_string(),
+        TestVerdict::NotAccepted { why } => format!("not accepted: {why}"),
+        TestVerdict::Unclassified { why } => format!("unclassified: {why}"),
+    }
+}
+
+/// The flaky outcome of `record`: each test's class and whether it clears the record's fail.
+fn outcome_of(record: &EvidenceRecord) -> (Vec<(String, String)>, bool) {
+    let outcome = record.flaky.clone().expect("the outcome is on the record");
+    let tests = outcome
+        .tests
+        .iter()
+        .map(|test| (test.key.clone(), class(&test.verdict)))
+        .collect();
+    (tests, outcome.clears(&record.failing))
+}
+
+#[gpui::test]
+async fn a_task_run_and_a_subject_run_classify_a_failure_the_same_against_one_registry(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    // (the failing test, whether it fails alone at the base, its class, whether it clears)
+    let rows = [
+        // A registered flaky failure.
+        ("billing::retry", false, "known", true),
+        // An unregistered failure that passes at the base.
+        ("billing::invoice", false, "first time", true),
+        // An unregistered failure that fails at the base.
+        (
+            "billing::ledger",
+            true,
+            "unclassified: passed at the tip, failed at the base commit",
+            false,
+        ),
+    ];
+    for (test, fails_at_base, expected, clears) in rows {
+        let (world, pool, queue) = table_world(cx, test, fails_at_base, true);
+
+        let (task_verdict, task_record) = task_run(&world, cx).await;
+        let (subject_verdict, subject_record) = subject_run(&world, cx).await;
+
+        assert_eq!(subject_record.project_run.as_deref(), Some(RUN), "{test}");
+        assert_eq!(task_record.project_run, None, "{test}");
+        assert_eq!(task_verdict, Verdict::Fail, "{test}");
+        assert_eq!(subject_verdict, task_verdict, "{test}");
+        let task_outcome = outcome_of(&task_record);
+        assert_eq!(
+            task_outcome,
+            (vec![(test.to_string(), expected.to_string())], clears),
+            "{test}"
+        );
+        assert_eq!(outcome_of(&subject_record), task_outcome, "{test}");
+        // Both runs reran the test alone the same way: three at the tip, and for a test not in
+        // the registry that passed there, at the base.
+        let reruns = |records: Vec<EvidenceRecord>| {
+            let mut kinds: Vec<_> = records
+                .iter()
+                .filter_map(|record| record.variant.params.as_ref())
+                .map(|params| (format!("{:?}", params.tree), params.repeat_index))
+                .collect();
+            kinds.sort();
+            kinds
+        };
+        assert_eq!(
+            reruns(subject_records(&world)),
+            reruns(world.records("suite")),
+            "{test}"
+        );
+        // A cleared test is filed from both runs, into the one item of its signature; the
+        // subject's sighting names the run in place of a task.
+        if clears {
+            settle_until(cx, "both sightings are filed", || {
+                queue
+                    .sightings("fixes#1")
+                    .iter()
+                    .any(|sighting| sighting.evidence == subject_record.id)
+            });
+            assert_eq!(queue.items().len(), 1, "{test}");
+            let named: Vec<(String, String)> = queue
+                .sightings("fixes#1")
+                .into_iter()
+                .map(|sighting| (sighting.evidence, sighting.task))
+                .collect();
+            assert!(
+                named.contains(&(task_record.id.clone(), TASK.to_string())),
+                "{named:?}"
+            );
+            assert!(
+                named.contains(&(
+                    subject_record.id.clone(),
+                    "run r1 of workflow verify".to_string()
+                )),
+                "{named:?}"
+            );
+        } else {
+            assert!(queue.items().is_empty(), "{test}: {:?}", queue.items());
+        }
+        pool.assert_all_released();
+    }
+}
+
+#[gpui::test]
+async fn removing_the_entry_makes_the_same_failure_count_against_the_next_subject_run(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    // No base: a test not in the registry can never be cleared as a first-time flake.
+    let (world, _pool, _queue) = table_world(cx, "billing::retry", false, false);
+
+    let (_, registered) = subject_run(&world, cx).await;
+    assert_eq!(
+        outcome_of(&registered),
+        (
+            vec![("billing::retry".to_string(), "known".to_string())],
+            true
+        )
+    );
+
+    let repository = world.repo.location().repository.clone();
+    write_file(
+        &repository,
+        "definitions/checks/flaky.toml",
+        "version = 1\n\n[registry]\nqueue = \"fixes\"\n",
+    );
+    commit_everything(&repository, "remove the entry");
+    let (verdict, removed) = subject_run(&world, cx).await;
+
+    assert_ne!(removed.id, registered.id);
+    assert_eq!(verdict, Verdict::Fail);
+    let (tests, clears) = outcome_of(&removed);
+    assert!(!clears, "{tests:?}");
+    assert_eq!(tests.len(), 1);
+    assert_eq!(
+        tests,
+        [(
+            "billing::retry".to_string(),
+            "unclassified: the base tree could not be built".to_string()
+        )]
+    );
 }

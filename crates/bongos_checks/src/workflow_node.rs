@@ -874,6 +874,7 @@ impl DetachedBuiltin for ChecksNode {
                                         registry,
                                         record,
                                         outcome,
+                                        workflow: engine.workflow_of_record(record, cx),
                                     },
                                     &rows,
                                 )?;

@@ -113,6 +113,8 @@ pub(crate) struct FakeRuns {
     pub(crate) project_run: RefCell<Option<ProjectRunTree>>,
     /// The task every run works on when set, in place of `l1`: `Some(None)` is no task.
     pub(crate) task: RefCell<Option<Option<String>>>,
+    /// The workflow every run runs, when set.
+    pub(crate) workflow: RefCell<Option<String>>,
 }
 
 impl RunWorktrees for FakeRuns {
@@ -139,6 +141,10 @@ impl RunWorktrees for FakeRuns {
 
     fn project_run(&self, _: &str, _: &gpui::App) -> Option<ProjectRunTree> {
         self.project_run.borrow().clone()
+    }
+
+    fn workflow_of(&self, _: &str, _: &gpui::App) -> Option<String> {
+        self.workflow.borrow().clone()
     }
 }
 
@@ -1716,8 +1722,10 @@ pub(crate) fn owed_in(cx: &mut TestAppContext, writer: &StateWriter) -> Recordin
         group: None,
         task: TASK.to_string(),
         run: None,
+        run_name: None,
         evidence: "earlier".to_string(),
         earlier: Vec::new(),
+        earlier_labels: Default::default(),
         first_time: false,
         note: None,
         queue: Some("fixes".to_string()),

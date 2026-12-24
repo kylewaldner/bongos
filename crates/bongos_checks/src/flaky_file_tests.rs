@@ -574,6 +574,7 @@ impl Fixture {
                     registry: &registry,
                     record,
                     outcome: &outcome,
+                    workflow: None,
                 },
                 &self.queue,
                 cx,
@@ -719,6 +720,7 @@ async fn two_lanes_on_the_same_new_test_end_with_one_entry_and_one_item(cx: &mut
                         registry: &registry,
                         record: &first_record,
                         outcome: &outcome,
+                        workflow: None,
                     },
                     &queue,
                     &mut cx,
@@ -742,6 +744,7 @@ async fn two_lanes_on_the_same_new_test_end_with_one_entry_and_one_item(cx: &mut
                 registry: &registry,
                 record: &second_record,
                 outcome: &second_outcome,
+                workflow: None,
             },
             &queue,
             &mut cx.to_async(),
@@ -880,6 +883,7 @@ async fn an_item_left_without_its_entry_by_a_crash_is_found_again_and_the_entry_
         registry: &registry,
         record: &record,
         outcome: &outcome,
+        workflow: None,
     });
     assert_eq!(owed.len(), 1);
     let sighting = Sighting {
@@ -1434,8 +1438,10 @@ async fn a_fold_whose_earlier_sighting_was_filed_files_only_the_new_one(cx: &mut
         group: None,
         task: "l1".to_string(),
         run: None,
+        run_name: None,
         evidence: "fail-a".to_string(),
         earlier: Vec::new(),
+        earlier_labels: Default::default(),
         first_time: false,
         note: None,
         queue: Some(QUEUE.to_string()),
@@ -1487,6 +1493,7 @@ async fn a_sighting_owed_while_its_signature_is_in_flight_is_filed_and_not_lost(
                         registry: &registry,
                         record: &first,
                         outcome: &outcome,
+                        workflow: None,
                     },
                     &queue,
                     &mut cx,
@@ -1562,6 +1569,7 @@ async fn a_sighting_folded_into_a_running_filing_is_filed_before_its_row_goes(
                         registry: &registry,
                         record: &first,
                         outcome: &outcome,
+                        workflow: None,
                     },
                     &queue,
                     &mut cx,
@@ -1586,5 +1594,160 @@ async fn a_sighting_folded_into_a_running_filing_is_filed_before_its_row_goes(
         .collect();
     assert_eq!(evidence, ["fail-a", "fail-b"]);
     assert_eq!(fixture.repo.landed(), 1);
+    assert!(fixture.pending().is_empty());
+}
+
+/// [`failed`] as project run `r1` recorded it: under the run's subject, carrying the run.
+fn failed_in_run(id: &str, outcome: &FlakyOutcome) -> EvidenceRecord {
+    let mut failed = failed(id, outcome);
+    failed.task_id = crate::subject::run_subject("r1");
+    failed.project_run = Some("r1".to_string());
+    failed.started_by = StartedBy::Run {
+        run_id: "r1".to_string(),
+        node_key: "checks".to_string(),
+    };
+    failed
+}
+
+impl Fixture {
+    async fn file_in_run(
+        &self,
+        registry: &str,
+        record: &EvidenceRecord,
+        workflow: Option<&str>,
+        cx: &mut AsyncApp,
+    ) -> Vec<(String, Result<(), String>)> {
+        let registry = parse(registry);
+        let outcome = record.flaky.clone().expect("the record has an outcome");
+        self.filer
+            .file(
+                Filing {
+                    project: PROJECT,
+                    state: &self.state,
+                    registry: &registry,
+                    record,
+                    outcome: &outcome,
+                    workflow: workflow.map(str::to_string),
+                },
+                &self.queue,
+                cx,
+            )
+            .await
+    }
+}
+
+#[gpui::test]
+async fn a_first_time_flake_in_a_subject_run_is_filed_naming_the_run_and_lands_its_entry(
+    cx: &mut TestAppContext,
+) {
+    let master = registered();
+    let fixture = fixture(Some(&master), FakeQueue::default());
+    let record = failed_in_run(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
+
+    let results = fixture
+        .file_in_run(&master, &record, Some("verify"), &mut cx.to_async())
+        .await;
+
+    assert_eq!(results, [(signature(INVOICE), Ok(()))]);
+    let sighting = &fixture.queue.sightings("fixes#1")[0];
+    assert_eq!(sighting.task, "run r1 of workflow verify");
+    assert_eq!(sighting.run.as_deref(), Some("r1"));
+    assert_eq!(sighting.evidence, FAILED_ID);
+    assert!(sighting.first_time);
+    // The entry lands through the same review as a task's, naming the item.
+    assert_eq!(fixture.repo.landed(), 1);
+    let entry = fixture.repo.master();
+    let entry = entry.lookup(CHECK, INVOICE).expect("the entry landed");
+    assert_eq!(entry.item.as_deref(), Some("fixes#1"));
+    assert_eq!(entry.evidence, [FAILED_ID]);
+    assert_eq!(
+        fixture.repo.proofs_seen(),
+        [Some(vec![FAILED_ID.to_string()])]
+    );
+    assert!(fixture.pending().is_empty());
+}
+
+#[gpui::test]
+async fn a_failed_filing_of_a_subject_run_keeps_its_subject_and_names_the_run_alone(
+    cx: &mut TestAppContext,
+) {
+    let master = registered();
+    let queue = FakeQueue::default();
+    queue.down(true);
+    let fixture = fixture(Some(&master), queue);
+    let record = failed_in_run(FAILED_ID, &outcome(&[(INVOICE, first_time())]));
+
+    let results = fixture
+        .file_in_run(&master, &record, None, &mut cx.to_async())
+        .await;
+
+    assert!(results[0].1.is_err(), "{results:?}");
+    let pending = fixture.pending();
+    assert_eq!(pending.len(), 1);
+    let (signature_of, row) = &pending[0];
+    assert_eq!(signature_of, &signature(INVOICE));
+    assert_eq!(row.task, crate::subject::run_subject("r1"));
+    assert_eq!(row.run_name.as_deref(), Some("run r1"));
+    assert_eq!(row.kind, ADD);
+
+    // The retry files it, naming the run.
+    fixture.queue.down(false);
+    fixture.retry(&mut cx.to_async()).await;
+    assert_eq!(fixture.queue.sightings("fixes#1")[0].task, "run r1");
+    assert_eq!(fixture.repo.landed(), 1);
+    assert!(fixture.pending().is_empty());
+}
+
+#[gpui::test]
+async fn folded_sightings_of_a_task_and_a_subject_run_each_keep_their_own_label(
+    cx: &mut TestAppContext,
+) {
+    let master = registered();
+    let queue = FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Open);
+    let fixture = fixture(Some(&master), queue);
+    fixture.queue.down(true);
+    let mut acx = cx.to_async();
+    let known_outcome = outcome(&[(RETRY, known())]);
+
+    // A task's sighting, a run's, then a task's again, folded while the queue is down.
+    let task_a = failed("fail-a", &known_outcome);
+    let run_b = failed_in_run("fail-b", &known_outcome);
+    let task_c = failed("fail-c", &known_outcome);
+    fixture.file(&master, &task_a, &mut acx).await;
+    fixture
+        .file_in_run(&master, &run_b, Some("verify"), &mut acx)
+        .await;
+    fixture.file(&master, &task_c, &mut acx).await;
+    assert_eq!(fixture.pending().len(), 1);
+
+    fixture.queue.down(false);
+    fixture.retry(&mut acx).await;
+
+    let labels: Vec<(String, String, Option<String>)> = fixture
+        .queue
+        .sightings("fixes#1")
+        .into_iter()
+        .map(|sighting| (sighting.evidence, sighting.task, sighting.run))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            (
+                "fail-a".to_string(),
+                task_a.task_id.clone(),
+                Some("run-7".to_string())
+            ),
+            (
+                "fail-b".to_string(),
+                "run r1 of workflow verify".to_string(),
+                Some("r1".to_string())
+            ),
+            (
+                "fail-c".to_string(),
+                task_c.task_id.clone(),
+                Some("run-7".to_string())
+            ),
+        ]
+    );
     assert!(fixture.pending().is_empty());
 }
