@@ -330,6 +330,24 @@ pub struct PassTriggers {
 /// Builds the trigger step of the dispatcher pass; `None` runs the pass with no trigger step.
 pub type PassTriggersFactory = Rc<dyn Fn(PassTriggersRequest, &mut App) -> Option<PassTriggers>>;
 
+/// What the dead-hold step of the dispatcher pass is built from: the project and the pools file
+/// at the commit the pass reads.
+pub struct PassHoldsRequest {
+    pub project: String,
+    /// The text of the pools file ([`POOLS_DEFINITIONS_FILE`]) at that commit; empty when there is
+    /// none.
+    pub pools_text: String,
+}
+
+/// The pass's dead-hold step: releases the pool holds of hosted jobs whose run is gone. It runs on
+/// the pass's own thread, in the health step after the give-backs, over the pass's store.
+pub trait PassHolds: Send {
+    fn release(&mut self, store: &dyn PassStore, input: &SeamInput) -> SeamReport;
+}
+
+/// Builds the dead-hold step of the dispatcher pass; `None` runs the pass with no such step.
+pub type PassHoldsFactory = Rc<dyn Fn(PassHoldsRequest, &mut App) -> Option<Box<dyn PassHolds>>>;
+
 /// What the watchers step of the dispatcher pass judges with: the watcher declarations in force at
 /// the commit the pass reads (or why they could not be read) and the thresholds they override.
 pub struct PassWatchRules {
@@ -438,6 +456,7 @@ struct HostedHooks {
     preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
     pass_triggers: Option<PassTriggersFactory>,
+    pass_holds: Option<PassHoldsFactory>,
     pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
     stop_sink: Option<StopSinkFactory>,
@@ -470,6 +489,12 @@ pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
 /// this one, sweeps the timers and the push triggers).
 pub fn set_pass_triggers(factory: PassTriggersFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().pass_triggers = Some(factory);
+}
+
+/// Sets what builds the dead-hold step of the dispatcher pass (the pools crate, which sits above
+/// this one, owns the pool records and their declarations).
+pub fn set_pass_holds(factory: PassHoldsFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().pass_holds = Some(factory);
 }
 
 /// Sets what names the queues the dispatcher pass reads for the links of their fixes (the pools
@@ -701,6 +726,9 @@ pub const TRIGGERS_DEFINITIONS_FILE: &str = "triggers/triggers.toml";
 
 /// The file of the queues, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
 pub const QUEUES_DEFINITIONS_FILE: &str = "queues/queues.toml";
+
+/// The file of the pools, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
+pub const POOLS_DEFINITIONS_FILE: &str = "pools/pools.toml";
 
 /// The text of the triggers file at `commit`; empty when there is none or it cannot be read.
 async fn triggers_text_at(repo: &ProjectRepo, commit: &str) -> String {
@@ -3038,11 +3066,14 @@ struct HostSeams {
     merged: HostMerged,
     /// The trigger step, when the pools crate gave one.
     triggers: Option<PassTriggers>,
+    /// The dead-hold step, when the pools crate gave one.
+    holds: Option<Box<dyn PassHolds>>,
 }
 
 impl PassSeams for HostSeams {
     fn health(&mut self, input: &SeamInput) -> SeamReport {
-        bongos_hosted::health::give_back(&mut self.health, input)
+        let report = bongos_hosted::health::give_back(&mut self.health, input);
+        health_step(report, self.holds.as_deref_mut(), &self.fans, input)
     }
 
     fn fans(&mut self, input: &SeamInput) -> SeamReport {
@@ -3067,6 +3098,22 @@ impl PassSeams for HostSeams {
         }
         .triggers(input)
     }
+}
+
+/// The health step's report `given` with the dead-hold step's, which runs after the give-backs
+/// over `store`; with no dead-hold step (the pools crate not installed or off) `given` alone.
+pub(crate) fn health_step(
+    mut given: SeamReport,
+    holds: Option<&mut (dyn PassHolds + 'static)>,
+    store: &dyn PassStore,
+    input: &SeamInput,
+) -> SeamReport {
+    if let Some(holds) = holds {
+        let released = holds.release(store, input);
+        given.holds_released.extend(released.holds_released);
+        given.notes.extend(released.notes);
+    }
+    given
 }
 
 /// The watchers step of a pass: the stall and overrun watchers over the hosted lanes' progress
@@ -3582,12 +3629,13 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let merged_found = Arc::new(std::sync::Mutex::new(Vec::new()));
         // Only the dispatcher pass sweeps the triggers of a hosted project.
         let shown = repo.shown_commit().await.map(|shown| shown.0);
-        let (triggers_text, queues_text) = match &shown {
+        let (triggers_text, queues_text, pools_text) = match &shown {
             Ok(commit) => (
                 triggers_text_at(&repo, commit).await,
                 definitions_text_at(&repo, commit, QUEUES_DEFINITIONS_FILE).await,
+                definitions_text_at(&repo, commit, POOLS_DEFINITIONS_FILE).await,
             ),
-            Err(_) => (String::new(), String::new()),
+            Err(_) => (String::new(), String::new(), String::new()),
         };
         // The watcher declarations in force at that commit.
         let watcher_files = match &shown {
@@ -3634,6 +3682,17 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
             factory(request, cx)
         });
+        // The health step also releases the pool holds of hosted jobs that died.
+        let holds = cx.update(|cx| {
+            let factory = cx.try_global::<HostedHooks>()?.pass_holds.clone()?;
+            factory(
+                PassHoldsRequest {
+                    project: project.clone(),
+                    pools_text,
+                },
+                cx,
+            )
+        });
         // The health step files its stops only with self-healing on; off, no sink is even asked
         // for.
         let health_sink = if loaded.hosted.self_healing.enabled {
@@ -3654,6 +3713,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 code: Some(code),
             },
             triggers,
+            holds,
             watch,
             health: HostHealth {
                 state: remote.state.clone(),
