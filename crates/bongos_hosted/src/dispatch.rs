@@ -1255,8 +1255,14 @@ pub fn run_pass(
     // Each fan the plan started is marked by a swap before the record and before its dispatch:
     // a pass that dies after the mark leaves the indexes `dispatched`, which the driver's grace
     // rule recovers.
-    let (mut fan_started, mark_notes) =
-        fan_pass::mark(store, forge, options, &fans, &planned.fan_starts);
+    let (mut fan_started, mark_notes) = fan_pass::mark_parts(
+        store,
+        forge,
+        options,
+        &fans,
+        &planned.fan_starts,
+        &planned.fan_counts,
+    );
     skipped.extend(mark_notes.iter().cloned());
     report.seams.notes.extend(mark_notes);
     let mut pending = carried;
