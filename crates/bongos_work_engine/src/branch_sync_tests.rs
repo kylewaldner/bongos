@@ -731,11 +731,25 @@ fn a_snapshot_is_one_forced_push_that_replaces_the_last() {
     let tree = fixture.run_tree(&tip);
     let target = fixture.target();
     std::fs::write(tree.join("c.txt"), "one\n").unwrap();
-    let first = smol::block_on(snapshot_and_push(&target, "t1", &tree, "run1")).unwrap();
+    let first = smol::block_on(snapshot_and_push(
+        &target,
+        "t1",
+        &tree,
+        "run1",
+        &SnapshotGuard::default(),
+    ))
+    .unwrap();
     assert_eq!(fixture.remote_snapshot(), Some(first.clone()));
 
     std::fs::write(tree.join("c.txt"), "two\n").unwrap();
-    let second = smol::block_on(snapshot_and_push(&target, "t1", &tree, "run1")).unwrap();
+    let second = smol::block_on(snapshot_and_push(
+        &target,
+        "t1",
+        &tree,
+        "run1",
+        &SnapshotGuard::default(),
+    ))
+    .unwrap();
 
     assert_ne!(first, second);
     // Both stand on the run branch's tip, so the second is no descendant of the first: only a
@@ -773,6 +787,7 @@ fn a_failed_snapshot_push_is_dropped_and_the_next_pushes_a_newer_one() {
         &fixture.target(),
         "t1",
         &run_work(&tree),
+        SnapshotGuard::default,
         |pushed| {
             results.push(pushed.clone());
             // More work lands before the next tick.
@@ -806,6 +821,7 @@ fn no_timed_snapshot_is_taken_once_the_job_end_closed_the_gate() {
         &fixture.target(),
         "t1",
         &run_work(&tree),
+        SnapshotGuard::default,
         |_| reports += 1,
     ));
 
@@ -916,6 +932,7 @@ fn a_refused_push_at_the_job_end_leaves_the_work_in_the_last_snapshot() {
         branch: "t1".to_string(),
         work: Some(run_work(&tree)),
         succeeded: true,
+        guard: SnapshotGuard::default(),
     };
 
     let error = smol::block_on(give_back(&fixture.target(), &ending)).unwrap_err();
@@ -950,6 +967,7 @@ fn a_strict_give_back_fails_on_a_failed_last_snapshot_and_pushes_nothing() {
             run_branch: "no-such-run-branch".to_string(),
         }),
         succeeded: false,
+        guard: SnapshotGuard::default(),
     };
 
     let error = smol::block_on(give_back_strict(&fixture.target(), &ending)).unwrap_err();
@@ -980,6 +998,7 @@ fn a_successful_job_deletes_its_snapshot_and_a_dead_one_keeps_it() {
         branch: "t1".to_string(),
         work: Some(run_work(&tree)),
         succeeded: false,
+        guard: SnapshotGuard::default(),
     };
 
     let pushed = smol::block_on(give_back(&target, &ending)).unwrap();
@@ -1012,6 +1031,7 @@ fn a_successful_job_with_no_branch_to_push_keeps_its_snapshot() {
         branch: "gone".to_string(),
         work: Some(run_work(&tree)),
         succeeded: true,
+        guard: SnapshotGuard::default(),
     };
 
     let pushed = smol::block_on(give_back(&fixture.target(), &ending)).unwrap();
@@ -1024,6 +1044,247 @@ fn a_successful_job_with_no_branch_to_push_keeps_its_snapshot() {
         git(&fixture.remote, &["show", &format!("{kept}:c.txt")]),
         "untracked"
     );
+}
+
+/// The give-back seams of a lane holding the claim on `t1`, whose push is the strict give-back
+/// of `ending`; the releases it was asked for are kept.
+struct GuardedSeams {
+    target: SyncTarget,
+    ending: GiveBack,
+    released: Vec<String>,
+}
+
+impl bongos_hosted::finish::GiveBackSeams for GuardedSeams {
+    fn local_tasks(&mut self) -> Vec<String> {
+        vec!["t1".to_string()]
+    }
+    fn held(&mut self) -> Result<Option<bongos_hosted::finish::Held>, String> {
+        Ok(Some(bongos_hosted::finish::Held {
+            task: "t1".to_string(),
+            run: None,
+            this_run: true,
+            succeeded: false,
+        }))
+    }
+    fn push(&mut self, _task: &str) -> Result<(), String> {
+        smol::block_on(give_back_strict(&self.target, &self.ending))
+            .map(drop)
+            .map_err(|error| error.to_string())
+    }
+    fn push_evidence(&mut self, _task: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn run_class(
+        &mut self,
+        _run: &bongos_hosted_model::note::HostedRun,
+    ) -> Option<bongos_hosted_model::note::EndClass> {
+        None
+    }
+    fn set_class(&mut self, _task: &str, _release: bongos_hosted::finish::Release) {}
+    fn release(
+        &mut self,
+        task: &str,
+        _release: bongos_hosted::finish::Release,
+    ) -> Result<bool, String> {
+        self.released.push(task.to_string());
+        Ok(true)
+    }
+    fn delete_cancel(&mut self) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn write_pause(&mut self, _until: u64) -> Result<bool, String> {
+        Ok(false)
+    }
+    fn refresh(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+    fn dispatch_dispatcher(&mut self) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+const WRITTEN_DOCUMENT: &str = "definitions/tasks/t1/documents/plan.md";
+
+#[test]
+fn a_give_back_whose_snapshot_holds_a_written_document_fails_with_the_claim_held_and_pushes_nothing()
+ {
+    use bongos_hosted::finish::{Caller, GiveBackError, GiveBackRequest, JobOutcome};
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    leave_work(&tree);
+    let copied = tree.join(WRITTEN_DOCUMENT);
+    std::fs::create_dir_all(copied.parent().unwrap()).unwrap();
+    std::fs::write(&copied, "the plan\n").unwrap();
+    let ahead = fixture.commit_on(&tip, "ahead");
+    fixture.set_local("t1", &ahead);
+    let ending = GiveBack {
+        task_id: "t1".to_string(),
+        branch: "t1".to_string(),
+        work: Some(run_work(&tree)),
+        succeeded: false,
+        guard: SnapshotGuard {
+            view_dir: None,
+            written: vec![WRITTEN_DOCUMENT.to_string()],
+        },
+    };
+    let mut seams = GuardedSeams {
+        target: fixture.target(),
+        ending: ending.clone(),
+        released: Vec::new(),
+    };
+    let request = GiveBackRequest {
+        caller: Caller::End,
+        outcome: JobOutcome::AtRest,
+        pause_until: None,
+    };
+
+    let error = bongos_hosted::finish::give_back(&mut seams, &request).unwrap_err();
+
+    let GiveBackError::Push { task, error } = error else {
+        panic!("not a failed push: {error:?}");
+    };
+    assert_eq!(task, "t1");
+    assert!(error.contains(WRITTEN_DOCUMENT), "{error}");
+    assert!(seams.released.is_empty(), "the claim stays held");
+    assert_eq!(fixture.remote_snapshot(), None, "no snapshot is pushed");
+    assert_eq!(
+        fixture.remote_tip("t1"),
+        Some(tip.clone()),
+        "no branch is pushed"
+    );
+
+    // The lenient give-back does not drop a refused snapshot either.
+    let error = smol::block_on(give_back(&fixture.target(), &ending)).unwrap_err();
+    assert_eq!(error.reason, FailureReason::ProtectedPath);
+    assert_eq!(fixture.remote_snapshot(), None);
+    assert_eq!(fixture.remote_tip("t1"), Some(tip));
+}
+
+#[test]
+fn a_give_back_whose_snapshot_holds_the_documents_view_is_refused() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    let view = tree.join("state").join("documents");
+    std::fs::create_dir_all(view.join("task")).unwrap();
+    std::fs::write(view.join("task").join("notes.md"), "notes\n").unwrap();
+    let ending = GiveBack {
+        task_id: "t1".to_string(),
+        branch: "t1".to_string(),
+        work: Some(run_work(&tree)),
+        succeeded: false,
+        guard: SnapshotGuard {
+            view_dir: Some(view),
+            written: Vec::new(),
+        },
+    };
+
+    let error = smol::block_on(give_back_strict(&fixture.target(), &ending)).unwrap_err();
+
+    assert_eq!(error.reason, FailureReason::ProtectedPath);
+    assert!(error.message.contains("state/documents"), "{error}");
+    assert_eq!(fixture.remote_snapshot(), None);
+    assert_eq!(fixture.remote_tip("t1"), Some(tip));
+}
+
+#[test]
+fn the_document_guard_passes_a_snapshot_with_no_guarded_path() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    leave_work(&tree);
+    // A same-named file outside `definitions/tasks/` and a view outside the worktree pass.
+    std::fs::write(tree.join("plan.md"), "code docs\n").unwrap();
+    let ending = GiveBack {
+        task_id: "t1".to_string(),
+        branch: "t1".to_string(),
+        work: Some(run_work(&tree)),
+        succeeded: false,
+        guard: SnapshotGuard {
+            view_dir: Some(fixture.base.join("state").join("documents")),
+            written: vec![WRITTEN_DOCUMENT.to_string(), "plan.md".to_string()],
+        },
+    };
+
+    let pushed = smol::block_on(give_back_strict(&fixture.target(), &ending)).unwrap();
+
+    assert_eq!(pushed, Pushed::Pushed);
+    let snapshot = fixture.remote_snapshot().expect("the snapshot is pushed");
+    assert_eq!(
+        git(&fixture.remote, &["show", &format!("{snapshot}:plan.md")]),
+        "code docs"
+    );
+}
+
+#[test]
+fn a_timed_snapshot_holding_a_written_document_is_refused_and_not_pushed() {
+    let fixture = Fixture::new();
+    let tip = task_tip_with_files(&fixture);
+    let tree = fixture.run_tree(&tip);
+    let copied = tree.join(WRITTEN_DOCUMENT);
+    std::fs::create_dir_all(copied.parent().unwrap()).unwrap();
+    std::fs::write(&copied, "the plan\n").unwrap();
+    let mut results = Vec::new();
+
+    smol::block_on(snapshot_every(
+        futures::stream::iter([()]),
+        &SnapshotGate::default(),
+        &fixture.target(),
+        "t1",
+        &run_work(&tree),
+        || SnapshotGuard::new(None, [format!("./{WRITTEN_DOCUMENT}")]),
+        |pushed| results.push(pushed.clone()),
+    ));
+
+    assert_eq!(results.len(), 1);
+    let error = results[0].clone().unwrap_err();
+    assert_eq!(error.reason, FailureReason::ProtectedPath);
+    assert!(error.message.contains(WRITTEN_DOCUMENT), "{error}");
+    assert_eq!(fixture.remote_snapshot(), None, "no wip ref is pushed");
+}
+
+#[test]
+fn snapshot_guard_written_paths_are_compared_as_tree_paths() {
+    let guard = SnapshotGuard::new(
+        None,
+        [
+            "./definitions//tasks/t1/documents/./plan.md".to_string(),
+            "definitions/tasks/t1/documents/plan.md".to_string(),
+        ],
+    );
+    assert_eq!(guard.written, vec![WRITTEN_DOCUMENT.to_string()]);
+    let raw = SnapshotGuard {
+        view_dir: None,
+        written: vec![format!(".//{WRITTEN_DOCUMENT}")],
+    };
+    assert!(
+        raw.refusal(Path::new("/w"), [WRITTEN_DOCUMENT]).is_some(),
+        "a guard built by hand is normalized too"
+    );
+}
+
+#[test]
+fn a_relative_snapshot_view_dir_is_taken_inside_the_worktree() {
+    let base = tempfile::tempdir().unwrap();
+    let tree = base.path().join("tree");
+    std::fs::create_dir_all(tree.join("state/documents")).unwrap();
+    std::fs::create_dir_all(tree.join("other")).unwrap();
+    let guard = |view: &str| SnapshotGuard {
+        view_dir: Some(PathBuf::from(view)),
+        written: Vec::new(),
+    };
+    let refused = |view: &str, path: &str| guard(view).refusal(&tree, [path]).is_some();
+    assert!(refused("state/documents", "state/documents/task/notes.md"));
+    assert!(refused(
+        "./state/documents",
+        "state/documents/task/notes.md"
+    ));
+    assert!(refused("other/../state/documents", "state/documents"));
+    assert!(!refused("state/documents", "state/documentsx"));
+    // A relative view that leaves the worktree guards no path in it.
+    assert!(!refused("../outside", "outside/notes.md"));
+    assert!(!refused("../outside", "../outside/notes.md"));
 }
 
 fn repository(url: Option<&str>, token: Option<&str>) -> Repository {
