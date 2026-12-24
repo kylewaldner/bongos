@@ -1041,7 +1041,7 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
     )
     .unwrap();
 
-    cx.update(|cx| publish_hosted_view(hosted_view(&report, &settings, &kinds), cx));
+    cx.update(|cx| publish_hosted_view(hosted_view(&report, &settings, &kinds, false), cx));
 
     cx.update(|cx| {
         use crate::dry_run::{HostedWait, HostedWaits};
@@ -1098,15 +1098,15 @@ fn reading_the_hosted_file_sets_and_clears_the_spread_limit() {
     let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let parsed = HostedSettings::parse("schema = 1\n").unwrap();
     let (max_branches, setting) = parsed.spread_limit();
-    assert!(settings_of_file_placed(Some("schema = 1\n")).is_some());
+    assert!(settings_of_file_placed(Some("schema = 1\n"), false).is_some());
     let limit = spread_limit().expect("a file sets the limit");
     assert_eq!(limit.max_branches, max_branches);
     assert_eq!(limit.setting, setting);
-    assert_eq!(settings_of_file_placed(None), Some(None));
+    assert_eq!(settings_of_file_placed(None, false), Some(None));
     assert_eq!(spread_limit(), None);
-    settings_of_file_placed(Some("schema = 1\n"));
+    settings_of_file_placed(Some("schema = 1\n"), false);
     assert!(spread_limit().is_some());
-    assert_eq!(settings_of_file_placed(Some("schema = [[[")), None);
+    assert_eq!(settings_of_file_placed(Some("schema = [[["), false), None);
     assert_eq!(spread_limit(), None);
 }
 
@@ -3074,4 +3074,151 @@ mod setup_api_limits {
             );
         });
     }
+}
+
+// A free fix is a `Fix` work item with its item id, aged from when it was pushed; a task a lane
+// would take is a `Step` with its task id and no age yet (the pass fills it).
+#[test]
+fn a_free_fix_is_a_fix_item_with_its_id_and_push_time() {
+    use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
+    let records = fixes_records(&[(None, fix(1, &[], &[]))]);
+    let pushed = chrono::DateTime::parse_from_rfc3339("2026-12-21T00:00:00Z")
+        .unwrap()
+        .timestamp() as u64;
+
+    let (explain, _) = links_explain(links_project(false), &["fixes"]);
+    assert_eq!(
+        explain(&records)["build"],
+        vec![WorkItem {
+            id: "item-1".to_string(),
+            class: WorkClass::Fix,
+            since: Some(pushed),
+            ..WorkItem::default()
+        }]
+    );
+
+    let (project, tree) = links_project(true);
+    let b = id_of(&tree, "b");
+    let (explain, _) = links_explain((project, tree), &[]);
+    assert_eq!(
+        explain(&Records::new())["build"],
+        vec![WorkItem {
+            id: b,
+            class: WorkClass::Step,
+            since: None,
+            ..WorkItem::default()
+        }]
+    );
+}
+
+// An assignment whose task has every leaf finished is a `Finish` with the task id; one with an
+// unfinished leaf is a `Step`.
+#[test]
+fn an_assignment_whose_leaves_are_all_finished_is_a_finish_item() {
+    use bongos_hosted_model::dispatch::WorkClass;
+    let assignment = |task: &str| bongos_lanes_model::Assignment {
+        work: bongos_lanes_model::AssignedWork::Leaf {
+            task: TaskId::new(task.to_string()),
+            todo_index: None,
+        },
+        workflow: "implement".to_string(),
+        inputs: Vec::new(),
+        rank: bongos_lanes_model::RankKey { levels: Vec::new() },
+        reason: String::new(),
+        owner_change: Vec::new(),
+        refresh_first: false,
+        refresh: None,
+        run_id: None,
+        unattended: None,
+        exemptions: Vec::new(),
+    };
+    let (open, open_tree) = links_project(true);
+    let finished_tree = tree(vec![bongos_work_model::fixtures::leaf(
+        "a",
+        bongos_work_model::Status::Done,
+    )]);
+    let live = crate::host::live_facts_on_disk(&finished_tree);
+    let finished = bongos_lanes_model::from_work_tree(&finished_tree, "p", &live).unwrap();
+    let a = id_of(&finished_tree, "a");
+    let b = id_of(&open_tree, "b");
+
+    let item = crate::github_host::assignment_item(&finished, &assignment(&a));
+    assert_eq!(
+        (item.id.as_str(), item.class),
+        (a.as_str(), WorkClass::Finish)
+    );
+    let item = crate::github_host::assignment_item(&open.graph, &assignment(&b));
+    assert_eq!(
+        (item.id.as_str(), item.class),
+        (b.as_str(), WorkClass::Step)
+    );
+}
+
+// The pass view's cap waits are the plan's own waits, mapped one to one.
+#[test]
+fn the_pass_view_shows_the_waits_of_the_plan() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::{hosted_view_of, hosted_view_with, plan_waits};
+    use bongos_hosted_model::dispatch::{Wait, WaitReason};
+    let settings = HostedSettings::parse("schema = 1\n").unwrap();
+    let kinds = vec!["build".to_string()];
+    let waits = vec![
+        Wait {
+            id: "x".into(),
+            kind: Some("build".into()),
+            reason: WaitReason::KindCapFull,
+        },
+        Wait {
+            id: "y".into(),
+            kind: Some("build".into()),
+            reason: WaitReason::LanesRoomFull,
+        },
+        Wait {
+            id: "f".into(),
+            kind: None,
+            reason: WaitReason::FanOutFull,
+        },
+    ];
+    let expected = vec![
+        HostedWait::CapFull {
+            name: "build".into(),
+        },
+        HostedWait::CapFull {
+            name: "total".into(),
+        },
+        HostedWait::FanCapFull {
+            name: "fan-out".into(),
+        },
+    ];
+    assert_eq!(plan_waits(&waits), expected);
+
+    let view = hosted_view_with(std::iter::empty(), &[], &settings, &kinds, Some(&waits));
+    assert_eq!(view.waits[2..], expected, "after the two switch waits");
+    let own = hosted_view_of(std::iter::empty(), &[], &settings, &kinds);
+    assert!(own.waits[2..].is_empty(), "no plan, no cap is full");
+}
+
+// With the job budget on, `hosted_jobs = 40` makes the spread limit and the fan cap 16; off, they
+// are the settings' own.
+#[test]
+fn the_job_budget_sets_the_spread_limit_and_the_fan_cap() {
+    use crate::github_host::{fan_out_of, settings_of_file_placed, spread_limit_of};
+    use bongos_workflow::fan_placement::spread_limit;
+    let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let text = "schema = 1\n[caps]\nhosted_jobs = 40\n";
+    let settings = HostedSettings::parse(text).unwrap();
+
+    assert_eq!(spread_limit_of(&settings, true).0, 16);
+    assert_eq!(fan_out_of(&settings, true), 16);
+    let (written, name) = settings.spread_limit();
+    assert_eq!(
+        spread_limit_of(&settings, false),
+        (written, name.to_string())
+    );
+    assert_eq!(fan_out_of(&settings, false), settings.caps.fan_out);
+
+    settings_of_file_placed(Some(text), true);
+    assert_eq!(spread_limit().unwrap().max_branches, 16);
+    settings_of_file_placed(Some(text), false);
+    assert_eq!(spread_limit().unwrap().max_branches, written);
 }
