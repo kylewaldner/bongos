@@ -172,6 +172,8 @@ mod flaky_run_tests;
 #[cfg(test)]
 mod flaky_seams_tests;
 #[cfg(test)]
+mod flaky_sites_tests;
+#[cfg(test)]
 mod flaky_state_tests;
 #[cfg(test)]
 mod flaky_writer_tests;

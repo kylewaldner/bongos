@@ -107,7 +107,7 @@ fn signature(check: &str) -> String {
 /// A world whose task `l1` runs [`CHECKS`] with [`REGISTRY`] at master, the flaky registry on
 /// (parameterized runs classified too), a fake fix queue holding the open items `fixes#1` and
 /// `fixes#2`, and a clock that moves only when a test advances it.
-fn world(cx: &mut TestAppContext) -> (World, Rc<FakeClock>, FakeQueue) {
+pub(crate) fn world(cx: &mut TestAppContext) -> (World, Rc<FakeClock>, FakeQueue) {
     let clock = FakeClock::manual();
     let world = World::with_checks(cx, true, clock.clone(), CHECKS);
     let repository = world.repo.location().repository.clone();
@@ -138,13 +138,13 @@ fn world(cx: &mut TestAppContext) -> (World, Rc<FakeClock>, FakeQueue) {
     (world, clock, queue)
 }
 
-fn node(world: &World, cx: &mut TestAppContext) -> Arc<ChecksNode> {
+pub(crate) fn node(world: &World, cx: &mut TestAppContext) -> Arc<ChecksNode> {
     cx.update(|cx| ChecksNode::new(&world.engine, cx)).0
 }
 
 /// The job of branch 2 of the fan `shard` running `checks` of task `l1` on `tree`, with a fresh
 /// scratch folder and a node `max_minutes` of 150.
-fn job(world: &World, tree: &Path, checks: &[&str]) -> DetachedBuiltinJob {
+pub(crate) fn job(world: &World, tree: &Path, checks: &[&str]) -> DetachedBuiltinJob {
     let mut with = toml::Table::new();
     with.insert(
         "checks".to_string(),
@@ -173,7 +173,7 @@ fn job(world: &World, tree: &Path, checks: &[&str]) -> DetachedBuiltinJob {
     }
 }
 
-async fn run(
+pub(crate) async fn run(
     node: &ChecksNode,
     cx: &mut TestAppContext,
     job: DetachedBuiltinJob,
@@ -181,7 +181,7 @@ async fn run(
     cx.update(|cx| node.run(job, cx)).await
 }
 
-fn bundle_of(outcome: &DetachedBuiltinOutcome) -> EvidenceBundle {
+pub(crate) fn bundle_of(outcome: &DetachedBuiltinOutcome) -> EvidenceBundle {
     EvidenceBundle::parse(outcome.bundle.as_deref().expect("the run has a bundle")).unwrap()
 }
 
@@ -206,7 +206,7 @@ fn records_in(state: &StateWriter, check: &str) -> Vec<EvidenceRecord> {
 }
 
 /// The one record of a bundle that is not a flaky rerun.
-fn whole_record(bundle: &EvidenceBundle) -> &EvidenceRecord {
+pub(crate) fn whole_record(bundle: &EvidenceBundle) -> &EvidenceRecord {
     let whole: Vec<&EvidenceRecord> = bundle
         .records
         .iter()
@@ -563,7 +563,7 @@ fn task_and_writer_refuses_an_unknown_task_and_one_with_no_state(cx: &mut TestAp
 
 /// A finished fail of `suite` on the task's tree, `billing::retry` cleared as a known flake,
 /// as a branch of a fan brings it back.
-fn branch_record(id: &str) -> EvidenceRecord {
+pub(crate) fn branch_record(id: &str) -> EvidenceRecord {
     let mut failed = record(TASK, "tree-1", "suite", id);
     failed.pin_commit = bongos_project_repo::MAIN_BRANCH.to_string();
     failed.verdict = Verdict::Fail;
@@ -589,7 +589,7 @@ fn branch_record(id: &str) -> EvidenceRecord {
 
 /// The bundle of a branch that brought back `records`, with an output tail for each and one
 /// flaked history entry.
-fn bundle(records: Vec<EvidenceRecord>) -> String {
+pub(crate) fn bundle(records: Vec<EvidenceRecord>) -> String {
     let result = json!({
         "verdict": "fail",
         "failing": ["suite"],
@@ -623,7 +623,7 @@ fn branch_key(index: u32) -> NodeKey {
     NodeKey::new("verify", 1).in_branch("shard", index)
 }
 
-async fn adopt(
+pub(crate) async fn adopt(
     node: &ChecksNode,
     cx: &mut TestAppContext,
     index: u32,
