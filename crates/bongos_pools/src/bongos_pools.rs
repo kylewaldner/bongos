@@ -69,6 +69,7 @@ pub mod trigger_conditions;
 pub mod trigger_items;
 pub mod trigger_push;
 pub mod trigger_scheduler;
+pub mod trigger_stops;
 pub mod triggers;
 mod triggers_exporter;
 pub mod wait_graph_source;
@@ -720,6 +721,8 @@ mod trigger_push_tests;
 mod trigger_scheduler_tests;
 #[cfg(test)]
 mod trigger_settle_tests;
+#[cfg(test)]
+mod trigger_stops_tests;
 #[cfg(test)]
 mod triggers_tests;
 #[cfg(test)]

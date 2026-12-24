@@ -110,6 +110,9 @@ impl Triggers {
             return;
         }
         self.settle_consumed(run, state, cx);
+        if state == RunStatus::Failed {
+            self.file_failed_run(run, cx);
+        }
         if matches!(state, RunStatus::Succeeded | RunStatus::Failed) {
             self.fire_run_ended(run, state, cx);
         }
@@ -118,6 +121,40 @@ impl Triggers {
             let triggers = self.clone();
             cx.defer(move |cx| triggers.evaluate_queues(cx));
         }
+    }
+
+    /// The trigger that started `run`, when one of this project's did.
+    fn trigger_of(&self, run: &str) -> Option<String> {
+        self.decls().iter().find_map(|decl| {
+            let record = self.record(&decl.name).ok().flatten()?;
+            let started = record.last_run.as_deref() == Some(run)
+                || record
+                    .history
+                    .iter()
+                    .any(|entry| entry.run.as_deref() == Some(run));
+            started.then(|| decl.name.clone())
+        })
+    }
+
+    /// Files the failed trigger run `run` as a stop, once, through the stop gate. A run that
+    /// holds a lane claim (this engine is a lane job) is left to the lane's give-back.
+    fn file_failed_run(&self, run: &str, cx: &mut App) {
+        let Some(source) = self.0.stop_gate.borrow().clone() else {
+            return;
+        };
+        let Some(trigger) = self.trigger_of(run) else {
+            return;
+        };
+        let engine = self.0.parts.engine.clone();
+        let failed = crate::trigger_stops::FailedRun {
+            run: run.to_string(),
+            workflow: engine.run_workflow(run),
+            task: None,
+            failure: engine.run_failure(run),
+            trigger,
+            lane_claimed: self.hosted_role() == crate::HostedRole::Lane,
+        };
+        crate::trigger_stops::file_failed_run(source(cx), &failed);
     }
 
     /// Whether an item of the queues is claimed by a trigger for `run`.

@@ -1,0 +1,266 @@
+//! A failed trigger run filed as a stop: the gates, the automatic ends, the lane's claim, the
+//! folding of repeats, and a queue that fails. Nothing sleeps and no clock is read.
+
+use std::cell::Cell;
+use std::collections::BTreeSet;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use bongos_forge::RunInfo;
+use bongos_hosted_model::healing::{Filed, StopFacts, StopSink, StopSource};
+use bongos_lanes::JobEngine;
+use bongos_workflow::RunStatus;
+use gpui::TestAppContext;
+
+use crate::queue_links_tests::bench as queue_bench;
+use crate::queues_tests::items;
+use crate::self_healing::PoolsStopSink;
+use crate::self_healing_tests::{FIXES, local_queues};
+use crate::trigger_stops::{
+    FailedRun, StopGate, StopGateSource, file_failed_pass_runs, file_failed_run, stop_facts,
+};
+use crate::triggers_tests::{Bench, file, hours, nightly};
+
+type Seen = Arc<Mutex<Vec<StopFacts>>>;
+
+/// A sink that records what it is asked to file, and fails when `fail` says so.
+struct Recording {
+    seen: Seen,
+    fail: bool,
+}
+
+impl StopSink for Recording {
+    fn file(&mut self, stop: &StopFacts) -> Result<Filed, String> {
+        if self.fail {
+            return Err("the queue is busy".to_string());
+        }
+        self.seen.lock().unwrap().push(stop.clone());
+        Ok(Filed {
+            id: "fixes#1.1".to_string(),
+            item: "fixes#1".to_string(),
+            new: true,
+            person: false,
+            stops: 1,
+        })
+    }
+}
+
+fn gate(seen: &Seen, healing: bool, project_writes: bool, fail: bool) -> StopGate {
+    StopGate {
+        sink: healing.then(|| {
+            Box::new(Recording {
+                seen: seen.clone(),
+                fail,
+            }) as Box<dyn StopSink + Send>
+        }),
+        project_writes,
+    }
+}
+
+fn failed(run: &str, failure: &str) -> FailedRun {
+    FailedRun {
+        run: run.to_string(),
+        workflow: Some("check".to_string()),
+        task: None,
+        failure: Some(failure.to_string()),
+        trigger: "nightly".to_string(),
+        lane_claimed: false,
+    }
+}
+
+/// A bench whose failed trigger run is filed through a gate with the given switches.
+fn bench_with_gate(
+    healing: bool,
+    project_writes: bool,
+    seen: &Seen,
+    cx: &mut TestAppContext,
+) -> (Bench, String) {
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    let seen = seen.clone();
+    let source: StopGateSource = Rc::new(move |_| gate(&seen, healing, project_writes, false));
+    bench.triggers.set_stop_gate(source);
+    cx.update(|cx| bench.triggers.observe_runs(cx));
+    bench.at(hours(3));
+    bench.sweep(cx);
+    let run = bench.last_run("nightly");
+    (bench, run)
+}
+
+fn fail_run(bench: &Bench, run: &str, cx: &mut TestAppContext) {
+    cx.update(|cx| bench.engine.change(run, RunStatus::Failed, cx));
+    cx.run_until_parked();
+}
+
+// A failed run of a trigger files one stop naming the trigger, with self-healing and
+// `workflows.project_writes` on.
+#[gpui::test]
+fn a_failed_trigger_run_is_filed(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let (bench, run) = bench_with_gate(true, true, &seen, cx);
+    fail_run(&bench, &run, cx);
+
+    let filed = seen.lock().unwrap().clone();
+    assert_eq!(filed.len(), 1);
+    assert_eq!(filed[0].run.as_deref(), Some(run.as_str()));
+    assert_eq!(filed[0].reason, "step failed");
+    assert_eq!(
+        filed[0].source,
+        StopSource::Trigger {
+            trigger: "nightly".to_string()
+        }
+    );
+}
+
+#[gpui::test]
+fn project_writes_off_files_nothing(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let (bench, run) = bench_with_gate(true, false, &seen, cx);
+    fail_run(&bench, &run, cx);
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn self_healing_off_files_nothing(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let (bench, run) = bench_with_gate(false, true, &seen, cx);
+    fail_run(&bench, &run, cx);
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+// A lane job's runs end through the lane's give-back, which files them: not filed here too.
+#[gpui::test]
+fn a_run_with_a_lane_claim_is_left_to_the_give_back(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let (bench, run) = bench_with_gate(true, true, &seen, cx);
+    bench.triggers.set_hosted_role(crate::HostedRole::Lane);
+    fail_run(&bench, &run, cx);
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+// A run that no trigger started is none of the triggers' to file.
+#[gpui::test]
+fn a_run_no_trigger_started_is_not_filed(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let (bench, _run) = bench_with_gate(true, true, &seen, cx);
+    bench
+        .engine
+        .insert_run("other", "check", RunStatus::Running);
+    fail_run(&bench, "other", cx);
+    assert!(seen.lock().unwrap().is_empty());
+}
+
+#[test]
+fn an_automatic_end_is_not_filed() {
+    let seen = Seen::default();
+    for failure in ["job-time-limit: ran too long", "cancelled", "usage limit"] {
+        assert!(stop_facts(&failed("r", failure)).is_none(), "{failure}");
+        assert!(file_failed_run(gate(&seen, true, true, false), &failed("r", failure)).is_none());
+    }
+    assert!(seen.lock().unwrap().is_empty());
+    assert!(stop_facts(&failed("r", "step failed: exit 1")).is_some());
+}
+
+// A queue that fails is logged: nothing filed, nothing thrown, the run untouched.
+#[gpui::test]
+fn a_transient_queue_failure_is_logged_and_the_run_unchanged(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    let calls = Rc::new(Cell::new(0));
+    let counted = calls.clone();
+    let source: StopGateSource = Rc::new({
+        let seen = seen.clone();
+        move |_| {
+            counted.set(counted.get() + 1);
+            gate(&seen, true, true, true)
+        }
+    });
+    bench.triggers.set_stop_gate(source);
+    cx.update(|cx| bench.triggers.observe_runs(cx));
+    bench.at(hours(3));
+    bench.sweep(cx);
+    let run = bench.last_run("nightly");
+    fail_run(&bench, &run, cx);
+
+    assert_eq!(calls.get(), 1, "the filing was tried");
+    assert!(seen.lock().unwrap().is_empty());
+    assert_eq!(
+        JobEngine::run_status(bench.engine.as_ref(), &run),
+        Some(RunStatus::Failed)
+    );
+}
+
+// The same cause failing again folds into the live item: one item, two stops.
+#[gpui::test]
+async fn a_repeat_failure_of_the_same_cause_folds(_cx: &mut TestAppContext) {
+    let bench = queue_bench();
+    let mut sink = PoolsStopSink::new(local_queues(&bench.writer, FIXES), "fixes", 20);
+    for run in ["run-1", "run-2"] {
+        let facts = stop_facts(&failed(run, "step failed: exit 1")).unwrap();
+        sink.file(&facts).expect("filed");
+    }
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].healing.as_ref().unwrap().count, 2);
+}
+
+// Two failures filed at once through two sinks over one store land as one item: the fold is
+// inside the queue's transaction.
+#[gpui::test]
+async fn concurrent_failures_make_one_item(_cx: &mut TestAppContext) {
+    let bench = queue_bench();
+    let a = PoolsStopSink::new(local_queues(&bench.writer, FIXES), "fixes", 20);
+    let b = PoolsStopSink::new(local_queues(&bench.writer, FIXES), "fixes", 20);
+    let one = stop_facts(&failed("run-1", "step failed: exit 1")).unwrap();
+    let two = stop_facts(&failed("run-2", "step failed: exit 1")).unwrap();
+    let (first, second) = futures::future::join(a.file_stop(&one), b.file_stop(&two)).await;
+    first.expect("filed");
+    second.expect("filed");
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].healing.as_ref().unwrap().count, 2);
+}
+
+fn pass_run(id: u64, conclusion: &str) -> RunInfo {
+    RunInfo {
+        id,
+        status: "completed".to_string(),
+        conclusion: Some(conclusion.to_string()),
+        attempt: 1,
+        workflow: ".github/workflows/lane.yml".to_string(),
+        url: String::new(),
+        created_at: String::new(),
+        name: String::new(),
+    }
+}
+
+// The hosted pass files its own failed trigger run once, through the same sink and the same gates;
+// a run it did not fire, a success and a run seen before are left.
+#[test]
+fn the_hosted_pass_files_its_own_failed_trigger_run_once() {
+    let seen = Seen::default();
+    let runs = [
+        pass_run(1, "failure"),
+        pass_run(2, "failure"),
+        pass_run(3, "success"),
+    ];
+    let own = BTreeSet::from([1, 3]);
+    let mut done = BTreeSet::new();
+
+    let filed = file_failed_pass_runs(&runs, &own, &mut done, "nightly", || {
+        gate(&seen, true, true, false)
+    });
+    assert_eq!(filed.len(), 1);
+    let again = file_failed_pass_runs(&runs, &own, &mut done, "nightly", || {
+        gate(&seen, true, true, false)
+    });
+    assert!(again.is_empty(), "once per run");
+    let recorded = seen.lock().unwrap().clone();
+    assert_eq!(recorded.len(), 1);
+    assert_eq!(recorded[0].run.as_deref(), Some("1"));
+
+    let mut other = BTreeSet::new();
+    let off = file_failed_pass_runs(&runs, &own, &mut other, "nightly", || {
+        gate(&seen, true, false, false)
+    });
+    assert!(off.is_empty(), "project writes off");
+}

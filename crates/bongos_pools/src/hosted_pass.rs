@@ -228,7 +228,7 @@ fn as_time(seconds: u64) -> Option<DateTime<Utc>> {
 
 /// The result a run's conclusion gives: `None` for one that neither succeeded nor failed (a
 /// cancel, a skip).
-fn run_result(run: &RunInfo) -> Option<RunResult> {
+pub(crate) fn run_result(run: &RunInfo) -> Option<RunResult> {
     match run.conclusion.as_deref()? {
         "success" => Some(RunResult::Succeeded),
         "failure" | "timed_out" => Some(RunResult::Failed),
