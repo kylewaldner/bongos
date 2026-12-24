@@ -31,7 +31,7 @@ use tempfile::TempDir;
 use crate::github_host::{
     HostWatch, HostedQueues, PassHolds, PassWatchRules, RunnerPreflight, graph_with_verdicts,
     health_step, hosted_explain, hosted_view, pick_under_budget, preflight, prepare, profiles_at,
-    project_workflow_hashes, publish_hosted_view, set_runner_preflight, task_facts,
+    project_workflow_hashes, publish_hosted_view, queue_fixes, set_runner_preflight, task_facts,
     watcher_files_at, watchers_step, with_fix_lines, with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
@@ -3414,4 +3414,49 @@ fn setting_the_planned_pick_tells_every_extension_and_the_picks(cx: &mut TestApp
     assert_eq!(extension.0.lock().unwrap().as_deref(), Some("fixes-12"));
     cx.update(|cx| crate::PlannedPick::set(None, cx));
     assert_eq!(*extension.0.lock().unwrap(), None);
+}
+
+// A fix with an area that a started group shares waits for it in the hosted line; the hosted
+// pass knows no changed files, so a fix with paths says they were not checked.
+#[test]
+fn a_hosted_fix_line_names_the_group_and_says_paths_were_not_checked() {
+    use bongos_lanes_model::{PickGraph, PickTask, TaskId};
+    let mut running = PickTask::leaf("g1");
+    running.active_run = Some("run".to_string());
+    running.areas = vec!["ui".to_string()];
+    let mut group = PickTask::group("g", &["g1"]);
+    group.name = "Group G".to_string();
+    let graph = PickGraph::new(vec![TaskId::new("g")], vec![group, running]);
+    let (loaded, _) = links_project(false);
+    let queues = HostedQueues::new(
+        vec!["fixes".to_string()],
+        &loaded.table,
+        &["build".to_string()],
+    );
+
+    let mut with_paths = fix(1, &[], &[]);
+    with_paths.areas = vec!["ui".to_string()];
+    with_paths.paths = vec!["crates/foo/**".to_string()];
+    let mut without_paths = fix(2, &[], &[]);
+    without_paths.areas = vec!["ui".to_string()];
+    let records = fixes_records(&[(None, with_paths), (None, without_paths)]);
+
+    let lines = queue_fixes(&queues, &records, &graph, Default::default()).lines;
+
+    assert_eq!(
+        lines,
+        [
+            "fixes#1 waits: waits for task Group G (area ui); paths not checked here",
+            "fixes#2 waits: waits for task Group G (area ui)",
+        ]
+    );
+    let parked = std::iter::once(TaskId::new("g1")).collect();
+    let lines = queue_fixes(&queues, &records, &graph, parked).lines;
+    assert_eq!(
+        lines,
+        [
+            "fixes#1 is free for build; paths not checked here",
+            "fixes#2 is free for build",
+        ]
+    );
 }

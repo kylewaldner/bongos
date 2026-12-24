@@ -43,6 +43,8 @@ fn push(queues: &Queues, text: &str, person: Option<&str>, attest: bool) -> Valu
             unattended: None,
             before: Vec::new(),
             after: Vec::new(),
+            areas: Vec::new(),
+            paths: Vec::new(),
             person: person.map(str::to_string),
         },
         attest,
@@ -98,6 +100,40 @@ fn a_pushed_item_is_in_the_next_list() {
     assert!(refs(&list(&queues, None, Some("done"))).is_empty());
 }
 
+// A push with areas and paths stores both lists on the item.
+#[test]
+fn a_push_stores_its_areas_and_its_paths() {
+    let root = TempDir::new().unwrap();
+    let writer = queue_writer(&root);
+    let queues = queues("p", &writer, &book("p", FIXES));
+    queue_reply(
+        &queues,
+        QueueCommand::Push {
+            queue: "fixes".to_string(),
+            fields: fields(&[("test", "x")]),
+            unattended: None,
+            before: Vec::new(),
+            after: Vec::new(),
+            areas: vec!["editor".to_string(), "ui".to_string()],
+            paths: vec!["crates/foo/**".to_string()],
+            person: None,
+        },
+        false,
+    )
+    .unwrap();
+    let stored = items(&writer);
+    assert_eq!(stored[0].areas, ["editor", "ui"]);
+    assert_eq!(stored[0].paths, ["crates/foo/**"]);
+    let sent: QueueCommand = serde_json::from_value(json!({
+        "verb": "push", "queue": "fixes", "areas": ["a"], "paths": ["p/**"],
+    }))
+    .unwrap();
+    assert!(matches!(
+        sent,
+        QueueCommand::Push { areas, paths, .. } if areas == ["a"] && paths == ["p/**"]
+    ));
+}
+
 // `by` is the person's name only from a peer that may speak for one; else `cli`.
 #[test]
 fn a_person_is_named_only_by_a_peer_that_may_attest_one() {
@@ -135,6 +171,8 @@ fn a_push_the_queue_refuses_writes_nothing() {
                 unattended: None,
                 before: Vec::new(),
                 after: Vec::new(),
+                areas: Vec::new(),
+                paths: Vec::new(),
                 person: None,
             },
             false,
@@ -350,6 +388,8 @@ fn the_payload_the_command_line_sends_is_read() {
             unattended: Some(false),
             before: Vec::new(),
             after: Vec::new(),
+            areas: Vec::new(),
+            paths: Vec::new(),
             person: None,
         }
     );
