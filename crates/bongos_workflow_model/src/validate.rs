@@ -217,7 +217,7 @@ impl Default for ValidationContext {
             dir_exists: true,
             files: BTreeSet::new(),
             spread_limit: None,
-            spread_kinds: false,
+            spread_kinds: true,
         }
     }
 }
