@@ -35,9 +35,10 @@ use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{StateHandle, StateRead, StateTx, StateWriter};
 
 use crate::flaky_run::registry_at;
-use crate::flaky_state::{HistoryRow, get_history_in, put_history};
+use crate::flaky_state::{HistoryRow, get_appended_in, get_history_in, put_appended, put_history};
 use crate::pin::Pin;
 use crate::run::ITEMS_FILE;
+use bongos_checks_model::bundle::HistoryEntry;
 
 /// The tests a run included.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,13 +163,15 @@ pub(crate) fn outcomes_of(
 }
 
 /// Appends each outcome of `outcomes` (signature, flaked) to its history row in `tx`, keeping the
-/// newest `window` entries.
+/// newest `window` entries. A store that keeps a journal of its appends (a branch job's seeded
+/// throwaway store, [`crate::flaky_state::AppendedRow`]) journals them too, whole, whatever the
+/// window cut from the rows.
 pub(crate) fn append_outcomes_in(
     tx: &mut StateTx,
     outcomes: &[(String, bool)],
     window: u32,
 ) -> anyhow::Result<()> {
-    if window == 0 {
+    if window == 0 || outcomes.is_empty() {
         return Ok(());
     }
     let window = window as usize;
@@ -180,6 +183,15 @@ pub(crate) fn append_outcomes_in(
             row.outcomes.drain(..excess);
         }
         put_history(tx, signature, &row)?;
+    }
+    if let Some(mut journal) = get_appended_in(tx)? {
+        journal
+            .entries
+            .extend(outcomes.iter().map(|(signature, flaked)| HistoryEntry {
+                signature: signature.clone(),
+                flaked: *flaked,
+            }));
+        put_appended(tx, &journal)?;
     }
     Ok(())
 }

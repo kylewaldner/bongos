@@ -67,11 +67,22 @@ needs = [\"gpu\"]
 #[derive(Default)]
 pub(crate) struct FakeSource {
     tasks: RefCell<std::collections::BTreeMap<String, TaskChecks>>,
+    /// Whether the tasks' project is open by its id ([`World::open_project`]); off, none is.
+    open: Cell<bool>,
 }
 
 impl TaskSource for FakeSource {
     fn task(&self, task_id: &str, _: &gpui::App) -> Option<TaskChecks> {
         self.tasks.borrow().get(task_id).cloned()
+    }
+
+    fn project(&self, project_id: &str, cx: &gpui::App) -> Option<ProjectRepo> {
+        if !self.open.get() {
+            return None;
+        }
+        self.projects(cx)
+            .into_iter()
+            .find(|repo| repo.location().id == project_id)
     }
 
     fn projects(&self, _: &gpui::App) -> Vec<ProjectRepo> {
@@ -314,6 +325,19 @@ impl World {
     /// Forgets every task, as an engine whose Work store knows none of them.
     pub(crate) fn forget_tasks(&self) {
         self.source.tasks.borrow_mut().clear();
+    }
+
+    /// Opens the tasks' project by its id, as an open project repository: the flaky filing
+    /// reads its master's registry and lands its changes there.
+    pub(crate) fn open_project(&self) {
+        self.source.open.set(true);
+    }
+
+    /// Changes what the engine knows of task `l1`.
+    pub(crate) fn change_task(&self, change: impl FnOnce(&mut TaskChecks)) {
+        if let Some(task) = self.source.tasks.borrow_mut().get_mut(TASK) {
+            change(task);
+        }
     }
 
     /// The folder holding everything of the world.
@@ -1668,6 +1692,7 @@ pub(crate) fn owed_in(cx: &mut TestAppContext, writer: &StateWriter) -> Recordin
         task: TASK.to_string(),
         run: None,
         evidence: "earlier".to_string(),
+        earlier: Vec::new(),
         first_time: false,
         note: None,
         queue: Some("fixes".to_string()),
