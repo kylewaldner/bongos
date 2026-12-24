@@ -1909,7 +1909,7 @@ pub(crate) fn scrub_of(
 }
 
 /// The scrub of this process's job: its source, with the values of the job's environment.
-fn process_scrub() -> Result<Scrub, String> {
+pub(crate) fn process_scrub() -> Result<Scrub, String> {
     scrub_of(
         process_scrub_source()
             .lock()
